@@ -439,6 +439,26 @@ of the block files: 4,600 inputs and 5,200 outputs for each million bytes,
 where mainnet has 4,550 and 5,130. A scan with records holds 170 MB: its
 block file, its undo file and 13 MB of arrays.
 
+Steps 3 and 5 were measured alone on the files that step 2 left for the
+whole chain, with the machine idle and those files not in the memory of the
+system. Both machines wrote the same bytes.
+
+| | 24 cores | 4 cores, 8 GB allowed |
+|---|---|---|
+| Step 3, time | 41 seconds | 61 seconds |
+| Step 3, most memory | 5.8 GB | 1.9 GB |
+| Step 3, read and written | 95.5 GB and 16.8 GB | the same |
+| Step 5, time | 12 seconds | 40 seconds |
+| Step 5, most memory | 17.4 GB | 4.6 GB |
+| Step 5, read and written | 35.7 GB and 17.9 GB | 71.5 GB and 17.9 GB |
+
+Step 3 left 457,169,008 outputs with no spender: the 4,039,245,749 outputs
+less the 3,582,076,741 spend records. So every spend found its output, and
+no output has two spenders. The threads of step 3 spent 38% of their time
+in the reads and 60% in the kernel. The small machine was given a budget of
+5 GB for each step, as for step 2: step 5 then makes 5 groups of buckets
+and reads `txids.dat` 6 times.
+
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
 

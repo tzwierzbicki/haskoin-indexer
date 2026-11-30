@@ -72,6 +72,9 @@ build". The formats of the settled files have their own note.
 
 ## Not checked
 
+- In step 3 with 24 tasks, the table of blocks took 35 seconds beside the
+  tasks, and 5 seconds with 4 tasks. It does not limit the step today.
+
 - Step 2 ran on the whole of mainnet with 24 cores and inside 4 cores and
   8 GB. Its peak on the small machine was 1 GB above what `planMemory`
   counts (memory of the collector): the plan does not count it yet.
