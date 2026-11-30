@@ -118,6 +118,8 @@ Read a file before any work on what its line names.
 
 - `claude-notes/node-files.md`: before work that reads the node's block or
   undo files, or that uses or changes the modules of `Haskoin.Indexer.Node`.
+- `claude-notes/scanner.md`: before work that scans blocks, or that changes
+  the scanner kernel in C, its record or its binding.
 
 ## Working notes
 
@@ -142,7 +144,13 @@ Read a file before any work on what its line names.
 - A record update of a field name that several types share is ambiguous:
   build the value with its constructor.
 - For a timing, compile a throwaway program apart: `stack exec -- ghc -O2
-  -threaded -XGHC2024 -isrc -Icbits -outputdir DIR prog.hs cbits/*.c`.
+  -optc-O2 -threaded -XGHC2024 -isrc -Icbits -outputdir DIR prog.hs cbits/*.c`.
+- A haskoin-core hash has no exported constructor: `decode` its 32 bytes, or
+  read hex (`Hash256` in the order of the hash, `TxHash` reversed).
+- hspec: data loaded inside `ioProperty` is loaded for every case. Load it
+  once with `beforeAll`.
+- Python that imports `generate.py` leaves a `__pycache__` in the test
+  data: run it with `-B`.
 
 - After a change to `cc-options`, touch the `.c` files: Stack does not
   compile a C file again for new flags.

@@ -10,5 +10,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Readers of the block files, the undo files and `xor.dat` of a Bitcoin Core
   node, and the map of the chain that they give: the main chain, the place
   of each block and of its undo record.
+- Scanner of blocks in C: where each transaction is, its sizes, its counts
+  of inputs and outputs and its id, with the merkle root of the block as
+  the proof.
 - SHA-256 with the SHA instructions of x86-64 processors, and in plain C on
   the others.

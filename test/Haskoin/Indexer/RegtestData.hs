@@ -1,5 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
 
 -- | The regtest data of @test\/data\/regtest@, for the tests of the code
 -- that reads the files of a node: the JSON files, which are the node's own
@@ -7,14 +8,17 @@
 --
 -- This module only loads. It uses nothing of the code under test, and
 -- decodes nothing: a hash, a header or a script stays the hex text that
--- the node gave. @test\/data\/regtest\/README.md@ says what each field
--- holds and where each case is.
+-- the node gave. The one thing it does to the bytes of a file is to take
+-- the mask off, with a few lines of its own. @test\/data\/regtest\/README.md@
+-- says what each field holds and where each case is.
 module Haskoin.Indexer.RegtestData
   ( -- * The files of the node
     blocksFolder,
     loadXorKey,
     loadBlockFile,
     loadUndoFile,
+    loadUnmaskedBlockFile,
+    loadBlocks,
 
     -- * The node's description of its chain
     NodeBlock (..),
@@ -36,8 +40,11 @@ module Haskoin.Indexer.RegtestData
 where
 
 import Data.Aeson (FromJSON (..), Options (..), camelTo2, defaultOptions, eitherDecodeFileStrict, genericParseJSON)
+import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Word (Word64)
 import GHC.Generics (Generic)
@@ -66,6 +73,27 @@ loadBlockFile = BS.readFile . printf "%s/blk%05d.dat" blocksFolder
 -- disk: masked.
 loadUndoFile :: Int -> IO ByteString
 loadUndoFile = BS.readFile . printf "%s/rev%05d.dat" blocksFolder
+
+-- | The bytes of the block file with this number, 0 to 4, with the mask
+-- taken off: byte N of the file is combined by exclusive or with byte N
+-- modulo 8 of the key. The zero bytes that the node reserved at the end of
+-- @blk00004.dat@ then read as the key, repeated.
+loadUnmaskedBlockFile :: Int -> IO ByteString
+loadUnmaskedBlockFile number = do
+  key <- loadXorKey
+  BS.pack . zipWith xor (cycle (BS.unpack key)) . BS.unpack <$> loadBlockFile number
+
+-- | The bytes of each of the 250 blocks of the block files, unmasked, by
+-- the hash of the block as @files.json@ has it.
+loadBlocks :: IO (Map Text ByteString)
+loadBlocks = do
+  files <- loadFiles
+  Map.unions <$> mapM blocksOf (zip [0 ..] files.blockFiles)
+  where
+    blocksOf :: (Int, NodeBlockFile) -> IO (Map Text ByteString)
+    blocksOf (number, file) = do
+      bytes <- loadUnmaskedBlockFile number
+      pure (Map.fromList [(b.hash, BS.take b.size (BS.drop b.offset bytes)) | b <- file.blocks])
 
 -- | A block of @chain.json@ or of @stale.json@.
 data NodeBlock = NodeBlock

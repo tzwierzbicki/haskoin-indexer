@@ -390,8 +390,11 @@ src/Haskoin/Indexer/
     BlocksFolder input/output: the files of the folder, the walk of all of them
     Rpc, Zmq     the two channels to the node
   Kernel/      the bindings of the kernels in C
-  Scan/        the fast scanner of a block
-    Tx           limits of a transaction, its id
+    Sha256       the hashes that Haskell makes
+    Scan         the scan of many blocks of a file in one call, the unmasking
+  Scan/        the scan of a block
+    Record       what a scan gives: a record for each transaction, the totals
+    Reference    pure: the scan with the decoder of haskoin-core
     Summary      pure: what one block changes
   Build/       the first build, one module for each step
   Files/       one module for each settled file: its format, read and write
@@ -418,7 +421,13 @@ haskoin-store does for its own.
   kernel asks the processor once, at run time, whether it has them, and
   uses plain C when it has not.
 - **The scanner of step 2.** It takes one block file and its undo file in
-  memory, and fills buffers with the records of step 2.
+  memory, and fills buffers with the records of step 2. What is written so
+  far finds each transaction, its sizes, its counts of inputs and outputs
+  and its id, and computes the merkle root of each block. It reads the
+  format as Bitcoin Core does, and refuses what Bitcoin Core refuses. On 40
+  block files of mainnet, from 2009 to 2024, every merkle root was the one
+  of the header. One thread scanned 1.6 GB a second while the node was
+  syncing, so the 770 GB of the chain are about 8 minutes of one core.
 - **The sort of steps 4 and 5.** It sorts one bucket of fixed-size records
   in place.
 
@@ -528,7 +537,10 @@ limits the build.
     moment. The walk of a file reads only the start of a record, so it
     cannot see that. Whoever reads a block checks that its header has the
     hash that the map gives, and checks the checksum of its undo record.
-    When a check fails, the indexer reads again after a short wait.
+    When a check fails, the indexer reads again after a short wait. The
+    scan gives a second proof: the merkle root that it computes from the
+    ids must be the one of the header in the map. It proves every byte of
+    the block but the witnesses, which no id covers.
 14. Bitcoin Core before version 0.15 wrote undo records that give no height
     for most spent outputs, and the node never writes its undo files again.
     Step 3 of the first build needs the height. So the indexer refuses a

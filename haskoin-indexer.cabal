@@ -20,6 +20,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
+    cbits/haskoin_indexer_scan.h
     cbits/haskoin_indexer_sha256.h
     test/data/regtest/README.md
     test/data/regtest/generate.py
@@ -45,11 +46,14 @@ extra-doc-files:
 library
   exposed-modules:
       Haskoin.Indexer
+      Haskoin.Indexer.Kernel.Scan
       Haskoin.Indexer.Kernel.Sha256
       Haskoin.Indexer.Node.BlockFiles
       Haskoin.Indexer.Node.BlocksFolder
       Haskoin.Indexer.Node.ChainMap
       Haskoin.Indexer.Node.UndoFiles
+      Haskoin.Indexer.Scan.Record
+      Haskoin.Indexer.Scan.Reference
   other-modules:
       Paths_haskoin_indexer
   hs-source-dirs:
@@ -59,6 +63,7 @@ library
   include-dirs:
       cbits
   c-sources:
+      cbits/haskoin_indexer_scan.c
       cbits/haskoin_indexer_sha256.c
   build-depends:
       async >=2.2.6 && <2.3
@@ -73,6 +78,7 @@ library
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
     , transformers >=0.6.3.0 && <0.7
+    , vector >=0.13.2.0 && <0.14
   default-language: GHC2024
 
 executable haskoin-indexer
@@ -96,18 +102,22 @@ executable haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
     , transformers >=0.6.3.0 && <0.7
+    , vector >=0.13.2.0 && <0.14
   default-language: GHC2024
 
 test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Haskoin.Indexer.Kernel.ScanSpec
       Haskoin.Indexer.Kernel.Sha256Spec
       Haskoin.Indexer.Node.BlockFilesSpec
       Haskoin.Indexer.Node.BlocksFolderSpec
       Haskoin.Indexer.Node.ChainMapSpec
       Haskoin.Indexer.Node.UndoFilesSpec
       Haskoin.Indexer.RegtestData
+      Haskoin.Indexer.Scan.NodeCases
+      Haskoin.Indexer.Scan.ReferenceSpec
       Paths_haskoin_indexer
   hs-source-dirs:
       test
@@ -132,5 +142,6 @@ test-suite spec
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
+    , vector >=0.13.2.0 && <0.14
   default-language: GHC2024
   build-tool-depends: hspec-discover:hspec-discover
