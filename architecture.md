@@ -609,7 +609,10 @@ limits the build.
     full script needs a square root modulo the prime of the curve. The full
     script is computed again when a transaction is served.
 11. On Bitcoin Cash, a script can start with token data. The address key
-    comes from the script after the token data, as haskoin-core does.
+    must come from the script after the token data, as haskoin-core does.
+    The scanner kernel does not do this yet: it gives such an output no
+    key. This is to be written before the indexer serves Bitcoin Cash,
+    because an index without these outputs must be built again.
 12. A pruned node is refused at the start. A node that was reindexed has
     its blocks at other places: the check at the start sees it, and the
     indexer builds everything again.
