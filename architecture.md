@@ -1550,9 +1550,38 @@ shows that it limits the build.
   transactions, raw transactions, and the two repeated coinbases. That an
   output is unspent, and that a history is complete, is not checked
   there: it rests on the checks of the first build.
-- **Totals against the node**: the count and the sum of unspent outputs
-  must match what `gettxoutsetinfo` reports, once the outputs that the node
-  never counts are set apart.
+- **Totals against the node** (step 2): the count and the sum of unspent
+  outputs must match what `gettxoutsetinfo` reports, once the outputs that
+  the node never stores are set apart: a script that starts with
+  `OP_RETURN` or has more than 10,000 bytes, the coinbase of the first
+  block, and the two coinbases of 2010 that a later one replaced (edge
+  case 6). `bench/check/totals_check.c` shares no code with the indexer.
+  It maps the chain from the node's block files, parses every block,
+  checks its merkle root, and sums the outputs that `spenders.dat` leaves
+  unspent. On mainnet at height 978,084, its numbers are those of
+  `gettxoutsetinfo none 978084` of the node, with `coinstatsindex`, to
+  the satoshi:
+
+| | The node and the index |
+|---|---|
+| Hash of the block | `0000000000000000000105d18302f3dae1bd5f77b364c43700dad839a13a8819` |
+| Unspent outputs (`txouts`) | 162,493,261 |
+| Their amount (`total_amount`) | 20,118,785.47272472 BTC |
+| Never stored, up to the block (`total_unspendable_amount`) | 230.15227528 BTC |
+| Block 978,084: the outputs it spends, its coinbase, its other outputs, never stored | 1,741.63904228, 3.13541080, 1,741.62863148 and 0 BTC |
+
+The amount never stored is 50 BTC of the first block, 100 BTC of the
+replaced coinbases, 51.19382624 BTC of unspendable scripts and
+28.95844904 BTC that miners did not claim. The node gives only the sum,
+and it is the subsidies of all the blocks less the amount of the set, so
+it adds no check to the amount. A check of each block adds one: the
+outputs that `spenders.dat` says a block spends are one for each of its
+inputs, and their amounts less its outputs are the fees of `blocks.dat`,
+which come from the undo data. A spender moved to another block leaves
+the totals as they are, and fails this check in both blocks. Every block
+passed it. The address file holds 159,858,066
+of the unspent outputs, 18,401,631.51921205 BTC, and the 2,635,195
+others, 1,717,153.95351267 BTC, have no address.
 
 ## Edge cases the design handles
 
@@ -1682,7 +1711,9 @@ shows that it limits the build.
    complete.
 2. **The first build**: all five steps, joined into one run that can stop
    and start again, and the totals checked against the node. The run is
-   written and measured on mainnet; the totals are not checked yet.
+   written and measured on mainnet, and the unspent outputs of its index
+   at height 978,084 have the count and the amount that the node gives
+   ("Tests", "Totals against the node"). This step is complete.
 3. **Answers from the settled files** and the HTTP routes, compared with
    haskoin-store. The answers from the settled files are written,
    checked on regtest against the node and on mainnet against the bytes

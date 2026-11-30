@@ -69,6 +69,9 @@ build". The formats of the settled files have their own note.
   version 2. `Build/Replaced.hs` reads the whole ids in the node's files.
 - `bench/check/addresses_check.c` checks an address file against the files
   of steps 2 and 3 with no code of the indexer: its header says how.
+- `bench/check/totals_check.c` checks the unspent outputs of an index
+  against `gettxoutsetinfo none HEIGHT` of the node, by the rules of
+  `index/coinstatsindex.cpp` (`CustomAppend`) of Bitcoin Core 32.1.
 - `Build/Tasks.hs` holds what the steps share: threads, and a `Room` of
   memory that tasks take from.
 
@@ -91,9 +94,8 @@ build". The formats of the settled files have their own note.
   [--unsettled N]` runs the whole build; `--step N` runs one step alone,
   which deletes nothing of the steps before it. `--files A-B` and the
   numbers of the plan are for `--step 2`. To run a step alone again,
-  delete only its marker, `complete` in its folder under `BUILD`. It
-  shares `bench/Measure.hs` with `scan-chain`. Build it as
-  `claude-notes/scanner.md` says, "Measuring".
+  delete only its marker, `complete` in its folder under `BUILD`. Build
+  it as `claude-notes/scanner.md` says, "Measuring".
 - A run inside a memory limit reads a file from the pages that an earlier
   run outside the limit left: drop them first with `dd if=FILE
   iflag=nocache count=0`, which changes nothing in the file.
@@ -114,7 +116,5 @@ build". The formats of the settled files have their own note.
 
 ## Not checked
 
-- In step 3 with 24 tasks, the table of blocks took 35 seconds beside the
-  tasks, and 5 seconds with 4 tasks. It does not limit the step today.
 - A hard limit of open files of 1,024, a budget too small for one scan,
   and a full drive in the middle of the step were not run.
