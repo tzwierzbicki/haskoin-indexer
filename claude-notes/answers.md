@@ -1,0 +1,67 @@
+# Answers from the settled files
+
+What to know before work on `Haskoin.Indexer.Answers`, the modules of
+`Haskoin.Indexer.Settled`, or the benchmark `answers`. The design and the
+measures are in `architecture.md`, "The cost of each question".
+
+## What haskoin-store answers
+
+- A block answer carries the id of its coinbase (`pruneTx` keeps
+  `take 1`): 2 reads for each block, `txs.dat` and the start of the block.
+  `BlockData.outputs` leaves the coinbase out; the total of `blocks.dat`
+  has it, and `settledBlockData` takes it away.
+- `/block/latest` gives the 100 newest blocks, never height 0.
+- A confirmed `TxData` has `rbf` and `deleted` false and the time of its
+  block; `toTransactionWithId` builds the `Transaction`.
+- Unspent outputs are ordered by `(block, Down (encode outpoint))`,
+  newest first: in one transaction by the bytes of the index, 256 before
+  1. The address file has them by index, so `newestUnspent` takes whole
+  transactions and `unspentOrder` sorts.
+- `Limits`: limit 0 is all; `AtTx` starts at that transaction, and an
+  unknown one gives nothing; `AtBlock h` starts at height h.
+- `Unspent.address` is `scriptToAddressBS` of the script. The check of
+  an output against a key uses `addressKey network script`: a script can
+  be non-canonical, and `scriptKey` of it is another key.
+
+## Traps that cost a measure
+
+- A gate for all questions (`QSem`, or `TSem` of STM) made parallel reads
+  10 to 100 times slower on 24 cores; a release of a `TSem` wakes every
+  waiter. There is none now: `inParallel` bounds the reads of a question.
+- The runtime is slower with many cores on these questions: a block of
+  5,000 transactions takes 30 to 50 ms with `+RTS -N4`, up to 180 ms with
+  `-N24`, whatever the options of the collector. Compare at `-N4`.
+- In a block, the spenders of each transaction come from an array:
+  `drop` on the list for each transaction cost 40 ms for 12,000 outputs.
+- `loadKeys` in `Files.Sorted` checked the table through lists that two
+  checks shared: 0.5 GB held while the index opened. Walk numbers.
+- One transaction decodes only its entry of the undo data
+  (`storedOutputsOf`): `decodeStored` of a whole block took 3 ms.
+- `spendersFrom` keeps only the id and the inputs asked of each spender:
+  kept whole, the 2,500 spenders of a payout held 1 GB.
+- A small `ByteString` kept from many reads, even a `BS.copy`, is pinned
+  and keeps the block of memory it shares with the reads: 4 GB of live
+  data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
+- Measure the memory with `+RTS -s` (most live data) and `-hT` (census by
+  type); the census does not show the pinned blocks that are held.
+
+## The benchmark and the mainnet check
+
+- Never in the working tree: `rsync` the tree without `.stack-work` to
+  the scratchpad, `stack build --bench --no-run-benchmarks` there; the
+  binary is `$(stack path --dist-dir)/build/answers/answers`.
+- `--cold` drops the pages of the index and of the node's files with
+  `posix_fadvise`, which reads nothing and writes nothing. The smallest
+  machine: `systemd-run --user --scope -q -p MemoryMax=8G -p
+  MemorySwapMax=0 taskset -c 0-3 BINARY ... +RTS -N4`.
+- `wallet` picks paid addresses with 20 transactions at most: an output
+  picked at random pays a busy address more often than not.
+- `bench/check/answers_check.py` checks the JSON of the `show-*` modes
+  against the bytes of the blocks, with a parser of its own. Run it with
+  `python3 -I`; 23 blocks and 25 addresses took 13 minutes.
+
+## Tests
+
+- `test/Haskoin/Indexer/RegtestIndex.hs`: `withRegtestIndex` builds the
+  regtest index once (`aroundAll`), `withChangedCopy` opens a damaged
+  copy, `countedIndex` counts the reads of each file of a question.

@@ -701,23 +701,101 @@ block. `hw` already handles a server that no longer knows a transaction.
 
 ## The cost of each question
 
-Disk reads for one item, when nothing is in the cache of the system:
+Disk reads for one item, when nothing is in the cache of the system. The
+index has no recent files yet: each of them will add one read to the
+questions that read its base file.
 
 | Question | Reads | How |
 |---|---|---|
-| Balance of an address | 2 | Its record in the base and in the recent file |
-| Balance of an address never used | 2 | The same two reads, which find nothing |
-| Listing of an address | 2, then 2 for each transaction | The record, and 1 or 2 reads more for each file when the history is long; then `txs.dat` and the transaction in the `blk` file, hashed to get its id |
-| Unspent outputs of an address | 2, then 2 for each output | The same |
-| Raw transaction by id | 4 | `txids` base and recent, `txs.dat`, the `blk` file. The transaction is hashed and compared with the id asked |
-| Full transaction by id | about 10 | The 4 reads above, the undo record of its block, its part of `spenders.dat`, and 2 reads for each spender to get its id |
-| Transactions of a block | 3, then 2 for each spender | The block, its undo record, its part of `spenders.dat` |
-| Best block, block at a height, latest blocks | 0 | The table of blocks is in memory |
+| Balance of an address | 1 | Its record in the address file |
+| Balance of an address never used | 1 | The same read, which finds no record |
+| Listing of an address | 1, then 2 for each transaction | The record, and 1 or 2 reads more when the history is long; then `txs.dat` and the transaction in the `blk` file, hashed to get its id |
+| Unspent outputs of an address | 1, then 2 for each transaction | The same, each transaction once; each output is checked against the output of its transaction |
+| Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The transaction is hashed and compared with the id asked |
+| Full transaction by id | 5, then 2 for each spender | The 3 reads above, the undo record of its block (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender |
+| Transactions of a block | 3, then 2 for each spender outside the block | The block, its undo record, its part of `spenders.dat` |
+| Best block, block at a height, latest blocks | 2 for each block | The table of blocks is in memory, but haskoin-store gives the id of the coinbase: `txs.dat` and the start of the block |
 
-One NVMe read takes about 0.1 ms, and the reads of one request run in
-parallel. A sync of `hw` that asks about 5,000 addresses needs 10,000 reads
-for its balances: well under a second with nothing cached, and a few
-milliseconds after that.
+### Measured
+
+Step 3 measured each question on mainnet with `bench/Answers.hs`, on the
+index at height 978,084 (95 GB): 24 cores, 60 GB of memory, a drive of
+flash. The smallest machine is a scope of 8 GB and 4 cores of the same
+machine (`systemd-run --scope -p MemoryMax=8G`, `taskset -c 0-3`, `+RTS
+-N4`), and the table gives its times. Cold: the pages of every file of
+the index and of the node are dropped from the cache of the system before
+each measure. Warm: the same run again.
+
+| Question | Cold | Warm |
+|---|---|---|
+| Open the index | 0.6 to 0.75 s | 0.6 to 0.72 s |
+| Best block | 0.3 ms | 0.2 ms |
+| 100 latest blocks | 2.0 ms | 2.1 ms |
+| 100 blocks at random heights | 1.2 ms | 1.3 ms |
+| Transactions of a block of about 5,000 transactions (978,079 to 978,084) | 34 to 47 ms | 28 to 55 ms |
+| One raw transaction: median, and the slowest of 100 | 0.74 ms, 1.7 ms | 0.03 ms, 0.17 ms |
+| 100 raw transactions at once | 2.6 ms | 0.6 ms |
+| One full transaction: median, and the slowest of 100 | 2.0 ms, 3.4 ms | 0.36 ms, 1.4 ms |
+| 100 full transactions at once | 25 ms | 20 ms |
+| A wallet of 5,000 addresses, 500 of them paid 20 times at most: the balances, by 100 | 38 ms | 18 ms |
+| The newest 100 transactions of each paid address, 100 addresses at once: 1,879 transactions | 49 ms | 43 ms |
+| 1,000 of these transactions in full, by 100 | 600 ms | 588 ms |
+| The unspent outputs of the 5,000 addresses, by 100 | 44 ms | 20 ms |
+| The busiest address, a script of pay to anchor with 8,298,196 transactions and no unspent output: its balance | 0.9 ms | 0.2 ms |
+| Its newest 100 transactions | 1.2 ms | 1.3 ms |
+| 100 of its transactions after the first 50,000 | 1.6 ms | 1.4 ms |
+| Its newest 200,000 transactions, the largest page of haskoin-store | 0.94 s | 1.04 s |
+| The largest record, 3,700,928 transactions and 1,533,184 unspent outputs: its balance | 0.7 ms | 0.1 ms |
+| Its newest 100 transactions | 4.1 ms | 2.4 ms |
+| Its newest 100 unspent outputs | 3.2 ms | 1.9 ms |
+| Its newest 10,000 unspent outputs | 78 ms | 38 ms |
+| Its newest 200,000 transactions | 1.36 s | 1.21 s |
+| Its newest 200,000 unspent outputs | 1.51 s | 1.08 s |
+| All its 1,533,184 unspent outputs | 10.9 s | 10.5 s |
+
+The load average was 0.2 to 0.6 before each run, but 3.8 before the
+last one, just after the run before it.
+
+The open index holds 498 MB of live data: the table of blocks, its
+hashes and their index, and the two tables of first keys. It is 556 MB
+resident. The warm runs of the questions of a sync stayed under 0.75 GB,
+and the pages of 200,000 items under 0.95 GB. The cold runs reached
+1.05 GB, with the drops of the cache that the benchmark makes between
+the questions. All the unspent outputs of the largest record took 2.1
+to 2.7 GB. The estimate of 10,000 reads in well under a second for the
+balances of a wallet holds: 5,000 balances took 38 ms with nothing
+cached. The slowest full transactions are payouts of 4,000 outputs: each
+has about 2,500 spenders to read, 60 to 130 ms.
+
+**Reads at a place against a file mapped in memory.** 20,000 reads of
+4 kB at random places of the address file, 49 GB, with nothing cached,
+on 24 cores at a load average of 0.4:
+
+| Threads | `pread` | `mmap` |
+|---|---|---|
+| 1 | 15,400 reads a second, median 0.061 ms | 5,100 reads a second, median 0.185 ms |
+| 4 | 53,000 reads a second | 18,600 reads a second |
+| 32 | 349,000 reads a second | 32,500 reads a second |
+
+The mapped file read 64 kB for each page that it touched: 1.24 GB
+resident for 20,000 reads, and 26 MB with `pread`. From the cache, both
+take less than 10 µs a read. So the index reads with `pread`.
+
+**A gate for all questions.** 100 questions at once of 135 reads each,
+13,500 reads of `txs.dat`, on 24 cores at a load average of 1.4 to 2.8:
+42 ms with nothing cached and 21 to 28 ms from the cache, with no gate.
+A gate of 32 reads at once for the whole index made them slower: 82 to
+170 ms with a counter and a queue of waiters, 0.7 to 1.1 s with a `QSem`
+of the base library, and 4.3 s with nothing cached with a semaphore of
+STM, whose release wakes every waiter. So a question bounds its own reads, and nothing bounds the reads
+of all questions together: what serves the questions bounds their count.
+
+**Cores.** The transactions of a block of 5,000 transactions take 30 to
+50 ms with 4 cores of the runtime (`-N4`), and 45 to 180 ms with all 24
+cores of the same machine (load average 0.5), with any option of the
+garbage collector: the
+reads are many short calls of the system, and the runtime spends more on
+handing them between many cores. Decision 8.
 
 ## The code
 
@@ -787,11 +865,17 @@ src/Haskoin/Indexer/
     Sorted       the blocks of a sorted file and the table of first keys
     Vlq          numbers of variable length
     Address/     the record of an address: Record, Build, Pack, Lookup, Join
+  Settled/     the answers of the settled files: what the tip and the mempool join
+    Index        input/output: the open index, its checks, its reads at a place, its failures
+    Txs          a transaction by number or by id, the outputs it spends, its spenders
+    Blocks       a block as haskoin-store gives it, and its transactions
+    Addresses    the record of an address, its history, its unspent outputs
+  Answers      the questions of the wallet, as values of haskoin-store-data
   Layers/      pure: tip layer, mempool layer, the join of the three layers
   Follow       new blocks, reorganisations, folds
   Web/         the 11 routes
 cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark
-bench/         tools of the developers: the scans and the steps of the build, measured
+bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
 
 Pure code and input/output are apart. The formats, the block summary, the
@@ -901,6 +985,17 @@ shows that it limits the build.
   reorganisations and unconfirmed transactions, both servers get the same
   requests and must give the same JSON. The regtest of haskoin-wallet then
   runs against the indexer.
+- **Answers against the node and the bytes of the chain** (step 3): on the
+  regtest chain, each answer of the settled files is compared with what
+  the node says in `chain.json`, and each kind of damaged file gives its
+  failure. On mainnet, `bench/check/answers_check.py` parses the blocks
+  itself and checks the answers of 25 blocks, from the first ones to the
+  last settled one: 42,499 transactions against their bytes, 9,633
+  inputs and 280 spenders against the bytes of the other transaction,
+  the balance, history and unspent outputs of 50 addresses against their
+  transactions, raw transactions, and the two repeated coinbases. That an
+  output is unspent, and that a history is complete, is not checked
+  there: it rests on the checks of the first build.
 - **Totals against the node**: the count and the sum of unspent outputs
   must match what `gettxoutsetinfo` reports, once the outputs that the node
   never counts are set apart.
@@ -1010,7 +1105,11 @@ shows that it limits the build.
    and start again, and the totals checked against the node. The run is
    written and measured on mainnet; the totals are not checked yet.
 3. **Answers from the settled files** and the HTTP routes, compared with
-   haskoin-store.
+   haskoin-store. The answers from the settled files are written,
+   checked on regtest against the node and on mainnet against the bytes
+   of the blocks, and measured ("The cost of each question"). An index
+   with recent files is refused until they exist. The routes wait for
+   decisions 1, 6 and 8.
 4. **The tip layer**: new blocks, reorganisations, folds, starts and
    crashes.
 5. **The mempool, publishing and health.** After this step `hw` can use the
@@ -1054,10 +1153,21 @@ shows that it limits the build.
    so I expect the same file formats without the XOR mask, but I have not
    checked. It has no `sequence` channel, so its mempool would be read by
    RPC at intervals.
-4. **Two answers that differ from haskoin-store.** The indexer returns
-   only blocks of the main chain at a height. It never returns a deleted
-   transaction. `hw` handles both today: it keeps only the main chain, and
-   it treats a missing transaction as a dead one.
+4. **Answers that differ from haskoin-store.** Step 3 found these, in
+   `Haskoin.Indexer.Answers`:
+   - The indexer returns only blocks of the main chain at a height.
+     haskoin-store also returns the blocks of other branches that it saw.
+     `hw` keeps only the main chain.
+   - It never returns a deleted transaction. `hw` treats a missing
+     transaction as a dead one.
+   - The two pairs of coinbases with the same id (edge case 6): an id
+     gives the later one, as in haskoin-store. haskoin-store also moves
+     the earlier one to the later block, so the transactions of the
+     earlier block give the later transaction there. The indexer gives
+     each in its own block. `hw` asks the transactions of its own
+     addresses, and these four pay to a public key, which has no address.
+   - Until the tip layer exists, the best block is the last settled block,
+     100 blocks below the node.
 5. **A reorganisation deeper than 100 blocks rebuilds the index.** The
    alternative is code that takes blocks out of the settled files. I would
    not write it for a case that costs 30 minutes and has never happened on
@@ -1068,3 +1178,15 @@ shows that it limits the build.
 7. **The channels to the node.** haskoin-store has a ZeroMQ subscriber and
    an RPC client (`NodeZmq.hs`, `NodeRpc.hs`). The indexer can copy what it
    needs, or both can share them through a small library.
+8. **The cores of the runtime and the questions at once.** A question
+   runs its reads 32 at a time, and nothing bounds the reads of all
+   questions together ("The cost of each question"). So the server must
+   bound the questions that it answers at once, and choose the cores of
+   the runtime: a block of 5,000 transactions took 30 to 50 ms with 4
+   cores and up to 180 ms with 24. I propose 4 cores by default and an
+   option for more, and 100 questions at once. haskoin-store also bounds
+   each list: 200,000 items, 5,000 full transactions, an offset of 50,000
+   at most, and 100 items when no limit is given (`WebLimits`). The
+   answers give all for a limit of 0, as the library of haskoin-store
+   does, so the routes must apply the same bounds. The names and the
+   numbers are yours to choose.

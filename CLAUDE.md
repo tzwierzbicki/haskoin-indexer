@@ -125,6 +125,8 @@ Read a file before any work on what its line names.
 - `claude-notes/first-build.md`: before work on the first build, the modules
   of `Haskoin.Indexer.Build`, the router kernel, or the benchmark
   `first-build`.
+- `claude-notes/answers.md`: before work on the answers, the modules of
+  `Haskoin.Indexer.Settled`, or the benchmark `answers`.
 
 ## Working notes
 

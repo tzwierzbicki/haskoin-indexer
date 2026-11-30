@@ -77,6 +77,9 @@ module Haskoin.Indexer.Node.BlocksFolder
     SurveyError (..),
     surveyFolder,
     pairAgain,
+
+    -- * Actions several at once
+    pooled,
   )
 where
 
@@ -212,9 +215,18 @@ readUndo :: BlocksFolder -> Place -> IO ByteString
 readUndo folder = readPlace folder UndoFile checksumSize
 
 -- | The bytes at a place of a file, and some more after them, unmasked.
+--
+-- The size of the file is looked at before the read, which takes memory
+-- for all the bytes that it asks: a place that a damaged record of the
+-- index names can be gigabytes long, more than any file of the node, and
+-- the memory taken for it would stop the program.
 readPlace :: BlocksFolder -> Kind -> Int -> Place -> IO ByteString
 readPlace folder kind more place = do
-  masked <- withNodeFile folder kind place.file (\file -> file.range place.offset wanted)
+  masked <- withNodeFile folder kind place.file $ \file -> do
+    size <- file.size
+    if place.offset < 0 || wanted < 0 || place.offset + wanted > size
+      then pure BS.empty
+      else file.range place.offset wanted
   unless (BS.length masked == wanted) . ioError . userError $
     printf "%s ends before byte %d" (folder.path </> fileName kind place.file) (place.offset + wanted)
   pure (unmask folder.key place.offset masked)
@@ -338,7 +350,9 @@ pairAgain number folder survey = runExceptT $ do
       }
 
 -- | Runs an action on each item, at most so many at once, and gives the
--- results in the order of the items.
+-- results in the order of the items. The survey walks files this way, and
+-- the answers of the index read the disk this way
+-- ("Haskoin.Indexer.Settled.Index").
 --
 -- So many workers each take the next item until none is left. One thread
 -- for each item, all waiting for their turn, would take 32 kB of stack

@@ -51,41 +51,33 @@ manifest240 =
   \addresses-base addresses addresses.keys 4647\n\
   \end\n"
 
--- | A whole build that must succeed, into a new temporary folder: the
--- action gets the folder and what the build told.
-built :: (Settings -> Settings) -> FilePath -> (FilePath -> [Event] -> IO a) -> IO a
-built change path action =
-  withFolderOf [] $ \out -> do
-    (result, events) <- wholeBuild (change (buildSettings out)) path
-    either (fail . describeBuildFailure) (const (action out events)) result
-
 indexSpec :: Spec
 indexSpec = describe "firstBuild" $ do
   it "writes the manifest of block 240, with its 530 transactions and 1,343 outputs, last" $
-    built id blocksFolder $ \out _ ->
+    builtIndex id blocksFolder $ \out _ ->
       BS.readFile (manifestPath (out </> "index")) `shouldReturn` manifest240
   it "writes the files of the index with their sizes" $
-    built id blocksFolder $ \out _ ->
+    builtIndex id blocksFolder $ \out _ ->
       -- 241 × 180 of blocks.dat, 530 × 8 of txs.dat, 1,343 × 4 of
       -- spenders.dat, 530 × 12 of txids, and the tables of first keys
       sizes (out </> "index")
         `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("manifest", 273), ("spenders.dat", 5372), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240)]
   it "runs steps 2, 3, 5 and 4 in that order, and deletes the spend records after step 3 and txids.dat after step 5" $
-    built id blocksFolder $ \_ events ->
+    builtIndex id blocksFolder $ \_ events ->
       milestones events `shouldBe` [Done ScanStep True, Done SpendersStep True, Gone SpendRecords, Done TxidsStep True, Gone IdStarts, Done AddressesStep True]
   it "tells each part of each step once, from 1 to the count of the parts that it tells" $
-    built (\settings -> settings {processors = Just 1}) blocksFolder $ \_ events ->
+    builtIndex (\settings -> settings {processors = Just 1}) blocksFolder $ \_ events ->
       [(step, done == [1 .. length done] && parts == [length done]) | (step, done, parts) <- progress events]
         `shouldBe` [(ScanStep, True), (SpendersStep, True), (TxidsStep, True), (AddressesStep, True)]
   it "counts a part of step 2 for each of the 5 block files" $
-    built id blocksFolder $ \_ events ->
+    builtIndex id blocksFolder $ \_ events ->
       [parts | (ScanStep, _, parts) <- progress events] `shouldBe` [[5]]
   it "gives each of the 4 steps the 2 processors of the settings, and no more memory than the build read" $
-    built id blocksFolder $ \_ events ->
+    builtIndex id blocksFolder $ \_ events ->
       [(cores, bytes <= budget) | MachineRead (Machine _ budget _) <- events, Started _ (Machine cores bytes _) <- events]
         `shouldBe` replicate 4 (2, True)
   it "does nothing when the manifest is there" $
-    built id blocksFolder $ \out _ -> do
+    builtIndex id blocksFolder $ \out _ -> do
       (result, events) <- wholeBuild (buildSettings out) blocksFolder
       (fmap (const ()) result, milestones events) `shouldBe` (Right (), [])
   it "writes the same index into the folder of the index as its build folder" $
@@ -103,18 +95,18 @@ indexSpec = describe "firstBuild" $ do
 temporarySpec :: Spec
 temporarySpec = describe "the temporary files of firstBuild" $ do
   it "are all deleted, with the build folder, when the index is complete" $
-    built id blocksFolder $ \out _ ->
+    builtIndex id blocksFolder $ \out _ ->
       doesDirectoryExist (out </> "build") `shouldReturn` False
   it "are all kept when the settings say so" $
-    built (\settings -> settings {temporaryFiles = KeepTemporaryFiles}) blocksFolder $ \out _ -> do
+    builtIndex (\settings -> settings {temporaryFiles = KeepTemporaryFiles}) blocksFolder $ \out _ -> do
       let folders = foldersIn out
       (,) <$> mapM (doesDirectoryExist . kindFolder folders) [Spends, Fundings, Histories] <*> mapM doesFileExist [txIdsFile folders, unspentFile folders]
         `shouldReturn` ([True, True, True], [True, True])
   it "are not deleted when kept: the build tells no part as deleted" $
-    built (\settings -> settings {temporaryFiles = KeepTemporaryFiles}) blocksFolder $ \_ events ->
+    builtIndex (\settings -> settings {temporaryFiles = KeepTemporaryFiles}) blocksFolder $ \_ events ->
       [milestone | milestone@(Gone _) <- milestones events] `shouldBe` []
   it "that a complete build kept are deleted by a later run that is told to delete them, which does nothing else" $
-    built (\settings -> settings {temporaryFiles = KeepTemporaryFiles}) blocksFolder $ \out _ -> do
+    builtIndex (\settings -> settings {temporaryFiles = KeepTemporaryFiles}) blocksFolder $ \out _ -> do
       (_, events) <- wholeBuild (buildSettings out) blocksFolder
       milestones events `shouldBe` []
       doesDirectoryExist (out </> "build") `shouldReturn` False
@@ -130,7 +122,7 @@ stopSpec = describe "a firstBuild that stops and starts again" $ do
         (_, events) <- wholeBuild (buildSettings out) blocksFolder
         (name, worked events) `shouldBe` (name, again)
   it "ends with the same index as a build that did not stop, wherever it stopped" $
-    built id blocksFolder $ \reference _ -> do
+    builtIndex id blocksFolder $ \reference _ -> do
       expected <- mapM (\name -> BS.readFile (reference </> "index" </> name)) indexNames
       forM_ stops $ \(name, matches, _) ->
         withFolderOf [] $ \out -> do
@@ -175,7 +167,7 @@ chainSpec = describe "the chain of a firstBuild that starts again" $ do
         _ <- wholeBuild (buildSettings out) blocksFolder
         BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 1\nheight 127"
   it "leaves out the last blocks of the chain of the node when it starts: 100 below block 240 is block 140" $
-    built (\settings -> settings {unsettledBlocks = 100}) blocksFolder $ \out _ ->
+    builtIndex (\settings -> settings {unsettledBlocks = 100}) blocksFolder $ \out _ ->
       BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 1\nheight 140"
   it "is the chain of now, and every step runs again, when the node's files do not hold the chain of the marker of step 2" $
     withFolderOf ["xor.dat", "blk00000.dat", "rev00000.dat"] $ \short ->

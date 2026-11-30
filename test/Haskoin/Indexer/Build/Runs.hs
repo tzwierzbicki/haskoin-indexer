@@ -44,6 +44,7 @@ module Haskoin.Indexer.Build.Runs
     -- * The whole build
     buildSettings,
     wholeBuild,
+    builtIndex,
     stoppedAt,
     startOf,
     firstPartOf,
@@ -169,6 +170,15 @@ wholeBuild settings path = do
   told <- newIORef []
   result <- FirstBuild.firstBuild settings node (\event -> modifyIORef' told (event :))
   (result,) . reverse <$> readIORef told
+
+-- | A whole build that must succeed, into a new temporary folder, with
+-- changed settings: the action gets the folder and what the build told.
+-- The index is in its folder @index@.
+builtIndex :: (FirstBuild.Settings -> FirstBuild.Settings) -> FilePath -> (FilePath -> [FirstBuild.Event] -> IO a) -> IO a
+builtIndex change path action =
+  withFolderOf [] $ \out -> do
+    (result, events) <- wholeBuild (change (buildSettings out)) path
+    either (fail . FirstBuild.describeBuildFailure) (const (action out events)) result
 
 -- | A whole build that is stopped, as by a signal, at the first event
 -- that matches: from inside a step when the event is in one. Fails the

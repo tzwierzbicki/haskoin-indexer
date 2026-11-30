@@ -450,13 +450,19 @@ loadKeys keySize end entries = do
   unless (BS.length entries `mod` entrySize keySize == 0) (Left "a table of first keys does not end with an entry")
   checkEnd end
   let keys = FirstKeys {keySize, entries, end}
-      blocks = [0 .. keysBlockCount keys - 1]
-      offsets = map (entryOffset keys) blocks <> [end]
-      rising values = and (zipWith (<) values (drop 1 values))
-  unless (take 1 offsets == [0] || null blocks) (Left "the first block of a table of first keys is not at the start of the file")
-  unless (null blocks == (end == 0)) (Left "a table of first keys and its file are not both empty")
-  unless (rising offsets) (Left "the offsets of a table of first keys do not rise to the end of the file")
-  unless (rising (map (entryKey keys) blocks)) (Left "the keys of a table of first keys do not rise")
+      count = keysBlockCount keys
+      -- Where each block starts, and the end of the file after the last
+      offsetAt block
+        | block == count = end
+        | otherwise = entryOffset keys block
+      -- Each check walks the blocks by their number and keeps no list:
+      -- a list of the 12 million blocks of mainnet, shared by two checks,
+      -- held 0.5 GB while the index opened
+      rising value = all (\block -> value block < value (block + 1))
+  unless (count == 0 || entryOffset keys 0 == 0) (Left "the first block of a table of first keys is not at the start of the file")
+  unless ((count == 0) == (end == 0)) (Left "a table of first keys and its file are not both empty")
+  unless (rising offsetAt [0 .. count - 1]) (Left "the offsets of a table of first keys do not rise to the end of the file")
+  unless (rising (entryKey keys) [0 .. count - 2]) (Left "the keys of a table of first keys do not rise")
   pure keys
 
 -- | A range of the bytes of a file.

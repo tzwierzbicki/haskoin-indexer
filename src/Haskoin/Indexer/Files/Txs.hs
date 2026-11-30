@@ -55,12 +55,14 @@ module Haskoin.Indexer.Files.Txs
     encodeTxPlace,
     decodeTxPlace,
     readTxPlace,
+    readTxPlaces,
     outputIndex,
   )
 where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Maybe (listToMaybe)
 import Data.Serialize.Get (getWord32le, runGet)
 import Data.Serialize.Put (putWord32le, runPut)
 import Data.Word (Word32)
@@ -98,9 +100,33 @@ readTxPlace ::
   -- | the transaction number
   Word32 ->
   m (Either String (Maybe TxPlace))
-readTxPlace file count number
-  | number >= count = pure (Right Nothing)
-  | otherwise = fmap Just . decodeTxPlace <$> file.range (txPlaceOffset number) txPlaceSize
+readTxPlace file count number = fmap listToMaybe <$> readTxPlaces file count number 1
+
+-- | The records of transactions that follow each other, with one read:
+-- those of so many numbers from a first one, and none at or above the
+-- count of settled transactions, as for 'readTxPlace'.
+--
+-- The record after the one of a transaction gives where the transaction
+-- ends, when they are in the same block: a reader of the transaction
+-- asks for two records, in one read of 16 bytes, and not for one.
+readTxPlaces ::
+  (Monad m) =>
+  File m ->
+  -- | the count of the settled transactions
+  Word32 ->
+  -- | the number of the first transaction
+  Word32 ->
+  -- | how many records at most
+  Int ->
+  m (Either String [TxPlace])
+readTxPlaces file count first wanted
+  | records <= 0 = pure (Right [])
+  | otherwise = decodeAll <$> file.range (txPlaceOffset first) (txPlaceSize * records)
+  where
+    records = min (max 0 wanted) (fromIntegral (count - min count first))
+    decodeAll bytes
+      | BS.length bytes < txPlaceSize * records = Left "the file of transactions ends before the record of a settled transaction"
+      | otherwise = traverse (\at -> decodeTxPlace (BS.drop (txPlaceSize * at) bytes)) [0 .. records - 1]
 
 -- | The index of an output in its transaction, from the position of the
 -- output among the outputs of its block and the record of the

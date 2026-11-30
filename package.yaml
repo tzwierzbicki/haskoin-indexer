@@ -122,6 +122,21 @@ benchmarks:
       - '"-with-rtsopts=-N -T"'
     dependencies:
       - haskoin-indexer
+  # The cost of each question of the wallet on the settled files, and
+  # the reads at a place of a large file against the file mapped in
+  # memory: bench/Answers.hs
+  answers:
+    main: Answers.hs
+    source-dirs: bench
+    other-modules:
+      - Measure
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - '"-with-rtsopts=-N -T"'
+    dependencies:
+      - haskoin-indexer
+      - aeson ^>= 2.2.5.1
 tests:
   spec:
     main: Spec.hs

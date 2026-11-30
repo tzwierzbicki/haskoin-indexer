@@ -43,3 +43,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   fixed-size records by a key of bytes.
 - SHA-256 with the SHA instructions of x86-64 processors, and in plain C on
   the others.
+- Answers of the wallet's questions from a complete index and the node's
+  files, as values of haskoin-store-data: the best block, blocks by height
+  and the latest blocks, the transactions of a block, transactions by id,
+  in full or raw, balances, the history and the unspent outputs of
+  addresses. The index is checked when it opens, and a damaged file gives
+  a typed failure, never a wrong answer.

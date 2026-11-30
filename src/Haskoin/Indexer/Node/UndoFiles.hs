@@ -97,11 +97,13 @@ module Haskoin.Indexer.Node.UndoFiles
     -- * The undo data of a block
     SpentOutput (..),
     decodeUndo,
+    restoreOutput,
 
     -- * The undo data as it is stored
     StoredOutput (..),
     StoredScript (..),
     decodeStored,
+    storedOutputsOf,
     restoreScript,
 
     -- * The encodings of Bitcoin Core
@@ -118,12 +120,12 @@ module Haskoin.Indexer.Node.UndoFiles
   )
 where
 
-import Control.Monad (replicateM, unless, void, when, (>=>))
+import Control.Monad (replicateM, replicateM_, unless, void, when, (>=>))
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Serialize (encode)
-import Data.Serialize.Get (Get, getByteString, getWord8, remaining, runGet)
+import Data.Serialize.Get (Get, getByteString, getWord8, remaining, runGet, skip)
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as VGM
 import Data.Vector.Unboxed qualified as VU
@@ -245,11 +247,15 @@ data SpentOutput = SpentOutput
 -- of the block, with one output for each input, in the order of the
 -- inputs.
 decodeUndo :: ByteString -> Either String [[SpentOutput]]
-decodeUndo = decodeStored >=> traverse (traverse restored)
-  where
-    restored stored = do
-      script <- restoreScript stored.script
-      pure SpentOutput {height = stored.height, coinbase = stored.coinbase, amount = stored.amount, script}
+decodeUndo = decodeStored >=> traverse (traverse restoreOutput)
+
+-- | A spent output with its whole script, from its stored form. A reader
+-- that needs the outputs of one transaction of a block decodes its entry
+-- with 'storedOutputsOf', and builds the scripts of that transaction only.
+restoreOutput :: StoredOutput -> Either String SpentOutput
+restoreOutput stored = do
+  script <- restoreScript stored.script
+  pure SpentOutput {height = stored.height, coinbase = stored.coinbase, amount = stored.amount, script}
 
 -- | An output that an input spends, with its script as the undo data
 -- stores it: t'SpentOutput' before its script is built again.
@@ -299,6 +305,32 @@ decodeStored = runGet (listOf (listOf storedOutput) <* end)
     end = do
       left <- remaining
       unless (left == 0) (fail (show left <> " bytes follow the undo data"))
+
+-- | The outputs that one transaction spends, from the undo data of its
+-- block without the checksum: the entry of the transaction at this index
+-- among those that are not the coinbase, 0 for the first one after the
+-- coinbase. 'Nothing' for an index past the last entry.
+--
+-- For a question about one transaction, which needs one entry of undo
+-- data that holds thousands. The entries before it are stepped over and
+-- not kept, and those after it are not read: 'decodeStored' builds them
+-- all, which took 3 ms for a block of 8,000 inputs. So this does not
+-- check the end of the undo data, as 'decodeStored' does.
+storedOutputsOf :: Int -> ByteString -> Either String (Maybe [StoredOutput])
+storedOutputsOf entry = runGet $ do
+  count <- compactSize
+  if entry < 0 || entry >= count
+    then pure Nothing
+    else do
+      replicateM_ entry (compactSize >>= (`replicateM_` skipOutput))
+      Just <$> listOf storedOutput
+  where
+    -- The fields of 'storedOutput', read and dropped
+    skipOutput = do
+      code <- varInt32
+      when (code `shiftR` 1 > 0) (void varInt32)
+      _ <- varInt
+      skip . formSize =<< varInt32
 
 -- | A list that starts with its length as a compact size.
 listOf :: Get a -> Get [a]
@@ -358,15 +390,27 @@ decompressAmount compressed
 -- the form, then the bytes. Forms 0 to 5 are the short forms, and any
 -- other value is the length of the script plus 6.
 storedScript :: Get StoredScript
-storedScript =
-  varInt32 >>= \case
-    0 -> KeyHashForm <$> getByteString 20
-    1 -> ScriptHashForm <$> getByteString 20
-    form
-      | form < specialForms -> PublicKeyForm (fromIntegral form) <$> getByteString 32
-      | otherwise -> WholeScript <$> getByteString (fromIntegral (form - specialForms))
-  where
-    specialForms = 6
+storedScript = do
+  form <- varInt32
+  bytes <- getByteString (formSize form)
+  pure $ case form of
+    0 -> KeyHashForm bytes
+    1 -> ScriptHashForm bytes
+    _
+      | form < specialForms -> PublicKeyForm (fromIntegral form) bytes
+      | otherwise -> WholeScript bytes
+
+-- | The count of bytes that follow the form of a stored script: 20 for a
+-- hash, 32 for the x of a public key, and the length of a whole script.
+formSize :: Word32 -> Int
+formSize form
+  | form < 2 = 20
+  | form < specialForms = 32
+  | otherwise = fromIntegral (form - specialForms)
+
+-- | The forms of a stored script below this one are the short forms.
+specialForms :: Word32
+specialForms = 6
 
 -- | The whole output script from its stored form: @DecompressScript@ of
 -- Bitcoin Core. It fails for a public key of form 4 or 5 that is not a

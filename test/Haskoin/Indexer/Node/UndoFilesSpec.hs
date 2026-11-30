@@ -217,6 +217,23 @@ spec = do
       Right undo <- storedUndoOfHeight 121
       decodeStored (undo <> hex "00") `shouldSatisfy` isLeft
 
+  describe "storedOutputsOf" $ do
+    it "gives the outputs that each transaction of each block spends, one transaction at a time, as the node gives them" $ do
+      records <- loadRecords
+      blocks <- loadBlocksByHash
+      forM_ records $ \(placed, stored) -> do
+        Right undo <- pure (checkUndo (parentOf blocks placed) stored)
+        forM_ (zip [0 ..] (nodeSpent (blocks Map.! placed.block))) $ \(entry, spent) ->
+          (storedOutputsOf entry undo >>= traverse (traverse restoreOutput)) `shouldBe` Right (Just spent)
+    it "gives no entry past the last one: block 204 has one transaction that spends" $ do
+      Right undo <- storedUndoOfHeight 204
+      storedOutputsOf 1 undo `shouldBe` Right Nothing
+    it "gives no entry for a block with a coinbase only" $
+      storedOutputsOf 0 (hex "00") `shouldBe` Right Nothing
+    it "refuses undo data that ends inside the entry asked" $ do
+      Right undo <- storedUndoOfHeight 121
+      storedOutputsOf 0 (BS.dropEnd 1 undo) `shouldSatisfy` isLeft
+
   describe "restoreScript" $ do
     it "builds the script that pays to a key hash from form 0" $
       restoreScript (KeyHashForm (hex "49f6432bcd4b9ea228756810bd715be312731056"))

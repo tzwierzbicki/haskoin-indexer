@@ -1,0 +1,337 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Settled.Txs
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The transactions of the settled blocks, read from the node's files by
+-- their number or by their id, with what an answer adds to them: the
+-- output that each input spends, and the input that spends each output.
+--
+-- == The problem
+--
+-- Inside the index a transaction is a number, and the wallet asks for it
+-- by its id, or for the transactions of an address, which the address
+-- file gives as numbers. The transaction itself is in a block file of the
+-- node, and nowhere else. What haskoin-store keeps with a transaction,
+-- a t'TxData', is spread over three places: the outputs that its inputs
+-- spend are in the undo data of its block, and the inputs that spend its
+-- outputs are in the file of spenders, as numbers of other transactions.
+--
+-- == The design
+--
+-- 'readTx' turns a number into a transaction with two reads of the disk:
+-- the table of blocks, in memory, gives its block; one read of 16 bytes of
+-- the file of transactions gives where it starts and where the next one
+-- starts; one read of the block file gives its bytes. 'findTx' first
+-- reads the candidates of an id in the file of ids, and keeps the one
+-- whose id is the one asked: the file holds 8 bytes of each id only
+-- (@architecture.md@, edge case 7).
+--
+-- 'fullTx' adds the two other places, read at once: the undo data of
+-- the block, whole, with one read, of which only the entry of the
+-- transaction is decoded, and the spenders of the outputs, with one read,
+-- then the transaction of each spender, which says which of its inputs
+-- spends the output. Every lookup that reads a transaction checks
+-- what it read against the index:
+--
+-- * the bytes from one record to the next are one whole transaction;
+-- * it has as many outputs as the file of transactions gives it;
+-- * read by an id, its id is the id asked, and the 8 bytes of its id
+--   are those that the file of ids gives it;
+-- * the undo data has the checksum of its block, and one spent output for
+--   each input;
+-- * the transaction that the file of spenders names spends the output.
+--
+-- A lookup by a number cannot check that the bytes are the transaction of
+-- that number: only the hash of the block covers its transactions, and
+-- that costs a read of the whole block. A node that the user reindexed
+-- writes its blocks at other places, and the bytes would be another
+-- transaction, or none. 'Haskoin.Indexer.Settled.Index.withIndex'
+-- checks the place of the last settled block, which finds most of these
+-- nodes, and the checks above find the rest of them, but for a
+-- transaction that would have the same count of outputs at the same
+-- place.
+--
+-- The answer is a t'TxData' and not a t'Haskoin.Store.Data.Transaction':
+-- the blocks of the tip, which are not settled, can spend the outputs of
+-- a settled transaction, and their spenders join those of the settled
+-- files before the transaction is built.
+module Haskoin.Indexer.Settled.Txs
+  ( -- * A transaction
+    SettledTx (..),
+    readTx,
+    findTx,
+    decodeSettledTx,
+    decodeCounted,
+    txidOf,
+
+    -- * Where a transaction is
+    Located (..),
+    locateTx,
+    settledTx,
+
+    -- * What an answer adds to it
+    fullTx,
+    settledTxData,
+    blockUndo,
+    prevsOf,
+    restorePrevs,
+    spendersOf,
+    spendersFrom,
+  )
+where
+
+import Control.Monad (forM, unless, when)
+import Control.Monad.Trans.Class (lift)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Control.DeepSeq (force)
+import Control.Exception (evaluate)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Data.Maybe (fromMaybe)
+import Data.Serialize (decode, encode)
+import Data.Word (Word32)
+import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfTx)
+import Haskoin.Indexer.Files.Manifest (Manifest (..))
+import Haskoin.Indexer.Files.Spenders (readSpenders)
+import Haskoin.Indexer.Files.Txids (candidates, idPrefix)
+import Haskoin.Indexer.Files.Txs (readTxPlaces)
+import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
+import Haskoin.Indexer.Node.BlockFiles (Place (..))
+import Haskoin.Indexer.Node.UndoFiles (SpentOutput (..), StoredOutput, checkUndo, decodeStored, restoreOutput, storedOutputsOf)
+import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..))
+import Haskoin.Indexer.Settled.Index
+import Haskoin.Store.Data (BlockRef (..), Prev (..), Spender (..), TxData (..))
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), decodeTx, txHashToHex)
+import Text.Printf (printf)
+
+-- | A transaction of a settled block, as it was read.
+data SettledTx = SettledTx
+  { -- | its number: its rank in the main chain
+    number :: !Word32,
+    -- | the height of its block
+    height :: !BlockHeight,
+    -- | its block, as the table of blocks has it
+    block :: !BlockEntry,
+    -- | its index in its block
+    position :: !Word32,
+    -- | the position of its first output among the outputs of its block
+    firstOutput :: !Word32,
+    -- | its bytes, as they are in its block
+    raw :: !ByteString,
+    tx :: !Tx,
+    txid :: !TxHash
+  }
+
+-- | The transaction of a number, with a read of the file of transactions
+-- and one of a block file.
+--
+-- The number comes from a file of the index, which the failure names
+-- when the number is past the settled transactions.
+readTx :: Index -> IndexFile -> Word32 -> Lookup SettledTx
+readTx index source number = do
+  located <- locateTx index source number
+  settledTx located =<< nodeBlock index located.place
+
+-- | Where a transaction is in the node's files, as the index gives it.
+data Located = Located
+  { number :: !Word32,
+    height :: !BlockHeight,
+    block :: !BlockEntry,
+    position :: !Word32,
+    firstOutput :: !Word32,
+    -- | its place in a block file
+    place :: !Place,
+    -- | its count of outputs
+    outputs :: !Int
+  }
+
+-- | Where a transaction is, with one read of the file of transactions:
+-- its record, and the record of the next transaction of its block, which
+-- says where it ends. See 'readTx'.
+locateTx :: Index -> IndexFile -> Word32 -> Lookup Located
+locateTx index source number = do
+  height <- maybe (defect source (printf "it names transaction %d, and the index settles %d" number index.manifest.txCount)) pure (heightOfTx index.blocks number)
+  entry <- maybe (defect TableOfBlocks (printf "it has no block at height %d" height)) pure (blockAt index.blocks height)
+  let position = number - entry.firstTx
+      isLast = position + 1 == entry.txCount
+  places <- orDefect TxsFile =<< lift (readTxPlaces index.txs index.manifest.txCount number (if isLast then 1 else 2))
+  (start, end, outputsEnd) <- case places of
+    [start] | isLast -> pure (start, fromIntegral entry.block.size, entry.outputCount)
+    [start, next] -> pure (start, next.offset, next.firstOutput)
+    _ -> defect TxsFile (printf "it has no record for transaction %d" number)
+  when (start.offset >= end || fromIntegral end > entry.block.size || start.firstOutput >= outputsEnd) $
+    defect TxsFile (printf "the records of transaction %d do not give a place in its block" number)
+  pure
+    Located
+      { number,
+        height,
+        block = entry,
+        position,
+        firstOutput = start.firstOutput,
+        place = Place {file = entry.block.file, offset = entry.block.offset + fromIntegral start.offset, size = fromIntegral (end - start.offset)},
+        outputs = fromIntegral (outputsEnd - start.firstOutput)
+      }
+
+-- | The transaction at a place, from the bytes there.
+settledTx :: Located -> ByteString -> Lookup SettledTx
+settledTx located raw = do
+  (tx, txid) <- orNodeDefect located.place (decodeSettledTx located.outputs raw)
+  pure SettledTx {number = located.number, height = located.height, block = located.block, position = located.position, firstOutput = located.firstOutput, raw, tx, txid}
+
+-- | A transaction and its id, from its bytes in a block and the count of
+-- outputs that the index gives it: see 'decodeCounted' and 'txidOf'.
+decodeSettledTx :: Int -> ByteString -> Either String (Tx, TxHash)
+decodeSettledTx outputs raw = do
+  tx <- decodeCounted outputs raw
+  txid <- txidOf raw tx
+  pure (tx, txid)
+
+-- | A transaction from its bytes in a block and the count of outputs
+-- that the index gives it. Refused: bytes that are not one whole
+-- transaction, and another count of outputs.
+decodeCounted :: Int -> ByteString -> Either String Tx
+decodeCounted outputs raw = do
+  tx <- decodeTx raw
+  unless (length tx.outputs == outputs) $
+    Left (printf "the transaction has %d outputs, and the index gives it %d" (length tx.outputs) outputs)
+  pure tx
+
+-- | The id of a transaction from its bytes: the hash of the bytes without
+-- the witness. The bytes of a transaction with no witness are hashed as
+-- they are, and the others are written again without it. The hash is the
+-- kernel of SHA-256 in C: haskoin-core hashes without the instructions of
+-- the processor.
+txidOf :: ByteString -> Tx -> Either String TxHash
+txidOf raw tx = decode (doubleSha256 (if hasMarker then encode withoutWitness else raw))
+  where
+    -- The marker of BIP 144, a zero where the count of inputs would be
+    hasMarker = BS.length raw > 4 && BS.index raw 4 == 0
+    withoutWitness = Tx {version = tx.version, inputs = tx.inputs, outputs = tx.outputs, witness = [], locktime = tx.locktime}
+
+-- | The settled transaction of an id, or 'Nothing' when the settled
+-- blocks have none.
+--
+-- The file of ids gives the numbers of the transactions whose ids start
+-- with the same 8 bytes, newest first, and each is read until one has the
+-- whole id. The newest first: for the two pairs of coinbases of mainnet
+-- that have the same id (@architecture.md@, edge case 6), the answer is
+-- the later one, as in haskoin-store.
+findTx :: Index -> TxHash -> Lookup (Maybe SettledTx)
+findTx index txid = firstOf =<< orDefect TxidsFile =<< lift (candidates index.txids.keys index.txids.file (idPrefix txid))
+  where
+    firstOf [] = pure Nothing
+    firstOf (number : others) = readTx index TxidsFile number >>= checked number others
+    checked number others found
+      | found.txid == txid = pure (Just found)
+      -- Another id that starts with the same 8 bytes: edge case 7
+      | idPrefix found.txid == idPrefix txid = firstOf others
+      | otherwise = defect TxidsFile (printf "it gives transaction %d for the id %s, and the id of that transaction does not start with the same 8 bytes" number (show (txHashToHex txid)))
+
+-- | A transaction with the output that each of its inputs spends and the
+-- input that spends each of its outputs: two reads at once, then two for
+-- each transaction that spends an output.
+fullTx :: Index -> SettledTx -> Lookup TxData
+fullTx index found = do
+  (prevs, spenders) <- together (prevsOf index found) (spendersOf index found)
+  pure (settledTxData found prevs spenders)
+
+-- | What haskoin-store keeps of a transaction of a block: at its place in
+-- the main chain, never deleted nor replaceable, with the time of its
+-- block.
+settledTxData :: SettledTx -> IntMap Prev -> IntMap Spender -> TxData
+settledTxData found prevs spenders =
+  TxData
+    { block = BlockRef {height = found.height, position = found.position},
+      tx = found.tx,
+      prevs,
+      deleted = False,
+      rbf = False,
+      timestamp = fromIntegral found.block.header.timestamp,
+      spenders
+    }
+
+-- | The outputs that the transactions of a block spend, as the undo data
+-- of the block stores them: one list for each transaction but the
+-- coinbase. One read of the whole undo data, whose checksum must be the
+-- one of the block. None for the first block of the chain.
+blockUndo :: Index -> BlockEntry -> Lookup [[StoredOutput]]
+blockUndo index entry = case entry.undo of
+  Nothing -> pure []
+  Just place -> do
+    record <- nodeUndo index place
+    stored <- orNodeDefect place (decodeStored =<< checkUndo entry.header.prev record)
+    unless (length stored + 1 == fromIntegral entry.txCount) $
+      nodeDefect place (printf "the undo data has %d transactions, and the block has %d with its coinbase" (length stored) entry.txCount)
+    pure stored
+
+-- | The output that each input of a transaction spends, by the index of
+-- the input, from the undo data of its block: one read of the undo data,
+-- whose checksum must be the one of the block, and only the entry of
+-- the transaction decoded. None for a coinbase.
+prevsOf :: Index -> SettledTx -> Lookup (IntMap Prev)
+prevsOf index found
+  | found.position == 0 = pure IntMap.empty
+  | otherwise = case found.block.undo of
+      Nothing -> defect TableOfBlocks (printf "it gives no undo data to the block at height %d, which has transactions that spend" found.height)
+      Just place -> do
+        record <- nodeUndo index place
+        restorePrevs found =<< orNodeDefect place (storedOutputsOf (fromIntegral found.position - 1) =<< checkUndo found.block.header.prev record)
+
+-- | The output that each input of a transaction that is not a coinbase
+-- spends, from its entry of the undo data of its block: one output for
+-- each input, with its script built again.
+restorePrevs :: SettledTx -> Maybe [StoredOutput] -> Lookup (IntMap Prev)
+restorePrevs found = \case
+  Just stored | length stored == length found.tx.inputs -> do
+    spent <- orNodeDefect undoPlace (traverse restoreOutput stored)
+    pure (IntMap.fromList (zip [0 ..] [Prev {script = output.script, value = output.amount} | output <- spent]))
+  _ -> nodeDefect undoPlace (printf "the undo data of transaction %d of the block does not have one output for each of its %d inputs" found.position (length found.tx.inputs))
+  where
+    undoPlace = fromMaybe found.block.block found.block.undo
+
+-- | The input that spends each output of a transaction, by the index of
+-- the output: one read of the file of spenders, then the transaction of
+-- each spender. An output that no settled transaction spends has none.
+spendersOf :: Index -> SettledTx -> Lookup (IntMap Spender)
+spendersOf index found = do
+  let outputs = length found.tx.outputs
+  numbers <- orDefect SpendersFile =<< lift (readSpenders index.spenders index.manifest.txCount (found.block.firstOutput + fromIntegral found.firstOutput) outputs)
+  let spent = [(at, spender) | (at, Just spender) <- zip [0 ..] numbers]
+  IntMap.fromList . zip (map fst spent) <$> spendersFrom index (const Nothing) [(OutPoint found.txid (fromIntegral at), spender) | (at, spender) <- spent]
+
+-- | The input that spends each output, in the order of the outputs,
+-- from the number of the transaction that spends it, which the file of
+-- spenders gives. Each transaction is read once, several at once, but
+-- those that the caller has already: the transactions of the block that
+-- it reads whole.
+--
+-- Of each spender, only its id and the index of each input that spends
+-- an output asked are kept, as soon as it is read: a payout of 4,000
+-- outputs has 2,500 spenders, some of 100 kB, which held 1 GB when they
+-- were kept whole to the end. The inputs of a spender are walked once,
+-- for all the outputs that it spends: a walk for each output would cost
+-- the product of the two counts.
+spendersFrom :: Index -> (Word32 -> Maybe SettledTx) -> [(OutPoint, Word32)] -> Lookup [Spender]
+spendersFrom index known spent = do
+  let wanted = IntMap.fromListWith Set.union [(fromIntegral number, Set.singleton outpoint) | (outpoint, number) <- spent]
+  found <- IntMap.fromList . zip (IntMap.keys wanted) <$> inParallel index spenderOf (IntMap.toList wanted)
+  forM spent $ \(outpoint, number) -> case IntMap.lookup (fromIntegral number) found of
+    Nothing -> defect SpendersFile (printf "transaction %d was not read" number)
+    Just (txid, inputs) -> case Map.lookup outpoint inputs of
+      Just input -> pure Spender {txid, index = input}
+      Nothing -> defect SpendersFile (printf "it names transaction %d as the spender of output %d of %s, which none of its inputs spends" number outpoint.index (show (txHashToHex outpoint.hash)))
+  where
+    spenderOf (number, outpoints) = do
+      spender <- maybe (readTx index SpendersFile (fromIntegral number)) pure (known (fromIntegral number))
+      lift (evaluate (force (spender.txid, Map.fromList [(input.outpoint, at) | (at, input) <- zip [0 ..] spender.tx.inputs, input.outpoint `Set.member` outpoints])))
