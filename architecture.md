@@ -7,7 +7,7 @@ This document proposes the design of an indexer that answers every question
 
 - The indexer keeps **no copy of the chain**. Bitcoin Core's block files
   (`blk*.dat`) and undo files (`rev*.dat`) stay the only place where
-  transactions are stored. The indexer adds about 95 GB of small files that
+  transactions are stored. The indexer adds about 96 GB of small files that
   say where things are.
 - The indexer has **no database, no write-ahead log and no undo log**. It
   has a few large files that are written once, one flat file that is updated
@@ -15,8 +15,10 @@ This document proposes the design of an indexer that answers every question
 - The **first build** reads every block once, in parallel on all cores, and
   never writes at a random place. I expect 15 to 30 minutes on the machine
   it is developed on (24 cores, 60 GB of memory, NVMe). This is an estimate.
-  Step 1 of the build order measures it. The indexer is not made for that
-  machine: principle 7.
+  The part that exists is measured: that machine reads every block of the
+  chain and computes every transaction id in 3.3 minutes, and in 5.7
+  minutes when it may use 4 cores and 8 GB only. The indexer is not made
+  for that machine: principle 7.
 - A **question of the wallet** costs a fixed, small number of disk reads:
   2 for the balance of an address, about 10 for a full transaction.
 - The indexer serves **the same HTTP routes and the same JSON as
@@ -26,10 +28,13 @@ This document proposes the design of an indexer that answers every question
   not pruned, and on the format of its undo files, which is internal to
   Bitcoin Core.
 
-All sizes and counts in this document are my estimates for Bitcoin mainnet in
-late 2026: about 975,000 blocks, 1.4 billion transactions, 3.6 billion inputs,
-3.8 billion outputs, 770 GB of block files and 100 GB of undo files. Step 1
-of the build order measures them.
+The counts of this document are those of Bitcoin mainnet at height 978,160,
+in November 2026, as the scan of step 1 of the build order measured them:
+978,161 blocks, 1.49 billion transactions, 3.58 billion inputs, 4.04 billion
+outputs, 787 GB of block files and 110 GB of undo files. Witness data is 285
+GB of the block files, and 63% of the transactions have some. The sizes of
+the files of the indexer follow from these counts, but for the address
+file, whose size is still my estimate.
 
 The formats of Bitcoin Core's block files, undo files and `xor.dat` are
 checked against files that a Bitcoin Core 32.1 node wrote on regtest.
@@ -130,9 +135,9 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 | File | One record for each | Record | Size |
 |---|---|---|---|
 | `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, totals (size, weight, fees, output value), chain work | 0.2 GB, held in memory |
-| `txs.dat` | transaction, by transaction number | offset of the transaction in its block (4 bytes), position of its first output in the block (4 bytes) | 11 GB |
-| `spenders.dat` | output, by output number | transaction number of the spender, or "none" (4 bytes) | 15 GB |
-| `txids` (base and recent) | transaction, sorted by id | first 8 bytes of the id, transaction number (12 bytes) | 17 GB |
+| `txs.dat` | transaction, by transaction number | offset of the transaction in its block (4 bytes), position of its first output in the block (4 bytes) | 11.9 GB |
+| `spenders.dat` | output, by output number | transaction number of the spender, or "none" (4 bytes) | 16.2 GB |
+| `txids` (base and recent) | transaction, sorted by id | first 8 bytes of the id, transaction number (12 bytes) | 17.9 GB |
 | `addresses` (base and recent) | address, sorted by address key | see below | about 50 GB |
 | `manifest` | | names of the current files, last settled block, counts | 1 kB |
 
@@ -244,12 +249,12 @@ the order of the inputs. No lookup is needed, so each file is independent of
 the others.
 
 **Step 3: spenders.** An input names the transaction it spends by id, and
-`spenders.dat` needs its number. A lookup for each of 3.6 billion inputs is
+`spenders.dat` needs its number. A lookup for each of 3.58 billion inputs is
 the usual bottleneck of an indexer, and the undo data removes it here too:
 the undo record of an input gives the height of the block that made the
 spent output. So the spend records are grouped by range of height, about 500
-ranges. For one range, the ids of its transactions (20 MB) and its part of
-`spenders.dat` (30 MB) fit in memory. The task loads the ids, goes through
+ranges. For one range, the ids of its transactions (24 MB) and its part of
+`spenders.dat` (32 MB) fit in memory. The task loads the ids, goes through
 the spend records of the range, and writes its part of `spenders.dat` in one
 piece. This step also sets one bit for each unspent output, in memory (0.5
 GB).
@@ -275,24 +280,24 @@ The smallest machine the indexer supports has 4 cores and 8 GB of memory:
 the build must complete there, only slower.
 
 The scan of ids, which is the part of step 2 that exists, was measured on
-300 block files of mainnet (40 GB, 70 million transactions), while the node
-was syncing, so both speeds are lower bounds:
+the whole chain of a mainnet node at height 978,160: 5,894 block files and
+787 GB. The node had completed its sync and the machine did nothing else.
+No block failed in any run.
 
-| | 24 cores | 4 cores, 8 GB allowed |
-|---|---|---|
-| Files scanned at once | 24 | 4 |
-| Speed | 3.6 GB a second | 2.2 GB a second |
-| Most memory, the map included | 6.6 GB | 3.9 GB |
+| | 24 cores | 4 cores, 8 GB allowed | 4 cores, 8 GB allowed |
+|---|---|---|---|
+| Files scanned at once | 24 | 4 | 8 |
+| Time | 198 seconds | 342 seconds | 241 seconds |
+| Speed | 4.0 GB a second | 2.3 GB a second | 3.3 GB a second |
+| Transactions a second | 7.5 million | 4.4 million | 6.2 million |
+| Most memory, the map included | 4.4 GB | 1.4 GB | 2.0 GB |
 
-The map of the chain took 3.6 GB of that memory in both runs. It now takes
-0.6 GB.
-
-One task held 148 MB at its peak: the file, and 52 bytes for each
-transaction. With 24 cores the drive limits the scan: the tasks spent three
-quarters of their time in the reads. With 4 cores, a task reads, then
-scans, so a core waits while its task reads: 8 tasks on 4 cores were a
-third faster. The first build must therefore read ahead of its scans, or
-run more tasks than cores.
+A task holds its file and 52 bytes for each transaction: 218 MB for the
+largest file. With 24 cores the drive limits the scan: the tasks spent four
+fifths of their time in the reads. With 4 cores, a task reads, then scans,
+so a core waits while its task reads: 8 tasks on 4 cores were 42% faster
+than 4. The first build must therefore read ahead of its scans, or run more
+tasks than cores.
 
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
@@ -305,16 +310,17 @@ equal width hold equal amounts, and no merge is needed.
 
 | | Amount |
 |---|---|
-| Read from the node's files | 870 GB |
+| Read from the node's files | 897 GB |
 | Temporary files, written then read | 250 GB |
-| Final files written | 95 GB |
+| Final files written | 96 GB |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
 The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
 to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
 busy. A slower drive or fewer cores make the build longer in proportion,
-and an encrypted drive can lower the rate. Step 1 of the build order
-measures it on the development machine, whose drive is encrypted. The folder
+and an encrypted drive can lower the rate. On the development machine,
+whose drive is encrypted, the scan of step 1 of the build order read the
+787 GB of the block files at 4.0 GB a second, with 24 tasks. The folder
 of the temporary files is an option: on a machine with a second drive, they
 can go there, which removes most of the writes from the drive that holds the
 blocks.
@@ -453,10 +459,10 @@ haskoin-store does for its own.
   memory, and fills buffers with the records of step 2. What is written so
   far finds each transaction, its sizes, its counts of inputs and outputs
   and its id, and computes the merkle root of each block. It reads the
-  format as Bitcoin Core does, and refuses what Bitcoin Core refuses. On 40
-  block files of mainnet, from 2009 to 2024, every merkle root was the one
-  of the header. One thread scanned 1.6 GB a second while the node was
-  syncing, so the 770 GB of the chain are about 8 minutes of one core.
+  format as Bitcoin Core does, and refuses what Bitcoin Core refuses. On
+  the whole of mainnet, 978,161 blocks, every merkle root was the one of
+  the header. The 787 GB of the chain took 8 minutes of one core in the
+  kernel: 1.6 GB a second for one thread.
 - **The sort of steps 4 and 5.** It sorts one bucket of fixed-size records
   in place.
 
@@ -581,7 +587,8 @@ limits the build.
 1. **Read the node's files and scan.** Chain map, block and undo readers,
    scanner, SHA-256. Check the formats against Bitcoin Core 32.1 on
    regtest. Then scan mainnet and compute ids only. This measures the real
-   speed and replaces my estimates of counts and sizes.
+   speed and replaces my estimates of counts and sizes. This step is
+   complete.
 2. **The first build**: all five steps, and the totals checked against the
    node.
 3. **Answers from the settled files** and the HTTP routes, compared with

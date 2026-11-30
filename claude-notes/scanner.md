@@ -47,6 +47,9 @@ kernel does and what it refuses.
   MemoryMax=8G -p MemorySwapMax=0 taskset -c 0-3 PROGRAM ... +RTS -N4`.
 - A read of many GB leaves the files in the page cache: a second run is not
   a cold run.
+- The whole of mainnet (787 GB) takes 3 to 6 minutes and is more than the
+  page cache holds, so each such run is a cold run. Its numbers at height
+  978,160 are in `architecture.md`, "What the build takes from the machine".
 
 ## Not checked
 
