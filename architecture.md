@@ -1728,10 +1728,10 @@ others, 1,717,153.95351267 BTC, have no address.
 5. **The mempool, publishing and health**: the channels to the node, the
    mempool layer joined into every answer, the calls of the follower on
    the node's messages with the folds beside them, `POST /transactions`
-   and `/health`. It is written, compared with a real haskoin-store on
-   regtest, and run on mainnet with `hw`, which syncs and publishes with
-   the indexer with no proxy ("The mempool and the node"). This step is
-   complete.
+   and `/health`. It is written and compared with a real haskoin-store on
+   regtest, where `hw` syncs and publishes with the indexer with no
+   proxy, and run on mainnet, where `hw` syncs with it ("The mempool and
+   the node"). This step is complete.
 6. **Join of base and recent**, then Bitcoin Cash.
 
 ## Why these choices
