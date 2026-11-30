@@ -357,26 +357,32 @@ a task reads, then scans, so a core waits while its task reads: 8 tasks on 4
 cores were 42% faster than 4. The first build must therefore read ahead of
 its scans, or run more tasks than cores.
 
-Step 2 as a whole, with its files written to the drive that holds the
-node, was measured on 300 block files of the same node (40 GB of blocks and
-6 GB of undo data), with the machine idle. No block failed.
+Step 2 as a whole was measured on the whole chain of the same node, at
+height 978,170, with its files written to the drive that holds the node,
+and the machine idle. It read 787 GB of blocks and 110 GB of undo data, and
+wrote 233.5 GB of bucket files and 23.9 GB of flat files. No block failed.
 
 | | 24 cores | 4 cores, 8 GB allowed |
 |---|---|---|
 | Scans at once, and readers ahead | 24 and 24 | 4 and 4 |
-| Time | 19 seconds | 24 seconds |
-| Speed, blocks read | 2.4 GB a second | 1.9 GB a second |
-| Bucket files written | 12.3 GB | 11.4 GB |
-| Most memory, above the map | 10.1 GB | 2.4 GB |
-| Buckets of address keys, ranges of height | 449, 293 | 335, 219 |
-| Most open files | 1,369 | 927 |
+| Time | 289 seconds | 476 seconds |
+| Speed, blocks and undo data read | 3.1 GB a second | 1.9 GB a second |
+| Most memory | 15.9 GB | 4.3 GB |
+| Memory that the plan counted | 18.1 GB | 2.8 GB, and 0.5 GB for the map |
+| Buckets of address keys, ranges of height | 435, 284 | 335, 219 |
+| Most open files | 1,332 | 927 |
 
-With 24 cores the drive limits the step: the tasks spent 71% of their time
-in the reads, 16% in the scanner, 2% in the router and 7% in the writes.
-With 4 cores the reads took 49% and the scanner 39%. From these rates, step
-2 of the whole chain takes about 6 minutes with 24 cores and about 8
-minutes inside 4 cores and 8 GB. This is a projection: the whole chain has
-not been run yet.
+With 24 cores the drive limits the step: the threads spent 78% of their
+time in the reads, 13% in the scanner, 1% in the router and 5% in the
+writes. With 4 cores the reads took 57% and the scanner 31%. On the small
+machine the step held 1 GB more than its plan counted, which is memory of
+the garbage collector. It stayed far inside the 8 GB, but the plan must
+count it.
+
+The chain gave 3.58 billion spend records, 3.74 billion funding records
+(92.5% of the outputs have an address) and 3.58 billion history records.
+Over the whole chain the buckets of address keys are fairly even: the
+largest file of funding records has 448 MB and the smallest 216 MB.
 
 The plan of the step is computed from the processors, the memory budget
 and the open files that the system allows. A later task gets an equal share
@@ -385,9 +391,7 @@ blocks. A bucket is planned at half of that share, so that the true counts
 can be twice the estimate without harm. The estimate comes from the bytes
 of the block files: 4,600 inputs and 5,200 outputs for each million bytes,
 where mainnet has 4,550 and 5,130. A scan with records holds 170 MB: its
-block file, its undo file and 13 MB of arrays. The bucket files of the
-whole chain take 224 to 243 GB, projected from the samples, and the two
-flat files 24 GB.
+block file, its undo file and 13 MB of arrays.
 
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
@@ -401,7 +405,7 @@ equal width hold equal amounts, and no merge is needed.
 | | Amount |
 |---|---|
 | Read from the node's files | 897 GB |
-| Temporary files, written then read | about 255 GB |
+| Temporary files, written then read | 245 GB from step 2, measured, and 18 GB in step 5 |
 | Final files written | 96 GB |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 

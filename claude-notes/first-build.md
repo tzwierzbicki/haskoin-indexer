@@ -44,7 +44,8 @@ build". The formats of the settled files have their own note.
 
 ## Not checked
 
-- Step 2 was run on 300 block files of mainnet at a time, never on the
-  whole chain.
+- Step 2 ran on the whole of mainnet with 24 cores and inside 4 cores and
+  8 GB. Its peak on the small machine was 1 GB above what `planMemory`
+  counts (memory of the collector): the plan does not count it yet.
 - A hard limit of open files of 1,024, a budget too small for one scan,
   and a full drive in the middle of the step were not run.
