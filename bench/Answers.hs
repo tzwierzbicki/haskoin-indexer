@@ -38,6 +38,8 @@
 -- * @reads pread|mmap COUNT THREADS SEED@: COUNT reads of 4,096 bytes at
 --   random places of the address file, by THREADS threads, with @pread@
 --   or from the file mapped in memory. The index is not opened.
+-- * @show-wallet COUNT USED SEED@: the addresses of the wallet of
+--   @wallet@, one on each line, a paid one followed by @paid@.
 -- * @show-raw TXID...@: the raw transactions of ids, in hex.
 -- * @show-address ADDRESS...@: what the answers say of each address:
 --   its balance, its history, its unspent outputs and its transactions.
@@ -144,6 +146,7 @@ main = do
             "show-blocks" : heights -> showBlocks layers (map read heights)
             "show-raw" : ids -> showRaw layers =<< maybe (die "an id is 64 hex digits") pure (mapM (hexToTxHash . T.pack) ids)
             "show-address" : names -> mapM_ (showAddress layers) =<< addressesOf names
+            ["show-wallet", count, used, seed] -> showWallet layers (read count) (read used) (read seed)
             "show-balance" : names -> mapM_ (\balance -> BL.putStr (marshalJSON btc balance) >> putStrLn "") =<< orDie . balances layers =<< addressesOf names
             _ -> die usage
           line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
@@ -238,10 +241,8 @@ randomTxids layers numbers count =
 -- | The load of a wallet that syncs: see the head of the module.
 wallet :: IO () -> Layers -> Int -> Int -> Word64 -> IO ()
 wallet cold layers count used seed = do
-  paid <- paidAddresses layers (randoms seed) used
+  (paid, addresses) <- walletAddresses layers count used seed
   line "largest resident memory after the choice of the addresses (bytes)" =<< statusBytes "VmHWM"
-  let unused = [WitnessPubKeyAddress (either error id (decode (BS.pack (take 20 (bytesOf r))))) | r <- take (count - length paid) (randoms (seed + 1))]
-      addresses = interleave paid unused
   printf "wallet: %d addresses, %d of them paid\n" (length addresses) (length paid)
   _ <- measured cold "balances, by 100 addresses" (forM (chunks 100 addresses) (orDie . balances layers))
   refs <- measured cold "newest 100 transactions of each paid address, 100 addresses at once" $
@@ -251,10 +252,26 @@ wallet cold layers count used seed = do
   _ <- measured cold "those transactions whole, by 100" (forM (chunks 100 txids) (orDie . transactions layers))
   outputs <- measured cold "unspent outputs, by 100 addresses" (concat <$> forM (chunks 100 addresses) (\group -> orDie (unspents layers group Limits {limit = 0, offset = 0, start = Nothing})))
   line "unspent outputs" (length outputs)
+
+-- | The addresses of the wallet of a mode @wallet@: those that were paid,
+-- and all of them, the paid ones each followed by 9 that never were.
+walletAddresses :: Layers -> Int -> Int -> Word64 -> IO ([Address], [Address])
+walletAddresses layers count used seed = do
+  paid <- paidAddresses layers (randoms seed) used
+  let unused = [WitnessPubKeyAddress (either error id (decode (BS.pack (take 20 (bytesOf r))))) | r <- take (count - length paid) (randoms (seed + 1))]
+  pure (paid, interleave paid unused)
   where
     bytesOf r = [fromIntegral (r `shiftR` (8 * (i `mod` 8)) .&. 0xff) `xor` fromIntegral i | i <- [0 .. 31 :: Int]]
     interleave (a : as) bs = a : take 9 bs <> interleave as (drop 9 bs)
     interleave [] bs = bs
+
+-- | The addresses of the wallet of a mode @wallet@, one on each line, a
+-- paid one with @paid@ after it: for a load of the same wallet over
+-- HTTP (@bench\/http_load.py@).
+showWallet :: Layers -> Int -> Int -> Word64 -> IO ()
+showWallet layers count used seed = do
+  (paid, addresses) <- walletAddresses layers count used seed
+  forM_ addresses $ \one -> putStrLn (maybe "" T.unpack (addrToText btc one) <> (if one `elem` paid then " paid" else ""))
 
 -- | Lists of so many items, the last one shorter.
 chunks :: Int -> [a] -> [[a]]

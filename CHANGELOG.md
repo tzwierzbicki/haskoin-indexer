@@ -60,3 +60,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   commit point: a fold stopped at any point is undone at the next start
   from a small journal, and questions keep a consistent view during a
   fold.
+- The program `haskoin-indexer`: the first start builds the index and
+  says how far it is, a later start opens it, and SIGINT or SIGTERM stops
+  it. Options for the network, the node's folder, the index, the
+  temporary files, the address and port, the memory of the build and the
+  cores.
+- The HTTP routes of haskoin-store that haskoin-wallet asks, with the
+  same parameters, JSON, errors and status codes, compared with a real
+  haskoin-store on regtest. Bounds on the items and bytes of a request,
+  and on the questions answered at once. `/health` says that the indexer
+  does not follow the chain yet, and publishing a transaction is refused.

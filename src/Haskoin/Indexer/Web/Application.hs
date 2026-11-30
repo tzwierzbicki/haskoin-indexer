@@ -1,0 +1,220 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Web.Application
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The routes of haskoin-store that haskoin-wallet asks, as one
+-- application of WAI, given the answers.
+--
+-- == The problem
+--
+-- The answers ("Haskoin.Indexer.Web.Answers") are functions of the
+-- library. A client asks them over HTTP, and reads the JSON and the
+-- errors of haskoin-store. Many clients may ask at once, and some
+-- questions cost seconds of reads.
+--
+-- == The design
+--
+-- 'application' reads a request, finds its question
+-- ("Haskoin.Indexer.Web.Routes"), asks the answers, and encodes the
+-- answer with the encoders of haskoin-store-data. It holds no state of
+-- its own besides the turns of the t'Gate', and takes the answers as a
+-- record, so that a test runs it on a request that it makes, with no
+-- socket, and the program runs it under Warp.
+--
+-- What it adds to the routes:
+--
+-- * __Turns.__ At most 'atOnce' questions are answered at once. A
+--   question that finds no turn waits for one up to 'wait', and is then
+--   refused with 429, as haskoin-store refuses it when it is full. A
+--   question keeps its turn until its answer is read and encoded whole;
+--   only the bytes wait for the client outside it. A health check takes
+--   no turn: it reads nothing.
+-- * __A bound on each body.__ A form is read up to the bytes that its
+--   items may take ('formBytes'), and a transaction to publish up to
+--   twice the longest transaction in hex, as in haskoin-store. More is
+--   refused with 413.
+-- * __Failures stay in the log.__ An answer that ends with a
+--   'Failure', or with any other error, is a server error for the
+--   client, which says nothing of the files of the machine; the log
+--   gets the request and what went wrong.
+--
+-- The middleware of haskoin-store that compresses answers and opens
+-- them to the pages of any web site is left out: the server listens to
+-- this machine by default, and a page in a browser has no business
+-- reading what a wallet asks.
+module Haskoin.Indexer.Web.Application
+  ( -- * The application
+    application,
+    Gate,
+    newGate,
+
+    -- * Responses
+    errorResponse,
+    busyResponse,
+  )
+where
+
+import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, orElse, readTVar, registerDelay, writeTVar)
+import Control.Exception (SomeAsyncException, SomeException, catch, evaluate, finally, fromException, mask, throwIO)
+import Control.Monad ((<=<))
+import Data.Aeson (ToJSON (..), encode)
+import Data.Aeson.Encoding (Encoding, encodingToLazyByteString, list)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as C
+import Data.ByteString.Lazy qualified as L
+import Haskoin.Indexer.Answers (Limits (..))
+import Haskoin.Indexer.Settled.Index (Failure, describeFailure)
+import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..))
+import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
+import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), askedOf, isPublish, question)
+import Haskoin.Network.Data (Network)
+import Haskoin.Store.Data (Except (..), HealthCheck, Healthy (..), RawResultList (..), TxId (..))
+import Haskoin.Transaction.Common (txHash, txHashToHex)
+import Haskoin.Transaction.Judge (maxTxSize)
+import Haskoin.Util.Marshal (MarshalJSON, marshalEncoding)
+import Network.HTTP.Types (ResponseHeaders, Status, hContentType, status200, status413, status429, status500, status503)
+import Network.HTTP.Types qualified as Http
+import Network.Wai (Application, RequestBodyLength (..), Response, getRequestBodyChunk, rawPathInfo, rawQueryString, requestBodyLength, requestMethod, responseLBS)
+import Network.Wai qualified as Wai
+import Data.Text qualified as T
+
+-- | The turns of the questions answered at once.
+newtype Gate = Gate (TVar Int)
+
+-- | A gate with every turn free.
+newGate :: IO Gate
+newGate = Gate <$> newTVarIO 0
+
+-- | The routes, given a log, the bounds and the answers: see the head of
+-- the module. The log takes one line for each request that went wrong
+-- on the side of the server.
+application :: (String -> IO ()) -> WebLimits -> Gate -> Answers -> Application
+application logLine limits gate answers request respond =
+  readBody (if isPublish request then publishBytes answers.network else formBytes limits) request >>= \case
+    Nothing -> respond (errorResponse RequestTooLarge)
+    Just body -> case question answers.network limits (askedOf request body) of
+      Left refusal -> respond (errorResponse refusal)
+      Right Health -> answers.health >>= respond . healthResponse
+      Right asked ->
+        inTurn limits gate (safely (reply answers asked)) >>= \case
+          Nothing -> respond busyResponse
+          Just (Right (response, note)) -> mapM_ (logLine . ((described <> ": ") <>)) note >> respond response
+          Just (Left why) -> logLine (described <> ": " <> why) >> respond (errorResponse ServerError)
+  where
+    described = C.unpack (requestMethod request <> " " <> rawPathInfo request <> rawQueryString request)
+    safely action =
+      (either (Left . describeFailure) Right <$> action) `catch` \(e :: SomeException) -> case fromException e of
+        Just (async :: SomeAsyncException) -> throwIO async
+        Nothing -> pure (Left (show e))
+
+-- | The most bytes of the body of a transaction to publish: twice the
+-- longest transaction, in hex, and some room for white space, as
+-- @maxPublishBody@ of haskoin-store.
+publishBytes :: Network -> Int
+publishBytes network = 2 * maxTxSize network + 4096
+
+-- | The body of a request, or 'Nothing' when it is longer than a bound:
+-- by the length that the client gives, or as soon as more was read.
+readBody :: Int -> Wai.Request -> IO (Maybe ByteString)
+readBody most request = case requestBodyLength request of
+  KnownLength n | n > fromIntegral most -> pure Nothing
+  _ -> go 0 []
+  where
+    go size chunks = do
+      chunk <- getRequestBodyChunk request
+      next size chunks chunk
+    next size chunks chunk
+      | B.null chunk = pure (Just (B.concat (reverse chunks)))
+      | size + B.length chunk > most = pure Nothing
+      | otherwise = go (size + B.length chunk) (chunk : chunks)
+
+-- | Runs an action in a turn of a gate, or gives 'Nothing' when no turn
+-- came within the wait of the bounds.
+inTurn :: WebLimits -> Gate -> IO a -> IO (Maybe a)
+inTurn limits (Gate busy) action = mask $ \restore -> do
+  late <- registerDelay limits.wait
+  turn <- atomically (taken `orElse` (readTVar late >>= check >> pure False))
+  if turn
+    then Just <$> restore action `finally` atomically (modifyTVar' busy (subtract 1))
+    else pure Nothing
+  where
+    taken = do
+      count <- readTVar busy
+      check (count < limits.atOnce)
+      writeTVar busy (count + 1)
+      pure True
+
+-- | The response to a question, with a line for the log when the
+-- question went wrong for a reason that is not a failure of the files.
+reply :: Answers -> Question -> IO (Either Failure (Response, Maybe String))
+reply answers = \case
+  BestBlock txs -> traverse (ok . one) =<< answers.bestBlock txs
+  BlocksAtHeights txs heights -> traverse (ok . many) =<< answers.blocksAtHeights txs heights
+  LatestBlocks txs -> traverse (ok . many) =<< answers.latestBlocks txs
+  BlockTransactions hash -> traverse (maybe (pure (errorResponse ThingNotFound, Nothing)) (ok . many)) =<< answers.blockTransactions hash
+  Transactions txids -> traverse (ok . many) =<< answers.transactions txids
+  RawTransactions txids -> traverse (ok . toEncoding . RawResultList) =<< answers.rawTransactions txids
+  Balances addresses -> traverse (ok . many) =<< answers.balances addresses
+  AddressTxs address paging -> withLimits paging (traverse (ok . toEncoding) <=< answers.addressTxs address)
+  Unspents addresses paging -> withLimits paging (traverse (ok . many) <=< answers.unspents addresses)
+  Publish tx -> traverse (published tx) =<< answers.publish tx
+  Health -> Right . (,Nothing) . healthResponse <$> answers.health
+  where
+    published tx = \case
+      InBlock -> ok (toEncoding (TxId (txHash tx)))
+      NoNode -> pure (errorResponse ServerError, Just ("cannot publish transaction " <> T.unpack (txHashToHex (txHash tx)) <> ": the indexer has no connection to its node"))
+    -- The answer is encoded whole here, in the turn of its question: the
+    -- encoding costs as much as the reads, and an error in it is a
+    -- failure of the question. Encoded later, as Warp sends the body, it
+    -- would take no turn and fail with no line in the log.
+    ok encoding = do
+      let body = encodingToLazyByteString encoding
+      _ <- evaluate (L.length body)
+      pure (jsonResponse status200 [] body, Nothing)
+    one :: (MarshalJSON Network a) => a -> Encoding
+    one = marshalEncoding answers.network
+    many :: (MarshalJSON Network a) => [a] -> Encoding
+    many = list one
+    withLimits paging answer =
+      maybe (pure (Right Nothing)) answers.startOf paging.start >>= \case
+        Left failure -> pure (Left failure)
+        Right start -> answer Limits {limit = paging.limit, offset = paging.offset, start}
+
+-- | The error of haskoin-store, in its JSON and with its status.
+errorResponse :: Except -> Response
+errorResponse refusal = jsonResponse (statusOf refusal) [] (encode refusal)
+  where
+    statusOf = \case
+      ThingNotFound -> Http.status404
+      BadRequest -> Http.status400
+      UserError _ -> Http.status400
+      StringError _ -> Http.status400
+      ServerError -> status500
+      TxIndexConflict _ -> Http.status409
+      ServerTimeout -> status500
+      RequestTooLarge -> status413
+      BehindFleet -> status503
+
+-- | What a full server answers, as haskoin-store: come back in a second.
+busyResponse :: Response
+busyResponse = jsonResponse status429 [("Retry-After", "1")] "{\"error\":\"server-busy\"}"
+
+-- | The answer of @\/health@, as haskoin-store: 503 when the report is
+-- not well, with a time to come back.
+healthResponse :: HealthCheck -> Response
+healthResponse health
+  | isOK health = jsonResponse status200 [] (encode health)
+  | otherwise = jsonResponse status503 [("Retry-After", "5")] (encode health)
+
+-- | A response in JSON.
+jsonResponse :: Status -> ResponseHeaders -> L.ByteString -> Response
+jsonResponse status headers = responseLBS status ((hContentType, "application/json") : headers)

@@ -24,7 +24,11 @@ This document proposes the design of an indexer that answers every question
   2 for the balance of an address, about 10 for a full transaction.
 - The indexer serves **the same HTTP routes and the same JSON as
   haskoin-store**, for the 11 routes that `hw` uses. So `hw` works without a
-  change: the user gives it the address of the indexer.
+  change: the user gives it the address of the indexer. A comparison with
+  a real haskoin-store gave the same bytes for 51,188 of 56,035 requests,
+  and decision 4 lists the causes of the others. Until the indexer
+  follows the chain, its `/health` fails, and `hw` refuses to sync with
+  it.
 - The price is a **dependency on a Bitcoin Core node on the same machine**,
   not pruned, and on the format of its undo files, which is internal to
   Bitcoin Core.
@@ -1004,6 +1008,66 @@ garbage collector: the
 reads are many short calls of the system, and the runtime spends more on
 handing them between many cores. Decision 8.
 
+### Through HTTP
+
+The same questions, asked of the program `haskoin-indexer` (a release
+build) with curl by `bench/http_load.py`, on the same index, at a load
+average of 2.1 to 2.8: a node of the user ran on the machine. The server
+ran in the scope of 4 cores and 8 GB, with its default of 4 cores; curl
+ran outside it. A time is the one that curl gives for each request, from
+its start to the end of its answer: their sum for requests one after the
+other on one connection, and the longest for requests at once. Cold:
+the pages are dropped before each measure, not before each request. The
+columns of the library repeat the table above.
+
+| Question | Library, cold | HTTP, cold | Library, warm | HTTP, warm |
+|---|---|---|---|---|
+| A path that no route has: 404 | | 0.7 ms | | 0.6 ms |
+| Best block | 0.3 ms | 1.4 ms | 0.2 ms | 0.5 ms |
+| 100 latest blocks | 2.0 ms | 2.6 ms | 2.1 ms | 2.1 ms |
+| 100 blocks at random heights | 1.2 ms | 3.3 ms | 1.3 ms | 1.3 ms |
+| Transactions of a block of 4,448 to 7,732 transactions (978,079 to 978,084): 6.9 to 8.3 MB of JSON | 34 to 47 ms | 80 to 103 ms | 28 to 55 ms | 80 to 109 ms |
+| 100 raw transactions at once | 2.6 ms | 4.6 ms | 0.6 ms | 3.3 ms |
+| 100 full transactions at once | 25 ms | 32 ms | 20 ms | 17 ms |
+| One raw transaction, 100 times one after the other | | 43 ms | | 16 to 41 ms |
+| One full transaction, 100 times one after the other | | 116 ms | | 57 to 63 ms |
+| The wallet of 5,000 addresses: the balances, by 100 | 38 ms | 78 ms | 18 ms | 53 to 56 ms |
+| The newest 100 transactions of each of the 500 paid addresses, 100 requests at once: 1,879 transactions | 49 ms | 17 ms | 43 ms | 12 to 15 ms |
+| 1,000 of these transactions in full, by 100: 27 MB of JSON | 600 ms | 782 ms | 588 ms | 661 to 755 ms |
+| The unspent outputs of the 5,000 addresses, by 100 | 44 ms | 70 ms | 20 ms | 47 ms |
+| The busiest address, `bc1pfeessrawgf`: its balance | 0.9 ms | 0.8 ms | 0.2 ms | 0.5 ms |
+| Its newest 100 transactions | 1.2 ms | 1.8 ms | 1.3 ms | 1.1 to 1.3 ms |
+| 100 of its transactions after the first 50,000 | 1.6 ms | 1.8 ms | 1.4 ms | 0.9 ms |
+| Its newest 200,000 transactions: 23.6 MB of JSON | 0.94 s | 1.05 s | 1.04 s | 1.09 to 1.12 s |
+| The largest record, `1HckjUpRGcrrRAtFaaCAUaGjsPx9oYmLaZ`: its balance | 0.7 ms | 1.4 ms | 0.1 ms | 1.0 to 1.2 ms |
+| Its newest 100 transactions | 4.1 ms | 4.2 ms | 2.4 ms | 4.0 ms |
+| Its newest 100 unspent outputs | 3.2 ms | 5.2 ms | 1.9 ms | 2.6 ms |
+| Its newest 10,000 unspent outputs: 2.5 MB of JSON | 78 ms | 107 ms | 38 ms | 66 to 87 ms |
+| Its newest 200,000 transactions: 23.4 MB of JSON | 1.36 s | 1.46 s | 1.21 s | 1.10 to 1.11 s |
+| Its newest 200,000 unspent outputs: 50 MB of JSON | 1.51 s | 2.12 s | 1.08 s | 1.62 to 2.02 s |
+
+So HTTP and JSON add half a millisecond to a request, and about 7 µs
+for each address of a request: 35 ms for the balances of the wallet.
+They add about 40 ms to the transactions of a block of 6,000, and 0.5 to
+0.9 s to 200,000 unspent outputs, but at most 0.1 s to 200,000
+transactions. The questions of a sync, the four rows of the wallet, take
+under a second. The lists of the paid addresses took less time through
+HTTP than in the library; the two do not ask them the same way (500
+requests, 100 at once, against groups of 100 in one program), and I have
+not looked further.
+
+The server held 1.16 GB at most through these runs. One batch of the
+unspent outputs of the wallet took 0.8 s once, instead of 0.05 s, just
+after a burst of large answers (decision 8), while the resident memory
+of the server fell from 4.6 to 1.4 GB.
+
+On all 24 cores (`--cores 24`), warm, at a load average of 2.7 to 5.4,
+the transactions of a block took 110 to 220 ms and the balances of the
+wallet 79 to 90 ms: slower than on 4 cores. The 1,000 full transactions
+(575 to 654 ms) and the pages of 200,000 transactions (0.87 to 0.93 s)
+were faster. So 4 cores stay the default, and `--cores` serves a machine
+that answers large lists most.
+
 ## The code
 
 The indexer is a Haskell package that uses haskoin-core for the types of the
@@ -1088,7 +1152,13 @@ src/Haskoin/Indexer/
     Watch        input/output: the blocks and undo records that the files hold beside the settled ones
     Chain        pure: the chain above the last settled block, a reorganisation too deep
     Fold         input/output: the lowest blocks of the tip layer written into the settled files
-  Web/         the 11 routes
+  Web/         the routes of haskoin-store that the wallet asks, over HTTP
+    Limits       the bounds of a request: items, offset, questions at once
+    Routes       pure: the question of a request, or the error of haskoin-store
+    Answers      the answers as a record of functions, and those of the settled files
+    Health       pure: the report of /health without a node
+    Application  the application of WAI: turns, bodies, encoding, failures to the log
+app/           the program: its options, the first build with its progress, the server
 cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
@@ -1210,10 +1280,13 @@ shows that it limits the build.
   and from the settled files alone. The questions sample the blocks, the
   transactions of 12 blocks, the transactions that they spend and 3,000
   of their addresses; not every address is asked.
-- **Answers against haskoin-store**: on a regtest chain with
-  reorganisations and unconfirmed transactions, both servers get the same
-  requests and must give the same JSON. The regtest of haskoin-wallet then
-  runs against the indexer.
+- **Answers against haskoin-store** (step 3): `bench/check/store_compare.py`
+  makes a regtest chain, serves it with a real haskoin-store and with the
+  indexer, and asks both the same requests; "Decisions for you", decision
+  4, gives the result. The chain has no unconfirmed transaction yet, since
+  the indexer has no mempool. The test suite pins each route on the
+  regtest data (`WebSpec`). The regtest of haskoin-wallet is to run
+  against the indexer once it follows the chain.
 - **Answers against the node and the bytes of the chain** (step 3): on the
   regtest chain, each answer of the settled files is compared with what
   the node says in `chain.json`, and each kind of damaged file gives its
@@ -1352,8 +1425,10 @@ shows that it limits the build.
 3. **Answers from the settled files** and the HTTP routes, compared with
    haskoin-store. The answers from the settled files are written,
    checked on regtest against the node and on mainnet against the bytes
-   of the blocks, and measured ("The cost of each question"). The routes
-   wait for decisions 1, 6 and 8.
+   of the blocks, and measured ("The cost of each question"). The routes and the
+   program `haskoin-indexer` are written, compared with a real
+   haskoin-store on regtest, and measured through HTTP on mainnet ("Through
+   HTTP"). This step is complete.
 4. **The tip layer**: new blocks, reorganisations, folds, starts and
    crashes, as a library: `Follow` and `Layers`. It is written, checked
    on regtest against indexes built at once, and measured on mainnet
@@ -1387,10 +1462,13 @@ shows that it limits the build.
 
 ## Decisions for you
 
-1. **The interface.** I propose the same routes and JSON as haskoin-store,
-   for the 11 routes above. `hw` then needs no change. The alternative is a
-   new binary interface, which is faster to encode but needs a second client
-   in `hw`.
+1. **The interface. Made on 2026-11-30: the one of haskoin-store.** The
+   same routes, parameters, JSON, errors and status codes as haskoin-store,
+   for the 11 routes above, so that `hw` needs no change.
+   `Haskoin.Indexer.Web.Routes` follows the router of haskoin-store step
+   by step, and the answers use the encoders of haskoin-store-data. The
+   alternative was a new binary interface, which is faster to encode but
+   needs a second client in `hw`.
 2. **The dependency on the node's undo files.** They make the first build
    parallel. Their format is internal to Bitcoin Core and can change with a
    release. The checksum and the tests of the readers would catch a change.
@@ -1413,15 +1491,66 @@ shows that it limits the build.
      earlier block give the later transaction there. The indexer gives
      each in its own block. `hw` asks the transactions of its own
      addresses, and these four pay to a public key, which has no address.
+
+   The routes were then compared with a real haskoin-store
+   (`bench/check/store_compare.py`): haskoin-store 2.0.0 of the image of
+   the regtest of haskoin-wallet, built from its commit f46f35ab, on a
+   regtest chain of 287 blocks with every kind of output, a busy address,
+   a transaction of 300 outputs, one of 300 inputs, times that go back,
+   and a reorganisation that left a stale block and a deleted
+   transaction. Both servers got 56,035 requests: every route, method and
+   error, forms, and a grid of limits, offsets and starts on 8 addresses.
+   51,188 answers are the same bytes, with the same status and type. The
+   4,847 others have three causes, which the script counts apart:
+   - **A block of another branch** (93 answers), the first item above.
+     `/block/heights` also gives the stale block at its height.
+     `/transactions/block/HASH` of a stale block is `[]` in haskoin-store
+     and 404 in the indexer. A list that starts at the hash of a stale
+     block starts at its height in haskoin-store, and at its newest item
+     in the indexer, as for any hash it does not know.
+   - **A number of 2^32 or more** (4,753 answers). haskoin-store cuts
+     `offset` and `heights` to 32 bits before it checks them: an offset
+     of 2^32 is 0, and a height of 2^32 is block 0. The indexer refuses
+     that offset as above 50,000, and has no block at that height. A
+     limit of 2^32 gives the most items in both.
+   - **The page of the reference of the API**, `GET /` (1 answer). The
+     indexer serves only the routes that `hw` asks: the other routes of
+     haskoin-store are 404.
+
+   Two defects that the comparison found are fixed: `POST /transactions`
+   was read as a list of ids, and an unknown parameter of `/block/heights`
+   did not name `heights` as haskoin-store does.
+
+   What the comparison does not ask differs by design until the indexer
+   follows the chain:
+   - `/health` answers 503: no peer, an old last block, and a warning
+     that the indexer serves the blocks of its first build only. `hw`
+     refuses a server whose health fails, so it does not sync with the
+     indexer yet. Through a proxy that answered `/health` as well, `hw`
+     synced a wallet of the public test mnemonic of BIP 39 on mainnet:
+     413 transactions on 89 addresses, in about a second.
+   - `POST /transactions` of a transaction that no block holds answers
+     500, as haskoin-store with no peer, and the log names the
+     transaction.
+   - A request names at most 200,000 addresses or heights, and 5,000 ids
+     of transactions or heights of full blocks; more is refused with 400.
+     A form is read up to 80 bytes for each item that it may name, 16 MB;
+     more is refused with 413. haskoin-store bounds neither, and reads a
+     form of a million addresses whole.
+   - No compression and no headers for the pages of other sites: the
+     middleware of haskoin-store is left out.
 5. **A reorganisation deeper than 100 blocks rebuilds the index.** The
    alternative is code that takes blocks out of the settled files. I would
    not write it for a case that costs 30 minutes and has never happened on
    mainnet. The follower refuses such a chain with `DeepReorganisation`,
    and keeps answering from the layers it has; step 5 decides when to
    build again.
-6. **The command and its options.** The indexer needs the directory of the
-   node, a directory for its own files, an optional directory for temporary
-   files, and the address it listens on. The names are yours to choose.
+6. **The command and its options. Made on 2026-11-30: a few conventional
+   ones, which can change later.** One program, `haskoin-indexer`, with
+   `--net`, `--node`, `--dir`, `--temp`, `--host`, `--port`,
+   `--build-memory` and `--cores`; the README lists them with their
+   defaults. The first start builds the index and says how far it is; a
+   later start opens it. SIGINT and SIGTERM stop it.
 7. **The channels to the node.** haskoin-store has a ZeroMQ subscriber and
    an RPC client (`NodeZmq.hs`, `NodeRpc.hs`). The indexer can copy what it
    needs, or both can share them through a small library.
@@ -1430,10 +1559,24 @@ shows that it limits the build.
    questions together ("The cost of each question"). So the server must
    bound the questions that it answers at once, and choose the cores of
    the runtime: a block of 5,000 transactions took 30 to 50 ms with 4
-   cores and up to 180 ms with 24. I propose 4 cores by default and an
-   option for more, and 100 questions at once. haskoin-store also bounds
-   each list: 200,000 items, 5,000 full transactions, an offset of 50,000
-   at most, and 100 items when no limit is given (`WebLimits`). The
-   answers give all for a limit of 0, as the library of haskoin-store
-   does, so the routes must apply the same bounds. The names and the
-   numbers are yours to choose.
+   cores and up to 180 ms with 24. haskoin-store also bounds each list
+   (`WebLimits`), and the answers give all for a limit of 0, as the
+   library of haskoin-store does, so the routes must apply the same
+   bounds. **Made on 2026-11-30: reasonable limits, which can change
+   later.** `defaultLimits` of `Haskoin.Indexer.Web.Limits` holds them:
+   - 4 cores by default; `--cores` gives more, never more than the
+     machine has.
+   - 100 questions at once. A question keeps its turn until its answer
+     is encoded; one that finds no turn within a second gets 429, as
+     from a full haskoin-store.
+   - The defaults of haskoin-store 2.0.0, as its `--help` gives them:
+     200,000 items, 5,000 full transactions, an offset of 50,000 at most,
+     and 100 items when no limit is given.
+
+   In a scope of 4 cores and 8 GB, 100 requests at once for the
+   transactions of a block of 6,083 took 3.5 s each, and 200 at once
+   gave 129 answers in 5.7 s and 71 refusals after 1.4 s. The server
+   then held 4.6 GB, and still held it after minutes without a request;
+   the next questions brought it down to 1.4 GB ("Through HTTP"). A
+   smaller count of questions at once would bound that memory, at the
+   price of more refusals.

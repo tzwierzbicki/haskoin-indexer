@@ -1,0 +1,103 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Requests to the routes of the indexer, made and answered in memory:
+-- no socket and no server. A test makes the application with the
+-- answers and the bounds that it wants ('serve'), asks it a request
+-- ('call', 'get', 'post'), and reads the status, the headers and the
+-- bytes of the body ('Reply').
+--
+-- The package @wai-extra@, whose @Network.Wai.Test@ does the same, is not
+-- among the packages that the build may use.
+module Haskoin.Indexer.WebCalls
+  ( Reply (..),
+    serve,
+    serveIndex,
+    serveLogged,
+    call,
+    get,
+    post,
+    header,
+  )
+where
+
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.ByteString.Builder (toLazyByteString)
+import Data.ByteString.Lazy qualified as L
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.CaseInsensitive qualified as CI
+import Haskoin.Indexer.Settled.Index (Index)
+import Haskoin.Indexer.Web.Answers (Answers, settledAnswers)
+import Haskoin.Indexer.Web.Application (application, newGate)
+import Haskoin.Indexer.Web.Limits (WebLimits)
+import Network.HTTP.Types (Method, RequestHeaders, ResponseHeaders, decodePathSegments, parseQuery, statusCode)
+import Network.Wai (Application, RequestBodyLength (..), defaultRequest, responseToStream, setRequestBodyChunks)
+import Network.Wai.Internal (Request (..), ResponseReceived (..))
+
+-- | What an application answered.
+data Reply = Reply
+  { status :: Int,
+    headers :: ResponseHeaders,
+    body :: L.ByteString
+  }
+  deriving (Eq, Show)
+
+-- | The routes, with bounds and answers, and a log that nobody reads.
+serve :: WebLimits -> Answers -> IO Application
+serve limits answers = fst <$> serveLogged limits answers
+
+-- | The routes of the settled files of an index, with bounds, for the
+-- version 0.1.0 of the indexer.
+serveIndex :: WebLimits -> Index -> IO Application
+serveIndex limits index = serve limits (settledAnswers "0.1.0" index)
+
+-- | The routes, with bounds and answers, and what reads the lines of
+-- their log so far.
+serveLogged :: WebLimits -> Answers -> IO (Application, IO [String])
+serveLogged limits answers = do
+  logged <- newIORef []
+  gate <- newGate
+  pure (application (\line -> atomicModifyIORef' logged (\ls -> (ls <> [line], ()))) limits gate answers, readIORef logged)
+
+-- | The reply of an application to a request: a method, a target (a path
+-- and its query, as a client writes them), headers and a body.
+call :: Application -> Method -> ByteString -> RequestHeaders -> L.ByteString -> IO Reply
+call app method target headers body = do
+  chunks <- newIORef (L.toChunks body)
+  let (path, query) = B.break (== 63) target
+      next = atomicModifyIORef' chunks (\case [] -> ([], B.empty); chunk : rest -> (rest, chunk))
+      request =
+        setRequestBodyChunks
+          next
+          defaultRequest
+            { requestMethod = method,
+              rawPathInfo = path,
+              rawQueryString = query,
+              pathInfo = decodePathSegments path,
+              queryString = parseQuery query,
+              requestHeaders = headers,
+              requestBodyLength = KnownLength (fromIntegral (L.length body))
+            }
+  replied <- newIORef Nothing
+  _ <- app request $ \response -> do
+    let (status, responseHeaders, withBody) = responseToStream response
+    built <- newIORef mempty
+    withBody (\streaming -> streaming (\part -> modifyIORef' built (<> part)) (pure ()))
+    bytes <- toLazyByteString <$> readIORef built
+    writeIORef replied (Just (Reply (statusCode status) responseHeaders bytes))
+    pure ResponseReceived
+  maybe (fail "the application did not reply") pure =<< readIORef replied
+
+-- | The reply to @GET@ of a target.
+get :: Application -> ByteString -> IO Reply
+get app target = call app "GET" target [] ""
+
+-- | The reply to @POST@ of a target with a body of a type.
+post :: Application -> ByteString -> ByteString -> L.ByteString -> IO Reply
+post app target kind = call app "POST" target [("Content-Type", kind)]
+
+-- | A header of a reply, by its name.
+header :: ByteString -> Reply -> Maybe ByteString
+header name reply = lookup (CI.mk name) reply.headers

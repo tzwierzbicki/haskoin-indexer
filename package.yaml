@@ -37,6 +37,8 @@ ghc-options:
   - -Wpartial-fields
   - -Wredundant-constraints
 dependencies:
+  # The JSON of the answers and of the errors of the routes
+  - aeson ^>= 2.2.5.1
   # The walks of several files of the node at once
   - async ^>= 2.2.6
   - base ^>= 4.21.2.0
@@ -52,6 +54,10 @@ dependencies:
   - haskoin-core ^>= 3.0.0
   # The JSON of the answers, which is the one of Haskoin Store
   - haskoin-store-data ^>= 4.0.0
+  # The methods, statuses and queries of the routes
+  - http-types ^>= 0.12.6
+  # The command line of the program
+  - optparse-applicative ^>= 0.19.0.0
   # The square root that gives a public key of the undo files back its y
   - secp256k1-haskell ^>= 3.0.0
   # The memory that the tasks of a step of the first build share, and the
@@ -66,6 +72,10 @@ dependencies:
   # The records that the scanner kernel fills, read where they are, and
   # the columns of the map of the chain
   - vector ^>= 0.13.2.0
+  # The routes as one application, which a test runs without a socket,
+  # and the server that runs it
+  - wai ^>= 3.2.5
+  - warp ^>= 3.4.17
 library:
   source-dirs: src
   # The kernels in C. -O2 so that the C is always optimised, also when the
@@ -136,7 +146,6 @@ benchmarks:
       - '"-with-rtsopts=-N -T"'
     dependencies:
       - haskoin-indexer
-      - aeson ^>= 2.2.5.1
   # The start of the follower of the chain, a new block, a fold and the
   # memory of the tip layer, and the answers of an index that folds
   # against those of an index built directly: bench/Follow.hs
@@ -167,8 +176,8 @@ tests:
       - hspec ^>= 2.11.18
       # The SHA-256 of haskoin-core, to compare the kernel with
       - crypton ^>= 1.1.5
-      # The node's description of the regtest chain, in JSON
-      - aeson ^>= 2.2.5.1
       - QuickCheck ^>= 2.17.1.0
       # The hex of a digest, as haskoin-core writes it
       - text ^>= 2.1.4
+      # The names of the headers of a reply of the routes
+      - case-insensitive ^>= 1.2.1.0

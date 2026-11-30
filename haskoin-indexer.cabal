@@ -126,6 +126,11 @@ library
       Haskoin.Indexer.Settled.Confirmed
       Haskoin.Indexer.Settled.Index
       Haskoin.Indexer.Settled.Txs
+      Haskoin.Indexer.Web.Answers
+      Haskoin.Indexer.Web.Application
+      Haskoin.Indexer.Web.Health
+      Haskoin.Indexer.Web.Limits
+      Haskoin.Indexer.Web.Routes
   other-modules:
       Paths_haskoin_indexer
   hs-source-dirs:
@@ -143,7 +148,8 @@ library
       cbits/haskoin_indexer_sort.c
       cbits/haskoin_indexer_spend.c
   build-depends:
-      async >=2.2.6 && <2.3
+      aeson >=2.2.5.1 && <2.3
+    , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , cereal >=0.5.8.3 && <0.6
@@ -153,23 +159,30 @@ library
     , filepath >=1.5.5.0 && <1.6
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-types >=0.12.6 && <0.13
+    , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
+    , wai >=3.2.5 && <3.3
+    , warp >=3.4.17 && <3.5
   default-language: GHC2024
 
 executable haskoin-indexer
   main-is: Main.hs
   other-modules:
+      Options
+      Progress
       Paths_haskoin_indexer
   hs-source-dirs:
       app
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      async >=2.2.6 && <2.3
+      aeson >=2.2.5.1 && <2.3
+    , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , cereal >=0.5.8.3 && <0.6
@@ -180,12 +193,16 @@ executable haskoin-indexer
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-types >=0.12.6 && <0.13
+    , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
+    , wai >=3.2.5 && <3.3
+    , warp >=3.4.17 && <3.5
   default-language: GHC2024
 
 test-suite spec
@@ -269,6 +286,8 @@ test-suite spec
       Haskoin.Indexer.Settled.AddressesSpec
       Haskoin.Indexer.Settled.BlocksSpec
       Haskoin.Indexer.Settled.IndexSpec
+      Haskoin.Indexer.WebCalls
+      Haskoin.Indexer.WebSpec
       Paths_haskoin_indexer
   hs-source-dirs:
       test
@@ -279,6 +298,7 @@ test-suite spec
     , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
+    , case-insensitive >=1.2.1.0 && <1.3
     , cereal >=0.5.8.3 && <0.6
     , containers ==0.7.*
     , crypton >=1.1.5 && <1.2
@@ -289,12 +309,16 @@ test-suite spec
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , hspec >=2.11.18 && <2.12
+    , http-types >=0.12.6 && <0.13
+    , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
+    , wai >=3.2.5 && <3.3
+    , warp >=3.4.17 && <3.5
   default-language: GHC2024
   build-tool-depends: hspec-discover:hspec-discover
 
@@ -319,12 +343,16 @@ benchmark answers
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-types >=0.12.6 && <0.13
+    , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
+    , wai >=3.2.5 && <3.3
+    , warp >=3.4.17 && <3.5
   default-language: GHC2024
 
 benchmark first-build
@@ -336,7 +364,8 @@ benchmark first-build
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T"
   build-depends:
-      async >=2.2.6 && <2.3
+      aeson >=2.2.5.1 && <2.3
+    , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , cereal >=0.5.8.3 && <0.6
@@ -347,12 +376,16 @@ benchmark first-build
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-types >=0.12.6 && <0.13
+    , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
+    , wai >=3.2.5 && <3.3
+    , warp >=3.4.17 && <3.5
   default-language: GHC2024
 
 benchmark follow
@@ -392,7 +425,8 @@ benchmark scan-chain
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T"
   build-depends:
-      async >=2.2.6 && <2.3
+      aeson >=2.2.5.1 && <2.3
+    , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , cereal >=0.5.8.3 && <0.6
@@ -403,10 +437,14 @@ benchmark scan-chain
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-types >=0.12.6 && <0.13
+    , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
+    , wai >=3.2.5 && <3.3
+    , warp >=3.4.17 && <3.5
   default-language: GHC2024
