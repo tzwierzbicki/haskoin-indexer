@@ -256,8 +256,8 @@ it may use. More buckets make each of them smaller, at no other cost than
 more open files. A task of step 2 needs one block file and its undo file
 (about 150 MB together) and its buffers. The parts that do not shrink are
 small: the table of blocks (0.2 GB) and one bit for each output (0.5 GB).
-The aim is a build that completes on a machine with 4 cores and 8 GB of
-memory, only slower. That aim is not measured yet.
+The smallest machine the indexer supports has 4 cores and 8 GB of memory:
+the build must complete there, only slower. This is not measured yet.
 
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
