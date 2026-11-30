@@ -10,39 +10,53 @@
 -- Portability : POSIX
 --
 -- What the routes ask: the answers of the indexer, as a record of
--- functions, and the record that the settled files give.
+-- functions, the record that one value of the layers gives, and where a
+-- question takes it.
 --
 -- == Why a record
 --
--- An answer joins three layers (@architecture.md@, "The three layers of
--- an answer"), and only the first, the settled files, is written. The
--- routes take the answers as a record, t'Answers', and know nothing of
--- where they come from. So the tip layer and the mempool layer will give
--- another record, with no change to the routes, and a test serves the
--- routes with a record of its own: one that fails, or one that waits, to
--- see what the server does then.
+-- The routes take the answers as a record, t'Answers', and know nothing
+-- of where they come from. So a test serves the routes with a record of
+-- its own: one that fails, or one that waits, to see what the server
+-- does then. The alternative, routes that take the layers, would tie
+-- each route to the files, and a test of an error of the server would
+-- need a damaged copy of the index.
 --
--- The alternative, routes that take an open index, would tie each route
--- to the settled files, and a test of an error of the server would need
--- a damaged copy of the index.
+-- == One state of the chain for each question
 --
--- == What the settled files give
+-- The follower changes the layers while the routes answer: a new block, a
+-- reorganisation, a fold that replaces the open index
+-- ("Haskoin.Indexer.Follow"). A question takes its answers from a
+-- t'Source' ('withAnswers'), which gives the answers of one value of the
+-- layers and keeps it, with the files of its index open, until the
+-- question ends. So all the reads of a question, from where a list starts
+-- to the last item, see one state of the chain, and its answer is encoded
+-- before the files of that state may close.
 --
--- 'settledAnswers' gives the questions of "Haskoin.Indexer.Answers"
--- their index, and adds three things that only the web layer of
+-- == What the layers give
+--
+-- 'layerAnswers' gives the questions of "Haskoin.Indexer.Answers" one
+-- value of the layers, and adds three things that only the web layer of
 -- haskoin-store needs:
 --
--- * where a list starts ('settledStart'), from the parameter @height@,
---   as haskoin-store reads it;
+-- * where a list starts ('layerStart'), from the parameter @height@, as
+--   haskoin-store reads it;
 -- * the report of @\/health@ ("Haskoin.Indexer.Web.Health");
 -- * what @POST \/transactions@ can do with a transaction, which is
---   nothing yet, but to say that a settled block holds it.
+--   nothing yet, but to say that a block holds it.
 module Haskoin.Indexer.Web.Answers
-  ( Answers (..),
+  ( -- * The answers
+    Answers (..),
     Publication (..),
-    settledAnswers,
-    settledStart,
+    layerAnswers,
+    layerStart,
     lastBlockAtOrBefore,
+
+    -- * Where a question takes them
+    Source (..),
+    withAnswers,
+    followedSource,
+    fixedSource,
   )
 where
 
@@ -50,9 +64,11 @@ import Data.Word (Word64)
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..), BlockHeight)
 import Haskoin.Indexer.Answers (Limits, Start (..), TxList)
-import Haskoin.Indexer.Answers qualified as Settled
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, heightOfHash)
-import Haskoin.Indexer.Files.Manifest (Manifest (..))
+import Haskoin.Indexer.Answers qualified as Layered
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Follow (Follower, withLayers)
+import Haskoin.Indexer.Layers (Layers, confirmed)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Failure, Index (..), runLookup)
 import Haskoin.Indexer.Settled.Txs (findTx)
 import Haskoin.Indexer.Web.Health (healthOf)
@@ -62,14 +78,12 @@ import Haskoin.Store.WebCommon (StartParam (..))
 import Haskoin.Transaction.Common (Tx, TxHash (..), txHash)
 import System.Posix.Time (epochTime)
 
--- | The answers that the routes give, each a function: see the head of
--- the module. Each ends with a 'Failure' when a file holds what cannot
--- be right, which the server answers as an error of its own.
+-- | The answers that the routes give, each a function, all of one state
+-- of the chain: see the head of the module. Each ends with a 'Failure'
+-- when a file holds what cannot be right, which the server answers as an
+-- error of its own.
 data Answers = Answers
-  { -- | the network of the answers, for the addresses of the requests and
-    -- of the answers
-    network :: Network,
-    -- | @GET \/block\/best@
+  { -- | @GET \/block\/best@
     bestBlock :: TxList -> IO (Either Failure BlockData),
     -- | @GET \/block\/heights@: the blocks at heights, in their order,
     -- each once
@@ -112,62 +126,61 @@ data Publication
     NoNode
   deriving (Eq, Show)
 
--- | The answers of the settled files of an open index, for a version of
--- the indexer, which @\/health@ names: see the head of the module.
-settledAnswers :: String -> Index -> Answers
-settledAnswers version index =
+-- | The answers of one value of the layers, for a version of the
+-- indexer, which @\/health@ names: see the head of the module.
+layerAnswers :: String -> Layers -> Answers
+layerAnswers version layers =
   Answers
-    { network = index.network,
-      bestBlock = Settled.bestBlock index,
-      blocksAtHeights = Settled.blocksAtHeights index,
-      latestBlocks = Settled.latestBlocks index,
-      blockTransactions = Settled.blockTransactions index,
-      transactions = Settled.transactions index,
-      rawTransactions = Settled.rawTransactions index,
-      balances = Settled.balances index,
-      addressTxs = Settled.addressTxs index,
-      unspents = Settled.unspents index,
-      startOf = settledStart index,
-      health = (\now -> healthOf index.network version (fromIntegral (fromEnum now)) top timestamp) <$> epochTime,
-      publish = \tx -> runLookup (maybe NoNode (const InBlock) <$> findTx index (txHash tx))
+    { bestBlock = Layered.bestBlock layers,
+      blocksAtHeights = Layered.blocksAtHeights layers,
+      latestBlocks = Layered.latestBlocks layers,
+      blockTransactions = Layered.blockTransactions layers,
+      transactions = Layered.transactions layers,
+      rawTransactions = Layered.rawTransactions layers,
+      balances = Layered.balances layers,
+      addressTxs = Layered.addressTxs layers,
+      unspents = Layered.unspents layers,
+      startOf = layerStart chain,
+      health = (\now -> healthOf chain.index.network version (fromIntegral (fromEnum now)) chain.best timestamp) <$> epochTime,
+      publish = \tx -> runLookup (maybe NoNode (const InBlock) <$> findTx chain (txHash tx))
     }
   where
-    top = index.manifest.height
-    timestamp = maybe 0 (\entry -> entry.header.timestamp) (blockAt index.blocks top)
+    chain = confirmed layers
+    timestamp = maybe 0 (\entry -> entry.header.timestamp) (chain.entryAt chain.best)
 
 -- | Where a list starts, as haskoin-store reads the parameter @height@
--- (@parseStart@ of @Haskoin.Store.Web@):
+-- (@parseStart@ of @Haskoin.Store.Web@), on the chain of the layers:
 --
 -- * a hash is the transaction of that id when there is one, else the
 --   block of that hash, else no start at all: the list starts at its
 --   newest entry;
--- * a height is the block at that height, even above the last block;
+-- * a height is the block at that height, even above the best block;
 -- * a time is the last block whose time is at or before it
 --   ('lastBlockAtOrBefore'), or no start when the first block is after
 --   it.
-settledStart :: Index -> StartParam -> IO (Either Failure (Maybe Start))
-settledStart index = \case
+layerStart :: Confirmed -> StartParam -> IO (Either Failure (Maybe Start))
+layerStart chain = \case
   StartParamHash {hash} ->
     runLookup $
-      findTx index (TxHash hash) >>= \case
+      findTx chain (TxHash hash) >>= \case
         Just _ -> pure (Just (AtTx (TxHash hash)))
-        Nothing -> pure (AtBlock <$> heightOfHash index.blocks (BlockHash hash))
+        Nothing -> pure (AtBlock <$> chain.heightOfHash (BlockHash hash))
   StartParamHeight {height} -> pure (Right (Just (AtBlock (fromIntegral height))))
-  StartParamTime {time} -> pure (Right (AtBlock <$> lastBlockAtOrBefore index.blocks index.manifest.height time))
+  StartParamTime {time} -> pure (Right (AtBlock <$> lastBlockAtOrBefore chain time))
 
--- | The height of the last block whose time is at or before a time, in
--- seconds since 1970, among the blocks up to a height, or 'Nothing' when
--- the first block is after it.
+-- | The height of the last block of a chain whose time is at or before a
+-- time, in seconds since 1970, or 'Nothing' when the first block is
+-- after it.
 --
 -- The times of the blocks of a chain do not always rise, so "the last
 -- block" depends on how it is searched. This is the search of
 -- haskoin-store, which is @lastSmallerOrEqual@ of haskoin-core: a
--- search by halves between the first block and the last, step for step,
--- so that both give the same block for any time.
-lastBlockAtOrBefore :: Blocks -> BlockHeight -> Word64 -> Maybe BlockHeight
-lastBlockAtOrBefore blocks top time = go 0 top
+-- search by halves between the first block and the best one, step for
+-- step, so that both give the same block for any time.
+lastBlockAtOrBefore :: Confirmed -> Word64 -> Maybe BlockHeight
+lastBlockAtOrBefore chain time = go 0 chain.best
   where
-    order height = maybe GT (\entry -> compare (fromIntegral entry.header.timestamp) time) (blockAt blocks height)
+    order height = maybe GT (\entry -> compare (fromIntegral entry.header.timestamp) time) (chain.entryAt height)
     go low high
       | order low == GT = Nothing
       | order high /= GT = Just high
@@ -177,3 +190,29 @@ lastBlockAtOrBefore blocks top time = go 0 top
       | otherwise = Nothing
       where
         middle = low + (high - low) `div` 2
+
+-- | Where each question takes its answers: see the head of the module.
+data Source = Source
+  { -- | the network of the answers, for the addresses of the requests
+    -- and of the answers
+    network :: Network,
+    -- | Runs a question on the answers of one state of the chain, which
+    -- stays whole until the question ends ('withAnswers').
+    answering :: forall a. (Answers -> IO a) -> IO a
+  }
+
+-- | Runs a question on the answers of one state of the chain: see the
+-- head of the module.
+withAnswers :: Source -> (Answers -> IO a) -> IO a
+withAnswers Source {answering} = answering
+
+-- | The answers of the layers that a follower keeps up to date, for a
+-- network and a version of the indexer: each question takes the layers
+-- of now, and holds them until it ends.
+followedSource :: Network -> String -> Follower -> Source
+followedSource network version follower = Source {network, answering = \question -> withLayers follower (question . layerAnswers version)}
+
+-- | The same answers for every question, of a network: for a test, or
+-- for layers that never change.
+fixedSource :: Network -> Answers -> Source
+fixedSource network answers = Source {network, answering = \question -> question answers}

@@ -13,6 +13,8 @@ the chain"; each module header says why it is built as it is.
   files differ from those of the first build.
 - `RegtestData.grownTo` makes a copy of the node's files as they were
   just after a record: a node that has not seen the later blocks yet.
+  The node stored blocks 214 to 217 in the order 217, 215, 216, 214: a
+  copy grown to 215 or 216 has the best block 213. Grow to 218 or more.
 
 ## Tests
 
@@ -22,6 +24,12 @@ the chain"; each module header says why it is built as it is.
 - A fold stopped after a step: `onFoldStep` throws `Runs.Stopped` at that
   `FoldStep` (`stopping`). A follower writes: give it
   `RegtestIndex.withIndexCopy`.
+- An `onFoldStep` that waits on an `MVar` hangs the spec when one call
+  folds twice: with `RegtestIndex.followerSettings`, a call folds again
+  while 22 blocks or more are left. Count the blocks of the call.
+- A wait on an `MVar` lets an asynchronous exception in even under a
+  mask: it cannot show that a stop waits. To stand for work that cannot
+  be stopped, spin on an `IORef` with `yield` (`FollowSpec.stoppedStart`).
 - The whole spec takes about 20 s; `haskell-dev test Follow`.
 
 ## Measures on mainnet
@@ -35,6 +43,10 @@ the chain"; each module header says why it is built as it is.
   hash of a height.
 - The node may run and add blocks: name the best block (`--best`,
   `--then`), or the follower follows the newest block and may fold.
+- A fold while the program serves: build with `--unsettled 242` below
+  the best block, start the program, and the second new block folds.
+  `follow A --best HASH --compare B` on two indexes at other heights
+  still compares the answers with the tip layer.
 - A part of the follower alone (the walk, `chainAbove`, `summarise`): a
   throwaway program, as the working notes say for a timing.
 

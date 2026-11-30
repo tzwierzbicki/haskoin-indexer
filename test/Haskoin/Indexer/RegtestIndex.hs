@@ -3,8 +3,10 @@
 
 -- | The index of the regtest chain, for the specs that read an index:
 -- made by the whole first build and opened on the regtest folder; a copy
--- of it with a change, for a spec of a defect; and an index whose reads
--- are noted, for a spec of the cost of a question.
+-- of it with a change, for a spec of a defect; an index whose reads are
+-- noted, for a spec of the cost of a question; and the settings of a
+-- build that settles fewer blocks and of a follower that folds often,
+-- for the specs of the follower.
 module Haskoin.Indexer.RegtestIndex
   ( Regtest (..),
     withRegtestIndex,
@@ -12,13 +14,17 @@ module Haskoin.Indexer.RegtestIndex
     withIndexCopy,
     Reads (..),
     countedIndex,
+    settledAt,
+    followerSettings,
   )
 where
 
 import Control.Monad (forM_)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Haskoin.Indexer.Build.FirstBuild qualified as FirstBuild
 import Haskoin.Indexer.Build.Runs (builtIndex)
 import Haskoin.Indexer.CountedFile (countedReads)
+import Haskoin.Indexer.Follow (FollowSettings (..), followSettings)
 import Haskoin.Indexer.Node.BlockFiles (Place)
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.RegtestData (NodeBlock, blocksFolder, loadChain, regtestFiles, withFolderOf)
@@ -116,3 +122,14 @@ countedIndex index = do
       asked <- newIORef []
       let noted place = atomicModifyIORef' asked (\places -> (place : places, ())) >> readAt place
       pure (noted, reverse <$> readIORef asked)
+
+-- | The settings of a first build of the regtest chain whose last
+-- settled block is at a height, below 240: the blocks above it are the
+-- unsettled ones.
+settledAt :: Int -> FirstBuild.Settings -> FirstBuild.Settings
+settledAt height settings = settings {FirstBuild.unsettledBlocks = 240 - height}
+
+-- | The settings of a follower of the index in a folder: a tip layer of
+-- 10 blocks and folds of 12, so that the 40 blocks above 200 fold twice.
+followerSettings :: FilePath -> FollowSettings
+followerSettings folder = (followSettings (settingsFor folder)) {keep = 10, foldSize = 12}

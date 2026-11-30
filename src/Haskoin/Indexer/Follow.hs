@@ -25,8 +25,10 @@
 -- drops the blocks of the tip layer that left it, summarises the blocks
 -- that joined it, and folds the lowest blocks into the settled files when
 -- the tip layer holds 'foldSize' blocks more than the 'keep' that it
--- keeps. Build-order step 5 calls it when the node says that it connected
--- a block, with the hash of its best block.
+-- keeps. The program calls it every few seconds while it serves
+-- ("Haskoin.Indexer.Follow.Loop"); build-order step 5 is to call it when
+-- the node says that it connected a block, with the hash of its best
+-- block.
 --
 -- == Readers
 --
@@ -38,6 +40,17 @@
 --
 -- One call of 'followChain' runs at a time: a second call waits for the
 -- first.
+--
+-- == Stops
+--
+-- A stop, an asynchronous exception such as the one that a signal makes,
+-- may come anywhere: in the start of 'withFollower' too, which walks
+-- every file of the node and may fold, a minute or more on a busy
+-- machine. A fold commits with its manifest, and the next start undoes
+-- what a fold that stopped left, so the follower lets a stop end it
+-- there and closes the index. Only the switch from the index before a
+-- fold to the index after it is masked, so that a stop leaves neither
+-- open.
 --
 -- == Failures
 --
@@ -67,7 +80,7 @@ where
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.DeepSeq (force)
-import Control.Exception (IOException, bracket, evaluate, onException, try)
+import Control.Exception (IOException, bracket, evaluate, interruptible, mask_, onException, try)
 import Control.Monad (unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
@@ -80,7 +93,7 @@ import Haskoin.Indexer.Follow.Fold (FoldStep, foldBlocks, undoStoppedFold)
 import Haskoin.Indexer.Follow.Watch (Seen (..), Watch, WatchFailure (..), describeWatchFailure, settleWatch, startWatch, updateWatch)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
 import Haskoin.Indexer.Layers (Layers (..), NewBlock (..), indexBelow, settledLayers, summarise)
-import Haskoin.Indexer.Layers.Tip (Below (..), TipBlock (..), addSummaries, dropAbove, takeOldest, tipBelow, tipBlocks)
+import Haskoin.Indexer.Layers.Tip (Below (..), Tip, TipBlock (..), addSummaries, dropAbove, takeOldest, tipBelow, tipBlocks)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo)
 import Haskoin.Indexer.Settled.Index (Failure, Index (..), OpenFailure, Settings (..), describeFailure, describeOpenFailure, openIndex, reopenIndex)
 
@@ -190,31 +203,33 @@ withFollower settings node named action =
 
 -- | Opens the index, repairs a fold that stopped, walks the node's files
 -- and makes the tip layer.
+--
+-- 'withFollower' runs it as the start of a bracket, where a stop would
+-- otherwise wait for its end, the threads of its walks included: so what
+-- follows the opening of the index is interruptible (see the head of the
+-- module). On a failure or an exception, the index of the layers is
+-- closed: the one of the last fold, if the start folded.
 start :: FollowSettings -> BlocksFolder -> Maybe BlockHash -> IO (Either FollowFailure Follower)
-start settings node named = runExceptT $ do
-  (index, close) <- withExceptT IndexRefused (ExceptT (openIndex settings.index node))
-  let closing :: FollowFailure -> ExceptT FollowFailure IO b
-      closing problem = lift close >> throwE problem
-  repaired <- lift (tryIO (undoStoppedFold settings.index.folder index.manifest))
-  case repaired of
-    Left problem -> closing (FoldRefused (show problem))
-    Right (Left problem) -> closing (FoldRefused problem)
-    Right (Right ()) -> pure ()
-  watched <- lift (startWatch settings.walkers node index.blocks)
-  watch <- either (closing . FilesRefused) pure watched
-  generation <- lift (newGeneration close)
-  follower <- lift $ do
-    current <- newTVarIO Current {layers = settledLayers index, generation}
-    watchRef <- newIORef watch
-    lock <- newMVar ()
-    pure Follower {settings, node, kinds = addressKinds node.network, current, watch = watchRef, lock}
-  -- The index to close is the one of the last fold, if the start folded.
-  -- A fold that a test stops throws: the index is closed then too.
-  let retireCurrent = retire . (\now -> now.generation) =<< readTVarIO follower.current
-  followed <- lift (follow follower named `onException` retireCurrent)
-  case followed of
-    Left problem -> lift retireCurrent >> throwE problem
-    Right _ -> pure follower
+start settings node named =
+  openIndex settings.index node >>= \case
+    Left failure -> pure (Left (IndexRefused failure))
+    Right (index, close) -> do
+      generation <- newGeneration close
+      current <- newTVarIO Current {layers = settledLayers index, generation}
+      let retireCurrent = retire . (\now -> now.generation) =<< readTVarIO current
+      started <- interruptible (runExceptT (prepare index current)) `onException` retireCurrent
+      either (\problem -> retireCurrent >> pure (Left problem)) (pure . Right) started
+  where
+    prepare index current = do
+      repaired <- lift (tryIO (undoStoppedFold settings.index.folder index.manifest))
+      either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) repaired
+      watch <- withExceptT FilesRefused (ExceptT (startWatch settings.walkers node index.blocks))
+      follower <- lift $ do
+        watchRef <- newIORef watch
+        lock <- newMVar ()
+        pure Follower {settings, node, kinds = addressKinds node.network, current, watch = watchRef, lock}
+      _ <- ExceptT (follow follower named)
+      pure follower
 
 -- | Brings the layers up to date with the chain that the node's files hold
 -- now, whose best block the node names, when it is known: see the head of
@@ -324,23 +339,33 @@ foldDue follower progress
           (taken, left) = takeOldest settings.foldSize layers.tip
       written <- lift (tryIO (foldBlocks settings.index.folder layers.settled.manifest taken settings.onFoldStep))
       manifest <- either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) written
-      (index, close) <- withExceptT IndexRefused (ExceptT (reopenIndex settings.index follower.node layers.settled))
-      unless (indexBelow index == tipBelow left && manifest.height == (tipBelow left).height) $ do
-        lift close
-        throwE (FoldRefused "the settled files after the fold do not end at the block below the tip layer")
-      generation <- lift (newGeneration close)
-      let folded = Layers {settled = index, tip = left}
+      folded <- ExceptT (switchIndex follower layers.settled manifest left)
       lift $ do
-        before <- readTVarIO follower.current
-        atomically (writeTVar follower.current Current {layers = folded, generation})
-        retire before.generation
         watch <- readIORef follower.watch
         -- Evaluated now: a fold of the start would otherwise hold the
         -- table of blocks of each index before it
-        writeIORef follower.watch $! settleWatch index.blocks watch
+        writeIORef follower.watch $! settleWatch folded.settled.blocks watch
       foldDue follower (Progress folded (progress.folded <> [manifest.height]))
   where
     settings = follower.settings
+
+-- | Opens the index that a fold wrote, given the index before it, the
+-- manifest of the fold and the blocks that the tip layer keeps, and
+-- gives new questions its layers. Masked from the opening to the
+-- publication: a stop between the two would leave the new index open.
+switchIndex :: Follower -> Index -> Manifest -> Tip -> IO (Either FollowFailure Layers)
+switchIndex follower before manifest left = mask_ . runExceptT $ do
+  (index, close) <- withExceptT IndexRefused (ExceptT (reopenIndex follower.settings.index follower.node before))
+  unless (indexBelow index == tipBelow left && manifest.height == (tipBelow left).height) $ do
+    lift close
+    throwE (FoldRefused "the settled files after the fold do not end at the block below the tip layer")
+  generation <- lift (newGeneration close)
+  let folded = Layers {settled = index, tip = left}
+  lift $ do
+    old <- readTVarIO follower.current
+    atomically (writeTVar follower.current Current {layers = folded, generation})
+    retire old.generation
+  pure folded
 
 -- | Gives new questions these layers, of the open index that they have
 -- now.

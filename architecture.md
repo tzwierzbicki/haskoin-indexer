@@ -26,9 +26,9 @@ This document proposes the design of an indexer that answers every question
   haskoin-store**, for the 11 routes that `hw` uses. So `hw` works without a
   change: the user gives it the address of the indexer. A comparison with
   a real haskoin-store gave the same bytes for 51,188 of 56,035 requests,
-  and decision 4 lists the causes of the others. Until the indexer
-  follows the chain, its `/health` fails, and `hw` refuses to sync with
-  it.
+  and decision 4 lists the causes of the others. The program follows the
+  blocks of the node's files. Until it has a connection to the node, it
+  has no mempool, its `/health` fails, and `hw` refuses to sync with it.
 - The price is a **dependency on a Bitcoin Core node on the same machine**,
   not pruned, and on the format of its undo files, which is internal to
   Bitcoin Core.
@@ -692,6 +692,24 @@ the one with the most work among the blocks that have undo data. A
 question runs on one value of the layers (`withLayers`), whatever the
 follower does meanwhile. One call runs at a time.
 
+**The calls of the program** (`Follow.Loop`). Until step 5, the program
+calls `followChain` every 5 seconds, with no hash. A call that finds
+nothing new costs 0.02 to 0.04 s, so the timer takes under 1% of a core,
+and a new block reaches the answers at most 5 seconds after the node
+wrote it. Step 5 replaces the timer by the message of the node, and the
+loop stays as it is. A failure leaves the layers of the last call that
+ended well, so the answers stay right and only get older. After a
+failure that may pass, the loop logs it and tries again a minute later:
+a best block or an undo record that the files do not hold yet, a read
+that the system refused, a fold that could not write. After one that no
+later call can mend, the program stops with its reason: a reorganisation
+deeper than the tip layer, node's files that no longer hold a settled
+block or that were replaced, an index that does not open after a fold,
+or bytes that cannot be right. The program never deletes its index; the
+message says when it must be built again. A request takes one value of
+the layers and keeps its index open until its answer is encoded, so the
+server answers during a fold, from the layers before it.
+
 **What the node's files hold** (`Follow.Watch`). At the start, the
 follower walks every block and undo file once, as step 1 of the first
 build does. It checks on the way that each settled block and its undo
@@ -801,9 +819,30 @@ it does not write would stay, and become a true spender once the count of
 transactions passes it. A test stops a fold after each of its steps, and
 checks that the next start gives the answers of an index built at once.
 
+**A stop.** A signal stops the program anywhere, during a start too: the
+start of the follower lets a stop end its walks and its folds, and
+closes the index, since the next start repairs what a fold left.
+Otherwise a stop waits for the end of the start, the threads of its
+walks included: it took 16 s after the signal in a fold of a start, and
+82 s in a walk on a machine at a load of 44. With it, a stop 5 s into a
+start ended the program in 0.08 s. On mainnet:
+
+- A start stopped 3 s into its fold. The next start repaired the index,
+  folded and served at 978,217, and `txs.dat`, `spenders.dat` and
+  `blocks.dat` were the same bytes as those of the index built at
+  978,084.
+- A program that served was stopped 3 s into the fold that block
+  978,219 made, and ended 0.16 s after the signal. A request during that
+  fold got its answer in 2 ms, from the layers before it. The next start
+  repaired the index, folded it to 978,119 and served in 36 s. Its
+  answers to 4,179 questions, with the tip layer, were those of a
+  follower of another index at the same block.
+
 **A reorganisation deeper than the tip layer** (more than 100 blocks) has
-never happened on Bitcoin. The indexer then builds everything again. On a
-test network, where it does happen, a build takes seconds to minutes.
+never happened on Bitcoin. The program then stops, and says that the
+index must be built again: the user deletes it, and the next start builds
+everything again. On a test network, where it does happen, a build takes
+seconds to minutes.
 
 ### Measured
 
@@ -1068,6 +1107,20 @@ wallet 79 to 90 ms: slower than on 4 cores. The 1,000 full transactions
 were faster. So 4 cores stay the default, and `--cores` serves a machine
 that answers large lists most.
 
+The program now answers from the settled files joined with the tip
+layer. A short run asked the same questions again, in the same scope, of
+the program on an index settled at 978,084 with blocks 978,085 to
+978,218 in its tip layer, at a load average of 4 to 7 (a node of the
+user built an index of its own). So the 6 latest blocks were blocks of
+the tip layer. The program started in 8.3 s, and answered within the
+spread of the table above: the four rows of the wallet in 0.73 s warm
+and 1.0 s cold, the transactions of a block of the tip layer (1,659 to
+3,799 transactions) in 61 to 111 ms, warm or cold, a full transaction
+100 times one after the other in 94 ms warm and 150 ms cold, and the
+pages of 200,000 items of `1HckjUpRGcrrRAtFaaCAUaGjsPx9oYmLaZ` in 1.2 to
+2.1 s. Its largest resident memory was 1.8 GB, most of it from the walk
+of the node's files at the start ("Following the chain").
+
 ## The code
 
 The indexer is a Haskell package that uses haskoin-core for the types of the
@@ -1152,13 +1205,14 @@ src/Haskoin/Indexer/
     Watch        input/output: the blocks and undo records that the files hold beside the settled ones
     Chain        pure: the chain above the last settled block, a reorganisation too deep
     Fold         input/output: the lowest blocks of the tip layer written into the settled files
+    Loop         input/output: the calls of the follower while the program serves, and its failures
   Web/         the routes of haskoin-store that the wallet asks, over HTTP
     Limits       the bounds of a request: items, offset, questions at once
     Routes       pure: the question of a request, or the error of haskoin-store
-    Answers      the answers as a record of functions, and those of the settled files
-    Health       pure: the report of /health without a node
+    Answers      the answers as a record of functions, those of one value of the layers, and their source
+    Health       pure: the report of /health without a connection to the node
     Application  the application of WAI: turns, bodies, encoding, failures to the log
-app/           the program: its options, the first build with its progress, the server
+app/           the program: its options, the first build with its progress, the follower, the server
 cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
@@ -1271,8 +1325,9 @@ shows that it limits the build.
   folds of 12 blocks, gives every answer of an index built at 240, and
   its flat files are those of an index built at the height of its last
   fold, byte for byte. Reorganisations from copies of the node's files cut
-  at earlier points, the refusals, and a fold stopped after each of its
-  steps are checked the same way. On mainnet, an index built at 977,940
+  at earlier points, the refusals, a fold stopped after each of its
+  steps, and a start that another thread stops while it folds are
+  checked the same way. On mainnet, an index built at 977,940
   and one built at 977,076 were followed to 978,184, with one fold and
   with 7 folds of 144 blocks, and compared with the index built at
   978,084: `txs.dat`, `spenders.dat` and `blocks.dat` are the same byte
@@ -1283,10 +1338,14 @@ shows that it limits the build.
 - **Answers against haskoin-store** (step 3): `bench/check/store_compare.py`
   makes a regtest chain, serves it with a real haskoin-store and with the
   indexer, and asks both the same requests; "Decisions for you", decision
-  4, gives the result. The chain has no unconfirmed transaction yet, since
-  the indexer has no mempool. The test suite pins each route on the
-  regtest data (`WebSpec`). The regtest of haskoin-wallet is to run
-  against the indexer once it follows the chain.
+  4, gives the result. Both servers follow the chain while it grows, and
+  the indexer folds once. The chain has no unconfirmed transaction yet,
+  since the indexer has no mempool. The test suite pins each route on the
+  regtest data (`WebSpec`), and the routes and the loop of a follower
+  (`Follow.LoopSpec`): a block of the tip layer, a block that joins at a
+  wake, an answer during a fold, each kind of failure, and a stop during
+  a fold that the next start repairs. The regtest of haskoin-wallet is to
+  run against the indexer once it has a mempool.
 - **Answers against the node and the bytes of the chain** (step 3): on the
   regtest chain, each answer of the settled files is compared with what
   the node says in `chain.json`, and each kind of damaged file gives its
@@ -1432,8 +1491,8 @@ shows that it limits the build.
 4. **The tip layer**: new blocks, reorganisations, folds, starts and
    crashes, as a library: `Follow` and `Layers`. It is written, checked
    on regtest against indexes built at once, and measured on mainnet
-   ("Following the chain"). Step 5 calls it from the channels to the
-   node.
+   ("Following the chain"). The program calls it every 5 seconds, until
+   step 5 calls it from the channels to the node.
 5. **The mempool, publishing and health.** After this step `hw` can use the
    indexer.
 6. **Join of base and recent**, then Bitcoin Cash.
@@ -1498,10 +1557,15 @@ shows that it limits the build.
    regtest chain of 287 blocks with every kind of output, a busy address,
    a transaction of 300 outputs, one of 300 inputs, times that go back,
    and a reorganisation that left a stale block and a deleted
-   transaction. Both servers got 56,035 requests: every route, method and
-   error, forms, and a grid of limits, offsets and starts on 8 addresses.
-   51,188 answers are the same bytes, with the same status and type. The
-   4,847 others have three causes, which the script counts apart:
+   transaction. Both servers follow the chain while the script makes it:
+   the first build of the indexer takes blocks 0 to 23, the program
+   serves from block 123 on, folds blocks 24 to 167 into its files, and
+   sees the stale block leave the chain. At the same best block, both
+   servers got 56,035 requests: every route, method and error, forms, and
+   a grid of limits, offsets and starts on 8 addresses. 51,188 answers are
+   the same bytes, with the same status and type, as when the indexer
+   served one first build of the whole chain. The 4,847 others have three
+   causes, which the script counts apart:
    - **A block of another branch** (93 answers), the first item above.
      `/block/heights` also gives the stale block at its height.
      `/transactions/block/HASH` of a stale block is `[]` in haskoin-store
@@ -1522,13 +1586,24 @@ shows that it limits the build.
    did not name `heights` as haskoin-store does.
 
    What the comparison does not ask differs by design until the indexer
-   follows the chain:
-   - `/health` answers 503: no peer, an old last block, and a warning
-     that the indexer serves the blocks of its first build only. `hw`
+   has a connection to its node:
+   - `/health` answers 503. Its best header and best block are the best
+     block of the node's files, and the age of the last block is the age
+     of that block, so these checks pass while the node gets blocks. It
+     has no peer, which is true, and the one check that fails. A warning
+     says that the indexer has no mempool and cannot publish. `hw`
      refuses a server whose health fails, so it does not sync with the
-     indexer yet. Through a proxy that answered `/health` as well, `hw`
-     synced a wallet of the public test mnemonic of BIP 39 on mainnet:
-     413 transactions on 89 addresses, in about a second.
+     indexer yet, and that is the intent: a sync that went on would mark
+     dead each unconfirmed transaction of the wallet, since the indexer
+     gives none, and would send the wallet's own again to a server that
+     cannot publish them. `Haskoin.Indexer.Web.Health` gives the reasons.
+     Through a proxy that only added a peer to `/health`, `hw` synced a
+     wallet of the public test mnemonic of BIP 39 on mainnet, at block
+     978,217 of the tip layer: a full sync, 93 requests in 1.5 s with the
+     start of its container, found nothing to change in the 413
+     transactions on 89 addresses of its sync at block 978,084. Without
+     the proxy, `hw sync` says: `The store at URL says it is not
+     healthy: it has no peer`.
    - `POST /transactions` of a transaction that no block holds answers
      500, as haskoin-store with no peer, and the log names the
      transaction.
@@ -1542,15 +1617,16 @@ shows that it limits the build.
 5. **A reorganisation deeper than 100 blocks rebuilds the index.** The
    alternative is code that takes blocks out of the settled files. I would
    not write it for a case that costs 30 minutes and has never happened on
-   mainnet. The follower refuses such a chain with `DeepReorganisation`,
-   and keeps answering from the layers it has; step 5 decides when to
-   build again.
+   mainnet. The follower refuses such a chain with `DeepReorganisation`.
+   The program then stops with a message that says to build the index
+   again, and does not delete the index by itself.
 6. **The command and its options. Made on 2026-11-30: a few conventional
    ones, which can change later.** One program, `haskoin-indexer`, with
    `--net`, `--node`, `--dir`, `--temp`, `--host`, `--port`,
    `--build-memory` and `--cores`; the README lists them with their
-   defaults. The first start builds the index and says how far it is; a
-   later start opens it. SIGINT and SIGTERM stop it.
+   defaults. The first start builds the index and says how far it is;
+   each start then opens it, and follows the node's files. SIGINT and
+   SIGTERM stop it.
 7. **The channels to the node.** haskoin-store has a ZeroMQ subscriber and
    an RPC client (`NodeZmq.hs`, `NodeRpc.hs`). The indexer can copy what it
    needs, or both can share them through a small library.

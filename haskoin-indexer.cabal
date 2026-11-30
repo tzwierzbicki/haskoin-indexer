@@ -95,6 +95,7 @@ library
       Haskoin.Indexer.Follow
       Haskoin.Indexer.Follow.Chain
       Haskoin.Indexer.Follow.Fold
+      Haskoin.Indexer.Follow.Loop
       Haskoin.Indexer.Follow.Watch
       Haskoin.Indexer.Kernel.Ids
       Haskoin.Indexer.Kernel.Mark
@@ -253,6 +254,7 @@ test-suite spec
       Haskoin.Indexer.Files.TxidsSpec
       Haskoin.Indexer.Files.TxsSpec
       Haskoin.Indexer.Files.VlqSpec
+      Haskoin.Indexer.Follow.LoopSpec
       Haskoin.Indexer.FollowSpec
       Haskoin.Indexer.Hex
       Haskoin.Indexer.Kernel.IdsSpec
@@ -397,7 +399,8 @@ benchmark follow
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T"
   build-depends:
-      async >=2.2.6 && <2.3
+      aeson >=2.2.5.1 && <2.3
+    , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , cereal >=0.5.8.3 && <0.6
@@ -408,12 +411,16 @@ benchmark follow
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-types >=0.12.6 && <0.13
+    , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
+    , wai >=3.2.5 && <3.3
+    , warp >=3.4.17 && <3.5
   default-language: GHC2024
 
 benchmark scan-chain

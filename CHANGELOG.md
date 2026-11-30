@@ -61,12 +61,19 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   from a small journal, and questions keep a consistent view during a
   fold.
 - The program `haskoin-indexer`: the first start builds the index and
-  says how far it is, a later start opens it, and SIGINT or SIGTERM stops
-  it. Options for the network, the node's folder, the index, the
-  temporary files, the address and port, the memory of the build and the
-  cores.
+  says how far it is, and each start then follows the blocks of the
+  node's files, every 5 seconds, and logs each block that joins or
+  leaves the chain and each fold. A failure that may pass is tried again;
+  one that cannot stops the program with its reason, such as a
+  reorganisation that needs a new build. SIGINT or SIGTERM stops it, also
+  during a fold. Options for the network, the node's folder, the index,
+  the temporary files, the address and port, the memory of the build and
+  the cores.
 - The HTTP routes of haskoin-store that haskoin-wallet asks, with the
-  same parameters, JSON, errors and status codes, compared with a real
-  haskoin-store on regtest. Bounds on the items and bytes of a request,
-  and on the questions answered at once. `/health` says that the indexer
-  does not follow the chain yet, and publishing a transaction is refused.
+  same parameters, JSON, errors and status codes, answered up to the
+  best block of the node's files, with one state of the chain for each
+  request, and compared with a real haskoin-store on regtest while both
+  follow the chain. Bounds on the items and bytes of a request, and on
+  the questions answered at once. Until the indexer has a connection to
+  its node, `/health` says that it has no peer and no mempool, and
+  publishing a transaction is refused.

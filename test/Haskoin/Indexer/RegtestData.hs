@@ -47,6 +47,7 @@ module Haskoin.Indexer.RegtestData
     loadChain,
     loadStale,
     loadChainAndStale,
+    hashAt,
 
     -- * The blocks of the reorganisations
     block40,
@@ -394,6 +395,13 @@ loadStale = loadJson "stale.json"
 -- then the stale blocks of @stale.json@.
 loadChainAndStale :: IO [NodeBlock]
 loadChainAndStale = (<>) <$> loadChain <*> loadStale
+
+-- | The hash of the first block at a height of a list of the node's
+-- blocks, as the node prints it.
+hashAt :: [NodeBlock] -> Int -> Text
+hashAt blocks height = case [block.hash | block <- blocks, block.height == height] of
+  hash : _ -> hash
+  [] -> error ("no block at height " <> show height)
 
 -- | The hashes of the blocks of the table \"Reorganisations and stale
 -- blocks\" of the README that the tests name: @blockN@ is the block of

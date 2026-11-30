@@ -23,20 +23,21 @@
 -- == The design
 --
 -- 'application' reads a request, finds its question
--- ("Haskoin.Indexer.Web.Routes"), asks the answers, and encodes the
--- answer with the encoders of haskoin-store-data. It holds no state of
--- its own besides the turns of the t'Gate', and takes the answers as a
--- record, so that a test runs it on a request that it makes, with no
--- socket, and the program runs it under Warp.
+-- ("Haskoin.Indexer.Web.Routes"), asks the answers of one state of the
+-- chain, and encodes the answer with the encoders of haskoin-store-data.
+-- It holds no state of its own besides the turns of the t'Gate', and
+-- takes the answers from a t'Source', so that a test runs it on a
+-- request that it makes, with no socket, and on answers of its own, and
+-- the program runs it under Warp on the answers of the follower.
 --
 -- What it adds to the routes:
 --
 -- * __Turns.__ At most 'atOnce' questions are answered at once. A
 --   question that finds no turn waits for one up to 'wait', and is then
 --   refused with 429, as haskoin-store refuses it when it is full. A
---   question keeps its turn until its answer is read and encoded whole;
---   only the bytes wait for the client outside it. A health check takes
---   no turn: it reads nothing.
+--   question keeps its turn, and its state of the chain, until its
+--   answer is read and encoded whole; only the bytes wait for the client
+--   outside them. A health check takes no turn: it reads nothing.
 -- * __A bound on each body.__ A form is read up to the bytes that its
 --   items may take ('formBytes'), and a transaction to publish up to
 --   twice the longest transaction in hex, as in haskoin-store. More is
@@ -73,7 +74,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Haskoin.Indexer.Answers (Limits (..))
 import Haskoin.Indexer.Settled.Index (Failure, describeFailure)
-import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..))
+import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Source (..), withAnswers)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), askedOf, isPublish, question)
 import Haskoin.Network.Data (Network)
@@ -94,18 +95,18 @@ newtype Gate = Gate (TVar Int)
 newGate :: IO Gate
 newGate = Gate <$> newTVarIO 0
 
--- | The routes, given a log, the bounds and the answers: see the head of
--- the module. The log takes one line for each request that went wrong
--- on the side of the server.
-application :: (String -> IO ()) -> WebLimits -> Gate -> Answers -> Application
-application logLine limits gate answers request respond =
-  readBody (if isPublish request then publishBytes answers.network else formBytes limits) request >>= \case
+-- | The routes, given a log, the bounds and where the answers come from:
+-- see the head of the module. The log takes one line for each request
+-- that went wrong on the side of the server.
+application :: (String -> IO ()) -> WebLimits -> Gate -> Source -> Application
+application logLine limits gate source request respond =
+  readBody (if isPublish request then publishBytes source.network else formBytes limits) request >>= \case
     Nothing -> respond (errorResponse RequestTooLarge)
-    Just body -> case question answers.network limits (askedOf request body) of
+    Just body -> case question source.network limits (askedOf request body) of
       Left refusal -> respond (errorResponse refusal)
-      Right Health -> answers.health >>= respond . healthResponse
+      Right Health -> withAnswers source (\answers -> answers.health) >>= respond . healthResponse
       Right asked ->
-        inTurn limits gate (safely (reply answers asked)) >>= \case
+        inTurn limits gate (safely (withAnswers source (\answers -> reply source.network answers asked))) >>= \case
           Nothing -> respond busyResponse
           Just (Right (response, note)) -> mapM_ (logLine . ((described <> ": ") <>)) note >> respond response
           Just (Left why) -> logLine (described <> ": " <> why) >> respond (errorResponse ServerError)
@@ -153,10 +154,11 @@ inTurn limits (Gate busy) action = mask $ \restore -> do
       writeTVar busy (count + 1)
       pure True
 
--- | The response to a question, with a line for the log when the
--- question went wrong for a reason that is not a failure of the files.
-reply :: Answers -> Question -> IO (Either Failure (Response, Maybe String))
-reply answers = \case
+-- | The response to a question, from answers of a network, with a line
+-- for the log when the question went wrong for a reason that is not a
+-- failure of the files.
+reply :: Network -> Answers -> Question -> IO (Either Failure (Response, Maybe String))
+reply network answers = \case
   BestBlock txs -> traverse (ok . one) =<< answers.bestBlock txs
   BlocksAtHeights txs heights -> traverse (ok . many) =<< answers.blocksAtHeights txs heights
   LatestBlocks txs -> traverse (ok . many) =<< answers.latestBlocks txs
@@ -172,16 +174,18 @@ reply answers = \case
     published tx = \case
       InBlock -> ok (toEncoding (TxId (txHash tx)))
       NoNode -> pure (errorResponse ServerError, Just ("cannot publish transaction " <> T.unpack (txHashToHex (txHash tx)) <> ": the indexer has no connection to its node"))
-    -- The answer is encoded whole here, in the turn of its question: the
-    -- encoding costs as much as the reads, and an error in it is a
-    -- failure of the question. Encoded later, as Warp sends the body, it
-    -- would take no turn and fail with no line in the log.
+    -- The answer is encoded whole here, in the turn of its question and
+    -- on its state of the chain: the encoding costs as much as the reads,
+    -- and an error in it is a failure of the question. Encoded later, as
+    -- Warp sends the body, it would take no turn, fail with no line in
+    -- the log, and could read what the files of a state that a fold
+    -- replaced no longer give.
     ok encoding = do
       let body = encodingToLazyByteString encoding
       _ <- evaluate (L.length body)
       pure (jsonResponse status200 [] body, Nothing)
     one :: (MarshalJSON Network a) => a -> Encoding
-    one = marshalEncoding answers.network
+    one = marshalEncoding network
     many :: (MarshalJSON Network a) => [a] -> Encoding
     many = list one
     withLimits paging answer =

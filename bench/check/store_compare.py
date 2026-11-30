@@ -2,13 +2,13 @@
 # haskoin-store, on a regtest chain made for it: the same request to both
 # servers, and the same status, type and bytes from both.
 #
-#   python3 -I bench/check/store_compare.py WORK --indexer BIN --first-build BIN
+#   python3 -I bench/check/store_compare.py WORK --indexer BIN
 #       [--bitcoind DIR] [--image IMAGE] [--ports FIRST] [--reuse] [--keep]
 #
 # WORK is a new folder for everything that the run makes: the node, the
 # database of haskoin-store, the index, the logs and differences.txt.
-# BIN are the program of the indexer and the benchmark `first-build`.
-# bitcoind and bitcoin-cli come from DIR, or from the PATH. haskoin-store
+# BIN is the program of the indexer. bitcoind and bitcoin-cli come from
+# DIR, or from the PATH. haskoin-store
 # and Valkey come from the image IMAGE (default
 # localhost/hw-regtest-services, the image of the regtest of
 # haskoin-wallet), which podman runs on the network of the machine.
@@ -16,13 +16,17 @@
 # The run:
 #
 # 1. starts a regtest node of its own in WORK/node, on the ports FIRST
-#    (RPC) and FIRST + 1 (peers), FIRST is 39201 by default, and makes a
-#    chain with every case that a wallet meets (`make_chain`);
-# 2. starts Valkey on FIRST + 2 and haskoin-store on FIRST + 3, a peer of
-#    the node, and waits until haskoin-store has the best block;
-# 3. builds the index of the node's files with no unsettled block
-#    (`first-build --unsettled 0`), so that both servers have the same
-#    best block, and serves it on FIRST + 4;
+#    (RPC) and FIRST + 1 (peers), FIRST is 39201 by default, and Valkey
+#    on FIRST + 2 and haskoin-store on FIRST + 3, a peer of the node;
+# 2. makes a chain with every case that a wallet meets (`make_chain`).
+#    After its first 123 blocks, it starts the indexer on FIRST + 4,
+#    which builds its index of blocks 0 to 23 and keeps the 100 others
+#    in its tip layer, then follows the node's files as the chain grows:
+#    its tip layer passes 244 blocks, and the indexer folds 144 of them
+#    into its files during the run. The reorganisation at the end of the
+#    chain is one that both servers see;
+# 3. waits until both servers have the best block of the node, and
+#    checks in the log of the indexer that it folded;
 # 4. asks both servers the same requests (`requests`), counts each
 #    difference whose cause architecture.md lists (`known`), and writes
 #    each other one to WORK/differences.txt, by kind;
@@ -37,7 +41,7 @@ from collections import Counter, defaultdict
 
 args = sys.argv[1:]
 if not args or args[0].startswith("-"):
-    sys.exit(__doc__ or "usage: store_compare.py WORK --indexer BIN --first-build BIN [...]")
+    sys.exit(__doc__ or "usage: store_compare.py WORK --indexer BIN [...]")
 WORK = os.path.abspath(args[0])
 
 
@@ -46,14 +50,13 @@ def option(name, default=None):
 
 
 INDEXER = option("--indexer")
-FIRST_BUILD = option("--first-build")
 BITCOIN = option("--bitcoind")
 IMAGE = option("--image", "localhost/hw-regtest-services")
 FIRST = int(option("--ports", "39201"))
 RPC, P2P, VALKEY, STORE, INDEX = FIRST, FIRST + 1, FIRST + 2, FIRST + 3, FIRST + 4
 REUSE, KEEP = "--reuse" in args, "--keep" in args
-if not INDEXER or not FIRST_BUILD:
-    sys.exit("give --indexer BIN and --first-build BIN")
+if not INDEXER:
+    sys.exit("give --indexer BIN")
 NODE = f"{WORK}/node"
 CONTAINERS = [f"compare-valkey-{FIRST}", f"compare-store-{FIRST}"]
 started = []
@@ -146,6 +149,9 @@ def make_chain():
     chain.mine(1, descriptor=descriptor(f"pk({keys[0]})"))
     chain.mine(1, descriptor=descriptor(f"multi(1,{keys[1]},{keys[2]})"))
     chain.mine(1, descriptor=descriptor("raw(6a0568656c6c6f)"))
+    # The indexer settles blocks 0 to 23, and follows from there: blocks
+    # 121 to 123 reach its files at its fold
+    start_indexer()
     chain.mine(100)
     # Addresses of each type, paid in several blocks
     users = [rpc("getnewaddress", "", t, wallet="users") for t in types for _ in range(25)]
@@ -195,7 +201,8 @@ def make_chain():
     # stale block, and the transaction that it held is deleted
     replaced = rpc("sendtoaddress", users[9], coins(3 * 10**7), wallet="users")
     stale = chain.mine(1)[0]
-    wait_for_store_best(stale)
+    wait_for_best(STORE, stale)
+    wait_for_best(INDEX, stale)
     rpc("invalidateblock", stale)
     rpc("bumpfee", replaced, wallet="users")
     chain.mine(3)
@@ -232,22 +239,22 @@ def best_hash(port):
         return None
 
 
-def wait_for_store_best(block):
+def wait_for_best(port, block):
+    """Waits until the server on a port has a block as its best block: the
+    indexer looks at the node's files every 5 seconds."""
     for _ in range(1200):
-        if best_hash(STORE) == block:
+        if best_hash(port) == block:
             return
         time.sleep(0.25)
-    sys.exit(f"haskoin-store did not reach block {block}")
+    sys.exit(f"the server on port {port} did not reach block {block}")
 
 
 # ---------------------------------------------------------------- the indexer
 
 
 def start_indexer():
-    blocks = f"{NODE}/regtest/blocks"
-    if not os.path.exists(f"{WORK}/index/manifest"):
-        with open(f"{WORK}/first-build.out", "w") as out:
-            subprocess.run([FIRST_BUILD, blocks, f"{WORK}/index", "--network", "btcreg", "--unsettled", "0"], check=True, stdout=out)
+    """Starts the indexer, which builds its index on its first start, and
+    waits until it serves."""
     log = open(f"{WORK}/indexer.out", "a")
     indexer = subprocess.Popen([INDEXER, "--net", "btcreg", "--node", NODE, "--dir", f"{WORK}/index", "--port", str(INDEX)],
                                stdout=log, stderr=open(f"{WORK}/indexer.err", "a"))
@@ -258,6 +265,12 @@ def start_indexer():
             return
         time.sleep(0.1)
     sys.exit("the indexer did not start")
+
+
+def folds():
+    """The lines of the log of the indexer that say what it followed."""
+    with open(f"{WORK}/indexer.err") as log:
+        return [line.rstrip("\n") for line in log if "settled" in line or "left the chain" in line]
 
 
 # ---------------------------------------------------------------- the requests
@@ -467,11 +480,15 @@ def main():
             start_store()
         if fresh:
             make_chain()
-        wait_for_store_best(rpc("getbestblockhash"))
         if not best_hash(INDEX):
             start_indexer()
-        if best_hash(INDEX) != best_hash(STORE):
-            sys.exit(f"the servers have other best blocks: {best_hash(STORE)} and {best_hash(INDEX)}")
+        best = rpc("getbestblockhash")
+        wait_for_best(STORE, best)
+        wait_for_best(INDEX, best)
+        for line in folds():
+            print(f"indexer: {line}", flush=True)
+        if not any("settled" in line for line in folds()):
+            sys.exit("the indexer did not fold: the comparison would ask its tip layer only")
         blocks, addresses, stale = chain_facts()
         compare(requests(blocks, addresses, stale), stale)
     finally:

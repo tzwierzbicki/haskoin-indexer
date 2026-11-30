@@ -4,16 +4,18 @@
 
 -- | Requests to the routes of the indexer, made and answered in memory:
 -- no socket and no server. A test makes the application with the
--- answers and the bounds that it wants ('serve'), asks it a request
--- ('call', 'get', 'post'), and reads the status, the headers and the
--- bytes of the body ('Reply').
+-- answers and the bounds that it wants ('serve', 'serveLayers',
+-- 'serveFollower'), asks it a request ('call', 'get', 'post'), and reads
+-- the status, the headers and the bytes of the body ('Reply'). The
+-- answers are those of regtest.
 --
 -- The package @wai-extra@, whose @Network.Wai.Test@ does the same, is not
 -- among the packages that the build may use.
 module Haskoin.Indexer.WebCalls
   ( Reply (..),
     serve,
-    serveIndex,
+    serveLayers,
+    serveFollower,
     serveLogged,
     call,
     get,
@@ -28,10 +30,12 @@ import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.CaseInsensitive qualified as CI
-import Haskoin.Indexer.Settled.Index (Index)
-import Haskoin.Indexer.Web.Answers (Answers, settledAnswers)
+import Haskoin.Indexer.Follow (Follower)
+import Haskoin.Indexer.Layers (Layers)
+import Haskoin.Indexer.Web.Answers (Answers, Source, fixedSource, followedSource, layerAnswers)
 import Haskoin.Indexer.Web.Application (application, newGate)
 import Haskoin.Indexer.Web.Limits (WebLimits)
+import Haskoin.Network.Constants (btcRegTest)
 import Network.HTTP.Types (Method, RequestHeaders, ResponseHeaders, decodePathSegments, parseQuery, statusCode)
 import Network.Wai (Application, RequestBodyLength (..), defaultRequest, responseToStream, setRequestBodyChunks)
 import Network.Wai.Internal (Request (..), ResponseReceived (..))
@@ -48,18 +52,28 @@ data Reply = Reply
 serve :: WebLimits -> Answers -> IO Application
 serve limits answers = fst <$> serveLogged limits answers
 
--- | The routes of the settled files of an index, with bounds, for the
+-- | The routes of layers that do not change, with bounds, for the
 -- version 0.1.0 of the indexer.
-serveIndex :: WebLimits -> Index -> IO Application
-serveIndex limits index = serve limits (settledAnswers "0.1.0" index)
+serveLayers :: WebLimits -> Layers -> IO Application
+serveLayers limits layers = serve limits (layerAnswers "0.1.0" layers)
+
+-- | The routes of the layers of a follower, with bounds, for the version
+-- 0.1.0 of the indexer: each request takes the layers of now.
+serveFollower :: WebLimits -> Follower -> IO Application
+serveFollower limits follower = fst <$> serveSource limits (followedSource btcRegTest "0.1.0" follower)
 
 -- | The routes, with bounds and answers, and what reads the lines of
 -- their log so far.
 serveLogged :: WebLimits -> Answers -> IO (Application, IO [String])
-serveLogged limits answers = do
+serveLogged limits answers = serveSource limits (fixedSource btcRegTest answers)
+
+-- | The routes, with bounds and where the answers come from, and what
+-- reads the lines of their log so far.
+serveSource :: WebLimits -> Source -> IO (Application, IO [String])
+serveSource limits source = do
   logged <- newIORef []
   gate <- newGate
-  pure (application (\line -> atomicModifyIORef' logged (\ls -> (ls <> [line], ()))) limits gate answers, readIORef logged)
+  pure (application (\line -> atomicModifyIORef' logged (\ls -> (ls <> [line], ()))) limits gate source, readIORef logged)
 
 -- | The reply of an application to a request: a method, a target (a path
 -- and its query, as a client writes them), headers and a body.

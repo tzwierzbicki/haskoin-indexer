@@ -21,14 +21,14 @@ files that say where things are.
 
 ## Status
 
-The indexer builds its index from the files of a Bitcoin Core node, and
-answers the routes of haskoin-store that haskoin-wallet asks, from the
-blocks of that index.
+The indexer builds its index from the files of a Bitcoin Core node,
+follows the blocks that the node writes to its files, and answers the
+routes of haskoin-store that haskoin-wallet asks, up to the best block of
+the node.
 
-It does not follow the chain yet. The index ends 100 blocks below the best
-block that the node had when the index was built, and it stays there. The
-indexer has no mempool, and it cannot publish a transaction. Its `/health`
-says so, and haskoin-wallet does not sync with it yet.
+It has no connection to the node yet. So it has no mempool, and it cannot
+publish a transaction. Its `/health` says so, and haskoin-wallet does not
+sync with it yet: a sync needs the transactions that no block holds yet.
 
 The design is in [architecture.md](architecture.md): the files, the first
 build, how the indexer follows the chain, the tests and the build order.
@@ -50,9 +50,12 @@ $ stack test
 The program `haskoin-indexer` has one command. The first start builds the
 index from the files of the node. For mainnet this took 7.5 minutes on a
 machine of 24 cores with a drive of flash, and 13 minutes inside 4 cores
-and 8 GB of the same machine. A start after that opens the index in about
-a second. Then the program answers requests until it gets SIGINT (Ctrl-C)
-or SIGTERM.
+and 8 GB of the same machine. The index holds the blocks up to 100 below
+the best block of the node. Each start then opens the index, and reads
+the blocks of the node's files above it into memory: on mainnet, 8 to 30
+seconds, and up to 40 when it writes blocks into its files at the same
+time. Then the program answers requests, and looks at the node's files
+every 5 seconds for new blocks, until it gets SIGINT (Ctrl-C) or SIGTERM.
 
 A first start on a regtest node whose data folder is `node`:
 
@@ -61,9 +64,9 @@ $ haskoin-indexer --net btcreg --node node --dir index
 Building the index in index from the block files in node/regtest/blocks.
 This takes a while. If the program stops, the next start goes on from the last step done.
 Read the list of the node's blocks in 0.0 s: the index takes blocks 0 to 140.
-The build may use 24 cores and 25.6 GiB of memory.
+The build may use 24 cores and 27.3 GiB of memory.
 Step 1 of 4: reading the blocks.
-Step 1 of 4 done in 0.0 s.
+Step 1 of 4 done in 0.1 s.
 Step 2 of 4: finding the input that spends each output.
 Step 2 of 4 done in 0.0 s.
 Step 3 of 4: sorting the ids of the transactions.
@@ -71,19 +74,21 @@ Step 3 of 4 done in 0.0 s.
 Step 4 of 4: sorting the addresses.
 Step 4 of 4 done in 0.0 s.
 The index is complete: blocks 0 to 140, in 0.1 s.
-Serving blocks 0 to 140 on 127.0.0.1:3000 with 4 cores.
-The indexer does not follow the chain yet: it answers from these blocks only.
+Opening the index and reading the node's newer blocks.
+Serving blocks 0 to 240 on 127.0.0.1:3000 with 4 cores.
+It follows the node's block files, but has no connection to the node yet: it has no mempool, and cannot publish a transaction.
 ```
 
 The times, the cores and the memory are those of the machine. A step of
 more than a few seconds also says how far it is, at each tenth: `Step 1 of
-4: 40%.`
+4: 40%.` The index holds blocks 0 to 140, and the program serves the 100
+blocks above them from memory.
 
 Then, from another terminal:
 
 ```console
 $ curl 'http://127.0.0.1:3000/address/balances?addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx'
-[{"address":"mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx","confirmed":6049871723,"unconfirmed":0,"utxo":258,"txs":258,"received":6049871723}]
+[{"address":"mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx","confirmed":5999989223,"unconfirmed":0,"utxo":4,"txs":260,"received":8549861723}]
 $ curl 'http://127.0.0.1:3000/address/balances'
 {"error":"user-error","message":"Missing parameter addresses"}
 ```
@@ -96,10 +101,16 @@ Stopped.
 ```
 
 A stop during the first build keeps what the build did. The next start goes
-on from the last step that the build completed.
+on from the last step that the build completed. A stop while the indexer
+writes blocks into its files, which it does about once a day, leaves
+files that the next start repairs.
+
+While it serves, the indexer writes on its standard error a line for each
+change of the chain, such as `Block 241 joined the chain.`: "Messages"
+lists the lines.
 
 On mainnet, the questions that haskoin-wallet asks at a sync of a wallet
-of 5,000 addresses took under a second in all, inside 4 cores and 8 GB:
+of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
 `architecture.md` gives each measure, in "Through HTTP".
 
 ## Options
@@ -113,7 +124,7 @@ of 5,000 addresses took under a second in all, inside 4 cores and 8 GB:
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
 | `--build-memory SIZE` | half of the memory available | The memory that the first build may use: bytes, or MiB and GiB with `M` and `G`, such as `8G` |
-| `--cores N` | `4` | The cores that answer requests, at most those of the machine. The first build uses all of them |
+| `--cores N` | `4` | The cores that answer requests and follow the chain, at most those of the machine. The first build and the start of the follower use all of them |
 | `--version` | | Prints the version |
 | `--help` | | Prints the options |
 
@@ -144,15 +155,17 @@ list also takes it under `POST`, in a form
 | `GET /health` | |
 | `POST /transactions` | the transaction in hex, in the body |
 
-Until the indexer follows the chain, two routes answer what haskoin-store
-answers when it has no connection to the network:
+Until the indexer has a connection to its node, two routes answer what
+haskoin-store answers when it has no connection to the network:
 
-- `GET /health` answers 503: no peer, and a last block that is old. A
-  warning in the answer says that the indexer serves the blocks of its
-  first build only.
+- `GET /health` answers 503: no peer. The best block and its age are
+  those of the node's files, and a warning in the answer says that the
+  indexer has no mempool and cannot publish a transaction.
+  haskoin-wallet refuses a server whose health fails: a sync needs the
+  transactions that no block holds yet, and it would mark them dead.
 - `POST /transactions` answers 500, a server error, for a transaction
-  that no block of the index holds, and the id of the transaction for
-  one that a block holds.
+  that no block holds, and the id of the transaction for one that a
+  block holds.
 
 The other routes of haskoin-store answer 404. The answers differ from those
 of haskoin-store in a few cases, which `architecture.md` lists under
@@ -191,9 +204,10 @@ The program prints these lines on its standard output:
 | `Step N of 4: P%.` | A tenth more of a step is done, when the last line is 5 seconds old |
 | `Step N of 4 done in TIME.` | A step is done |
 | `The index is complete: blocks 0 to HEIGHT, in TIME.` | The build is done |
-| `Serving blocks 0 to HEIGHT on ADDRESS:PORT with N cores.` | The server listens |
-| `The indexer does not follow the chain yet: it answers from these blocks only.` | The server listens |
-| `Stopping.` | A signal stops the server |
+| `Opening the index and reading the node's newer blocks.` | Each start, after the build |
+| `Serving blocks 0 to HEIGHT on ADDRESS:PORT with N cores.` | The server listens; HEIGHT is the best block of the node's files |
+| `It follows the node's block files, but has no connection to the node yet: it has no mempool, and cannot publish a transaction.` | The server listens |
+| `Stopping.` | A signal stops the program |
 | `Stopped.` | The program ends after a signal |
 
 It prints these on its standard error, and ends with the exit code 1:
@@ -204,10 +218,30 @@ It prints these on its standard error, and ends with the exit code 1:
 | `The build stopped: WHY.` | The first build failed; WHY says how |
 | `Cannot open the index: WHY.` | A file of the index is missing or does not match the manifest |
 | `The index in DIR is not one of the network NET: its first block is another.` | The index was built for another network |
+| `Cannot follow the chain: WHY` | The follower cannot go on, at the start or while it serves; the server stops first |
 | `Cannot serve on ADDRESS:PORT: WHY.` | The address or the port cannot be used |
 
-While it serves, it writes a line on its standard error for each request
-that failed on its side: the request, then why. A file of the index that
-holds what cannot be right is one reason; the client gets a server error,
-which names no file. A transaction to publish is another: `cannot publish
-transaction TXID: the indexer has no connection to its node`.
+`Cannot follow the chain` ends the program for a reason that no later try
+can mend. When WHY ends with `Build the index again.`, the node
+reorganised deeper than the 100 blocks that the indexer keeps in memory,
+or the node's files no longer hold the blocks of the index, as after a
+reindex. The indexer does not delete its index by itself: to build it
+again, delete the folder of the index, or give another with `--dir`, and
+start the indexer. For other reasons, such as files of the node that were
+replaced, a new start checks the files again.
+
+While it serves, it writes these lines on its standard error:
+
+| Line | When |
+|---|---|
+| `Block HEIGHT joined the chain.`, `Blocks FIRST to LAST joined the chain.` | The node's files hold new blocks of the best chain |
+| `Blocks FIRST to LAST left the chain.` | The node reorganised: these blocks are no longer in the best chain |
+| `The blocks up to HEIGHT are settled in the files of the index.` | The indexer wrote 144 blocks from memory into its files, about once a day |
+| `The indexer cannot follow the chain now, and tries again later: WHY` | A failure that may pass, such as a read that the system refused; the indexer tries again a minute later, and answers from the blocks it has meanwhile |
+| `METHOD TARGET: WHY` | A request failed on the side of the server |
+
+A request fails on the side of the server when a file of the index holds
+what cannot be right: the client gets a server error, which names no
+file. A transaction to publish is another case: `POST /transactions:
+cannot publish transaction TXID: the indexer has no connection to its
+node`.

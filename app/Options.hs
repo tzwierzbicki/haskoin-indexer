@@ -59,11 +59,10 @@ readOptions = execParser (info (parser <**> helper <**> versionOption) about)
         <> footer
           "The index is made from the block and undo files of the node, which \
           \must not be pruned. The first start builds it, and a start after \
-          \that opens it. For now the indexer serves the blocks of its first \
-          \build, which end 100 blocks below the best block of the node: it \
-          \does not follow the chain, has no mempool and cannot publish a \
-          \transaction. Its /health says so, and haskoin-wallet does not sync \
-          \with it yet."
+          \that opens it. The indexer then follows the blocks that the node \
+          \writes to its files. It has no connection to the node yet: it has \
+          \no mempool and cannot publish a transaction. Its /health says so, \
+          \and haskoin-wallet does not sync with it yet."
 
 -- | The parser of the options.
 parser :: Parser Options

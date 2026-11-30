@@ -22,8 +22,9 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Lazy qualified as L
 import Data.Foldable (toList)
 import Haskoin.Indexer.RegtestIndex
-import Haskoin.Indexer.Settled.Index (Failure (..), Index (..), IndexFile (..))
-import Haskoin.Indexer.Web.Answers (Answers (..), lastBlockAtOrBefore, settledAnswers)
+import Haskoin.Indexer.Layers (confirmed)
+import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..))
+import Haskoin.Indexer.Web.Answers (Answers (..), lastBlockAtOrBefore, layerAnswers)
 import Haskoin.Indexer.Web.Health (healthOf)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), defaultLimits)
 import Haskoin.Indexer.WebCalls
@@ -47,120 +48,120 @@ spec = aroundAll withRegtestIndex $ do
 answerSpec :: SpecWith Regtest
 answerSpec = describe "answers" $ do
   it "answers /block/best with block 240, the last block of the index, in the JSON of haskoin-store" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     -- The header of block 240 in chain.json; size and weight as the node
     -- gives them; work: 241 blocks of 2 each on regtest = 482; subsidy:
     -- 50 coins halved once at height 150 = 25 coins
     (.body) <$> get app "/block/best?notx=true"
       `shouldReturn` "{\"hash\":\"612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\",\"height\":240,\"mainchain\":true,\"previous\":\"11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2\",\"time\":1750149400,\"version\":805306368,\"bits\":545259519,\"nonce\":0,\"size\":252,\"tx\":[\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\"],\"merkle\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"subsidy\":2500000000,\"fees\":0,\"outputs\":0,\"work\":482,\"weight\":900}"
   it "gives an answer the type application/json" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     header "Content-Type" <$> get app "/block/best" `shouldReturn` Just "application/json"
   it "answers /transactions/raw with the hex of each transaction, as the block file holds it" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     (.body) <$> get app "/transactions/raw?txids=61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0"
       `shouldReturn` ("[\"" <> coinbase240 <> "\"]")
   it "answers /address/balances with the balance of each address, as the node's blocks give it" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     -- 4 unspent outputs: 2,499,990,000 + 499,999,223 + 2,000,000,000 +
     -- 1,000,000,000 = 5,999,989,223; 260 transactions; 8,549,861,723
     -- received in all
     (.body) <$> get app "/address/balances?addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx"
       `shouldReturn` "[{\"address\":\"mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx\",\"confirmed\":5999989223,\"unconfirmed\":0,\"utxo\":4,\"txs\":260,\"received\":8549861723}]"
   it "answers /block/heights with the blocks of the heights in their order, each once" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     heights . (.body) <$> get app "/block/heights?heights=2,1,2&notx=true" `shouldReturn` Just [Number 2, Number 1]
   it "answers the transactions of a block that the index does not have with 404" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/transactions/block/abababababababababababababababababababababababababababababababab" `shouldReturn` notFound
 
 listSpec :: SpecWith Regtest
 listSpec = describe "lists" $ do
   it "lists the newest transactions of an address, up to the limit" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=2"
       `shouldReturn` "[{\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"block\":{\"height\":209,\"position\":1}},{\"txid\":\"831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b\",\"block\":{\"height\":206,\"position\":1}}]"
   it "starts a list at the last block at or before a time" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     -- In chain.json, block 206 has the time 1,750,127,800 and block 207
     -- 1,750,128,400
     (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=1&height=1750128000"
       `shouldReturn` "[{\"txid\":\"831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b\",\"block\":{\"height\":206,\"position\":1}}]"
   it "starts a list at the block of a hash that is the hash of a block" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=1&height=1ce3f24ce4a3c68451f315a8ca12ad1767ead0c9463f5229807956a6f9257372"
       `shouldReturn` "[{\"txid\":\"831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b\",\"block\":{\"height\":206,\"position\":1}}]"
   it "starts a list at its newest item for a hash that is neither a transaction nor a block, as haskoin-store does" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=1&height=abababababababababababababababababababababababababababababababab"
       `shouldReturn` "[{\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"block\":{\"height\":209,\"position\":1}}]"
   it "gives the default count of the bounds when a request gives no limit" $ \regtest -> do
-    app <- serveIndex defaultLimits {defaultItems = 1} regtest.index
+    app <- serveLayers defaultLimits {defaultItems = 1} regtest.layers
     items . (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions" `shouldReturn` Just 1
   it "gives the most items of the bounds for a limit of 0" $ \regtest -> do
-    app <- serveIndex defaultLimits {maxItems = 3} regtest.index
+    app <- serveLayers defaultLimits {maxItems = 3} regtest.layers
     items . (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=0" `shouldReturn` Just 3
   it "gives the most items of the bounds for a limit above them" $ \regtest -> do
-    app <- serveIndex defaultLimits {maxItems = 3} regtest.index
+    app <- serveLayers defaultLimits {maxItems = 3} regtest.layers
     items . (.body) <$> get app "/address/unspent?addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx&limit=4" `shouldReturn` Just 3
   it "gives the most items of the bounds for a limit of 2^32, which haskoin-store cuts to 0 and takes for no limit" $ \regtest -> do
-    app <- serveIndex defaultLimits {maxItems = 3} regtest.index
+    app <- serveLayers defaultLimits {maxItems = 3} regtest.layers
     items . (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=4294967296" `shouldReturn` Just 3
 
 errorSpec :: SpecWith Regtest
 errorSpec = describe "errors" $ do
   it "answers a path that no route has with 404 and the error of haskoin-store" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/nowhere" `shouldReturn` notFound
   it "answers a route of haskoin-store that the wallet does not ask with 404" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/block/612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0" `shouldReturn` notFound
   it "answers an address of the path that does not parse with 404, as haskoin-store does" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/address/1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2/transactions" `shouldReturn` notFound
   it "refuses a parameter that the route does not take, and names it" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/block/best?foo=1" `shouldReturn` refused "Unknown parameter: foo"
   it "names the parameters of the first route passed over, so that /block/heights names heights too, as haskoin-store does" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/block/heights?heights=1&foo=2" `shouldReturn` refused "Unknown parameter: heights, foo"
   it "refuses a request without a parameter that its route needs" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/address/balances" `shouldReturn` refused "Missing parameter addresses"
   it "refuses a value that does not parse, and names the parameter and the value" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/block/best?notx=yes" `shouldReturn` refused "Invalid value for parameter notx: yes"
   it "refuses an address of another network in a parameter" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/address/balances?addresses=1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2" `shouldReturn` refused "Invalid value for parameter addresses: 1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"
   it "refuses an offset above 50,000" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?offset=50001" `shouldReturn` refused "offset exceeded: 50001 > 50000"
   it "refuses an offset of 2^32, which haskoin-store cuts to 0" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     get app "/address/unspent?addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx&offset=4294967296" `shouldReturn` refused "offset exceeded: 4294967296 > 50000"
   it "gives no block for a height of 2^32, which haskoin-store cuts to 0" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     (.body) <$> get app "/block/heights?heights=4294967296&notx=true" `shouldReturn` "[]"
 
 boundSpec :: SpecWith Regtest
 boundSpec = describe "bounds" $ do
   it "refuses more addresses than the bound of items" $ \regtest -> do
-    app <- serveIndex defaultLimits {maxItems = 2} regtest.index
+    app <- serveLayers defaultLimits {maxItems = 2} regtest.layers
     get app "/address/balances?addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx,mnG2dfiJg7X23GFk2fLuwY6DN9wpijnB3X,mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx"
       `shouldReturn` refused "Too many values for parameter addresses: 3 > 2"
   it "refuses more ids of transactions than the bound of full items" $ \regtest -> do
-    app <- serveIndex defaultLimits {maxFullItems = 1} regtest.index
+    app <- serveLayers defaultLimits {maxFullItems = 1} regtest.layers
     get app "/transactions/raw?txids=61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0,61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0"
       `shouldReturn` refused "Too many values for parameter txids: 2 > 1"
   it "bounds the heights of blocks with the ids of their transactions as full items" $ \regtest -> do
-    app <- serveIndex defaultLimits {maxFullItems = 1} regtest.index
+    app <- serveLayers defaultLimits {maxFullItems = 1} regtest.layers
     get app "/block/heights?heights=1,2" `shouldReturn` refused "Too many values for parameter heights: 2 > 1"
   it "bounds the heights of blocks without the ids of their transactions as items" $ \regtest -> do
-    app <- serveIndex defaultLimits {maxFullItems = 1} regtest.index
+    app <- serveLayers defaultLimits {maxFullItems = 1} regtest.layers
     heights . (.body) <$> get app "/block/heights?heights=1,2&notx=true" `shouldReturn` Just [Number 1, Number 2]
   it "refuses with 413 a form longer than 80 bytes for each item that a request may name" $ \regtest -> do
-    app <- serveIndex defaultLimits {maxItems = 2} regtest.index
+    app <- serveLayers defaultLimits {maxItems = 2} regtest.layers
     -- 80 bytes × 2 items = 160 bytes at most; this form has 10 + 151 = 161
     post app "/address/balances" "application/x-www-form-urlencoded" ("addresses=" <> L.replicate 151 0x61)
       `shouldReturn` Reply 413 [("Content-Type", "application/json")] "{\"error\":\"request-too-large\",\"message\":\"Request body too large\"}"
@@ -168,31 +169,31 @@ boundSpec = describe "bounds" $ do
 formSpec :: SpecWith Regtest
 formSpec = describe "forms and methods" $ do
   it "reads the parameters of a form in the body of a POST as those of the query" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     (.body) <$> post app "/address/balances" "application/x-www-form-urlencoded" "addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx"
       `shouldReturn` "[{\"address\":\"mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx\",\"confirmed\":5999989223,\"unconfirmed\":0,\"utxo\":4,\"txs\":260,\"received\":8549861723}]"
   it "reads no form whose type names a character set, as haskoin-store" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     post app "/address/balances" "application/x-www-form-urlencoded; charset=utf-8" "addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx"
       `shouldReturn` refused "Missing parameter addresses"
   it "answers HEAD as GET" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     (.status) <$> call app "HEAD" "/block/best" [] "" `shouldReturn` 200
 
 publishSpec :: SpecWith Regtest
 publishSpec = describe "POST /transactions" $ do
   it "answers a transaction that a block holds with its id" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     post app "/transactions" "text/plain" coinbase240
       `shouldReturn` Reply 200 [("Content-Type", "application/json")] "{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\"}"
   it "refuses a body that is not a transaction in hex" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     post app "/transactions" "text/plain" "zz" `shouldReturn` refused "Failed to parse request body"
   it "refuses a transaction with bytes after it" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     post app "/transactions" "text/plain" (coinbase240 <> "00") `shouldReturn` refused "Failed to parse request body"
   it "answers a transaction that no block holds with a server error, as haskoin-store does when it has no peer" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     -- The coinbase of block 240 with its lock time 239 (ef000000) made 240
     -- (f0000000): another transaction
     post app "/transactions" "text/plain" (L.dropEnd 8 coinbase240 <> "f0000000") `shouldReturn` serverError
@@ -207,7 +208,7 @@ serverSpec = describe "the server" $ do
     void (get app "/block/best?notx=true")
     logged `shouldReturn` ["GET /block/best?notx=true: The table of blocks of the index is damaged: /secret/folder/blocks.dat ends early"]
   it "answers with a server error an answer that fails while it is encoded" $ \regtest -> do
-    app <- serve defaultLimits (settledAnswers "0.1.0" regtest.index) {balances = \_ -> pure (Right [error "a balance that cannot be encoded"])}
+    app <- serve defaultLimits (layerAnswers "0.1.0" regtest.layers) {balances = \_ -> pure (Right [error "a balance that cannot be encoded"])}
     get app "/address/balances?addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx" `shouldReturn` serverError
   it "refuses a question with 429 when every turn is taken and none frees within the wait" $ \regtest -> do
     (app, release) <- heldTurn regtest
@@ -221,9 +222,9 @@ serverSpec = describe "the server" $ do
 healthSpec :: SpecWith Regtest
 healthSpec = describe "health" $ do
   it "answers /health with 503 and a time to come back, as haskoin-store does when it is not well" $ \regtest -> do
-    app <- serveIndex defaultLimits regtest.index
+    app <- serveLayers defaultLimits regtest.layers
     (\reply -> (reply.status, header "Retry-After" reply)) <$> get app "/health" `shouldReturn` (503, Just "5")
-  it "reports the last block of the index as the best header and the best block, its age, and no peer" $ \_ ->
+  it "reports the best block as the best header and the best block, with its age, and no peer" $ \_ ->
     -- 1,750,150,000 - 1,750,149,400 = 600 seconds
     healthOf btcRegTest "0.1.0" 1750150000 240 1750149400
       `shouldBe` HealthCheck
@@ -238,7 +239,7 @@ healthSpec = describe "health" $ do
           redis = Nothing,
           database = Nothing,
           mempool = Nothing,
-          warnings = ["The indexer has no connection to its node yet: it serves the blocks of its first build only, has no mempool, and cannot publish a transaction"]
+          warnings = ["The indexer has no connection to its node yet: it follows the blocks of the node's files, but has no mempool and cannot publish a transaction"]
         }
   it "is never well, even with a block of now, since it has no peer" $ \_ ->
     isOK (healthOf btcRegTest "0.1.0" 1750149400 240 1750149400) `shouldBe` False
@@ -248,13 +249,13 @@ timeSpec = describe "lastBlockAtOrBefore" $ do
   -- In chain.json, block 0 has the time 1,296,688,602, block 99
   -- 1,750,061,800, block 100 1,750,062,400 and block 240 1,750,149,400
   it "gives the block whose time is the time: 1,750,062,400 is block 100" $ \regtest ->
-    lastBlockAtOrBefore regtest.index.blocks 240 1750062400 `shouldBe` Just 100
+    lastBlockAtOrBefore (confirmed regtest.layers) 1750062400 `shouldBe` Just 100
   it "gives the block before a time between two blocks" $ \regtest ->
-    lastBlockAtOrBefore regtest.index.blocks 240 1750062399 `shouldBe` Just 99
+    lastBlockAtOrBefore (confirmed regtest.layers) 1750062399 `shouldBe` Just 99
   it "gives nothing for a time before the first block" $ \regtest ->
-    lastBlockAtOrBefore regtest.index.blocks 240 1296688601 `shouldBe` Nothing
+    lastBlockAtOrBefore (confirmed regtest.layers) 1296688601 `shouldBe` Nothing
   it "gives the last block for a time after it" $ \regtest ->
-    lastBlockAtOrBefore regtest.index.blocks 240 1800000000 `shouldBe` Just 240
+    lastBlockAtOrBefore (confirmed regtest.layers) 1800000000 `shouldBe` Just 240
 
 -- | The coinbase of block 240 as its block file holds it, unmasked: 171
 -- bytes, the size that the node gives.
@@ -276,7 +277,7 @@ serverError = Reply 500 [("Content-Type", "application/json")] "{\"error\":\"ser
 -- | The answers of the index, but a best block that a damaged table of
 -- blocks does not give.
 failing :: Regtest -> Answers
-failing regtest = (settledAnswers "0.1.0" regtest.index) {bestBlock = \_ -> pure (Left (IndexDefect TableOfBlocks "/secret/folder/blocks.dat ends early"))}
+failing regtest = (layerAnswers "0.1.0" regtest.layers) {bestBlock = \_ -> pure (Left (IndexDefect TableOfBlocks "/secret/folder/blocks.dat ends early"))}
 
 -- | The routes with one turn, which a question for the best block holds
 -- until the action given back is run.
@@ -284,7 +285,7 @@ heldTurn :: Regtest -> IO (Application, IO ())
 heldTurn regtest = do
   entered <- newEmptyMVar
   released <- newEmptyMVar
-  let holding = (settledAnswers "0.1.0" regtest.index) {bestBlock = \_ -> putMVar entered () >> takeMVar released >> pure (Left (Unreadable "released"))}
+  let holding = (layerAnswers "0.1.0" regtest.layers) {bestBlock = \_ -> putMVar entered () >> takeMVar released >> pure (Left (Unreadable "released"))}
   app <- serve defaultLimits {atOnce = 1, wait = 1000} holding
   void (forkIO (void (get app "/block/best?notx=true")))
   takeMVar entered

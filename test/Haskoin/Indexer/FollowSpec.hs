@@ -4,15 +4,16 @@
 
 module Haskoin.Indexer.FollowSpec (spec) where
 
+import Control.Concurrent (yield)
+import Control.Concurrent.Async (async, cancel, waitCatch)
+import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Exception (IOException, throwIO, try)
-import Control.Monad (forM_, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.ByteString qualified as BS
-import Data.IORef (atomicModifyIORef', newIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, sort)
-import Data.Text (Text)
 import Haskoin.Block.Common (BlockHash, headerHash)
 import Haskoin.Indexer.Answers (TxList (..), bestBlock, transactions)
-import Haskoin.Indexer.Build.FirstBuild qualified as FirstBuild
 import Haskoin.Indexer.Build.Runs (Stopped (..), builtIndex)
 import Haskoin.Indexer.Follow
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..))
@@ -22,12 +23,13 @@ import Haskoin.Indexer.Layers (Layers (..), settledLayers)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
-import Haskoin.Indexer.RegtestIndex (withIndexCopy)
+import Haskoin.Indexer.RegtestIndex (followerSettings, settledAt, withIndexCopy)
 import Haskoin.Indexer.Settled.Index (describeOpenFailure, settingsFor, withIndex)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Data (BlockData (..))
 import System.Directory (canonicalizePath, getSymbolicLinkTarget, listDirectory)
 import System.FilePath ((</>))
+import System.Timeout (timeout)
 import Test.Hspec
 
 spec :: Spec
@@ -110,6 +112,18 @@ spec = aroundAll withBuilds $ do
         filesOpenIn indexCopy
       open `shouldBe` []
 
+  describe "a start that another thread stops, as a signal does" $ do
+    it "ends while its fold works, before the fold reaches a point where it waits" $ \builds -> do
+      ended <- stoppedStart builds (\ended _ _ -> pure ended)
+      ended `shouldBe` Just ()
+    it "closes every file of the index" $ \builds -> do
+      open <- stoppedStart builds (\_ indexCopy _ -> filesOpenIn indexCopy)
+      open `shouldBe` []
+    it "leaves an index that the next start brings to the chain" $ \builds -> do
+      answers <- stoppedStart builds $ \_ indexCopy node ->
+        withFollower (followerSettings indexCopy) node Nothing (\follower -> withLayers follower everyAnswer)
+      fmap (`differences` builds.answers240) answers `shouldBe` Right []
+
 -- | The files of a folder that the program holds open.
 filesOpenIn :: FilePath -> IO [FilePath]
 filesOpenIn folder = do
@@ -145,8 +159,6 @@ withBuilds action =
         chain <- loadChain
         stale <- loadStale
         action Builds {at200, at224, answers200, answers224, answers240, chain, stale}
-  where
-    settledAt height settings = settings {FirstBuild.unsettledBlocks = 240 - height}
 
 -- | The hash of the block of the main chain at a height.
 mainHash :: Builds -> Int -> BlockHash
@@ -155,12 +167,6 @@ mainHash builds height = blockHash (hashAt builds.chain height)
 -- | The hash of the stale block at a height.
 staleHash :: Builds -> Int -> BlockHash
 staleHash builds height = blockHash (hashAt builds.stale height)
-
--- | The hash of the first block at a height, as the node prints it.
-hashAt :: [NodeBlock] -> Int -> Text
-hashAt blocks height = case [block.hash | block <- blocks, block.height == height] of
-  hash : _ -> hash
-  [] -> error ("no block at height " <> show height)
 
 -- | What a follower did while the node's files grew through the
 -- reorganisations of blocks 205 to 211, from an index settled at 200:
@@ -211,15 +217,30 @@ reorganised builds =
       pure Reorganised {builds, started, foundBefore, foundAfter, toMain, toRival, noUndo, toEnd, answers}
     either (fail . describeFollowFailure) pure run
 
--- | The settings of a follower of the index in a folder: a tip layer of
--- 10 blocks and folds of 12, so that the 40 blocks above 200 fold twice.
-followerSettings :: FilePath -> FollowSettings
-followerSettings folder = (followSettings (settingsFor folder)) {keep = 10, foldSize = 12}
-
 -- | The settings of a follower whose first fold stops after a step, as a
 -- stop of the program would.
 stopping :: FoldStep -> FollowSettings -> FollowSettings
 stopping step settings = settings {onFoldStep = \done -> when (done == step) (throwIO Stopped)}
+
+-- | Starts a follower on a copy of the index settled at 200, whose first
+-- fold works after its journal without a point where a stop could wait,
+-- as a fold that writes does; stops the start from another thread, as
+-- the program does on a signal; then runs an action with whether the
+-- stop ended the start within 10 seconds, the copy, and the node.
+stoppedStart :: Builds -> (Maybe () -> FilePath -> BlocksFolder -> IO a) -> IO a
+stoppedStart builds action =
+  onCopy builds $ \indexCopy node -> do
+    entered <- newEmptyMVar
+    released <- newIORef False
+    let work = readIORef released >>= \done -> unless done (yield >> work)
+        held = (followerSettings indexCopy) {onFoldStep = \step -> when (step == Journaled) (void (tryPutMVar entered ()) >> work)}
+    starting <- async (withFollower held node Nothing (\_ -> pure ()))
+    takeMVar entered
+    ended <- timeout 10000000 (cancel starting)
+    -- A start that the stop did not end goes on to its end
+    writeIORef released True
+    _ <- waitCatch starting
+    action ended indexCopy node
 
 -- | Runs an action on a copy of the index settled at 200, with the whole
 -- regtest folder.

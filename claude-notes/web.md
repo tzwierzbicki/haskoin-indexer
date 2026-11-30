@@ -1,9 +1,10 @@
 # The routes and the program
 
 What to know before work on the modules of `Haskoin.Indexer.Web`, the
-program in `app/`, `bench/check/store_compare.py` or `bench/http_load.py`.
-The design and the results are in `architecture.md`: decisions 1, 4, 6
-and 8, and "Through HTTP".
+program in `app/`, `Haskoin.Indexer.Follow.Loop`,
+`bench/check/store_compare.py` or `bench/http_load.py`. The design and
+the results are in `architecture.md`: decisions 1, 4, 6 and 8, "Through
+HTTP", and "The calls of the program" in "Following the chain".
 
 ## haskoin-store as the reference
 
@@ -20,11 +21,12 @@ and 8, and "Through HTTP".
 
 ## The comparison
 
-- `python3 -I bench/check/store_compare.py WORK --indexer BIN --first-build
-  BIN --bitcoind DIR --keep` keeps the chain and the servers; `--reuse`
-  then asks again without making the chain. After `--keep`, stop the node,
-  the containers `compare-store-39201` and `compare-valkey-39201`, and the
-  pid in `WORK/indexer.pid`.
+- `python3 -I bench/check/store_compare.py WORK --indexer BIN --bitcoind
+  DIR --keep` keeps the chain and the servers; `--reuse` then asks again
+  without making the chain. After `--keep`, stop the node, the containers
+  `compare-store-39201` and `compare-valkey-39201`, and the pid in
+  `WORK/indexer.pid`. The indexer's log of blocks and folds is
+  `WORK/indexer.err`.
 - Bitcoin Core 32 wallets skip the blocks older than their birth: with
   mocked times, call `setmocktime` before `createwallet`.
 - Amounts go to the RPC as strings of 8 decimals: a float is refused.
@@ -53,5 +55,5 @@ and 8, and "Through HTTP".
 - Its setup reads 5 lines for one network: the networks, the default
   network, the type, the journal, the server.
 - `hw sync` refuses a server whose `/health` fails, so it refuses the
-  indexer until it follows the chain. A proxy that answers `/health` as
-  well lets it sync.
+  indexer while it has no peer (`Web.Health` says why). A proxy that
+  answers `/health` with a peer lets it sync.
