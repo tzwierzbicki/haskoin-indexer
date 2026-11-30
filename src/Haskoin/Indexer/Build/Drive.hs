@@ -1,0 +1,159 @@
+-- |
+-- Module      : Haskoin.Indexer.Build.Drive
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- What the steps of the first build ask of the drive, beside the bucket
+-- files of "Haskoin.Indexer.Build.BucketFiles".
+--
+-- == The problem
+--
+-- A step is done when its marker is there, and the marker must say the
+-- truth after a loss of power. So every file of a step is written to
+-- the drive, and not only given to the system, before the marker, and
+-- the marker itself is there whole or not at all ('writeDurably',
+-- 'syncFile', 'syncFolder').
+--
+-- A flat file is written by several tasks, each at the place of its
+-- records, and read back by parts. It gets its whole size when it is
+-- created ('createFlat'), and a task reads or writes a part through a
+-- descriptor of its own ('readAt', 'writeAt'): the @unix@ package has
+-- no call that reads or writes at a place, so a descriptor that two
+-- tasks shared would have its place moved by one under the other.
+--
+-- The reads and the writes go through descriptors, with calls that
+-- leave the other threads of the program free: a read through a
+-- 'System.IO.Handle' holds one of the few threads of the runtime for as
+-- long as the drive takes.
+module Haskoin.Indexer.Build.Drive
+  ( -- * Files that are whole after a loss of power
+    writeDurably,
+    writeDurablyWith,
+    syncFile,
+    syncFolder,
+    removeIfThere,
+
+    -- * Flat files
+    createFlat,
+    readAt,
+    writeAt,
+
+    -- * Time
+    timed,
+  )
+where
+
+import Control.Exception (bracket, onException, throwIO, try)
+import Control.Monad (when)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.Word (Word8)
+import Foreign.Ptr (Ptr, plusPtr)
+import GHC.Clock (getMonotonicTime)
+import System.Directory (doesFileExist, removeFile, renameFile)
+import System.FilePath (takeDirectory)
+import System.IO (Handle, IOMode (WriteMode), SeekMode (AbsoluteSeek), withBinaryFile)
+import System.IO.Error (isFullError)
+import System.Posix.Fcntl (fileAllocate)
+import System.Posix.Files (setFdSize)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, fdWriteBuf, openFd)
+import System.Posix.Types (Fd)
+import System.Posix.Unistd (fileSynchronise)
+
+-- | Writes a file so that it is there whole, or not at all, also after a
+-- loss of power: under another name, to the drive, then renamed.
+writeDurably :: FilePath -> ByteString -> IO ()
+writeDurably path bytes = writeDurablyWith path (`BS.hPut` bytes)
+
+-- | Writes a file as 'writeDurably' does, with an action that writes
+-- its bytes: for a file that is not in memory whole. When the action
+-- fails, the file under the other name is removed, and the file that
+-- was there stays.
+writeDurablyWith :: FilePath -> (Handle -> IO ()) -> IO ()
+writeDurablyWith path write = do
+  (withBinaryFile temporary WriteMode write >> syncFile temporary) `onException` removeIfThere temporary
+  renameFile temporary path
+  syncFolder (takeDirectory path)
+  where
+    temporary = path <> ".new"
+
+-- | Has the system write a file to the drive.
+syncFile :: FilePath -> IO ()
+syncFile path = bracket (openFd path WriteOnly defaultFileFlags) closeFd fileSynchronise
+
+-- | Has the system write the names of the files of a folder to the
+-- drive.
+syncFolder :: FilePath -> IO ()
+syncFolder path = bracket (openFd path ReadOnly defaultFileFlags {directory = True}) closeFd fileSynchronise
+
+-- | Removes a file, if it is there.
+removeIfThere :: FilePath -> IO ()
+removeIfThere path = doesFileExist path >>= \there -> when there (removeFile path)
+
+-- | Creates a flat file of this size in bytes. The file system is asked
+-- for the whole room at once, so that it gives room in one piece when it
+-- can, and so that a drive that is too small is seen now: that error is
+-- thrown. A file system that cannot give room ahead sets the size only.
+-- A file that exists stops it: a step starts in folders that it has
+-- emptied.
+createFlat :: FilePath -> Int -> IO ()
+createFlat path size =
+  bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd $ \descriptor ->
+    when (size > 0) $ do
+      reserved <- try (fileAllocate descriptor 0 (fromIntegral size))
+      case reserved of
+        Left failure | isFullError failure -> throwIO failure
+        Left _ -> setFdSize descriptor (fromIntegral size)
+        Right () -> pure ()
+
+-- | The most bytes that one call of the system is asked to read or to
+-- write. Linux takes 2 GB less a page in one call, and gives fewer bytes
+-- than asked above that.
+largestCall :: Int
+largestCall = 1024 * 1024 * 1024
+
+-- | Reads this count of bytes at a place of a file into memory, through
+-- a descriptor that no other thread uses. Throws an 'IOError' when the
+-- file ends before: the path is for that message.
+readAt :: FilePath -> Fd -> Int -> Ptr Word8 -> Int -> IO ()
+readAt path descriptor at memory size = do
+  _ <- fdSeek descriptor AbsoluteSeek (fromIntegral at)
+  -- A read may give fewer bytes than it was asked for before the end of
+  -- the file: only a read that gives none says that the file ends
+  let fill got
+        | got >= size = pure ()
+        | otherwise =
+            fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (min largestCall (size - got))) >>= \case
+              0 -> ioError . userError $ path <> ": the file ends at byte " <> show (at + got) <> ", before the " <> show size <> " bytes that were to be read at byte " <> show at
+              more -> fill (got + fromIntegral more)
+  fill 0
+
+-- | Writes this count of bytes at a place of a flat file, through a
+-- descriptor that no other thread uses. Throws an 'IOError' when the
+-- system takes no byte, as on a drive that is full: the path is for
+-- that message.
+--
+-- Unlike a write at the end of a bucket file
+-- ('Haskoin.Indexer.Build.BucketFiles.writeWhole'), a write at a place
+-- that the system cut short is completed by a second call: nobody else
+-- writes these bytes of the file.
+writeAt :: FilePath -> Fd -> Int -> Ptr Word8 -> Int -> IO ()
+writeAt path descriptor at bytes size = do
+  _ <- fdSeek descriptor AbsoluteSeek (fromIntegral at)
+  let go written
+        | written >= size = pure ()
+        | otherwise =
+            fdWriteBuf descriptor (bytes `plusPtr` written) (fromIntegral (min largestCall (size - written))) >>= \case
+              0 -> ioError . userError $ path <> ": only " <> show written <> " of " <> show size <> " bytes could be written at byte " <> show at <> ". Is the drive full?"
+              more -> go (written + fromIntegral more)
+  go 0
+
+-- | The result of an action and the time it took, in seconds.
+timed :: IO a -> IO (a, Double)
+timed action = do
+  start <- getMonotonicTime
+  result <- action
+  end <- getMonotonicTime
+  pure (result, end - start)

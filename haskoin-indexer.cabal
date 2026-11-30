@@ -24,6 +24,7 @@ extra-source-files:
     cbits/haskoin_indexer_scan.h
     cbits/haskoin_indexer_sha256.h
     cbits/haskoin_indexer_sort.h
+    cbits/haskoin_indexer_spend.h
     test/data/regtest/README.md
     test/data/regtest/generate.py
     test/data/regtest/chain.json
@@ -48,11 +49,20 @@ extra-doc-files:
 library
   exposed-modules:
       Haskoin.Indexer
+      Haskoin.Indexer.Build.BlocksFile
       Haskoin.Indexer.Build.BucketFiles
       Haskoin.Indexer.Build.Doubt
+      Haskoin.Indexer.Build.Drive
       Haskoin.Indexer.Build.Scan
       Haskoin.Indexer.Build.ScanFiles
       Haskoin.Indexer.Build.ScanPlan
+      Haskoin.Indexer.Build.Spenders
+      Haskoin.Indexer.Build.SpendersFiles
+      Haskoin.Indexer.Build.SpendersPlan
+      Haskoin.Indexer.Build.SpendJoin
+      Haskoin.Indexer.Build.Tip
+      Haskoin.Indexer.Build.Twins
+      Haskoin.Indexer.Build.UnspentBits
       Haskoin.Indexer.Files.Address.Build
       Haskoin.Indexer.Files.Address.Join
       Haskoin.Indexer.Files.Address.Lookup
@@ -69,6 +79,7 @@ library
       Haskoin.Indexer.Kernel.ScanRecords
       Haskoin.Indexer.Kernel.Sha256
       Haskoin.Indexer.Kernel.Sort
+      Haskoin.Indexer.Kernel.Spend
       Haskoin.Indexer.Node.BlockFiles
       Haskoin.Indexer.Node.BlocksFolder
       Haskoin.Indexer.Node.BlockTable
@@ -95,6 +106,7 @@ library
       cbits/haskoin_indexer_scan.c
       cbits/haskoin_indexer_sha256.c
       cbits/haskoin_indexer_sort.c
+      cbits/haskoin_indexer_spend.c
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -143,11 +155,21 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Haskoin.Indexer.Build.BlocksFileSpec
       Haskoin.Indexer.Build.BucketFilesSpec
       Haskoin.Indexer.Build.DoubtSpec
+      Haskoin.Indexer.Build.DriveSpec
+      Haskoin.Indexer.Build.Runs
       Haskoin.Indexer.Build.ScanFilesSpec
       Haskoin.Indexer.Build.ScanPlanSpec
       Haskoin.Indexer.Build.ScanSpec
+      Haskoin.Indexer.Build.SpendersFilesSpec
+      Haskoin.Indexer.Build.SpendersPlanSpec
+      Haskoin.Indexer.Build.SpendersSpec
+      Haskoin.Indexer.Build.SpendJoinSpec
+      Haskoin.Indexer.Build.TipSpec
+      Haskoin.Indexer.Build.TwinsSpec
+      Haskoin.Indexer.Build.UnspentBitsSpec
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.Files.Address.BuildSpec
       Haskoin.Indexer.Files.Address.Cases
@@ -167,6 +189,7 @@ test-suite spec
       Haskoin.Indexer.Kernel.ScanSpec
       Haskoin.Indexer.Kernel.Sha256Spec
       Haskoin.Indexer.Kernel.SortSpec
+      Haskoin.Indexer.Kernel.SpendSpec
       Haskoin.Indexer.Node.BlockFilesSpec
       Haskoin.Indexer.Node.BlocksFolderSpec
       Haskoin.Indexer.Node.BlockTableSpec

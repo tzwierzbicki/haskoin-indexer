@@ -71,7 +71,9 @@
 --
 -- A block of a 'Haskoin.Indexer.Node.ChainMap.Doubt' is scanned alone
 -- first, with each record of the doubt, and gets the one that fits it
--- ("Haskoin.Indexer.Build.Doubt").
+-- ("Haskoin.Indexer.Build.Doubt"). The step leaves the record of each
+-- such block in a file of its own, for the table of blocks of step 3:
+-- a t'Haskoin.Indexer.Build.ScanFiles.SettledUndo'.
 --
 -- An 'IOError', such as a drive that is full, is thrown as it is.
 module Haskoin.Indexer.Build.Scan
@@ -116,11 +118,11 @@ import Data.Word (Word32, Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable, sizeOf)
-import GHC.Clock (getMonotonicTime)
 import Data.Serialize (decode)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Build.BucketFiles
 import Haskoin.Indexer.Build.Doubt (Claim (..), Settled (..), claims, holdsClaims, settleUndo)
+import Haskoin.Indexer.Build.Drive (createFlat, removeIfThere, syncFile, syncFolder, timed, writeAt, writeDurably)
 import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Build.ScanPlan
 import Haskoin.Indexer.Kernel.Route (Buckets, RouteError, Selector (..), drain, route, withBuckets)
@@ -133,13 +135,10 @@ import Haskoin.Indexer.Node.UndoFiles (checksumSize, decodeUndo)
 import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..))
 import Haskoin.Indexer.Scan.Plan (FileBlocks (..), fileBlocks, fileJobs, filesOfChain, firstTxNumbers, recordCapacity, recordsEnd, undoEnd)
 import Haskoin.Indexer.Scan.Totals (FailedBlock (..), Failure (..))
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, removePathForcibly, renameFile)
+import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath ((</>))
-import System.IO (SeekMode (AbsoluteSeek))
-import System.IO.Error (isFullError)
-import System.Posix.Fcntl (fileAllocate)
-import System.Posix.Files (fileSize, getFdStatus, setFdSize)
-import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, openFd)
+import System.Posix.Files (fileSize, getFdStatus)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, openFd)
 import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
@@ -349,8 +348,6 @@ startOver folders = do
   removePathForcibly (scanFolder folders)
   removeIfThere (txsFile folders)
   createDirectoryIfMissing True (scanFolder folders)
-  where
-    removeIfThere path = doesFileExist path >>= \there -> when there (removeFile path)
 
 -- | The bucket files that a plan has for a kind of record.
 bucketsOf :: Plan -> RecordKind -> Int
@@ -380,6 +377,8 @@ data Run = Run
     histories :: !BucketFiles,
     -- | the totals of each block, by height
     totals :: !(VSM.IOVector BlockResult),
+    -- | the undo record that each block of a doubt got
+    settled :: !(IORef [SettledUndo]),
     -- | the memory of the files that are loaded
     arena :: !Arena
   }
@@ -390,6 +389,7 @@ data Run = Run
 scanFromNothing :: Plan -> ScanFolders -> BlocksFolder -> ChainMap -> [Doubt] -> [FileBlocks] -> (Marker -> IO ()) -> (Int -> IO ()) -> IO (Marker, ScanCost)
 scanFromNothing plan folders node chain doubts files seal report = do
   totals <- VSM.new blocks
+  settled <- newIORef []
   createFlat (txsFile folders) (8 * transactions)
   createFlat (txIdsFile folders) (8 * transactions)
   withBucketFiles Spends $ \spends -> withBucketFiles Fundings $ \fundings -> withBucketFiles Histories $ \histories -> withArena $ \arena -> do
@@ -408,6 +408,7 @@ scanFromNothing plan folders node chain doubts files seal report = do
               fundings,
               histories,
               totals,
+              settled,
               arena
             }
     scanCost <- runTasks run files report
@@ -579,8 +580,8 @@ storeBatch run task blocks batch = do
     routed Even task.historyBuffers run.histories batch.histories
   ((), placed) <- timed $ do
     forM_ (placedRuns blocks) $ \(firstTx, from, count) -> do
-      VS.unsafeWith batch.txPlaces (\places -> writeAt task.txs (8 * firstTx) (places `plusPtr` (8 * from)) (8 * count))
-      VS.unsafeWith batch.txIds (\ids -> writeAt task.txIds (8 * firstTx) (ids `plusPtr` (8 * from)) (8 * count))
+      VS.unsafeWith batch.txPlaces (\places -> uncurry writeAt task.txs (8 * firstTx) (places `plusPtr` (8 * from)) (8 * count))
+      VS.unsafeWith batch.txIds (\ids -> uncurry writeAt task.txIds (8 * firstTx) (ids `plusPtr` (8 * from)) (8 * count))
     forM_ blocks $ \(job, result) -> VSM.write run.totals (fromIntegral job.height) result
   flushed <- readIORef writes
   pure mempty {routing = routes - flushed, writing = flushed + placed}
@@ -603,13 +604,6 @@ placedRuns = joined . snd . foldl' place (0, [])
     join ((firstTx, from, count) : later) (before, start, size) | before + size == firstTx && start + size == from = (before, start, size + count) : later
     join later run = run : later
 
--- | Writes bytes at a place of a flat file, through the descriptor of
--- one task.
-writeAt :: (FilePath, Fd) -> Int -> Ptr Word8 -> Int -> IO ()
-writeAt (path, descriptor) at bytes size = do
-  _ <- fdSeek descriptor AbsoluteSeek (fromIntegral at)
-  writeWhole path descriptor bytes size
-
 -- | The jobs of a file, where each block of a doubt has the undo record
 -- that fits it. Throws when a doubt cannot be settled.
 settleDoubts :: Run -> Loaded -> [BlockJob] -> IO [BlockJob]
@@ -623,13 +617,19 @@ settleDoubts run loaded jobs
       Just (hash, places) ->
         let scanWith place = either (const Nothing) Just (scanBlockRecords run.addresses (withUndo job place) loaded.blockBytes loaded.undoBytes)
          in case settleUndo scanWith (maybe id (:) job.undo places) of
-              Settled place -> pure (withUndo job place)
+              Settled place -> chosen job place
               -- The scan of the file refuses the block, with the reason
               NoneAccepted -> pure job
               Unsettled fitting ->
                 settleByChain run loaded job fitting >>= \case
-                  Just place -> pure (withUndo job place)
+                  Just place -> chosen job place
                   Nothing -> throwIO (DoubtUnsettled job.height hash loaded.blocks.file fitting)
+
+    -- The job with the record of its block, which the run keeps for
+    -- the file of the settled undo records
+    chosen job place = do
+      atomicModifyIORef' run.settled (\others -> (SettledUndo job.height place.offset place.size : others, ()))
+      pure (withUndo job place)
 
 -- | The undo record of a block among records that the scan accepts for
 -- it and that differ: the one whose every claim the chain holds, if
@@ -662,8 +662,8 @@ withUndo job place = BlockJob job.block (Just place) job.height job.firstTx job.
 -- | The end of a run whose every file is scanned: checks that the scan
 -- counted this many transactions, those of its blocks, and that the
 -- bucket files hold the records that the kernel counted, writes the
--- totals, has every file written to the drive, and gives the marker to
--- write.
+-- totals and the undo records of the blocks of doubts, has every file
+-- written to the drive, and gives the marker to write.
 finish :: Run -> Int -> IO Marker
 finish run transactions = do
   totals <- VS.unsafeFreeze run.totals
@@ -675,6 +675,8 @@ finish run transactions = do
   bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd $ \descriptor -> do
     VS.unsafeWith totals (\bytes -> writeWhole path descriptor (castPtr bytes) (48 * VS.length totals))
     fileSynchronise descriptor
+  settled <- sortOn (.height) <$> readIORef run.settled
+  unless (null settled) (writeDurably (settledFile run.folders) (encodeSettled settled))
   mapConcurrently_ syncBuckets [run.spends, run.fundings, run.histories]
   mapConcurrently_ syncFile [txsFile run.folders, txIdsFile run.folders]
   mapM_ syncFolder (run.folders.index : scanFolder run.folders : map (kindFolder run.folders) kinds)
@@ -700,41 +702,6 @@ finish run transactions = do
       unless (VU.all ((== 0) . (`mod` recordSize kind)) sizes) . throwIO . FilesDiffer $
         "a file of " <> show kind <> " does not hold whole records"
       pure (VU.map (`div` recordSize kind) sizes)
-
--- | Creates a flat file of this size in bytes. The file system is asked
--- for the whole room at once, so that it gives room in one piece when it
--- can, and so that a drive that is too small is seen now: that error is
--- thrown. A file system that cannot give room ahead sets the size only.
-createFlat :: FilePath -> Int -> IO ()
-createFlat path size =
-  bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd $ \descriptor ->
-    when (size > 0) $ do
-      reserved <- try (fileAllocate descriptor 0 (fromIntegral size))
-      case reserved of
-        Left failure | isFullError failure -> throwIO failure
-        Left _ -> setFdSize descriptor (fromIntegral size)
-        Right () -> pure ()
-
--- | Writes a file so that it is there whole, or not at all, also after a
--- loss of power: under another name, to the drive, then renamed.
-writeDurably :: FilePath -> ByteString -> IO ()
-writeDurably path bytes = do
-  BS.writeFile temporary bytes
-  syncFile temporary
-  renameFile temporary path
-  syncFolder (dropName path)
-  where
-    temporary = path <> ".new"
-    dropName = reverse . drop 1 . dropWhile (/= '/') . reverse
-
--- | Has the system write a file to the drive.
-syncFile :: FilePath -> IO ()
-syncFile path = bracket (openFd path WriteOnly defaultFileFlags) closeFd fileSynchronise
-
--- | Has the system write the names of the files of a folder to the
--- drive.
-syncFolder :: FilePath -> IO ()
-syncFolder path = bracket (openFd path ReadOnly defaultFileFlags {directory = True}) closeFd fileSynchronise
 
 -- | Memory of the C heap that is freed when the run ends, however it
 -- ends: the files that the readers load pass from thread to thread, and
@@ -784,11 +751,3 @@ readStart arena path wanted
                     0 -> pure got
                     more -> fill (got + fromIntegral more)
         (memory,) <$> fill 0
-
--- | The result of an action and the time it took, in seconds.
-timed :: IO a -> IO (a, Double)
-timed action = do
-  start <- getMonotonicTime
-  result <- action
-  end <- getMonotonicTime
-  pure (result, end - start)

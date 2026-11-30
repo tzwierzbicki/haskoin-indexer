@@ -175,6 +175,9 @@ Read a file before any work on what its line names.
   `package.yaml`, or hpack makes each main a module of the other.
 - Stack does not compile a file again after `touch`: prove "no warning" in
   a scratch copy with `--ghc-options=-fforce-recomp`.
+- A local binding without arguments, such as `stop = Left . Stopped rank`,
+  is not generalised under GHC2024: give it a signature.
+- `stack path --dist-dir` prints a path relative to the package.
 - `+RTS -hT` gives a census of the heap by type without a profiling build.
 - An output that pays to a public key has no address: `outputAddress` of
   haskoin-core answers `Nothing` for it. It has no place in the address file.

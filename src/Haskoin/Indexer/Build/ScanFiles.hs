@@ -27,6 +27,7 @@
 -- > BUILD/scan/spends/00000.dat   the spend records of a range of heights
 -- > BUILD/scan/fundings/00000.dat the funding records of a bucket of keys
 -- > BUILD/scan/histories/00000.dat  the history records of the same bucket
+-- > BUILD/scan/settled.dat        the undo records of the blocks of doubts
 -- > BUILD/scan/complete           the marker
 --
 -- * @txs.dat@ and @txids.dat@ are flat: the record of a transaction is
@@ -40,6 +41,9 @@
 --   record ('recordSize'), as "Haskoin.Indexer.Scan.BuildRecord" lays
 --   them out, every number with its most significant byte first. The
 --   sort kernel sorts a bucket by the first bytes of its records.
+-- * @settled.dat@ is there only when the chain has a block of a doubt
+--   ('Haskoin.Indexer.Node.ChainMap.Doubt'): it names the undo record
+--   that the scan chose for each such block, a t'SettledUndo'.
 --
 -- The file of a bucket of keys with rank N of C holds the records whose
 -- key starts with 4 bytes that, read as a number, times C, divided by
@@ -74,6 +78,13 @@ module Haskoin.Indexer.Build.ScanFiles
     kindFolder,
     bucketFile,
 
+    -- * The undo records of the doubts
+    SettledUndo (..),
+    settledFile,
+    encodeSettled,
+    decodeSettled,
+    readSettled,
+
     -- * The marker
     Marker (..),
     encodeMarker,
@@ -87,6 +98,7 @@ where
 
 import Control.Exception (IOException, try)
 import Control.Monad (replicateM, unless)
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
@@ -98,6 +110,7 @@ import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeight)
+import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Printf (printf)
@@ -134,6 +147,73 @@ totalsFile folders = scanFolder folders </> "totals.dat"
 -- | The marker of a complete step 2.
 markerFile :: ScanFolders -> FilePath
 markerFile folders = scanFolder folders </> "complete"
+
+-- | The undo record that step 2 chose for a block of a doubt
+-- ('Haskoin.Indexer.Node.ChainMap.Doubt'), which is not always the one
+-- that the map of the chain gives the block.
+--
+-- The map cannot tell which of the records of a doubt is the one of a
+-- block, and only a scan of the block can
+-- ("Haskoin.Indexer.Build.Doubt"). The table of blocks of the index
+-- names the undo record of each block, and step 3 writes it from the
+-- map, so step 2 leaves it what it found. Rejected: a second scan of
+-- these blocks by step 3, which would be the code of step 2 again.
+data SettledUndo = SettledUndo
+  { -- | the height of the block
+    height :: !BlockHeight,
+    -- | where its undo data starts in the undo file that has the number
+    -- of its block file
+    offset :: !Int,
+    -- | the bytes of its undo data, without the checksum
+    size :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The undo records of the blocks of doubts. Step 2 writes the file
+-- only when the chain has such a block: no file says that the map is
+-- right for every block.
+settledFile :: ScanFolders -> FilePath
+settledFile folders = scanFolder folders </> "settled.dat"
+
+-- | The first bytes of the file of the settled undo records.
+settledMagic :: ByteString
+settledMagic = "haskoin-indexer settled 1\n"
+
+-- | The bytes of the file of the settled undo records: the name and the
+-- version of the file, as a line of text, then 12 bytes for each
+-- record: the height, the offset and the size, 4 bytes each, least
+-- significant byte first.
+encodeSettled :: [SettledUndo] -> ByteString
+encodeSettled records = runPut $ do
+  putByteString settledMagic
+  mapM_ (\record -> putWord32le record.height >> mapM_ (putWord32le . fromIntegral) [record.offset, record.size]) records
+
+-- | The settled undo records from the bytes of their file, or why the
+-- bytes are not such a file.
+decodeSettled :: ByteString -> Either String [SettledUndo]
+decodeSettled bytes
+  | not (settledMagic `BS.isPrefixOf` bytes) = Left "not a file of settled undo records of this version"
+  | BS.length records `mod` 12 /= 0 = Left "the file of the settled undo records is cut"
+  | otherwise = runGet (replicateM (BS.length records `div` 12) record) records
+  where
+    records = BS.drop (BS.length settledMagic) bytes
+    record = do
+      height <- getWord32le
+      [offset, size] <- replicateM 2 (fromIntegral <$> getWord32le)
+      pure SettledUndo {height, offset, size}
+
+-- | The settled undo records of a build folder: none when step 2 wrote
+-- no file, and why a file that is there cannot be read.
+readSettled :: ScanFolders -> IO (Either String [SettledUndo])
+readSettled folders = do
+  there <- doesFileExist path
+  if not there
+    then pure (Right [])
+    else do
+      bytes <- try (BS.readFile path) :: IO (Either IOException ByteString)
+      pure (first show bytes >>= decodeSettled)
+  where
+    path = settledFile folders
 
 -- | The three kinds of record that go to bucket files.
 data RecordKind

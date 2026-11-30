@@ -72,6 +72,7 @@ library:
     - cbits/haskoin_indexer_scan.c
     - cbits/haskoin_indexer_sha256.c
     - cbits/haskoin_indexer_sort.c
+    - cbits/haskoin_indexer_spend.c
   include-dirs: cbits
   cc-options: -Wall -Wextra -O2
 executables:
@@ -103,8 +104,8 @@ benchmarks:
       - '"-with-rtsopts=-N -T"'
     dependencies:
       - haskoin-indexer
-  # Step 2 of the first build into files, with its plan, its speed and
-  # its memory: bench/FirstBuild.hs
+  # Steps 2 and 3 of the first build into files, together or one alone,
+  # each with its plan, its speed and its memory: bench/FirstBuild.hs
   first-build:
     main: FirstBuild.hs
     source-dirs: bench

@@ -136,7 +136,7 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 - **Map of the chain**: the list of the blocks of the main chain, with the
   place of each block and of its undo data in the node's files. The indexer
   makes it from the node's files, as step 1 of the first build.
-- **Kernel**: one of the four small parts of the indexer that are written
+- **Kernel**: one of the five small parts of the indexer that are written
   in C, because they do almost all the processor work of the first build.
 
 ## The settled files
@@ -300,11 +300,39 @@ Any other run deletes the files of step 2 and starts the step again.
 the usual bottleneck of an indexer. The undo data removes this lookup, as it
 removed the lookup of the spent outputs in step 2: the undo record of an
 input gives the height of the block that made the spent output. So the spend
-records are grouped by range of height, about 500 ranges. For one range, the
-ids of its transactions (24 MB) and its part of `spenders.dat` (32 MB) fit
-in memory. The task loads the ids, goes through the spend records of the
-range, and writes its part of `spenders.dat` in one piece. This step also
-sets one bit for each unspent output, in memory (0.5 GB).
+records are grouped by range of height, and the step has one task for each
+range. The outputs of a range are one part of `spenders.dat`. On mainnet a
+task holds 226 MB at most.
+
+A task loads the starts of the ids of the transactions of its range, and
+puts them in an index in memory. Then it reads its spend records in pieces.
+For each record, it finds the transaction with that start of id in the
+block of that height, computes the place of the output, and writes the
+number of the spender there. It builds its part of `spenders.dat` in memory
+and writes it in one piece. The index and this join are a kernel in C.
+
+The step also sets one bit for each unspent output. The bits are in memory
+during the step (0.5 GB for mainnet), and the step saves them to a temporary
+file for step 4. Tasks of two ranges can share a byte of the bits at their
+border: a task writes the bytes that are all its own with no lock, and the
+few bits at its borders under a lock.
+
+Every spend record is checked, because a wrong undo record that the scanner
+could not detect shows here. The step stops the build, with a message that
+names the spend, on a record whose block holds no transaction with that
+start of id, whose transaction has no such output, or whose output has a
+spender already.
+
+The step writes `blocks.dat` too, from the map of the chain and the totals
+of step 2. The first transaction number and the first output number of a
+block are the sums of the counts of the blocks before it, and they are
+known only when step 2 is complete.
+
+Steps 3 to 5 continue the build of the tip that the marker of step 2 names.
+The node gets a new block about every ten minutes, and a build takes
+minutes: a later step that took the best chain of the moment would not fit
+the files of step 2. The blocks above that tip are not read. The indexer
+follows them when the build is complete.
 
 **Step 4: addresses.** For each bucket of address keys: load it (about 170
 MB), sort it by key and transaction number, and write one record for each
@@ -521,6 +549,7 @@ src/Haskoin/Indexer/
     ScanRecords  the scan that fills the arrays of the records of step 2
     Sort         the sort of an array of fixed-size records by a key
     Route        the copy of each record of an array to the buffer of its bucket
+    Spend        the index of the transactions of a range and the join of step 3
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -536,6 +565,15 @@ src/Haskoin/Indexer/
     BucketFiles  input/output: the open bucket files of one kind
     Doubt        pure: which undo record of a doubt the chain holds
     Scan         input/output: step 2, from the map to its files
+    Tip          pure: the chain of the build, which is the one of the marker
+    Drive        input/output: a file written safely, a read and a write at a place
+    SpendersPlan pure: the work and the memory of each range of step 3
+    SpendersFiles the files of step 3, the layout of the bits and the marker
+    SpendJoin    pure: the rules of the join of step 3, slowly
+    UnspentBits  pure: the bits of a range
+    BlocksFile   pure: the records of blocks.dat from the map and the totals
+    Twins        which of two transactions with the same start of id is meant
+    Spenders     input/output: step 3, from the files of step 2 to its own
   Files/       pure: one module for each settled file, its format, read and write
     Blocks, Txs, Spenders, Txids, Manifest
     Sorted       the blocks of a sorted file and the table of first keys
@@ -544,8 +582,8 @@ src/Haskoin/Indexer/
   Layers/      pure: tip layer, mempool layer, the join of the three layers
   Follow       new blocks, reorganisations, folds
   Web/         the 11 routes
-cbits/         the four kernels in C: SHA-256, the scanner, the router, the sort
-bench/         tools of the developers: the scans and step 2, measured
+cbits/         the kernels in C: SHA-256, the scanner, the router, the sort, the join
+bench/         tools of the developers: the scans and the steps of the build, measured
 ```
 
 Pure code and input/output are apart. The formats, the block summary, the
@@ -555,7 +593,7 @@ start to end, listen to the node.
 
 ### The kernels in C
 
-Haskell is the language of the indexer. Four small parts of the first build
+Haskell is the language of the indexer. Five small parts of the first build
 do almost all of its processor work, and they are written in C. I call them
 kernels. Cabal and Stack compile C files of a package with no other tool, as
 haskoin-store does for its own.
@@ -593,6 +631,15 @@ haskoin-store does for its own.
   second, 5 to 9 times as many as `qsort` of the C library: about 5 minutes
   of one core for steps 4 and 5 together. A version with a second buffer
   was at most 1.3 times as fast for twice the memory, and was rejected.
+
+- **The join of step 3.** It puts the transactions of a range of heights
+  in a table by the first 8 bytes of their id, then writes the spender of
+  each spend record at the place of its output, 16 records at a time so
+  that the processor fetches their memory together. It refuses each record
+  that does not fit the chain. The loop was first written in Haskell and
+  measured on mainnet: the join took three quarters of the time of the
+  threads, and step 3 took 99 seconds inside 4 cores, against 59 with the
+  kernel.
 
 Four rules keep the C small and safe:
 
@@ -676,16 +723,23 @@ limits the build.
    input. When the scanner accepts several records that differ, the chain
    decides: the block at the height that the undo data names must hold that
    output, with that amount and that script. A doubt that no record
-   settles stops the build. Such a doubt needs two rival blocks with the
+   settles stops the build. Step 2 writes the record that it chose for each
+   such block to a file, so that `blocks.dat` names the right undo data. Such a doubt needs two rival blocks with the
    same count of transactions in one file, so it is rare.
 5. The first block has no undo record. A coinbase has no entry in the undo
    record of its block.
 6. Two coinbase transactions of 2010 have the same id as two earlier ones.
    The `txids` file returns the later one, as the node does. The spend
-   records carry the height, so they name the right one.
+   records carry the height, so they name the right one. None of the four
+   outputs is spent. The node counts the later output of each pair only:
+   the earlier one was replaced in its set of unspent outputs. Step 3
+   leaves the bit of the earlier ones as unspent, which is wrong for a
+   balance: step 4 must not count them.
 7. Two transactions can share the first 8 bytes of their id. A lookup reads
    the transaction and compares the full id. In step 3, the height tells
-   them apart, and when it does not, the full ids are read.
+   them apart. When it does not, because both are in one block, the step
+   reads that block and the block of the spender in the node's files and
+   compares the full ids. Mainnet has no such pair up to height 978,169.
 8. An input can spend an output of its own block. The undo data covers the
    first build. At the tip, the lookup also searches the block in progress.
 9. An address that appears several times in one transaction has that

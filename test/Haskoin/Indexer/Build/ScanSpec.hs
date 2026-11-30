@@ -14,34 +14,31 @@
 module Haskoin.Indexer.Build.ScanSpec (spec) where
 
 import Control.Monad (forM, forM_)
-import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Char (digitToInt)
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (sort, sortOn)
+import Data.List (sort)
 import Data.Maybe (isJust)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (Storable)
-import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Build.Runs
 import Haskoin.Indexer.Build.Scan
 import Haskoin.Indexer.Build.ScanFiles
-import Haskoin.Indexer.Build.ScanPlan (Plan (..))
 import Haskoin.Indexer.Hex (blockHash, hex)
 import Haskoin.Indexer.Kernel.Scan (Refusal (..), ScanError (..))
 import Haskoin.Indexer.Kernel.ScanRecords (UndoPlace (..))
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), openBlocksFolder)
+import Haskoin.Indexer.Node.BlocksFolder (Survey (..), openBlocksFolder)
 import Haskoin.Indexer.Node.ChainMap (ChainBlock (..), Doubt (..), Pairing (..), bestChain, chainBlock)
 import Haskoin.Indexer.RegtestData
-import Haskoin.Indexer.RegtestReads
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Scan.BuildRecord
 import Haskoin.Indexer.Scan.RecordCases (loadAsked, referenceRecords)
 import Haskoin.Indexer.Scan.Totals (FailedBlock (..), Failure (..))
 import Haskoin.Network.Constants (btcRegTest)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -249,6 +246,8 @@ failureSpec = describe "a failed block" $ do
 -- here gets the checksum of its new bytes after the hash of block 209,
 -- by Python's hashlib, so the two records differ and both have a right
 -- checksum: a doubt, in which the map gives block 210 the second record.
+-- In the first two cases the record of block 210 is then the one of its
+-- rival, which has the bytes that its own record had.
 doubtSpec :: Spec
 doubtSpec = describe "a block of a doubt" $ do
   it "gets the other record of the doubt when the scanner refuses the one that the map gave it" $
@@ -283,8 +282,12 @@ doubtSpec = describe "a block of a doubt" $ do
         unchanged <- scanInto plainOut inOrder blocksFolder
         fmap (.marker) changed `shouldBe` fmap (.marker) unchanged
         written <- writtenFiles out
-        map fst written `shouldBe` ["build/scan/complete", "build/scan/fundings/00000.dat", "build/scan/histories/00000.dat", "build/scan/spends/00000.dat", "build/scan/totals.dat", "build/scan/txids.dat", "index/txs.dat"]
-        writtenFiles plainOut `shouldReturn` written
+        map fst written `shouldBe` ["build/scan/complete", "build/scan/fundings/00000.dat", "build/scan/histories/00000.dat", "build/scan/settled.dat", "build/scan/spends/00000.dat", "build/scan/totals.dat", "build/scan/txids.dat", "index/txs.dat"]
+        -- One file more than the plain folder, which has no doubt: it
+        -- names the record of block 210, height d2, at offset 10,049 =
+        -- 2741, of 27 = 1b bytes
+        lookup "build/scan/settled.dat" written `shouldBe` Just ("haskoin-indexer settled 1\n" <> hex "d2000000" <> hex "41270000" <> hex "1b000000")
+        writtenFiles plainOut `shouldReturn` filter ((/= "build/scan/settled.dat") . fst) written
 
 -- | What the node and the reference say of each of the 241 blocks of the
 -- main chain, by height.
@@ -331,62 +334,6 @@ firstByte :: AddressKey -> Int
 firstByte addressKey = case filter (/= '"') (show addressKey) of
   high : low : _ -> 16 * digitToInt high + digitToInt low
   _ -> error "an address key with no byte"
-
--- | The records of a file that holds whole records of one type.
-recordsOf :: (Storable a) => FilePath -> IO [a]
-recordsOf path = maybe (fail (path <> " does not hold whole records")) (pure . VS.toList) . storedRecords =<< BS.readFile path
-
--- | Every file under a folder, by its path from the folder, with its
--- bytes.
-writtenFiles :: FilePath -> IO [(FilePath, ByteString)]
-writtenFiles root = sortOn fst <$> go ""
-  where
-    go at = do
-      names <- listDirectory (root </> at)
-      fmap concat . forM names $ \name -> do
-        let path = if null at then name else at <> "/" <> name
-        folder <- doesDirectoryExist (root </> path)
-        if folder then go path else (\bytes -> [(path, bytes)]) <$> BS.readFile (root </> path)
-
--- | A plan of three scans, with this count of buckets of keys, these
--- ranges of heights and these bytes for each buffer.
-planWith :: Int -> [BlockHeight] -> Int -> Plan
-planWith keyBuckets ranges bufferBytes =
-  Plan {scanners = 3, readers = 2, filesInMemory = 4, keyBuckets, heightRanges = VU.fromList ranges, idBuckets = 1, bufferBytes}
-
--- | Four buckets of keys, three ranges of heights, and buffers of 64
--- bytes: two funding records, three spend records or four history
--- records.
-plain :: Plan
-plain = planWith 4 [0, 100, 200] 64
-
--- | One scan of one file at a time and one bucket of each kind: the
--- records are in the files in the order of the scan.
-inOrder :: Plan
-inOrder = Plan {scanners = 1, readers = 1, filesInMemory = 1, keyBuckets = 1, heightRanges = VU.fromList [0], idBuckets = 1, bufferBytes = 4096}
-
--- | The index folder and the build folder of a test, in its temporary
--- folder.
-foldersIn :: FilePath -> ScanFolders
-foldersIn out = ScanFolders (out </> "index") (out </> "build")
-
--- | A folder of the regtest network, open, with its survey.
-surveyed :: FilePath -> IO (BlocksFolder, Survey)
-surveyed path = (,) <$> openBlocksFolder btcRegTest path <*> surveyOf path
-
--- | Step 2 with a plan on the main chain of a folder of the regtest
--- network, with the doubts of its survey, into the folders of a test.
-scanInto :: FilePath -> Plan -> FilePath -> IO (Either ScanFailure Scanned)
-scanInto out plan path = do
-  (folder, survey) <- surveyed path
-  scanWithPlan plan (foldersIn out) folder (bestChain survey.tree survey.pairing) survey.pairing.doubts (\_ -> pure ())
-
--- | Step 2 into a new temporary folder, which must succeed: the action
--- gets the folders and what the step gives.
-scanned :: Plan -> FilePath -> (ScanFolders -> Scanned -> IO a) -> IO a
-scanned plan path action =
-  withFolderOf [] $ \out ->
-    scanInto out plan path >>= either (fail . describeFailure) (action (foldersIn out))
 
 -- | Block 121 as a failed block: 575 bytes at offset 33,035 of
 -- blk00000.dat (files.json).

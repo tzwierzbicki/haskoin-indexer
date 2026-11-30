@@ -22,6 +22,20 @@ build". The formats of the settled files have their own note.
   plan: all the records of one address are in one bucket, and some buckets
   are 20 times the median.
 
+## Using step 3
+
+- `Build.Spenders.spendersToFiles settings folder tree pairing report`. It
+  takes the tree, not a chain: it works on the chain of the marker of step
+  2 (`Build.Tip.markedChain`), never on the best chain of the moment.
+- It writes `INDEX/blocks.dat`, `INDEX/spenders.dat`, and under
+  `BUILD/spenders` the bits `unspent` (layout in `Build/SpendersFiles.hs`)
+  and the marker `complete`. `Build/SpendJoin.hs` is the slow reference of
+  the kernel `Kernel/Spend.hs`.
+- The specs of the steps share `test/Haskoin/Indexer/Build/Runs.hs`
+  (`scanned`, `spent`, `overwriteAt`). Its plan `plain` has ranges 0, 100,
+  200: the regtest chain of 128 blocks has an empty range past its end.
+- A new kernel needs its line under `c-sources` in `package.yaml`.
+
 ## Traps
 
 - `unix` 2.8.8.0 has no `pwrite`: each scan has a descriptor of its own for
@@ -35,9 +49,11 @@ build". The formats of the settled files have their own note.
 
 ## Measuring
 
-- Benchmark `first-build BLOCKS INDEX [--build F] [--memory S] [--files
-  A-B] [--scanners N] [--readers N] [--in-memory N] [--buffer S]
-  [--key-buckets N] [--ranges N]`. It shares `bench/Measure.hs` with
+- Benchmark `first-build BLOCKS INDEX [--step N] [--build F] [--memory S]
+  [--delete-spends] [--files A-B] [--scanners N] [--readers N]
+  [--in-memory N] [--buffer S] [--key-buckets N] [--ranges N]`. `--step 3`
+  runs step 3 alone and cannot reach step 2: to run it again, delete
+  `BUILD/spenders/complete` only. It shares `bench/Measure.hs` with
   `scan-chain`. Build it as `claude-notes/scanner.md` says, "Measuring".
 - `/tmp` of the development machine is memory. The output of a run goes to
   a folder on a drive, and is deleted after the run.

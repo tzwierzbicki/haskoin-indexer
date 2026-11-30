@@ -1,0 +1,140 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- | The steps of the first build on a folder of the regtest network,
+-- into the temporary folder of a test: for the specs of the steps. A
+-- spec of a later step runs the steps before it through here, and does
+-- not have its own copy of a run.
+--
+-- This module runs the code under test, as
+-- "Haskoin.Indexer.RegtestReads" does: what a step wrote is compared
+-- with "Haskoin.Indexer.RegtestData" by the spec.
+module Haskoin.Indexer.Build.Runs
+  ( -- * The folders of a test
+    foldersIn,
+    surveyed,
+    recordsOf,
+    writtenFiles,
+    overwriteAt,
+
+    -- * Step 2
+    planWith,
+    plain,
+    inOrder,
+    scanInto,
+    scanned,
+
+    -- * Step 3
+    spendersWith,
+    spendersInto,
+    spent,
+  )
+where
+
+import Control.Monad (forM)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.List (sortOn)
+import Data.Vector.Storable qualified as VS
+import Data.Vector.Unboxed qualified as VU
+import Foreign.Storable (Storable)
+import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Build.Scan
+import Haskoin.Indexer.Build.ScanFiles
+import Haskoin.Indexer.Build.ScanPlan (Machine (..), Plan (..))
+import Haskoin.Indexer.Build.Spenders qualified as Spenders
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), openBlocksFolder)
+import Haskoin.Indexer.Node.ChainMap (Pairing (..), bestChain)
+import Haskoin.Indexer.RegtestData
+import Haskoin.Indexer.RegtestReads
+import Haskoin.Network.Constants (btcRegTest)
+import System.Directory (doesDirectoryExist, listDirectory)
+import System.FilePath ((</>))
+
+-- | The records of a file that holds whole records of one type.
+recordsOf :: (Storable a) => FilePath -> IO [a]
+recordsOf path = maybe (fail (path <> " does not hold whole records")) (pure . VS.toList) . storedRecords =<< BS.readFile path
+
+-- | Every file under a folder, by its path from the folder, with its
+-- bytes.
+writtenFiles :: FilePath -> IO [(FilePath, ByteString)]
+writtenFiles root = sortOn fst <$> go ""
+  where
+    go at = do
+      names <- listDirectory (root </> at)
+      fmap concat . forM names $ \name -> do
+        let path = if null at then name else at <> "/" <> name
+        folder <- doesDirectoryExist (root </> path)
+        if folder then go path else (\bytes -> [(path, bytes)]) <$> BS.readFile (root </> path)
+
+-- | Puts these bytes at an offset of a file that a step wrote, in the
+-- place of the bytes that are there: for a test of the step after it on
+-- a file that is not what it should be.
+overwriteAt :: FilePath -> Int -> ByteString -> IO ()
+overwriteAt path at bytes = do
+  file <- BS.readFile path
+  BS.writeFile path (BS.take at file <> bytes <> BS.drop (at + BS.length bytes) file)
+
+-- | A plan of three scans, with this count of buckets of keys, these
+-- ranges of heights and these bytes for each buffer.
+planWith :: Int -> [BlockHeight] -> Int -> Plan
+planWith keyBuckets ranges bufferBytes =
+  Plan {scanners = 3, readers = 2, filesInMemory = 4, keyBuckets, heightRanges = VU.fromList ranges, idBuckets = 1, bufferBytes}
+
+-- | Four buckets of keys, three ranges of heights, and buffers of 64
+-- bytes: two funding records, three spend records or four history
+-- records.
+plain :: Plan
+plain = planWith 4 [0, 100, 200] 64
+
+-- | One scan of one file at a time and one bucket of each kind: the
+-- records are in the files in the order of the scan.
+inOrder :: Plan
+inOrder = Plan {scanners = 1, readers = 1, filesInMemory = 1, keyBuckets = 1, heightRanges = VU.fromList [0], idBuckets = 1, bufferBytes = 4096}
+
+-- | The index folder and the build folder of a test, in its temporary
+-- folder.
+foldersIn :: FilePath -> ScanFolders
+foldersIn out = ScanFolders (out </> "index") (out </> "build")
+
+-- | A folder of the regtest network, open, with its survey.
+surveyed :: FilePath -> IO (BlocksFolder, Survey)
+surveyed path = (,) <$> openBlocksFolder btcRegTest path <*> surveyOf path
+
+-- | Step 2 with a plan on the main chain of a folder of the regtest
+-- network, with the doubts of its survey, into the folders of a test.
+scanInto :: FilePath -> Plan -> FilePath -> IO (Either ScanFailure Scanned)
+scanInto out plan path = do
+  (folder, survey) <- surveyed path
+  scanWithPlan plan (foldersIn out) folder (bestChain survey.tree survey.pairing) survey.pairing.doubts (\_ -> pure ())
+
+-- | Step 2 into a new temporary folder, which must succeed: the action
+-- gets the folders and what the step gives.
+scanned :: Plan -> FilePath -> (ScanFolders -> Scanned -> IO a) -> IO a
+scanned plan path action =
+  withFolderOf [] $ \out ->
+    scanInto out plan path >>= either (fail . describeFailure) (action (foldersIn out))
+
+-- | Step 3 on what step 2 left in the folders of a test, with the
+-- survey of a folder of the regtest network, for this count of
+-- processors and this memory in bytes, and with what it does with the
+-- spend records of step 2.
+spendersWith :: Spenders.SpendFiles -> FilePath -> Int -> Int -> FilePath -> IO (Either Spenders.SpendersFailure Spenders.Spent)
+spendersWith spendFiles out processors memory path = do
+  (folder, survey) <- surveyed path
+  let settings = Spenders.Settings {folders = foldersIn out, machine = Machine {processors, memory, openFiles = 1024}, spendFiles}
+  Spenders.spendersToFiles settings folder survey.tree survey.pairing (\_ -> pure ())
+
+-- | The same, which leaves the spend records of step 2 where they are.
+spendersInto :: FilePath -> Int -> Int -> FilePath -> IO (Either Spenders.SpendersFailure Spenders.Spent)
+spendersInto = spendersWith Spenders.KeepSpendFiles
+
+-- | Steps 2 and 3 on the regtest folder into a new temporary folder,
+-- with a plan of step 2, and this count of processors and this memory
+-- for step 3. Both must succeed: the action gets the folders and what
+-- step 3 gives.
+spent :: Plan -> Int -> Int -> (ScanFolders -> Spenders.Spent -> IO a) -> IO a
+spent plan processors memory action =
+  withFolderOf [] $ \out -> do
+    _ <- scanInto out plan blocksFolder >>= either (fail . describeFailure) pure
+    spendersInto out processors memory blocksFolder >>= either (fail . Spenders.describeSpendersFailure) (action (foldersIn out))

@@ -77,6 +77,41 @@ spec = do
         BS.writeFile (out </> "scan" </> "complete") (encodeMarker marker)
         readMarker (ScanFolders out out) `shouldReturn` Just marker
 
+  describe "the file of the settled undo records" $ do
+    it "is settled.dat, in the folder scan of the build folder" $
+      settledFile folders `shouldBe` "/build/scan/settled.dat"
+    it "holds the name and the version of the file, then 12 bytes for each block: its height, the offset and the size of its undo data, least significant byte first" $
+      encodeSettled [SettledUndo 210 10049 27, SettledUndo 70000 16777216 5]
+        `shouldBe` BS.concat
+          [ "haskoin-indexer settled 1\n",
+            -- 210 = d2, 10,049 = 2741, 27 = 1b
+            hex "d2000000" <> hex "41270000" <> hex "1b000000",
+            -- 70,000 = 011170, 16,777,216 = 01000000
+            hex "70110100" <> hex "00000001" <> hex "05000000"
+          ]
+    it "is read back as it was written" $
+      decodeSettled (encodeSettled [SettledUndo 210 10049 27, SettledUndo 70000 16777216 5])
+        `shouldBe` Right [SettledUndo 210 10049 27, SettledUndo 70000 16777216 5]
+    it "is refused when a record is cut" $
+      decodeSettled (BS.take 37 (encodeSettled [SettledUndo 210 10049 27]))
+        `shouldBe` Left "the file of the settled undo records is cut"
+    it "is refused when it is of another version" $
+      decodeSettled ("haskoin-indexer settled 2\n" <> hex "d2000000412700001b000000")
+        `shouldBe` Left "not a file of settled undo records of this version"
+    it "names no block when step 2 wrote no file" $
+      withFolderOf [] $ \out ->
+        readSettled (ScanFolders out out) `shouldReturn` Right []
+    it "names the blocks of the file of the folder" $
+      withFolderOf [] $ \out -> do
+        createDirectoryIfMissing True (out </> "scan")
+        BS.writeFile (out </> "scan" </> "settled.dat") (encodeSettled [SettledUndo 210 10049 27])
+        readSettled (ScanFolders out out) `shouldReturn` Right [SettledUndo 210 10049 27]
+    it "is refused when the file of the folder is not one" $
+      withFolderOf [] $ \out -> do
+        createDirectoryIfMissing True (out </> "scan")
+        BS.writeFile (out </> "scan" </> "settled.dat") "half a file"
+        readSettled (ScanFolders out out) `shouldReturn` Left "not a file of settled undo records of this version"
+
   describe "storedRecords" $ do
     it "reads the totals of a block from 48 bytes: the amount and the fees in 8 bytes each, then 8 counts of 4 bytes, least significant byte first" $
       storedRecords (hex "00f2052a01000000" <> hex "1027000000000000" <> hex "3f020000" <> hex "02000000" <> hex "01000000" <> hex "03000000" <> hex "07000000" <> hex "02000000" <> hex "04000000" <> hex "01000000")
