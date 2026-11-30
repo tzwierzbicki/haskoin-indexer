@@ -22,6 +22,7 @@ tested-with:
 extra-source-files:
     cbits/haskoin_indexer_scan.h
     cbits/haskoin_indexer_sha256.h
+    cbits/haskoin_indexer_sort.h
     test/data/regtest/README.md
     test/data/regtest/generate.py
     test/data/regtest/chain.json
@@ -49,6 +50,7 @@ library
       Haskoin.Indexer.Kernel.Scan
       Haskoin.Indexer.Kernel.ScanRecords
       Haskoin.Indexer.Kernel.Sha256
+      Haskoin.Indexer.Kernel.Sort
       Haskoin.Indexer.Node.BlockFiles
       Haskoin.Indexer.Node.BlocksFolder
       Haskoin.Indexer.Node.BlockTable
@@ -73,6 +75,7 @@ library
   c-sources:
       cbits/haskoin_indexer_scan.c
       cbits/haskoin_indexer_sha256.c
+      cbits/haskoin_indexer_sort.c
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -123,6 +126,7 @@ test-suite spec
       Haskoin.Indexer.Kernel.ScanRecordsSpec
       Haskoin.Indexer.Kernel.ScanSpec
       Haskoin.Indexer.Kernel.Sha256Spec
+      Haskoin.Indexer.Kernel.SortSpec
       Haskoin.Indexer.Node.BlockFilesSpec
       Haskoin.Indexer.Node.BlocksFolderSpec
       Haskoin.Indexer.Node.BlockTableSpec
