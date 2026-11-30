@@ -150,6 +150,9 @@ Read a file before any work on what its line names.
   read hex (`Hash256` in the order of the hash, `TxHash` reversed).
 - hspec: data loaded inside `ioProperty` is loaded for every case. Load it
   once with `beforeAll`.
+- Before a helper is written in a spec, look in `test/Haskoin/Indexer`:
+  `RegtestData` loads the regtest data without the code under test,
+  `RegtestReads` gives it through the readers, `Hex` decodes hex.
 - Python that imports `generate.py` leaves a `__pycache__` in the test
   data: run it with `-B`.
 

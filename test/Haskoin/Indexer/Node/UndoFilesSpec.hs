@@ -13,7 +13,6 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Either (isLeft)
-import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
@@ -21,12 +20,13 @@ import Data.Serialize.Get (runGet)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
 import Foreign.Ptr (plusPtr)
-import Haskoin.Block.Common (BlockHash, hexToBlockHash)
+import Haskoin.Block.Common (BlockHash)
+import Haskoin.Indexer.Hex (blockHash, hex)
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Indexer.RegtestData
-import Haskoin.Network.Constants (btcRegTest)
-import Haskoin.Util (decodeHex, encodeHex)
+import Haskoin.Indexer.RegtestReads
+import Haskoin.Util (encodeHex)
 import Test.Hspec
 
 spec :: Spec
@@ -55,8 +55,8 @@ spec = do
     it "finds the same 13 records in rev00004.dat with the 1,048,043 zero bytes of the node put back" $ do
       masked <- loadUndoFile 4
       regtestKey <- loadKey
-      Right cut <- pure (walkBytes regtestKey 4 masked)
-      Right whole <- pure (walkBytes regtestKey 4 (masked <> BS.replicate 1048043 0))
+      Right cut <- pure (walkUndoBytes regtestKey 4 masked)
+      Right whole <- pure (walkUndoBytes regtestKey 4 (masked <> BS.replicate 1048043 0))
       length whole.records `shouldBe` 13
       whole.records `shouldBe` cut.records
       -- The records of the file end at byte 533
@@ -66,11 +66,11 @@ spec = do
       regtestKey <- loadKey
       -- The last undo data of rev00000.dat is at offset 6102: its record
       -- starts 8 bytes before
-      walkBytes regtestKey 0 (BS.dropEnd 1 masked) `shouldBe` Left (TruncatedRecord 0 6094)
+      walkUndoBytes regtestKey 0 (BS.dropEnd 1 masked) `shouldBe` Left (TruncatedRecord 0 6094)
     it "refuses a file that ends after the length of its last record" $ do
       masked <- loadUndoFile 0
       regtestKey <- loadKey
-      walkBytes regtestKey 0 (BS.take 6102 masked) `shouldBe` Left (TruncatedRecord 0 6094)
+      walkUndoBytes regtestKey 0 (BS.take 6102 masked) `shouldBe` Left (TruncatedRecord 0 6094)
 
   describe "undoChecksum" $ do
     it "gives the undo data of block 1, the byte 00, the checksum that files.json has" $
@@ -294,12 +294,6 @@ amountExamples =
     (0x1406f40, 2100000000000000, "21 million coins")
   ]
 
-block40, stale40, block210, stale210 :: Text
-block40 = "3eb9d366b6260602a3b1ee388dcefa6462b154576f2534e47438e227af7223b2"
-stale40 = "2f1043c4ef8bb764e93c9d9c3c64feb6dc4385d20e131d95a0d3d4369503b788"
-block210 = "19d8e4857c950efbddb7e9cd95f09baf53fcbcda2983f73547798d315817b6a7"
-stale210 = "3ae79920d50f053cf17d50f470c19766566c2c727a8e5387c90b5a575693add1"
-
 -- | The hash of block 0 of regtest, the block before block 1.
 block0 :: BlockHash
 block0 = blockHash "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
@@ -309,31 +303,10 @@ block0 = blockHash "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e
 recordOfBlock1 :: ByteString
 recordOfBlock1 = hex "002228d16e17f5c12fb0d6e40fedd17f7ca18001331156329d084b8ee4e86c5806"
 
--- | Bytes from their hex.
-hex :: Text -> ByteString
-hex = fromJust . decodeHex
-
--- | A block hash from its hex, as the node prints it.
-blockHash :: Text -> BlockHash
-blockHash = fromJust . hexToBlockHash
-
--- | The key of the regtest node.
-loadKey :: IO XorKey
-loadKey = either fail pure . xorKey =<< loadXorKey
-
--- | The undo records of masked bytes, as a regtest undo file with this
--- number.
-walkBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk [UndoRecord])
-walkBytes fileKey number = runIdentity . undoRecords id btcRegTest fileKey number . bytesFile
-
--- | The undo records of the regtest undo file with this number.
-walkUndoFile :: Int -> IO (Either FileError (Walk [UndoRecord]))
-walkUndoFile number = walkBytes <$> loadKey <*> pure number <*> loadUndoFile number
-
 -- | The blocks of the main chain and the stale blocks, by hash.
 loadBlocksByHash :: IO (Map Text NodeBlock)
 loadBlocksByHash = do
-  blocks <- (<>) <$> loadChain <*> loadStale
+  blocks <- loadChainAndStale
   pure (Map.fromList [(b.hash, b) | b <- blocks])
 
 -- | Each record of files.json with its bytes in its undo file, unmasked:

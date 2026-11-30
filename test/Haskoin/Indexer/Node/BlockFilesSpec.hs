@@ -8,20 +8,20 @@
 module Haskoin.Indexer.Node.BlockFilesSpec (spec) where
 
 import Control.Monad (forM, forM_)
-import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.Either (isLeft)
 import Data.Functor.Identity (Identity (..))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromJust)
 import Data.Serialize.Get (runGet)
-import Data.Text (Text)
 import Foreign.Ptr (plusPtr)
+import Haskoin.Indexer.Hex (hex, key)
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.RegtestData
+import Haskoin.Indexer.RegtestReads
 import Haskoin.Network.Constants (btc, btcRegTest)
-import Haskoin.Util (decodeHex, encodeHex)
+import Haskoin.Util (encodeHex)
 import Test.Hspec
 
 spec :: Spec
@@ -77,7 +77,7 @@ spec = do
                    ]
     it "gives each block the header and the count of transactions that the node gives" $ do
       files <- loadFiles
-      described <- (<>) <$> loadChain <*> loadStale
+      described <- loadChainAndStale
       let byHash = Map.fromList [(b.hash, (b.header, b.txCount)) | b <- described]
       forM_ (zip [0 ..] files.blockFiles) $ \(number, file) -> do
         Right walk <- walkBlockFile number
@@ -96,28 +96,28 @@ spec = do
       masked <- loadBlockFile 1
       regtestKey <- loadKey
       -- blk00001.dat has one block and 49,358 bytes
-      Right walk <- pure (walkBytes regtestKey 1 (masked <> "leftover bytes"))
+      Right walk <- pure (walkBlockBytes regtestKey 1 (masked <> "leftover bytes"))
       (length walk.records, walk.end) `shouldBe` (1, NotARecord 49358)
     it "finds no block in the file of another network" $ do
       masked <- loadBlockFile 1
       regtestKey <- loadKey
       runIdentity (blockRecords id btc regtestKey 1 (bytesFile masked)) `shouldBe` Right (Walk [] (NotARecord 0))
     it "finds no block in an empty file" $
-      walkBytes noXorKey 7 "" `shouldBe` Right (Walk [] FileEnd)
+      walkBlockBytes noXorKey 7 "" `shouldBe` Right (Walk [] FileEnd)
     it "refuses a file that ends one byte before the end of its last block" $ do
       masked <- loadBlockFile 0
       regtestKey <- loadKey
       -- The last block of blk00000.dat is at offset 54523: its record
       -- starts 8 bytes before
-      walkBytes regtestKey 0 (BS.dropEnd 1 masked) `shouldBe` Left (TruncatedRecord 0 54515)
+      walkBlockBytes regtestKey 0 (BS.dropEnd 1 masked) `shouldBe` Left (TruncatedRecord 0 54515)
     it "refuses a file that ends inside the header of its last block" $ do
       masked <- loadBlockFile 0
       regtestKey <- loadKey
-      walkBytes regtestKey 0 (BS.take (54515 + 40) masked) `shouldBe` Left (TruncatedRecord 0 54515)
+      walkBlockBytes regtestKey 0 (BS.take (54515 + 40) masked) `shouldBe` Left (TruncatedRecord 0 54515)
     it "gives each block a header in memory of its own, outside the bytes of the file, so that a kept block keeps no file" $ do
       -- With the key of zeros, nothing copies the bytes on their way
       unmasked <- loadUnmaskedBlockFile 2
-      Right walk <- pure (walkBytes noXorKey 2 unmasked)
+      Right walk <- pure (walkBlockBytes noXorKey 2 unmasked)
       inFile <- unsafeUseAsCStringLen unmasked $ \(start, size) ->
         forM walk.records $ \record ->
           unsafeUseAsCStringLen record.header $ \(header, _) -> pure (header >= start && header < start `plusPtr` size)
@@ -127,7 +127,7 @@ spec = do
       -- of block, so record k is at offset 8 + 293 × k
       record <- BS.take 293 <$> loadUnmaskedBlockFile 0
       forM_ [1023, 1024, 1025, 2500] $ \count -> do
-        Right walk <- pure (walkBytes noXorKey 0 (BS.concat (replicate count record)))
+        Right walk <- pure (walkBlockBytes noXorKey 0 (BS.concat (replicate count record)))
         (map (.place) walk.records, walk.end) `shouldBe` ([Place 0 (8 + 293 * k) 285 | k <- [0 .. count - 1]], FileEnd)
     it "reads at most 97 bytes for each block, and not the file" $ do
       masked <- loadBlockFile 2
@@ -148,29 +148,7 @@ spec = do
     it "reads fe00000100 as 65,536" $
       runGet compactSize (hex "fe00000100") `shouldBe` Right 65536
     it "refuses 252 written in 3 bytes, which is not its shortest form" $
-      runGet compactSize (hex "fdfc00") `shouldSatisfy` isFailure
+      runGet compactSize (hex "fdfc00") `shouldSatisfy` isLeft
     it "refuses a count above the 33,554,432 of Bitcoin Core" $
       -- 33,554,433 is 0x02000001
-      runGet compactSize (hex "fe01000002") `shouldSatisfy` isFailure
-  where
-    isFailure = either (const True) (const False)
-
--- | Bytes from their hex.
-hex :: Text -> ByteString
-hex = fromJust . decodeHex
-
--- | A key from its hex.
-key :: Text -> XorKey
-key = either error id . xorKey . hex
-
--- | The key of the regtest node.
-loadKey :: IO XorKey
-loadKey = either fail pure . xorKey =<< loadXorKey
-
--- | The blocks of masked bytes, as a regtest block file with this number.
-walkBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk [BlockRecord])
-walkBytes fileKey number = runIdentity . blockRecords id btcRegTest fileKey number . bytesFile
-
--- | The blocks of the regtest block file with this number.
-walkBlockFile :: Int -> IO (Either FileError (Walk [BlockRecord]))
-walkBlockFile number = walkBytes <$> loadKey <*> pure number <*> loadBlockFile number
+      runGet compactSize (hex "fe01000002") `shouldSatisfy` isLeft

@@ -12,7 +12,6 @@
 module Haskoin.Indexer.Scan.NodeCases
   ( Scanner,
     againstTheNode,
-    hex,
   )
 where
 
@@ -20,24 +19,17 @@ import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromJust)
 import Data.String (fromString)
-import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.Record
 import Haskoin.Transaction.Common (txHashToHex)
-import Haskoin.Util (decodeHex)
 import Test.Hspec
 
 -- | A scan of the bytes of a block that must have this count of
 -- transactions, or 'Nothing' when the scanner refuses them.
 type Scanner = Int -> ByteString -> Maybe BlockScan
-
--- | Bytes from their hex.
-hex :: Text -> ByteString
-hex = fromJust . decodeHex
 
 -- | The cases of the regtest data, for one scanner.
 againstTheNode :: Scanner -> Spec
@@ -175,7 +167,7 @@ againstTheNode scan = do
 -- the node says of the block, its bytes, and its scan.
 everyBlock :: Scanner -> (NodeBlock -> ByteString -> BlockScan -> Expectation) -> Expectation
 everyBlock scan check = do
-  described <- (<>) <$> loadChain <*> loadStale
+  described <- loadChainAndStale
   blocks <- loadBlocks
   length described `shouldBe` 250
   forM_ described $ \node -> do
@@ -186,7 +178,4 @@ everyBlock scan check = do
 
 -- | The scan of the block of the main chain at this height.
 scanAt :: Scanner -> Int -> IO (Maybe BlockScan)
-scanAt scan height = do
-  node <- (!! height) <$> loadChain
-  blocks <- loadBlocks
-  pure (scan node.txCount (blocks Map.! node.hash))
+scanAt scan height = uncurry scan <$> loadBlockAt height

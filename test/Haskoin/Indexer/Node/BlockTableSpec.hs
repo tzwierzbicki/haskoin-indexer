@@ -6,24 +6,22 @@ module Haskoin.Indexer.Node.BlockTableSpec (spec) where
 
 import Control.Monad (forM)
 import Data.ByteString qualified as BS
-import Data.Functor.Identity (Identity (..))
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.Node.BlockTable
-import Haskoin.Indexer.RegtestData
-import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Indexer.RegtestReads
 import Test.Hspec
 
 spec :: Spec
 spec = do
   describe "blockTable" $ do
     it "holds the 132 records of blk00000.dat, each at its row" $ do
-      records <- loadRecords 0
+      records <- loadBlockRecords 0
       let table = blockTable records
       rowCount table `shouldBe` 132
       map (recordAt table) [0 .. 131] `shouldBe` records
     it "gives the place, the count of transactions and the header of row 131 of blk00000.dat as its record has them" $ do
-      records <- loadRecords 0
+      records <- loadBlockRecords 0
       let table = blockTable records
           record = records !! 131
       (placeAt table 131, txCountAt table 131, headerAt table 131) `shouldBe` (record.place, record.txCount, record.header)
@@ -33,7 +31,7 @@ spec = do
 
   describe "mconcat" $
     it "puts the tables of the five block files one after the other: 250 rows, and the one block of blk00001.dat at row 132" $ do
-      tables <- map blockTable <$> forM [0 .. 4] loadRecords
+      tables <- map blockTable <$> forM [0 .. 4] loadBlockRecords
       let table = mconcat tables
       (rowCount table, placeAt table 132) `shouldBe` (250, Place 1 8 49350)
 
@@ -42,7 +40,7 @@ spec = do
       map (.place) (rowsOfTable (inFileOrder (blockTable [madeUp 1 8, madeUp 0 300, madeUp 0 8])))
         `shouldBe` [Place 0 8 100, Place 0 300 100, Place 1 8 100]
     it "changes nothing in a table that is by place already" $ do
-      table <- blockTable <$> loadRecords 3
+      table <- blockTable <$> loadBlockRecords 3
       inFileOrder table `shouldBe` table
 
   describe "groupRows" $ do
@@ -68,11 +66,3 @@ rowsOfTable table = map (recordAt table) [0 .. rowCount table - 1]
 -- this number, with a header of 80 zero bytes and one transaction.
 madeUp :: Int -> Int -> BlockRecord
 madeUp file offset = BlockRecord (Place file offset 100) (BS.replicate 80 0) 1
-
--- | The blocks of the regtest block file with this number, as its walk
--- gives them.
-loadRecords :: Int -> IO [BlockRecord]
-loadRecords number = do
-  regtestKey <- either fail pure . xorKey =<< loadXorKey
-  Right walk <- runIdentity . blockRecords id btcRegTest regtestKey number . bytesFile <$> loadBlockFile number
-  pure walk.records

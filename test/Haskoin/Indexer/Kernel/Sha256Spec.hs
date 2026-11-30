@@ -11,10 +11,10 @@ import Crypto.Hash (SHA256 (..), digestFromByteString, hashWith)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as C
-import Data.Maybe (fromJust)
 import Data.Text (Text)
+import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.Kernel.Sha256
-import Haskoin.Util (decodeHex, encodeHex)
+import Haskoin.Util (encodeHex)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSize, prop)
 import Test.QuickCheck ((===))
@@ -121,7 +121,7 @@ paddingCases =
 -- is the order of the hash reversed.
 genesisHeader :: ByteString
 genesisHeader =
-  fromJust . decodeHex $
+  hex $
     "01000000"
       <> "0000000000000000000000000000000000000000000000000000000000000000"
       <> "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a"

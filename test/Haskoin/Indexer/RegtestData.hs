@@ -1,16 +1,19 @@
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | The regtest data of @test\/data\/regtest@, for the tests of the code
 -- that reads the files of a node: the JSON files, which are the node's own
 -- description of its chain, and the bytes of its block and undo files.
 --
--- This module only loads. It uses nothing of the code under test, and
--- decodes nothing: a hash, a header or a script stays the hex text that
--- the node gave. The one thing it does to the bytes of a file is to take
--- the mask off, with a few lines of its own. It also copies files of the
--- folder to a new folder, for a test that changes them.
+-- This module only loads, and names a few blocks. It uses nothing of the
+-- code under test, and decodes nothing: a hash, a header or a script
+-- stays the hex text that the node gave. The one thing it does to the
+-- bytes of a file is to take the mask off, with a few lines of its own.
+-- It also copies files of the folder to a new folder, for a test that
+-- changes them. What the readers of the indexer give for the same files
+-- is in "Haskoin.Indexer.RegtestReads".
 -- @test\/data\/regtest\/README.md@ says what each field holds and where
 -- each case is.
 module Haskoin.Indexer.RegtestData
@@ -21,6 +24,7 @@ module Haskoin.Indexer.RegtestData
     loadUndoFile,
     loadUnmaskedBlockFile,
     loadBlocks,
+    loadBlockAt,
     withFolderOf,
 
     -- * The node's description of its chain
@@ -31,6 +35,17 @@ module Haskoin.Indexer.RegtestData
     NodeOutput (..),
     loadChain,
     loadStale,
+    loadChainAndStale,
+
+    -- * The blocks of the reorganisations
+    block40,
+    stale40,
+    stale41,
+    stale50,
+    stale51,
+    block210,
+    stale210,
+    stale212,
 
     -- * Where each block and each undo record is
     NodeFiles (..),
@@ -102,6 +117,14 @@ loadBlocks = do
     blocksOf (number, file) = do
       bytes <- loadUnmaskedBlockFile number
       pure (Map.fromList [(b.hash, BS.take b.size (BS.drop b.offset bytes)) | b <- file.blocks])
+
+-- | The count of transactions and the bytes, unmasked, of the block of
+-- the main chain at this height.
+loadBlockAt :: Int -> IO (Int, ByteString)
+loadBlockAt height = do
+  node <- (!! height) <$> loadChain
+  blocks <- loadBlocks
+  pure (node.txCount, blocks Map.! node.hash)
 
 -- | Runs an action on a new folder that holds copies of these files of
 -- the regtest folder, such as @blk00000.dat@, then removes it.
@@ -262,6 +285,27 @@ loadChain = loadJson "chain.json"
 -- | The 9 blocks that are in the block files and not in the main chain.
 loadStale :: IO [NodeBlock]
 loadStale = loadJson "stale.json"
+
+-- | The 250 blocks of the block files: the main chain of @chain.json@,
+-- then the stale blocks of @stale.json@.
+loadChainAndStale :: IO [NodeBlock]
+loadChainAndStale = (<>) <$> loadChain <*> loadStale
+
+-- | The hashes of the blocks of the table \"Reorganisations and stale
+-- blocks\" of the README that the tests name: @blockN@ is the block of
+-- the main chain at height N, and @staleN@ the block of @stale.json@ at
+-- height N. Blocks 40 and stale 40 have the same parent and the same undo
+-- data, and so do blocks 210 and stale 210. The node connected stale
+-- blocks 40 and 41, and never stale blocks 50, 51 and 212.
+block40, stale40, stale41, stale50, stale51, block210, stale210, stale212 :: Text
+block40 = "3eb9d366b6260602a3b1ee388dcefa6462b154576f2534e47438e227af7223b2"
+stale40 = "2f1043c4ef8bb764e93c9d9c3c64feb6dc4385d20e131d95a0d3d4369503b788"
+stale41 = "1c8e5d6979a7ea0ace7a5654e0e53a4f256c65b2516c19e4d878b75b64d338b4"
+stale50 = "652400bb5650d738a99283a0a34bff664ea5eecf649f06c37813062e9dd021f8"
+stale51 = "31d65a0809d3d52919ed3bf7de7db36076b75b9570e33c3f6775e7890b585923"
+block210 = "19d8e4857c950efbddb7e9cd95f09baf53fcbcda2983f73547798d315817b6a7"
+stale210 = "3ae79920d50f053cf17d50f470c19766566c2c727a8e5387c90b5a575693add1"
+stale212 = "764f4ff621139d46e848709e36aa5b57330904d2cdc659ebf3f29f36cc3b96ef"
 
 -- | Where each block and each undo record is in the files.
 loadFiles :: IO NodeFiles

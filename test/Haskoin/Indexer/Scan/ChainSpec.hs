@@ -17,8 +17,8 @@ import Data.List (sort)
 import Haskoin.Indexer.Kernel.Scan (Refusal (..), ScanError (..))
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.BlocksFolder
-import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.RegtestData
+import Haskoin.Indexer.RegtestReads
 import Haskoin.Indexer.Scan.Chain
 import Haskoin.Indexer.Scan.Plan
 import Haskoin.Indexer.Scan.Totals
@@ -164,13 +164,6 @@ withoutBlock240 =
 -- | The files of the regtest folder that a scan reads.
 regtestFiles :: [FilePath]
 regtestFiles = "xor.dat" : [fileName kind n | kind <- [BlockFile, UndoFile], n <- [0 .. 4]]
-
--- | The blocks of the main chain of a folder of the regtest network, by
--- file.
-filesOf :: FilePath -> IO [FileBlocks]
-filesOf path = do
-  survey <- either (fail . show) pure =<< surveyFolder 4 =<< openBlocksFolder btcRegTest path
-  pure (filesOfChain (bestChain survey.tree survey.pairing))
 
 -- | The scan of these files of a folder of the regtest network.
 scanFolder :: Int -> FilePath -> [FileBlocks] -> IO FileScan

@@ -116,6 +116,7 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Haskoin.Indexer.Hex
       Haskoin.Indexer.Kernel.ScanSpec
       Haskoin.Indexer.Kernel.Sha256Spec
       Haskoin.Indexer.Node.BlockFilesSpec
@@ -125,6 +126,7 @@ test-suite spec
       Haskoin.Indexer.Node.HashIndexSpec
       Haskoin.Indexer.Node.UndoFilesSpec
       Haskoin.Indexer.RegtestData
+      Haskoin.Indexer.RegtestReads
       Haskoin.Indexer.Scan.ChainSpec
       Haskoin.Indexer.Scan.NodeCases
       Haskoin.Indexer.Scan.PlanSpec

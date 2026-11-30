@@ -22,10 +22,12 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word8)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Haskoin.Block.Common (Block (..))
+import Haskoin.Indexer.Hex (hex, key)
 import Haskoin.Indexer.Kernel.Scan
-import Haskoin.Indexer.Node.BlockFiles (XorKey, noXorKey, xorKey)
+import Haskoin.Indexer.Node.BlockFiles (noXorKey, xorKey)
 import Haskoin.Indexer.Node.BlockFiles qualified as BlockFiles
 import Haskoin.Indexer.RegtestData
+import Haskoin.Indexer.RegtestReads (loadKey)
 import Haskoin.Indexer.Scan.NodeCases
 import Haskoin.Indexer.Scan.Record
 import Haskoin.Indexer.Scan.Reference qualified as Reference
@@ -111,7 +113,7 @@ spec = do
     describe "on damaged blocks" $ do
       it "refuses blocks 121, 124 and 207 cut at any byte: as cut, or for their count when what is left cannot hold their transactions" $
         forM_ [121, 124, 207] $ \height -> do
-          (txCount, bytes) <- blockAt height
+          (txCount, bytes) <- loadBlockAt height
           [ cut
             | cut <- [0 .. BS.length bytes - 1],
               not (isCut txCount cut (scanBlock txCount (BS.take cut bytes)))
@@ -119,7 +121,7 @@ spec = do
             `shouldBe` []
       it "gives blocks 121, 124 and 207 with any one byte changed the answer of the reference: a refusal, or the same scan" $
         forM_ [121, 124, 207] $ \height -> do
-          (txCount, bytes) <- blockAt height
+          (txCount, bytes) <- loadBlockAt height
           [ (at, change)
             | at <- [0 .. BS.length bytes - 1],
               change <- [0x01, 0x80, 0xff],
@@ -128,7 +130,7 @@ spec = do
             ]
             `shouldBe` []
       -- The large blocks: any one byte and any change, drawn at random
-      forM_ [126, 130, 131] $ \height -> beforeAll (blockAt height) $ do
+      forM_ [126, 130, 131] $ \height -> beforeAll (loadBlockAt height) $ do
         modifyMaxSuccess (const 300) $
           it ("gives block " <> show height <> " with one byte changed the answer of the reference") $ \(txCount, bytes) ->
             forAll ((,) <$> choose (0, BS.length bytes - 1) <*> choose (1, 255)) $ \(at, change) ->
@@ -216,7 +218,7 @@ spec = do
        in unmask anyKey offset (BS.pack bytes) === BlockFiles.unmask anyKey offset (BS.pack bytes)
     it "unmasks the 49,358 bytes of blk00001.dat as the plain Haskell function does" $ do
       masked <- loadBlockFile 1
-      regtestKey <- either fail pure . xorKey =<< loadXorKey
+      regtestKey <- loadKey
       unmask regtestKey 0 masked `shouldBe` BlockFiles.unmask regtestKey 0 masked
 
   describe "unmaskInPlace" $
@@ -256,18 +258,6 @@ printf2 byte = [digits !! (byte `div` 16), digits !! (byte `mod` 16)]
   where
     digits = "0123456789abcdef"
 
--- | A key from its hex.
-key :: Text -> XorKey
-key = either error id . xorKey . hex
-
--- | The count of transactions and the bytes of the block of the main
--- chain at this height.
-blockAt :: Int -> IO (Int, ByteString)
-blockAt height = do
-  node <- (!! height) <$> loadChain
-  blocks <- loadBlocks
-  pure (node.txCount, blocks Map.! node.hash)
-
 -- | A regtest block file, unmasked, the place of each of its blocks with
 -- the count of transactions that the node gives, and the scan of each
 -- block from its bytes alone.
@@ -275,7 +265,7 @@ fileAndPlaces :: Int -> IO (ByteString, [BlockPlace], [Either ScanError BlockSca
 fileAndPlaces number = do
   bytes <- loadUnmaskedBlockFile number
   files <- loadFiles
-  described <- (<>) <$> loadChain <*> loadStale
+  described <- loadChainAndStale
   blocks <- loadBlocks
   let txCounts = Map.fromList [(node.hash, node.txCount) | node <- described]
       placed = (files.blockFiles !! number).blocks

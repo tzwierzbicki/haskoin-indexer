@@ -13,13 +13,15 @@ import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Haskoin.Block.Common (BlockHeader (..), blockHashToHex)
+import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.Node.BlocksFolder
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Indexer.RegtestData
+import Haskoin.Indexer.RegtestReads
 import Haskoin.Network.Constants (btc, btcRegTest)
-import Haskoin.Util (decodeHex, encodeHex)
+import Haskoin.Util (encodeHex)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -28,7 +30,7 @@ spec = do
   describe "openBlocksFolder" $
     it "reads the key of xor.dat" $ do
       folder <- openBlocksFolder btcRegTest blocksFolder
-      Right folder.key `shouldBe` xorKey (fromJust (decodeHex "856c628b99cedb2e"))
+      Right folder.key `shouldBe` xorKey (hex "856c628b99cedb2e")
 
   describe "readXorKey" $ do
     it "gives the key of zeros for a folder without xor.dat" $
@@ -65,7 +67,7 @@ spec = do
     it "reads each block of files.json with the size and the header that the node gives" $ do
       folder <- openBlocksFolder btcRegTest blocksFolder
       files <- loadFiles
-      described <- (<>) <$> loadChain <*> loadStale
+      described <- loadChainAndStale
       let byHash = Map.fromList [(b.hash, (b.size, b.header)) | b <- described]
       forM_ (zip [0 ..] files.blockFiles) $ \(number, file) ->
         forM_ file.blocks $ \placed -> do
@@ -84,36 +86,35 @@ spec = do
 
   describe "surveyFolder" $ do
     it "finds the 250 blocks and the 246 undo records of the regtest node" $ do
-      survey <- surveyRegtest
+      survey <- surveyOf blocksFolder
       (linkedCount survey.tree, survey.undoCount) `shouldBe` (250, 246)
     it "gives a map with the 241 blocks of chain.json, in height order" $ do
-      survey <- surveyRegtest
+      survey <- surveyOf blocksFolder
       chain <- loadChain
       length chain `shouldBe` 241
       [(fromIntegral b.block.height, blockHashToHex b.block.hash) | b <- chainBlocks (bestChain survey.tree survey.pairing)]
         `shouldBe` [(b.height, b.hash) | b <- chain]
     it "gives a map with the 9 blocks of stale.json as stale" $ do
-      survey <- surveyRegtest
+      survey <- surveyOf blocksFolder
       stale <- loadStale
       length stale `shouldBe` 9
       sort [(fromIntegral b.height, blockHashToHex b.hash) | b <- staleBlocks (bestChain survey.tree survey.pairing)]
         `shouldBe` sort [(b.height, b.hash) | b <- stale]
     it "gives each block of the main chain the place of its block and of its undo record that files.json has" $ do
-      survey <- surveyRegtest
-      files <- loadFiles
-      let blocks = Map.fromList [(b.hash, Place number b.offset b.size) | (number, file) <- zip [0 ..] files.blockFiles, b <- file.blocks]
-          undo = Map.fromList [(r.block, Place number r.offset r.size) | (number, file) <- zip [0 ..] files.undoFiles, r <- file.records]
+      survey <- surveyOf blocksFolder
+      blocks <- loadPlacedBlocks
+      undo <- loadPlacedUndo
       [(b.block.place, b.undo) | b <- chainBlocks (bestChain survey.tree survey.pairing)]
-        `shouldBe` [(blocks Map.! hash, undo Map.!? hash) | b <- chainBlocks (bestChain survey.tree survey.pairing), let hash = blockHashToHex b.block.hash]
+        `shouldBe` [(blocks Map.! hash, undo Map.!? hash) | b <- chainBlocks (bestChain survey.tree survey.pairing), let hash = b.block.hash]
     it "reads whole only the undo files 0 and 3, whose block files hold blocks of two branches" $ do
-      survey <- surveyRegtest
+      survey <- surveyOf blocksFolder
       survey.readWhole `shouldBe` [0, 3]
     it "finds no file that ends with bytes that are neither records nor reserved" $ do
-      survey <- surveyRegtest
+      survey <- surveyOf blocksFolder
       survey.strangeEnds `shouldBe` []
     it "gives every output that every input of every block of the main chain spends, as the node gives it" $ do
       folder <- openBlocksFolder btcRegTest blocksFolder
-      survey <- surveyRegtest
+      survey <- surveyOf blocksFolder
       chain <- loadChain
       counts <- forM (zip (drop 1 (chainBlocks (bestChain survey.tree survey.pairing))) (drop 1 chain)) $ \(block, described) -> do
         record <- readUndo folder (fromJust block.undo)
@@ -160,13 +161,13 @@ spec = do
   describe "pairAgain" $ do
     it "gives by the checksums the pairing that the order gave for file 2" $ do
       folder <- openBlocksFolder btcRegTest blocksFolder
-      survey <- surveyRegtest
+      survey <- surveyOf blocksFolder
       Right again <- pairAgain 2 folder survey
       again.pairing.undo `shouldBe` survey.pairing.undo
       again.readWhole `shouldBe` [2, 0, 3]
     it "corrects a wrong pairing of a file, so that the checksum of each record is right again" $ do
       folder <- openBlocksFolder btcRegTest blocksFolder
-      survey <- surveyRegtest
+      survey <- surveyOf blocksFolder
       -- A pairing that gives block 149 the undo record of block 148
       let chain = chainBlocks (bestChain survey.tree survey.pairing)
           (b148, b149) = (chain !! 148, chain !! 149)
@@ -175,7 +176,3 @@ spec = do
       checkUndo b149.block.header.prev record `shouldBe` Left "the checksum of the undo record is wrong"
       Right corrected <- pairAgain 2 folder Survey {tree = survey.tree, pairing = wrong, undoCount = 246, readWhole = [], strangeEnds = []}
       corrected.pairing.undo `shouldBe` survey.pairing.undo
-
--- | The survey of the regtest folder, four files at a time.
-surveyRegtest :: IO Survey
-surveyRegtest = either (fail . show) pure =<< surveyFolder 4 =<< openBlocksFolder btcRegTest blocksFolder
