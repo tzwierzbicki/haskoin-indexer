@@ -203,10 +203,11 @@ outputs of the base that are now spent, with their count and their sum, so
 that the two starts give the balance. A lookup reads both and joins them.
 The indexer writes the recent files again at each fold, under names that
 hold the height of the fold (`txids-recent-978084`), beside those before
-them: the manifest says which are current. When the recent address file
-passes 5 GB, which 7 folds on mainnet put at about 8 months (see
-"Following the chain", "Measured"), the indexer joins base and recent into
-a new base. Readers use the old files until the new ones are complete.
+them: the manifest says which are current. When the recent files hold
+2 GiB, after about 14 weeks on mainnet, the indexer joins base and recent
+into a new base, the same bytes as those of a first build at that height
+(see "Following the chain", "A join of base and recent"). Readers use the
+old files until the new ones are complete.
 
 `spenders.dat` is the one file that is updated in place: a fold writes the
 spender of each old output that the folded blocks spend. A fold that stops
@@ -734,7 +735,7 @@ server answers during a fold, from the layers before it.
 
 **Folds beside the calls.** A fold writes for 7 to 13 s on mainnet
 today, and its recent files grow with each fold until the join of base
-and recent (build-order step 6). Made in the call, it would hold the new
+and recent ("A join of base and recent" below). Made in the call, it would hold the new
 blocks and the mempool that long: a block that came during the fold, and
 every change of the mempool after it, would wait for its end. So the
 program folds in a thread of its own (`foldBeside`). The fold takes the
@@ -837,6 +838,75 @@ after the seventh. It takes 10 to 13 s, of which 4 to 8 s write the
 spenders in place. A fold reads the recent files before it and writes the
 new ones record by record, so its memory does not grow with them.
 
+**A join of base and recent** (`Follow.Join`). When the recent files of
+ids and addresses hold 2 GiB together, the follower joins base and recent
+into a new base, beside the calls (`joinBeside`). The new base is the base
+that a first build whose settled part ends at the same block writes: the
+same bytes, with the same tables of first keys. Only the names differ:
+`txids-base-978132` and `addresses-base-978132`, with the height of the
+last settled block, so that a new file never takes the name of a file
+that a question holds open. In this order:
+
+1. It asks the system for the room on the drive of the index: the bytes
+   of the base and recent files and of their tables, which bound the new
+   files, and 1 GiB more. Without that room it writes nothing, logs it,
+   and the index goes on with its recent files; the next fold tries again.
+   With it, it creates the two new files at their size at once, so that
+   the room is taken before anything is written. Bitcoin Core stops when
+   its drive has less than 50 MB, and the index is often on the drive of
+   the node.
+2. It writes the new file of ids by the buckets of step 5 of the first
+   build: their count and their first ids depend on the count of
+   transactions alone, and the table of first keys starts a block at each
+   bucket. The records of a bucket in base and recent merge, and the place
+   of a bucket in the new file is the sum of its places in the two files,
+   so four buckets merge at once.
+3. It writes the new address file by parts of 64 MiB that start at
+   blocks of the base or of the recent file. A part of the base and the
+   recent records of the same keys join into one part: the base records
+   that the recent file does not touch, nearly all of them, are copied
+   without being decoded, and a record of both files becomes the record of
+   a base (`Files.Address.Join`). Four parts join at once, and take their
+   turn to add their entries to the table and to learn their place in the
+   file, as the buckets of step 4 do.
+4. It replaces the manifest, which names the new base files and no recent
+   file, in one rename.
+5. The follower opens the new index, publishes it, and deletes the base
+   and recent files before.
+
+The 2 GiB are a setting of the follower (`joinAt`), not an option of the
+program. Each fold writes the recent files again, so the folds cost more
+each day that the recent files grow, and a join costs a write of the
+whole base once. With a base of B bytes and recent files that grow by g
+bytes a day, a join when they hold R bytes writes B every R/g days, and
+the folds write R/2 a day on average: the sum of the two is smallest
+when R is the square root of 2Bg. On mainnet, B is 67 GB and g 22 MB
+("Measured"), so R is 1.7 GB. 2 GiB writes 3% more than that least, a
+join about every 14 weeks. The best R grows as the square root of the
+base, slowly.
+
+The flat files, `blocks.dat`, `txs.dat` and `spenders.dat`, are not
+touched: they have no base and no recent part. The join reads the files
+of the index that the questions read, through the same open index, and
+holds it open as a question does. A question that took the layers before
+the join keeps them, and the files before, until it ends.
+
+No fold runs while a join writes: a fold writes new recent files, which
+the join reads. The join runs in the thread of the folds, after a fold,
+so a fold that falls due during a join waits for its end, and the tip
+layer holds the new blocks meanwhile. A join takes one to two minutes
+on mainnet ("Measured"), less than a block. Rejected: a fold during the join, whose blocks the
+next join would take. The recent files of that fold would then hold
+blocks that the new base holds too, and each kind of record would need a
+rule for the blocks that both name.
+
+A join that stops leaves the manifest before, or the new one: nothing
+that it writes before the manifest is named by the manifest before. The
+next start deletes the files that the manifest does not name, which a
+join that stopped left, or the files before the join. A join that fails
+deletes what it wrote, and the index goes on with its recent files. A
+test stops a join after each of its steps.
+
 **A start.** The follower reads the manifest, undoes a fold that stopped,
 walks the node's files, and computes the summaries of the blocks above the
 last settled block again. This is 100 to 243 blocks. On mainnet a start
@@ -937,18 +1007,111 @@ average that fell from 19:
 | 6, 977,940 | 40.3 MB | 126.9 MB | 5.3 s | 4.4 s |
 | 7, 978,084 | 48.2 MB | 143.6 MB | 5.4 s | 3.8 s |
 
-At this rate the recent address file reaches 5 GB after about 250 folds,
-8 months, and the ids 1.8 GB; addresses that come back make it slower.
-Their writing then takes about 2 minutes, from the 22 ms for each MB of
-the address file and 16 ms for each MB of the ids that these folds took.
-This is an estimate from one week. A fold holds the follower meanwhile,
-so a new block waits for it: step 5 decides whether a fold runs beside
-new blocks.
+Index D, the first build at 968,148, 9,936 blocks lower than A, folded
+69 times at its start to settle 978,084: 69 days of blocks, on 24 cores,
+at a load average of 1.8 before the start. Its recent files grew by
+22.3 MB a day on average: the ids by 7.7 MB, and the addresses by 20 MB
+a day at first and 14 MB at the end, as addresses come back. Their
+writing takes about 17 ms for each MB of either file:
+
+| Fold, settled height | Recent ids | Recent addresses | Their writing | The spenders in place |
+|---|---|---|---|---|
+| 1, 968,292 | 7.6 MB | 29.9 MB | 2.5 s | 6.9 s |
+| 10, 969,588 | 78.8 MB | 188.0 MB | 7.5 s | 3.4 s |
+| 20, 971,028 | 162.2 MB | 331.4 MB | 9.8 s | 1.8 s |
+| 30, 972,468 | 243.8 MB | 466.9 MB | 13.2 s | 2.6 s |
+| 40, 973,908 | 324.4 MB | 601.7 MB | 15.8 s | 2.8 s |
+| 50, 975,348 | 393.7 MB | 751.8 MB | 21.1 s | 4.1 s |
+| 60, 976,788 | 468.5 MB | 887.9 MB | 22.7 s | 3.1 s |
+| 69, 978,084 | 531.5 MB | 1,010.0 MB | 26.5 s | 2.5 s |
+
+At this rate the recent files reach the 2 GiB of a join after about 14
+weeks, and their writing then takes about 37 s. The join empties them,
+so a fold writes for 10 to 40 s whatever the age of the index. Without
+the join they would hold about 5 GB after 8 months, and take 1.5
+minutes to write at each fold.
 
 On 4 cores and 8 GB the same start took 151 s, at a load average of 23
 that fell after a build: the spenders in place 6.9 to 9.6 s a fold, and
 the recent files 1.3 to 3.7 s. Its largest resident memory was 2.8 GB,
 and the tip layer and the walk held 70 MB of live data after the 7 folds.
+
+**A join of base and recent.** `bench/Follow.hs --join` joined copies of
+index A after 4 folds of 12 blocks had taken it to 978,132: 14.8 MB of
+recent files beside 66.7 GB of base files. Each copy then held the same
+bytes as the first build at 978,132, file by file (`cmp`), and the same
+manifest but for the names of the base files. `bench/check/totals_check.c`
+found the totals of the node at 978,132 in one of them. The pages of the
+index were dropped from the cache of the system before each run:
+
+| Measure | 24 cores | 4 cores, 8 GB |
+|---|---|---|
+| Load average before | 1.9 | 1.9 |
+| The room asked and reserved | 0.05 s | 0.03 s |
+| The file of ids and its table | 9.6 s | 14.8 s |
+| The address file and its table | 50.0 s | 55.9 s |
+| The manifest | 0.02 s | 0.02 s |
+| The new index published, the files before deleted | 0.6 s | 0.6 s |
+| The whole join | 60.9 s | 71.6 s |
+| Largest resident memory during the join | 3.0 GB | 2.6 GB |
+| Resident memory before the join | 2.1 GB | 2.0 GB |
+| Room on the drive above the start, at most | 66.97 GB | 66.97 GB |
+
+The join reads and writes 67 GB in a minute: the drive bounds it more
+than the processors, and 4 cores take 18% longer. The most room is the
+new files, 66.96 GB with their tables; the check before the join asks
+68.0 GB, with the margin of 1 GiB.
+
+`bench/Answers.hs --follow --join` asked the questions of the sync of a
+wallet of 5,000 addresses, 500 of them paid, before a join on 24 cores
+(load 2.0), 9 times during it, and after it. The join took 68 s, and its
+copy also held the bytes of the first build. The answers kept their speed:
+
+| By 100 addresses | Before | During the join | After |
+|---|---|---|---|
+| Balances | 39 ms | 23 to 64 ms | 28 ms |
+| The newest 100 transactions of each paid address | 33 ms | 16 to 49 ms | 17 ms |
+| Those transactions whole, by 100 | 119 ms | 85 to 230 ms | 94 ms |
+| Unspent outputs | 38 ms | 27 to 69 ms | 27 ms |
+
+Copies of index D after its 69 folds joined 1.54 GB of recent files
+into a base of 65.6 GB. Each then held the same bytes as index A, which
+the first build made at 978,084. The records that both files hold are
+decoded and joined, which makes this join longer:
+
+| Measure | 24 cores | 4 cores, 8 GB |
+|---|---|---|
+| Load average before | 2.0 | 1.9 |
+| The file of ids and its table | 15.5 s | 17.6 s |
+| The address file and its table | 93.0 s | 72.7 s |
+| The whole join | 109.8 s | 91.2 s |
+| Largest resident memory during the join | 3.0 GB | 2.7 GB |
+| Resident memory before the join | 2.1 GB | 1.9 GB |
+
+The join works in 4 threads, but each collection of the runtime stops
+all the cores of the program: on 24 cores the collector took 35 s of
+the run, and 18 s on 4. The most room on the drive was 67.39 GB on 24
+cores: the address file is created at the size of base and recent,
+0.42 GB more than it ends with, and the check asked 68.5 GB.
+
+From these two joins, a join takes about 61 s and 32 s more for each GB
+of recent files on 24 cores, and 72 s and 13 s more on 4 cores: about
+130 s and 100 s at the 2 GiB of a join, and about 220 s and 140 s after
+8 months without one, with about 5 GB of recent files.
+
+During the join of another copy inside 4 cores and 8 GB (load 1.9),
+which took 102 s, the questions of the same wallet shared the 4 cores
+with it:
+
+| By 100 addresses | Before | During the join, 14 times | After |
+|---|---|---|---|
+| Balances | 59 ms | 25 to 216 ms | 40 ms |
+| The newest 100 transactions of each paid address | 46 ms | 37 to 337 ms | 30 ms |
+| Those transactions whole, by 100 | 310 ms | 299 to 1,423 ms | 220 ms |
+| Unspent outputs | 35 ms | 33 to 273 ms | 27 ms |
+
+The questions of the whole wallet took 0.45 s before the join, and
+2.0 s at most during it. A join runs for 2 minutes about every 3 months.
 
 ## The mempool and the node
 
@@ -1342,7 +1505,7 @@ src/Haskoin/Indexer/
     Doubt        pure: which undo record of a doubt the chain holds
     Scan         input/output: step 2, from the map to its files
     Tip          pure: the chain of the build, and the digest of its places
-    Drive        input/output: a file written safely, a read and a write at a place
+    Drive        input/output: a file written safely, a read and a write at a place, the room on the drive
     Marker       pure: the first line and the end of every marker
     Step         what the steps share: their folders, their markers, a start over
     Machine      input/output: the processors, the memory and the open files
@@ -1353,7 +1516,7 @@ src/Haskoin/Indexer/
     BlocksFile   pure: the records of blocks.dat from the map and the totals
     Twins        which of two transactions with the same start of id is meant
     Spenders     input/output: step 3, from the files of step 2 to its own
-    TxidsPlan    pure: the buckets and the groups of step 5 from the machine
+    TxidsPlan    pure: the buckets and the groups of step 5 from the machine, the first id of a bucket
     TxidsFiles   the files of step 5 and the marker
     Txids        input/output: step 5, from txids.dat to the file of ids
     Tasks        tasks in threads that share a budget of memory
@@ -1386,7 +1549,8 @@ src/Haskoin/Indexer/
     Watch        input/output: the blocks and undo records that the files hold beside the settled ones
     Chain        pure: the chain above the last settled block, a reorganisation too deep
     Fold         input/output: the lowest blocks of the tip layer written into the settled files
-    Loop         input/output: the calls of the follower while the program serves, the folds beside them
+    Join         input/output: the base and recent files joined into a new base
+    Loop         input/output: the calls of the follower while the program serves, the folds and joins beside them
     Node         input/output: the node's messages in their order, the mempool read whole, its state
   Web/         the routes of haskoin-store that the wallet asks, over HTTP
     Limits       the bounds of a request: items, offset, questions at once
@@ -1395,7 +1559,7 @@ src/Haskoin/Indexer/
     Health       pure: the report of /health from the layers and what the indexer knows of its node
     Application  the application of WAI: turns, bodies, encoding, failures to the log
 app/           the program: the first build with its progress, the follower, the node, the server
-cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark
+cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark; the room on a drive
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
 
@@ -1485,6 +1649,12 @@ Four rules keep the C small and safe:
 The kernels read only the files of the user's own node. The code that reads
 requests from the network is Haskell.
 
+One more C file is no kernel: `haskoin_indexer_room.c` asks the system the
+room on a drive (`statvfs`), which no Haskell library of the package gives:
+the `unix` package has no binding for it. The join of base and recent asks
+it before it writes a second copy of the base files ("Following the
+chain", "A join of base and recent").
+
 The encoding of the address records in step 4 is Haskell, as rule 2 asks.
 It was measured: 13 to 18% of the time of the threads of step 4, once it
 allocated nothing for a record. A loop moves to C only when a measurement
@@ -1517,6 +1687,15 @@ shows that it limits the build.
   and from the settled files alone. The questions sample the blocks, the
   transactions of 12 blocks, the transactions that they spend and 3,000
   of their addresses; not every address is asked.
+- **Join against build** (build-order step 6): on the regtest chain, the
+  join of base and recent after the folds to 224 writes the file of ids,
+  the address file and their tables of an index built at 224, byte for
+  byte, also with parts of one block each; its manifest is the one of
+  that index but for the names of the base files, and the flat files do
+  not change. A join stopped after each of its steps, a join without
+  room and a join that fails leave an index that answers as before, and
+  the next start leaves only the files of the manifest. A question that
+  took the layers before the join answers from the files before.
 - **Answers against haskoin-store** (step 3): `bench/check/store_compare.py`
   makes a regtest chain, serves it with a real haskoin-store and with the
   indexer, and asks both the same requests; "Decisions for you", decision
@@ -1701,6 +1880,21 @@ others, 1,717,153.95351267 BTC, have no address.
     is in the list already. A transaction of the list that left the
     mempool before its request is left out, and its `R` or its block
     comes after ("The mempool and the node").
+18. The drive has no room for a join of base and recent, which writes a
+    second copy of the base files before it deletes the first: 67 GB on
+    mainnet. The join asks the room first, and needs 1 GiB more than its
+    files, so that the node, which stops below 50 MB, keeps room for its
+    blocks. Without the room it writes nothing, the log says what it needs
+    and what is free, and the index goes on with its recent files. The
+    next fold, about a day later, tries again.
+19. A follower that cannot open its index after a fold or a join keeps
+    the index before, while the manifest on the drive names the new
+    files. The next fold then starts from the manifest before. The files
+    that the manifest on the drive names are never deleted, nor any file
+    when that manifest cannot be read: the follower deletes only the
+    sorted files that neither manifest names. Its next fold names the
+    files that it keeps, and a crash at any point leaves a manifest whose
+    files are all there.
 
 ## Build order
 
@@ -1732,7 +1926,10 @@ others, 1,717,153.95351267 BTC, have no address.
    regtest, where `hw` syncs and publishes with the indexer with no
    proxy, and run on mainnet, where `hw` syncs with it ("The mempool and
    the node"). This step is complete.
-6. **Join of base and recent**, then Bitcoin Cash.
+6. **Join of base and recent**, then Bitcoin Cash. The join is written,
+   tested against the first build on regtest, and gives the bytes of the
+   first build on mainnet ("Following the chain", "A join of base and
+   recent"): it is complete. Bitcoin Cash is not written.
 
 ## Why these choices
 

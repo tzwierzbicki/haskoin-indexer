@@ -7,7 +7,7 @@
 -- reads at a place of a large file against the same file mapped in
 -- memory.
 --
--- > answers BLOCKS INDEX [--cold] [--reads N] [--follow [--best HASH]] MODE ...
+-- > answers BLOCKS INDEX [--cold] [--reads N] [--follow [--best HASH] [--join]] MODE ...
 --
 -- BLOCKS is the blocks folder of a mainnet node, and INDEX the folder of
 -- the index. With @--cold@, the pages of every file of the index and of
@@ -17,8 +17,12 @@
 -- @--follow@, the follower of the chain ("Haskoin.Indexer.Follow") opens
 -- the index and makes the tip layer of the blocks of the node's files
 -- above it, and the questions take its layers. @--best HASH@ names its
--- best block, which is the one with the most work without it. A follower
--- can fold, and so write the index: give it a copy.
+-- best block, which is the one with the most work without it. With
+-- @--join@, the follower also joins the base and recent files of the
+-- index into a new base ('joinBeside'), and the mode runs once before the
+-- join, again and again while the join runs, and once after it: the cost
+-- of the answers while a join reads and writes the drive. A follower can
+-- fold and join, and so write the index: give it a copy.
 --
 -- The modes:
 --
@@ -54,7 +58,7 @@
 --   spenders after their line.
 module Main (main) where
 
-import Control.Concurrent.Async (forConcurrently, forConcurrently_)
+import Control.Concurrent.Async (forConcurrently, forConcurrently_, poll, withAsync)
 import Control.DeepSeq (force)
 import Control.Exception (bracket, evaluate)
 import Control.Monad (forM, forM_, when)
@@ -84,7 +88,7 @@ import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKey)
 import Haskoin.Indexer.Settled.Addresses (Records (..), findRecords)
 import Haskoin.Indexer.Settled.Blocks (wholeBlock)
-import Haskoin.Indexer.Follow (describeFollowFailure, followSettings, withFollower, withLayers)
+import Haskoin.Indexer.Follow (FollowSettings (..), Follower, describeFollowFailure, followSettings, joinBeside, withFollower, withLayers)
 import Haskoin.Indexer.Layers (Layers (..), confirmed, settledLayers)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
@@ -124,6 +128,7 @@ main = do
         -- With the follower, the layers of its start: a question takes
         -- them as a request of the program would
         let opening action
+              | run.follow && run.join = either (die . describeFollowFailure) pure =<< withFollower (followSettings settings) {joinAt = 1} node run.named (\follower -> duringJoin follower action)
               | run.follow = either (die . describeFollowFailure) pure =<< withFollower (followSettings settings) node run.named (\follower -> withLayers follower action)
               | otherwise = either (die . describeOpenFailure) pure =<< withIndex settings node (action . settledLayers)
         opening $ \layers -> do
@@ -153,19 +158,42 @@ main = do
     Nothing -> die usage
   where
     addressesOf names = maybe (die "an address of mainnet") pure (mapM (textToAddr btc . T.pack) names)
-    usage = "answers BLOCKS INDEX [--cold] [--reads N] [--follow [--best HASH]] (questions SEED | wallet COUNT USED SEED | address KEY | reads pread|mmap COUNT THREADS SEED)"
+    usage = "answers BLOCKS INDEX [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | reads pread|mmap COUNT THREADS SEED)"
+
+-- | Runs the measures of a mode on the layers of a follower before a
+-- join, again and again while the join runs, and once after it.
+duringJoin :: Follower -> (Layers -> IO ()) -> IO ()
+duringJoin follower measures = do
+  putStrLn "-- before the join"
+  withLayers follower measures
+  start <- getMonotonicTimeNSec
+  let since = (\now -> fromIntegral (now - start) / 1e9 :: Double) <$> getMonotonicTimeNSec
+  withAsync (joinBeside follower) $ \joining -> do
+    let rounds :: Int -> IO ()
+        rounds count = do
+          printf "-- during the join: round %d, %.0f s after its start\n" count =<< since
+          withLayers follower measures
+          poll joining >>= \case
+            Nothing -> rounds (count + 1)
+            Just joined -> do
+              ended <- since
+              printf "-- the join ended %.0f s after its start: %s\n" ended (either show (either describeFollowFailure show) joined)
+    rounds 1
+  putStrLn "-- after the join"
+  withLayers follower measures
 
 -- | What the command line asks.
-data Run = Run {cold :: Bool, atOnce :: Int, follow :: Bool, named :: Maybe BlockHash, mode :: [String]}
+data Run = Run {cold :: Bool, atOnce :: Int, follow :: Bool, join :: Bool, named :: Maybe BlockHash, mode :: [String]}
 
 -- | The folders and the run of a command line.
 options :: [String] -> Maybe (FilePath, FilePath, Run)
-options (blocks : folder : rest) = (blocks,folder,) <$> go Run {cold = False, atOnce = 32, follow = False, named = Nothing, mode = []} rest
+options (blocks : folder : rest) = (blocks,folder,) <$> go Run {cold = False, atOnce = 32, follow = False, join = False, named = Nothing, mode = []} rest
   where
     go run = \case
       "--cold" : more -> go run {cold = True} more
       "--reads" : n : more -> go run {atOnce = read n} more
       "--follow" : more -> go run {follow = True} more
+      "--join" : more -> go run {join = True} more
       "--best" : hash : more -> hexToBlockHash (T.pack hash) >>= \found -> go run {named = Just found} more
       mode -> Just run {mode}
 options _ = Nothing

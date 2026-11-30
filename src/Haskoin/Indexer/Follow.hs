@@ -33,8 +33,8 @@
 --
 -- == Folds beside the calls
 --
--- A fold writes for 7 to 13 s on mainnet today, and its writing grows
--- with the recent files, to about 2 minutes after 8 months
+-- A fold writes for 10 to 40 s on mainnet: its writing grows with the
+-- recent files, which a join empties about every 14 weeks
 -- (@architecture.md@, "Following the chain"). Made in the call, it would
 -- hold the new blocks and the mempool that long. So the program calls
 -- 'followTip', which folds nothing, when the node names a new block, and
@@ -45,6 +45,20 @@
 -- leave a block that a fold writes is refused, as a chain that leaves
 -- the settled blocks is: it is more than 'keep' blocks deep. The start,
 -- which may fold several times, and 'followChain' fold in the call.
+--
+-- == Joins beside the calls
+--
+-- When the recent files hold 'joinAt' bytes, 'joinBeside' joins the base
+-- and recent files into a new base ("Haskoin.Indexer.Follow.Join"), in
+-- the thread of the folds, beside the calls. It reads the files of the
+-- index that the questions read, and holds that index open as a question
+-- does. It takes the lock only to open the new index and publish it. No
+-- fold runs while a join writes: a fold would change the recent files
+-- that the join reads. So a fold that falls due waits for the end of the
+-- join, and the tip layer holds the new blocks meanwhile; 'foldBeside'
+-- and the folds of 'followChain' make none then. A join that does not
+-- find the room on the drive writes nothing, and the index goes on with
+-- its recent files.
 --
 -- == Readers
 --
@@ -87,6 +101,8 @@ module Haskoin.Indexer.Follow
     followChain,
     followTip,
     foldBeside,
+    joinBeside,
+    Joining (..),
     changeMempool,
     Followed (..),
 
@@ -99,7 +115,7 @@ where
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.DeepSeq (force)
-import Control.Exception (IOException, bracket, evaluate, finally, interruptible, mask_, onException, try)
+import Control.Exception (IOException, bracket, evaluate, finally, interruptible, mask, mask_, onException, try)
 import Control.Monad (foldM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
@@ -108,7 +124,8 @@ import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..), Link (..), chainAbove, describeChainProblem)
-import Haskoin.Indexer.Follow.Fold (FoldStep, foldBlocks, undoStoppedFold)
+import Haskoin.Indexer.Follow.Fold (FoldStep, foldBlocks, removeUnnamed, undoStoppedFold)
+import Haskoin.Indexer.Follow.Join (DriveRoom, JoinStep (..), joinFiles, recentBytes, roomMargin)
 import Haskoin.Indexer.Follow.Watch (Seen (..), Watch, WatchFailure (..), describeWatchFailure, settleWatch, startWatch, updateWatch)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
 import Haskoin.Indexer.Layers (Layers (..), NewBlock (..), blockTxsOf, indexBelow, settledLayers, summarise)
@@ -137,14 +154,38 @@ data FollowSettings = FollowSettings
     walkers :: !Int,
     -- | Told each step of a fold when it is done: for a test that stops a
     -- fold there, or for a log.
-    onFoldStep :: FoldStep -> IO ()
+    onFoldStep :: FoldStep -> IO (),
+    -- | The bytes of the recent files, both kinds, at which a join of the
+    -- base and recent files falls due: see 'joinBeside'.
+    joinAt :: !Int,
+    -- | The bytes of a part of the address file that a join joins at
+    -- once, in each of its threads. A thread holds about three times as
+    -- many.
+    partBytes :: !Int,
+    -- | the bytes that a join leaves free on the drive, beyond its files
+    joinMargin :: !Int,
+    -- | told each step of a join when it is done, as 'onFoldStep'
+    onJoinStep :: JoinStep -> IO ()
   }
 
 -- | The settings of the follower of an index: a tip layer of 100 blocks,
--- folds of 144 blocks, 16 blocks summarised together, and 8 files of the
--- node walked at once.
+-- folds of 144 blocks, 16 blocks summarised together, 8 files of the
+-- node walked at once, a join when the recent files hold 2 GiB, parts
+-- of 64 MiB in a join, and 1 GiB left free on the drive.
 followSettings :: Settings -> FollowSettings
-followSettings index = FollowSettings {index, keep = 100, foldSize = 144, batch = 16, walkers = 8, onFoldStep = \_ -> pure ()}
+followSettings index =
+  FollowSettings
+    { index,
+      keep = 100,
+      foldSize = 144,
+      batch = 16,
+      walkers = 8,
+      onFoldStep = \_ -> pure (),
+      joinAt = 2 * 1024 * 1024 * 1024,
+      partBytes = 64 * 1024 * 1024,
+      joinMargin = roomMargin,
+      onJoinStep = \_ -> pure ()
+    }
 
 -- | Why the follower stopped.
 data FollowFailure
@@ -160,6 +201,9 @@ data FollowFailure
   | -- | a fold could not write the settled files, with the reason: the
     -- manifest before stays
     FoldRefused !String
+  | -- | a join could not write the new base files, with the reason: the
+    -- manifest before stays
+    JoinRefused !String
   deriving (Eq, Show)
 
 -- | A sentence that says why the follower stopped.
@@ -170,6 +214,7 @@ describeFollowFailure = \case
   ChainRefused problem -> describeChainProblem problem
   BlockRefused failure -> describeFailure failure
   FoldRefused why -> "The blocks could not be written into the settled files: " <> why
+  JoinRefused why -> "The base and recent files of the index could not be joined: " <> why
 
 -- | What a call of 'followChain' changed.
 data Followed = Followed
@@ -209,7 +254,9 @@ data Follower = Follower
     lock :: !(MVar ()),
     -- | the count of the lowest blocks of the tip layer that a fold beside
     -- the calls writes, 0 when none does
-    folding :: !(TVar Int)
+    folding :: !(TVar Int),
+    -- | whether a join writes: no fold runs then
+    joining :: !(TVar Bool)
   }
 
 -- | Runs an action with the follower of the index of the settings, which
@@ -252,7 +299,8 @@ start settings node named =
         watchRef <- newIORef watch
         lock <- newMVar ()
         folding <- newTVarIO 0
-        pure Follower {settings, node, kinds = addressKinds node.network, current, watch = watchRef, lock, folding}
+        joining <- newTVarIO False
+        pure Follower {settings, node, kinds = addressKinds node.network, current, watch = watchRef, lock, folding, joining}
       _ <- ExceptT (follow follower FoldInCall named)
       pure follower
 
@@ -400,11 +448,17 @@ readBlocks follower links = ExceptT (sequence <$> pooled follower.settings.walke
       pure NewBlock {header = link.block.header, place = link.block.place, txCount = link.block.txCount, work = link.work, bytes, undo}
 
 -- | Folds the lowest blocks of the tip layer into the settled files while
--- it holds 'foldSize' blocks more than the 'keep' that it keeps.
+-- it holds 'foldSize' blocks more than the 'keep' that it keeps, and no
+-- join writes.
 foldDue :: Follower -> Progress -> ExceptT FollowFailure IO Progress
 foldDue follower progress
   | length (tipBlocks progress.layers.tip) < settings.keep + settings.foldSize = pure progress
   | otherwise = do
+      joining <- lift (readTVarIO follower.joining)
+      if joining then pure progress else foldOnce
+  where
+    settings = follower.settings
+    foldOnce = do
       let layers = progress.layers
           (taken, left) = takeOldest settings.foldSize layers.tip
       written <- lift (tryIO (foldBlocks settings.index.folder layers.settled.manifest taken settings.onFoldStep))
@@ -412,8 +466,6 @@ foldDue follower progress
       folded <- ExceptT (switchIndex follower layers.settled manifest left layers.mempool)
       lift (settleWatchOf follower folded)
       foldDue follower (Progress folded (progress.folded <> [manifest.height]))
-  where
-    settings = follower.settings
 
 -- | The watch after a fold, with the blocks that the fold settled.
 -- Evaluated now: a fold of the start would otherwise hold the table of
@@ -426,14 +478,16 @@ settleWatchOf follower folded = do
 -- | Folds the lowest blocks of the tip layer into the settled files once,
 -- when they fall due, beside the calls of 'followTip': see the head of the
 -- module. It gives the height of the last settled block after the fold,
--- or 'Nothing' when no fold was due. One runs at a time.
+-- or 'Nothing' when no fold was due, or when a join writes. One runs at a
+-- time.
 foldBeside :: Follower -> IO (Either FollowFailure (Maybe BlockHeight))
 foldBeside follower = (begin >>= maybe (pure (Right Nothing)) write) `finally` atomically (writeTVar follower.folding 0)
   where
     settings = follower.settings
     begin = withMVar follower.lock $ \_ -> do
       layers <- readLayers follower
-      if length (tipBlocks layers.tip) < settings.keep + settings.foldSize
+      joining <- readTVarIO follower.joining
+      if joining || length (tipBlocks layers.tip) < settings.keep + settings.foldSize
         then pure Nothing
         else do
           atomically (writeTVar follower.folding settings.foldSize)
@@ -451,6 +505,52 @@ foldBeside follower = (begin >>= maybe (pure (Right Nothing)) write) `finally` a
         pure (Just manifest.height)
     hashOf :: TipBlock -> BlockHash
     hashOf block = block.hash
+
+-- | What a call of 'joinBeside' did.
+data Joining
+  = -- | no join was due, or a fold writes
+    NotDue
+  | -- | the base and recent files are joined into a new base, whose last
+    -- settled block is at this height
+    Joined !BlockHeight
+  | -- | the drive has not the room for a join, which wrote nothing
+    NoRoom !DriveRoom
+  deriving (Eq, Show)
+
+-- | Joins the base and recent files of the index into a new base, when
+-- the recent files hold 'joinAt' bytes, beside the calls of 'followTip':
+-- see the head of the module. One runs at a time, and no fold runs
+-- meanwhile.
+--
+-- The files before are deleted once the new index is published: a
+-- follower that cannot open the new index keeps the index before, and
+-- its files.
+joinBeside :: Follower -> IO (Either FollowFailure Joining)
+joinBeside follower = mask $ \restore -> do
+  due <- begin
+  if due
+    then restore joinNow `finally` atomically (writeTVar follower.joining False)
+    else pure (Right NotDue)
+  where
+    settings = follower.settings
+    begin = withMVar follower.lock $ \_ -> do
+      layers <- readLayers follower
+      folding <- readTVarIO follower.folding
+      joining <- readTVarIO follower.joining
+      let due = not joining && folding == 0 && recentBytes layers.settled.manifest >= max 1 settings.joinAt
+      due <$ when due (atomically (writeTVar follower.joining True))
+    -- The join reads the index of the layers, which no fold replaces
+    -- meanwhile
+    joinNow = withLayers follower $ \layers -> runExceptT $ do
+      written <- lift (tryIO (joinFiles settings.index.folder layers.settled settings.partBytes settings.joinMargin settings.onJoinStep))
+      either (throwE . JoinRefused . show) (either (throwE . JoinRefused) pure) written >>= \case
+        Left room -> pure (NoRoom room)
+        Right manifest -> do
+          ExceptT . withMVar follower.lock $ \_ -> do
+            now <- readLayers follower
+            fmap (const ()) <$> switchIndex follower now.settled manifest now.tip now.mempool
+          lift (removeUnnamed settings.index.folder manifest >> settings.onJoinStep JoinCleaned)
+          pure (Joined manifest.height)
 
 -- | Opens the index that a fold wrote, given the index before it, the
 -- manifest of the fold, the blocks that the tip layer keeps and the

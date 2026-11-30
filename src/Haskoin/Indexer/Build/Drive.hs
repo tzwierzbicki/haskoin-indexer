@@ -27,6 +27,9 @@
 -- leave the other threads of the program free: a read through a
 -- 'System.IO.Handle' holds one of the few threads of the runtime for as
 -- long as the drive takes.
+--
+-- The join of the base and recent files, which writes a second copy of
+-- them, asks the room on the drive first ('freeBytes').
 module Haskoin.Indexer.Build.Drive
   ( -- * Files that are whole after a loss of power
     writeDurably,
@@ -44,6 +47,9 @@ module Haskoin.Indexer.Build.Drive
     writeAt,
     withFd,
 
+    -- * Room
+    freeBytes,
+
     -- * Memory
     withMemory,
 
@@ -56,9 +62,13 @@ import Control.Exception (IOException, bracket, onException, throwIO, try)
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Word (Word8)
-import Foreign.Marshal.Alloc (free, mallocBytes)
+import Data.Word (Word64, Word8)
+import Foreign.C.Error (throwErrnoPathIfMinus1_)
+import Foreign.C.String (CString, withCString)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (alloca, free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
+import Foreign.Storable (peek)
 import GHC.Clock (getMonotonicTime)
 import System.Directory (doesFileExist, removeFile, renameFile)
 import System.FilePath (takeDirectory)
@@ -196,6 +206,19 @@ writeAt path descriptor at bytes size = do
 -- one thread that reads or writes at places of it.
 withFd :: FilePath -> Posix.OpenMode -> (Fd -> IO a) -> IO a
 withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
+
+-- | The bytes that the indexer may still take on the drive of a file or
+-- a folder: what @statvfs@ gives a program that has not the rights of
+-- the administrator of the system. Throws an 'IOError' that names the
+-- path when the system cannot say.
+freeBytes :: FilePath -> IO Word64
+freeBytes path = withCString path $ \name -> alloca $ \bytes -> do
+  throwErrnoPathIfMinus1_ "statvfs" path (c_freeBytes name bytes)
+  peek bytes
+
+-- | @haskoin_indexer_free_bytes@ of @cbits\/haskoin_indexer_room.h@.
+foreign import ccall safe "haskoin_indexer_free_bytes"
+  c_freeBytes :: CString -> Ptr Word64 -> IO CInt
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

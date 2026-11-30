@@ -10,6 +10,7 @@ import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Exception (IOException, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, sort)
 import Haskoin.Block.Common (BlockHash, headerHash)
@@ -17,7 +18,9 @@ import Haskoin.Indexer.Answers (TxList (..), bestBlock, transactions)
 import Haskoin.Indexer.Build.Runs (Stopped (..), builtIndex)
 import Haskoin.Indexer.Follow
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..))
-import Haskoin.Indexer.Follow.Fold (FoldStep (..))
+import Haskoin.Indexer.Files.Manifest (decodeManifest)
+import Haskoin.Indexer.Follow.Fold (FoldStep (..), removeUnnamed)
+import Haskoin.Indexer.Follow.Join (JoinStep (..))
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Layers (Layers (..), settledLayers)
 import Haskoin.Indexer.Layers.Mempool (hasTx)
@@ -30,7 +33,8 @@ import Haskoin.Indexer.Settled.Index (describeOpenFailure, settingsFor, withInde
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Data (BlockData (..))
 import System.Directory (canonicalizePath, getSymbolicLinkTarget, listDirectory)
-import System.FilePath ((</>))
+import System.FilePath (takeFileName, (</>))
+import System.IO (IOMode (ReadWriteMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -126,6 +130,97 @@ spec = aroundAll withBuilds $ do
         filesOpenIn indexCopy
       open `shouldBe` []
 
+  beforeAllWith joinedRun . describe "a join of the base and recent files" $ do
+    it "joins them when the recent files hold the bytes of the setting, at the height of the last fold" $ \run ->
+      run.joining `shouldBe` Right (Joined 224)
+    it "writes the file of ids and its table that the first build writes at that height" $ \run ->
+      run.ids `shouldBe` run.ids224
+    it "writes the address file and its table that the first build writes at that height" $ \run ->
+      run.addresses `shouldBe` run.addresses224
+    it "leaves the flat files as they were before it" $ \run ->
+      run.flatAfter `shouldBe` run.flatBefore
+    it "leaves the flat files that the first build writes at that height" $ \run ->
+      run.flatAfter `shouldBe` run.flat224
+    it "writes the manifest of the first build at that height, with the names of the new base files" $ \run ->
+      run.manifest `shouldBe` renamedBases run.manifest224
+    it "leaves in the folder of the index the files of its manifest only" $ \run ->
+      run.names `shouldBe` joinedNames
+    it "leaves a follower that answers every question as the index that the first build made at the best block" $ \run ->
+      differences run.answers run.builds.answers240 `shouldBe` []
+    it "lets a question that took the layers before it answer from the files before" $ \run ->
+      differences run.heldAnswers run.builds.answers240 `shouldBe` []
+    it "closes the files before once no question uses them" $ \run ->
+      run.open `shouldBe` ["addresses-base-224", "spenders.dat", "txids-base-224", "txs.dat"]
+    it "writes the address file of the first build also when it joins it in parts of one block each" $ \run -> do
+      written <- onCopy run.builds $ \indexCopy node -> do
+        _ <- withFollower ((followerSettings indexCopy) {joinAt = 1, partBytes = 1}) node Nothing joinBeside
+        mapM (BS.readFile . (indexCopy </>)) ["addresses-base-224", "addresses-base-224.keys"]
+      written `shouldBe` run.addresses224
+
+  describe "a join that is not made" $ do
+    it "is not due while the recent files hold fewer bytes than the setting" $ \builds -> do
+      -- The recent files of 224 hold a few kB, below the 2 GiB of the
+      -- default
+      joining <- onWholeChain builds (\_ follower -> joinBeside follower)
+      joining `shouldBe` Right (Right NotDue)
+    it "writes nothing when the drive has not the room for the files and the margin" $ \builds -> do
+      (joining, names) <- onCopy builds $ \indexCopy node -> do
+        let settings = (followerSettings indexCopy) {joinAt = 1, joinMargin = 2 ^ (62 :: Int)}
+        joining <- withFollower settings node Nothing joinBeside
+        (joining,) . sort <$> listDirectory indexCopy
+      (fmap (fmap roomOf) joining, names) `shouldBe` (Right (Right (Just True)), foldedNames)
+    it "deletes what it wrote when it fails, and the manifest before stays" $ \builds -> do
+      (joining, names) <- onCopy builds $ \indexCopy node -> do
+        joining <- withFollower ((followerSettings indexCopy) {joinAt = 1}) node Nothing $ \follower -> do
+          -- The first address record of the recent file now says that
+          -- 2,097,151 bytes follow its size, ff ff 7f: more than the
+          -- file has. The join writes the file of ids first.
+          withBinaryFile (indexCopy </> "addresses-recent-224") ReadWriteMode $ \handle -> do
+            hSeek handle AbsoluteSeek 12
+            BS.hPut handle "\xff\xff\x7f"
+          joinBeside follower
+        (joining,) . sort <$> listDirectory indexCopy
+      (fmap (either joinRefused (const False)) joining, names) `shouldBe` (Right True, foldedNames)
+
+  describe "a join that stops" $ do
+    forM_ [minBound .. maxBound] $ \step -> do
+      it ("after the step " <> show step <> " leaves an index that answers as the first build at the height of the last fold") $ \builds -> do
+        answers <- onCopy builds $ \indexCopy node -> do
+          stopJoinAt step indexCopy node
+          withIndex (settingsFor indexCopy) node (everyAnswer . settledLayers) >>= either (fail . describeOpenFailure) pure
+        differences answers builds.answers224 `shouldBe` []
+      it ("after the step " <> show step <> " leaves an index that the next start brings to the chain") $ \builds -> do
+        answers <- onCopy builds $ \indexCopy node -> do
+          stopJoinAt step indexCopy node
+          withFollower (followerSettings indexCopy) node Nothing (\follower -> withLayers follower everyAnswer)
+        fmap (`differences` builds.answers240) answers `shouldBe` Right []
+      it ("after the step " <> show step <> " leaves, after the next start, the files of its manifest only") $ \builds -> do
+        names <- onCopy builds $ \indexCopy node -> do
+          stopJoinAt step indexCopy node
+          _ <- withFollower (followerSettings indexCopy) node Nothing (\_ -> pure ())
+          sort <$> listDirectory indexCopy
+        names `shouldBe` if step < JoinCommitted then foldedNames else joinedNames
+
+  describe "the deletion of the sorted files that a manifest does not name" $ do
+    it "keeps the files of the manifest that it is given and those of the manifest on the drive" $ \builds -> do
+      names <- withIndexCopy builds.at224 $ \indexCopy -> do
+        given <- either fail pure . decodeManifest =<< BS.readFile (indexCopy </> "manifest")
+        -- The manifest on the drive names the base files of a join at
+        -- 224, and the given one the base files of the first build
+        BS.writeFile (indexCopy </> "manifest") . renamedBases =<< BS.readFile (indexCopy </> "manifest")
+        forM_ (map fst sortedLeftovers) $ \name -> BS.writeFile (indexCopy </> name) ""
+        removeUnnamed indexCopy given
+        sort <$> listDirectory indexCopy
+      names `shouldBe` sort (builtNames <> [name | (name, True) <- sortedLeftovers])
+    it "deletes nothing when the manifest on the drive cannot be read" $ \builds -> do
+      names <- withIndexCopy builds.at224 $ \indexCopy -> do
+        given <- either fail pure . decodeManifest =<< BS.readFile (indexCopy </> "manifest")
+        BS.writeFile (indexCopy </> "manifest") "not a manifest"
+        forM_ (map fst sortedLeftovers) $ \name -> BS.writeFile (indexCopy </> name) ""
+        removeUnnamed indexCopy given
+        sort <$> listDirectory indexCopy
+      names `shouldBe` sort (builtNames <> map fst sortedLeftovers)
+
   describe "a start that another thread stops, as a signal does" $ do
     it "ends while its fold works, before the fold reaches a point where it waits" $ \builds -> do
       ended <- stoppedStart builds (\ended _ _ -> pure ended)
@@ -137,6 +232,117 @@ spec = aroundAll withBuilds $ do
       answers <- stoppedStart builds $ \_ indexCopy node ->
         withFollower (followerSettings indexCopy) node Nothing (\follower -> withLayers follower everyAnswer)
       fmap (`differences` builds.answers240) answers `shouldBe` Right []
+
+-- | What a follower that starts on the whole chain from the index settled
+-- at 200, with folds to 224, did when it joined the base and recent
+-- files of its index, and what the first build settled at 224 wrote.
+data JoinRun = JoinRun
+  { builds :: Builds,
+    joining :: Either FollowFailure Joining,
+    -- | the file of ids and its table, then the same of the first build
+    ids :: [BS.ByteString],
+    ids224 :: [BS.ByteString],
+    -- | the address file and its table, then the same of the first build
+    addresses :: [BS.ByteString],
+    addresses224 :: [BS.ByteString],
+    -- | the flat files before and after the join, and of the first build
+    flatBefore :: [BS.ByteString],
+    flatAfter :: [BS.ByteString],
+    flat224 :: [BS.ByteString],
+    -- | the manifest after the join, and the one of the first build
+    manifest :: BS.ByteString,
+    manifest224 :: BS.ByteString,
+    -- | the files of the folder after the join
+    names :: [FilePath],
+    -- | every answer after the join
+    answers :: [(String, String)],
+    -- | every answer of a question that took the layers before the join
+    -- and asked after it
+    heldAnswers :: [(String, String)],
+    -- | the names of the files of the index that are open after the join
+    open :: [FilePath]
+  }
+
+-- | See t'JoinRun'.
+joinedRun :: Builds -> IO JoinRun
+joinedRun builds = do
+  let built = builds.at224 </> "index"
+      readAll folder = mapM (BS.readFile . (folder </>))
+  ids224 <- readAll built ["txids", "txids.keys"]
+  addresses224 <- readAll built ["addresses", "addresses.keys"]
+  flat224 <- readAll built flatFiles
+  manifest224 <- BS.readFile (built </> "manifest")
+  run <- onCopy builds $ \indexCopy node -> withFollower ((followerSettings indexCopy) {joinAt = 1}) node Nothing $ \follower -> do
+    flatBefore <- readAll indexCopy flatFiles
+    (joining, heldAnswers) <- withLayers follower $ \earlier -> do
+      joining <- joinBeside follower
+      (joining,) <$> everyAnswer earlier
+    answers <- withLayers follower everyAnswer
+    names <- sort <$> listDirectory indexCopy
+    ids <- readAll indexCopy ["txids-base-224", "txids-base-224.keys"]
+    addresses <- readAll indexCopy ["addresses-base-224", "addresses-base-224.keys"]
+    flatAfter <- readAll indexCopy flatFiles
+    manifest <- BS.readFile (indexCopy </> "manifest")
+    open <- sort . map takeFileName <$> filesOpenIn indexCopy
+    pure JoinRun {builds, joining, ids, ids224, addresses, addresses224, flatBefore, flatAfter, flat224, manifest, manifest224, names, answers, heldAnswers, open}
+  either (fail . describeFollowFailure) pure run
+
+-- | Starts a follower on a copy of the index settled at 200, which folds
+-- to 224, and joins its base and recent files, stopped after a step of
+-- the join, as a stop of the program would.
+stopJoinAt :: JoinStep -> FilePath -> BlocksFolder -> IO ()
+stopJoinAt step indexCopy node = do
+  let settings = (followerSettings indexCopy) {joinAt = 1, onJoinStep = \done -> when (done == step) (throwIO Stopped)}
+  stopped <- try (withFollower settings node Nothing joinBeside)
+  either (\Stopped -> pure ()) (\_ -> expectationFailure "the join ended before it stopped") stopped
+
+-- | The files of the index after the folds to 224, before a join.
+foldedNames :: [FilePath]
+foldedNames = ["addresses", "addresses-recent-224", "addresses-recent-224.keys", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids-recent-224", "txids-recent-224.keys", "txids.keys", "txs.dat"]
+
+-- | The files of the index of the first build.
+builtNames :: [FilePath]
+builtNames = ["addresses", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat"]
+
+-- | Sorted files that a join or a fold could leave, with whether the
+-- manifest of a join at 224 names them.
+sortedLeftovers :: [(FilePath, Bool)]
+sortedLeftovers =
+  [ ("txids-base-224", True),
+    ("txids-base-224.keys", True),
+    ("addresses-base-224", True),
+    ("addresses-base-224.keys", True),
+    ("txids-base-300", False),
+    ("addresses-base-300.keys.new", False),
+    ("addresses-recent-212", False),
+    ("txids-recent-212.keys", False)
+  ]
+
+-- | The files of the index after a join at 224.
+joinedNames :: [FilePath]
+joinedNames = ["addresses-base-224", "addresses-base-224.keys", "blocks.dat", "manifest", "spenders.dat", "txids-base-224", "txids-base-224.keys", "txs.dat"]
+
+-- | A manifest of the first build, with the names that a join at 224
+-- gives its base files.
+renamedBases :: BS.ByteString -> BS.ByteString
+renamedBases = BC.unlines . map renamed . BC.lines
+  where
+    renamed line = case BC.words line of
+      ["txids-base", "txids", "txids.keys", size] -> BC.unwords ["txids-base", "txids-base-224", "txids-base-224.keys", size]
+      ["addresses-base", "addresses", "addresses.keys", size] -> BC.unwords ["addresses-base", "addresses-base-224", "addresses-base-224.keys", size]
+      _ -> line
+
+-- | Whether a join found no room, when it was not made.
+roomOf :: Joining -> Maybe Bool
+roomOf = \case
+  NoRoom _ -> Just True
+  _ -> Nothing
+
+-- | Whether a failure is the one of a join.
+joinRefused :: FollowFailure -> Bool
+joinRefused = \case
+  JoinRefused _ -> True
+  _ -> False
 
 -- | The files of a folder that the program holds open.
 filesOpenIn :: FilePath -> IO [FilePath]

@@ -47,6 +47,16 @@
 -- A fold that fails is logged in the same way, and the next one is tried
 -- after 'retrySeconds'; one that cannot be mended ends the loop.
 --
+-- == Joins
+--
+-- The thread of the folds also joins the base and recent files of the
+-- index into a new base when the recent files have grown enough
+-- ('joinBeside'): once when the loop starts, and after each fold. So a
+-- fold that falls due during a join waits for its end. A join that finds
+-- no room on the drive, or that fails, is logged ('joiningLines',
+-- 'joinRetryLine'), and the index goes on with its recent files until
+-- the next fold, about a day later on mainnet, tries again.
+--
 -- The loop does not catch the exceptions of a call. One that a call
 -- throws, which is no t'FollowFailure', ends the loop with it, and a stop
 -- of the program cancels the loop where it is, a fold included: the
@@ -63,6 +73,8 @@ module Haskoin.Indexer.Follow.Loop
     lasting,
     followedLines,
     retryLine,
+    joiningLines,
+    joinRetryLine,
   )
 where
 
@@ -71,12 +83,14 @@ import Control.Concurrent.Async (race)
 import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
 import Control.Monad (unless)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Indexer.Follow (FollowFailure (..), Followed (..), Follower, describeFollowFailure, foldBeside, followTip, withLayers)
+import Haskoin.Indexer.Follow (FollowFailure (..), Followed (..), Follower, Joining (..), describeFollowFailure, foldBeside, followTip, joinBeside, withLayers)
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..))
+import Haskoin.Indexer.Follow.Join (DriveRoom (..))
 import Haskoin.Indexer.Follow.Watch (WatchFailure (..))
 import Haskoin.Indexer.Layers (confirmed)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Failure (..))
+import Text.Printf (printf)
 
 -- | When the loop calls the follower.
 data Timing = Timing
@@ -105,11 +119,11 @@ followSeconds = 5
 retrySeconds :: Int
 retrySeconds = 60
 
--- | Calls the follower each time that a timing wakes it, folds beside the
--- calls, and logs what each call and each fold changed
--- ('followedLines') and each failure that a later call may mend
--- ('retryLine'), until a 'lasting' failure, which it gives: see the head
--- of the module.
+-- | Calls the follower each time that a timing wakes it, folds and joins
+-- beside the calls, and logs what each call, each fold and each join
+-- changed ('followedLines', 'joiningLines') and each failure that a
+-- later call may mend ('retryLine', 'joinRetryLine'), until a 'lasting'
+-- failure, which it gives: see the head of the module.
 followLoop :: (String -> IO ()) -> Timing -> Follower -> IO FollowFailure
 followLoop logLine timing follower = do
   -- Whether a fold may have fallen due since the last one
@@ -127,10 +141,12 @@ followLoop logLine timing follower = do
         Left failure
           | lasting failure -> pure failure
           | otherwise -> logLine (retryLine failure) >> timing.pause >> calls due
-    folds due = do
+    -- A join if one is due, then the next fold
+    folds due = joins >>= maybe (nextFold due) pure
+    nextFold due = do
       atomically (readTVar due >>= check >> writeTVar due False)
       foldBeside follower >>= \case
-        Right Nothing -> folds due
+        Right Nothing -> nextFold due
         Right (Just height) -> do
           logLine (foldedLine height)
           atomically (writeTVar due True)
@@ -141,7 +157,14 @@ followLoop logLine timing follower = do
               logLine (retryLine failure)
               threadDelay (retrySeconds * 1000000)
               atomically (writeTVar due True)
-              folds due
+              nextFold due
+    -- The failure that ends the loop, if a join ends with one
+    joins =
+      joinBeside follower >>= \case
+        Right joining -> Nothing <$ mapM_ logLine (joiningLines joining)
+        Left failure
+          | lasting failure -> pure (Just failure)
+          | otherwise -> Nothing <$ logLine (joinRetryLine failure)
 
 -- | Whether no later call of the follower can mend a failure, so that the
 -- follower stops for good:
@@ -173,6 +196,7 @@ lasting = \case
   BlockRefused (NodeDefect _ _) -> True
   BlockRefused (Unreadable _) -> False
   FoldRefused _ -> False
+  JoinRefused _ -> False
 
 -- | The lines of the log of a call of the follower that changed the
 -- layers, given the height of the best block after it: the blocks that
@@ -197,6 +221,33 @@ followedLines best followed =
 -- block after it.
 foldedLine :: BlockHeight -> String
 foldedLine height = "The blocks up to " <> show height <> " are settled in the files of the index."
+
+-- | The lines of the log of a call of 'joinBeside': none when no join was
+-- due.
+joiningLines :: Joining -> [String]
+joiningLines = \case
+  NotDue -> []
+  Joined height -> ["The base and recent files of the index are joined into new base files, up to block " <> show height <> "."]
+  NoRoom room ->
+    [ "The base and recent files of the index are not joined: the join needs "
+        <> gigabytes room.needed
+        <> " on the drive, and "
+        <> gigabytes room.free
+        <> " are free. The index goes on with its recent files, and the join is tried again after the next fold."
+    ]
+  where
+    gigabytes :: Int -> String
+    gigabytes bytes = printf "%.1f GB" (fromIntegral bytes / 1e9 :: Double)
+
+-- | The line of the log of a join that failed: the index goes on with its
+-- recent files. The line already says that the join failed, so the
+-- reason of a t'JoinRefused' comes alone.
+joinRetryLine :: FollowFailure -> String
+joinRetryLine failure = "The indexer cannot join its base and recent files now, and tries again after the next fold: " <> why
+  where
+    why = case failure of
+      JoinRefused reason -> reason
+      other -> describeFollowFailure other
 
 -- | The line of the log of a failure that a later call may mend.
 retryLine :: FollowFailure -> String

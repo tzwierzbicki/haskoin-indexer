@@ -1,0 +1,331 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Follow.Join
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The join of the base and recent sorted files into a new base
+-- (@architecture.md@, "Following the chain").
+--
+-- == The problem
+--
+-- Each fold writes the recent files again, whole: the file of ids and
+-- the address file of all the blocks since the last base. They grow by
+-- about 22 MB a day on mainnet, and a fold takes longer each day. A new
+-- base that holds them both makes the recent files empty again. It must
+-- be written beside the calls, while every question still reads the
+-- files before: 67 GB of base files on mainnet, read and written in one
+-- to two minutes.
+--
+-- == The design
+--
+-- The new base is the base that a first build whose settled part ends
+-- at the same block writes: the same bytes, with its table of first keys.
+-- Only the names differ: @txids-base-H@ and @addresses-base-H@, with the
+-- height of the last settled block, so that they never take the name of
+-- a file that is open. The flat files (@blocks.dat@, @txs.dat@ and
+-- @spenders.dat@) are not touched: they have no base and no recent part.
+--
+-- 1. The room: the join writes nothing when the drive has not the room
+--    for the files that it joins, with their tables, and a margin (1 GiB
+--    by default, 'roomMargin'). The two files of records are then created
+--    at their size at once, so that the room is taken before anything is
+--    written.
+-- 2. The file of ids, by the buckets of step 5 of the first build
+--    ("Haskoin.Indexer.Build.TxidsPlan"): their count and their first
+--    ids depend on the count of transactions only, and the table of the
+--    file starts a block at each bucket. The records of a bucket in the
+--    base and in the recent file merge ('mergeFixed'), and the place of
+--    a bucket in the new file is the sum of its places in the two files,
+--    known before any is written: the buckets merge at once, a few
+--    threads at a time.
+-- 3. The address file, by parts that start at blocks of the base or of
+--    the recent file, of about 64 MiB each by default (the setting
+--    @partBytes@ of the follower): a part of the base and the recent
+--    records of the same keys join into one part ('joinPart'), which
+--    copies the base records that the recent file does not touch, nearly
+--    all of them, without decoding them. The parts
+--    join a few at a time, and take their turn to add their entries to
+--    the table and to learn their place in the file, in the order of the
+--    file, as the buckets of step 4 of the first build do: the table of
+--    first keys of the whole file does not depend on the parts.
+-- 4. The manifest names the new base files and no recent file, in one
+--    rename. This is the commit of the join.
+--
+-- The follower ("Haskoin.Indexer.Follow") then opens the new index,
+-- gives it to new questions, and deletes the base and recent files
+-- before. Questions that hold the index before keep it open: a file that
+-- is deleted while it is open stays on the drive until it is closed.
+--
+-- == Stops and failures
+--
+-- Nothing that the join writes before its manifest is named by the
+-- manifest before, so a stop before it leaves an index that answers as
+-- before. The next start, or the next join, deletes the files that the
+-- manifest does not name ("Haskoin.Indexer.Follow.Fold"). A stop after
+-- the manifest leaves the new index, and the next start deletes the
+-- files before. A join that fails deletes what it wrote, and the index
+-- stays as it was.
+--
+-- == Why the bytes of a first build
+--
+-- An index after a join is then the index that a first build makes: a
+-- test compares the bytes, and no reader needs to know where an index
+-- comes from. Rejected: a new base with blocks of another size, or
+-- without the cut at each bucket of ids. It would save no time: the cost
+-- of a join is in reading and writing 67 GB.
+module Haskoin.Indexer.Follow.Join
+  ( JoinStep (..),
+    DriveRoom (..),
+    joinFiles,
+    recentBytes,
+    roomMargin,
+  )
+where
+
+import Control.Concurrent (getNumCapabilities)
+import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, readTVarIO, writeTVar)
+import Control.Exception (Exception, IOException, evaluate, throwIO, try)
+import Control.Monad (unless)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (runExceptT, throwE)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Builder (toLazyByteString, word32BE)
+import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.Foldable (toList)
+import Data.List (sortOn)
+import Data.Set qualified as Set
+import Foreign.Ptr (castPtr)
+import Haskoin.Indexer.Build.Drive (createFlat, freeBytes, syncFile, withFd, writeAt, writeDurably, writeDurablyWith)
+import Haskoin.Indexer.Build.Tasks (inThreads)
+import Haskoin.Indexer.Build.TxidsPlan (bucketStart, txidBuckets)
+import Haskoin.Indexer.Files.Address.Join (joinPart)
+import Haskoin.Indexer.Files.Address.Record (recordSizeAt)
+import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), encodeManifest, fileName, fileNameText, manifestPath)
+import Haskoin.Indexer.Files.Sorted (FirstKeys, Span (..), blockOf, bytesBelow, concatKeys, cutsOf, fileStart, keysEnd, mergeFixed, partKeys, seamEnd, storedKeys)
+import Haskoin.Indexer.Files.Txids (txidKeySize, txidKeys, txidSize)
+import Haskoin.Indexer.Follow.Fold (removeUnnamed)
+import Haskoin.Indexer.Node.BlockFiles (File (..))
+import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
+import Haskoin.Indexer.Settled.Index (Index (..), Sorted (..), SortedPair (..))
+import System.FilePath ((</>))
+import System.Posix.Files (fileSize, getFileStatus, setFileSize)
+import System.IO (Handle)
+import System.Posix.IO (OpenMode (WriteOnly))
+import System.Posix.Types (Fd)
+
+-- | The steps of a join, in their order: the join tells each when it is
+-- done, and the follower tells the last. A test stops a join after each.
+data JoinStep
+  = -- | the room is there, and the two files of records are created at
+    -- their size
+    RoomReserved
+  | -- | the file of ids and its table are written
+    TxidsJoined
+  | -- | the address file and its table are written
+    AddressesJoined
+  | -- | the manifest names the new base files
+    JoinCommitted
+  | -- | the files before are deleted
+    JoinCleaned
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The room on the drive for a join that did not start: the bytes that
+-- it needs, its margin included, and the bytes that are free.
+data DriveRoom = DriveRoom
+  { needed :: !Int,
+    free :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The bytes of the recent files of a manifest, both kinds: what makes
+-- a join fall due.
+recentBytes :: Manifest -> Int
+recentBytes manifest = sum [file.size | files <- [manifest.txids, manifest.addresses], Just file <- [files.recent]]
+
+-- | The bytes that a join leaves free on the drive by default, beyond
+-- its files: 1 GiB. Bitcoin Core stops when its drive has less than
+-- 50 MB, and the node and the folds go on writing while the join writes:
+-- blocks and undo data, about 0.3 GB a day on mainnet, and the recent
+-- files of a fold, after the join.
+roomMargin :: Int
+roomMargin = 1024 * 1024 * 1024
+
+-- | Joins the base and recent files of an index into a new base, in the
+-- folder of the index, from the open index that the manifest of the
+-- folder names: see the head of the module. Gives the new manifest, on
+-- the drive, or the room that the drive lacks, when it wrote nothing:
+-- the join needs the bytes of the files that it joins, with their
+-- tables, and the margin. The action is told each step when it is done.
+--
+-- A join that fails gives the reason, and deletes what it wrote: the
+-- manifest before stays.
+joinFiles ::
+  FilePath ->
+  Index ->
+  -- | the bytes of a part of the address file
+  Int ->
+  -- | the bytes to leave free on the drive
+  Int ->
+  (JoinStep -> IO ()) ->
+  IO (Either String (Either DriveRoom Manifest))
+joinFiles folder index partSize margin tell = do
+  -- What a join that stopped left
+  removeUnnamed folder before
+  needed <- (margin +) . sum <$> mapM (fmap (fromIntegral . fileSize) . getFileStatus . path) joined
+  free <- fromIntegral <$> freeBytes folder
+  if free < needed
+    then pure (Right (Left DriveRoom {needed, free}))
+    else do
+      written <- either (Left . show @IOException) (either (\(Defect why) -> Left why) id) <$> try (try (runExceptT write))
+      either (\why -> removeUnnamed folder before >> pure (Left why)) (pure . Right . Right) written
+  where
+    before = index.manifest
+    path :: FileName -> FilePath
+    path name = folder </> fileNameText name
+    -- The files that the join reads, with their tables
+    joined = [name | files <- [before.txids, before.addresses], file <- files.base : toList files.recent, name <- [file.records, file.keys]]
+    recentSize files = maybe 0 (\file -> file.size) files.recent
+    write = do
+      (idsName, idsKeys) <- named "txids"
+      (addressesName, addressesKeys) <- named "addresses"
+      let idsSize = txidSize * fromIntegral before.txCount
+      unless (before.txids.base.size + recentSize before.txids == idsSize) $
+        throwE "the files of ids do not hold one record for each settled transaction"
+      threads <- lift (min joinThreads <$> getNumCapabilities)
+      lift $ do
+        createFlat (path idsName) idsSize
+        createFlat (path addressesName) (before.addresses.base.size + recentSize before.addresses)
+        tell RoomReserved
+      idsTable <- lift (joinTxids threads (path idsName) (fromIntegral before.txCount) index.txids)
+      lift (writeDurably (path idsKeys) (storedKeys idsTable) >> tell TxidsJoined)
+      addressesEnd <- lift (writeDurablyWith (path addressesKeys) (joinAddresses threads partSize (path addressesName) index.addresses))
+      lift (tell AddressesJoined)
+      let after =
+            Manifest
+              { height = before.height,
+                hash = before.hash,
+                txCount = before.txCount,
+                outputCount = before.outputCount,
+                blocks = before.blocks,
+                txs = before.txs,
+                spenders = before.spenders,
+                txids = SortedFiles {base = SortedFile {records = idsName, keys = idsKeys, size = keysEnd idsTable}, recent = Nothing},
+                addresses = SortedFiles {base = SortedFile {records = addressesName, keys = addressesKeys, size = addressesEnd}, recent = Nothing}
+              }
+      lift (writeDurably (manifestPath folder) (encodeManifest after) >> tell JoinCommitted)
+      pure after
+    -- The names of the new base file of a kind and of its table
+    named kind = do
+      let base = kind <> "-base-" <> show before.height
+      maybe (throwE ("no name for the new base file of " <> kind)) pure ((,) <$> fileName base <*> fileName (base <> ".keys"))
+
+-- | The threads of a join, at most: 4. The join waits for the drive more
+-- than for the processors, each thread holds about three parts of 64 MiB,
+-- and the questions that the server answers meanwhile read the same
+-- drive.
+joinThreads :: Int
+joinThreads = 4
+
+-- | A file of the index that does not hold what a join reads: the
+-- reason. Thrown in the threads of a join, and given as its failure.
+newtype Defect = Defect String
+  deriving (Show)
+
+instance Exception Defect
+
+-- | Writes the joined file of ids, by the buckets of step 5 of the first
+-- build, and gives its table: see the head of the module.
+joinTxids :: Int -> FilePath -> Int -> SortedPair -> IO FirstKeys
+joinTxids threads output transactions pair = do
+  let buckets = txidBuckets transactions
+      starts = [BL.toStrict (toLazyByteString (word32BE (fromIntegral (bucketStart buckets bucket)))) <> BS.replicate 4 0 | bucket <- [1 .. buckets - 1]]
+      ofIds = placesOf txidKeySize (\_ _ -> txidSize)
+  bases <- ofIds (Just pair.base) starts
+  recents <- ofIds pair.recent starts
+  let jobs = zip3 [0 :: Int ..] (spans bases) (spans recents)
+  tables <- inThreads threads jobs (\_ -> pure ()) (withFd output WriteOnly) $ \descriptor (bucket, base, recent) -> do
+    merged <- mergeFixed txidSize <$> readSpan (Just pair.base) base <*> readSpan pair.recent recent
+    -- Evaluated now: the table of a bucket that is not would hold its
+    -- records until the end, 18 GB on mainnet
+    table <- evaluate =<< orDefect ("bucket " <> show bucket <> " of the joined file of ids") (txidKeys merged)
+    writeBytes output descriptor (base.offset + recent.offset) merged
+    pure [(bucket, table)]
+  table <- orDefect "the joined file of ids" (concatKeys txidKeySize (map snd (sortOn fst tables)))
+  unless (keysEnd table == txidSize * transactions) $
+    throwIO (Defect "the joined file of ids does not end after the record of the last transaction")
+  syncFile output
+  pure table
+
+-- | Writes the joined address file, by parts, adds the entries of its
+-- table to a file, and gives its size: see the head of the module.
+joinAddresses :: Int -> Int -> FilePath -> SortedPair -> Handle -> IO Int
+joinAddresses threads partSize output pair keys = do
+  let cuts = Set.toAscList (Set.fromList (map snd (concatMap (\sorted -> cutsOf sorted.keys partSize) (pair.base : toList pair.recent))))
+      ofAddresses = placesOf addressKeySize recordSizeAt
+  bases <- ofAddresses (Just pair.base) cuts
+  recents <- ofAddresses pair.recent cuts
+  turn <- newTVarIO (0 :: Int, fileStart)
+  _ <- inThreads threads (zip3 [0 :: Int ..] (spans bases) (spans recents)) (\_ -> pure ()) (withFd output WriteOnly) $ \descriptor (part, base, recent) -> do
+    let near key = maybe 0 (\block -> block.offset - base.offset) (blockOf pair.base.keys key)
+    records <- orDefect ("part " <> show part <> " of the joined address file") =<< (joinPart near <$> readSpan (Just pair.base) base <*> readSpan pair.recent recent)
+    -- The turn of the part: the parts before it are in the table
+    seam <- atomically $ do
+      (next, seam) <- readTVar turn
+      check (next == part)
+      pure seam
+    (entries, after) <- orDefect ("part " <> show part <> " of the joined address file") (partKeys addressKeySize recordSizeAt seam records)
+    BS.hPut keys entries
+    -- Evaluated before the next part takes it, so that it holds no record
+    _ <- evaluate after
+    atomically (writeTVar turn (part + 1, after))
+    writeBytes output descriptor (seamEnd seam) records
+  end <- seamEnd . snd <$> readTVarIO turn
+  setFileSize output (fromIntegral end)
+  syncFile output
+  pure end
+
+-- | Where the records of keys start in a sorted file of the index, or
+-- would start, after 0 and before the end of the file: the bounds of the
+-- parts that the keys cut. A kind without a recent file has none.
+placesOf :: Int -> (ByteString -> Int -> Int) -> Maybe Sorted -> [ByteString] -> IO [Int]
+placesOf keySize sizeAt sorted keys = case sorted of
+  Nothing -> pure (replicate (length keys + 2) 0)
+  Just file -> do
+    places <- mapM (placeOf file) keys
+    pure (0 : places <> [keysEnd file.keys])
+  where
+    placeOf file key = case blockOf file.keys key of
+      Nothing -> pure 0
+      Just block -> do
+        bytes <- readSpan (Just file) block
+        (block.offset +) <$> orDefect "a block of a sorted file" (bytesBelow keySize sizeAt key bytes)
+
+-- | The parts between bounds.
+spans :: [Int] -> [Span]
+spans places = zipWith (\from to -> Span {offset = from, size = to - from}) places (drop 1 places)
+
+-- | The bytes of a part of a sorted file of the index: none for a kind
+-- without a recent file.
+readSpan :: Maybe Sorted -> Span -> IO ByteString
+readSpan Nothing _ = pure BS.empty
+readSpan (Just sorted) part = do
+  bytes <- sorted.file.range part.offset part.size
+  unless (BS.length bytes == part.size) $
+    throwIO (Defect ("a sorted file ends before byte " <> show (part.offset + part.size)))
+  pure bytes
+
+-- | Writes bytes at a place of a file.
+writeBytes :: FilePath -> Fd -> Int -> ByteString -> IO ()
+writeBytes output descriptor at bytes = unsafeUseAsCStringLen bytes (\(pointer, size) -> writeAt output descriptor at (castPtr pointer) size)
+
+-- | A value, or its failure as a t'Defect' of what is named.
+orDefect :: String -> Either String a -> IO a
+orDefect what = either (\why -> throwIO (Defect (what <> ": " <> why))) pure

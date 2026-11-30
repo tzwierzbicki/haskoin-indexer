@@ -11,7 +11,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word16BE, word32BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.Either (isLeft, isRight)
-import Data.List (nub)
+import Data.List (nub, sort)
 import Data.Text (Text)
 import Haskoin.Indexer.Files.Sorted
 import Haskoin.Indexer.Hex (hex)
@@ -201,6 +201,46 @@ spec = do
     it "gives nothing after a failure among the records of the file" $
       dropWhile isRight (mergeRecords [Right "a1", Left "a defect", Right "c3"] ["b2", "d4"]) `shouldBe` [Left "a defect"]
 
+  describe "mergeFixed" $ do
+    it "puts the records of both runs in the order of their bytes" $
+      mergeFixed 2 "a1c3e5" "b2d4" `shouldBe` "a1b2c3d4e5"
+    it "puts a record of the second run that is below every record of the first at the start" $
+      mergeFixed 2 "b2c3" "a1" `shouldBe` "a1b2c3"
+    it "puts a record of the second run that is above every record of the first at the end" $
+      mergeFixed 2 "a1b2" "c3" `shouldBe` "a1b2c3"
+    it "gives the first run as it is when the second has no record" $
+      mergeFixed 2 "a1b2" "" `shouldBe` "a1b2"
+    it "gives the second run as it is when the first has no record" $
+      mergeFixed 2 "" "a1b2" `shouldBe` "a1b2"
+    prop "gives every record of both runs, sorted" $
+      forAll ((,) <$> sortedRun <*> sortedRun) $ \(first, second) ->
+        let records run = [BS.take 3 (BS.drop at run) | at <- [0, 3 .. BS.length run - 3]]
+         in records (mergeFixed 3 first second) === sort (records first <> records second)
+
+  describe "bytesBelow" $ do
+    it "gives the bytes of the records whose keys are below the key" $
+      -- Records of 3 bytes with a key of 1 byte: a, b and d are records 0,
+      -- 3 and 6, and c would be at 6
+      bytesBelow 1 (\_ _ -> 3) "c" "a11b22d33" `shouldBe` Right 6
+    it "gives the start of the record of the key, when there is one" $
+      bytesBelow 1 (\_ _ -> 3) "b" "a11b22d33" `shouldBe` Right 3
+    it "gives 0 for a key below every record" $
+      bytesBelow 1 (\_ _ -> 3) "a" "b22d33" `shouldBe` Right 0
+    it "gives all the bytes for a key above every record" $
+      bytesBelow 1 (\_ _ -> 3) "z" "a11b22d33" `shouldBe` Right 9
+    it "refuses a record that passes the end of the bytes" $
+      bytesBelow 1 (\_ _ -> 3) "z" "a11b2" `shouldSatisfy` isLeft
+
+  describe "cutsOf" $ do
+    it "cuts a file at the first block that is so many bytes after the cut before" $
+      -- The blocks start at 0, 4,000, 4,200 and 9,200: 4,000 is less than
+      -- 4,100 after 0, 4,200 is not, and 9,200 is 5,000 after 4,200
+      fmap (`cutsOf` 4100) (tableOf 2 fiveRecords) `shouldBe` Right [(4200, hex "0004"), (9200, hex "0005")]
+    it "cuts a file at each block for a size of 1 byte" $
+      fmap (`cutsOf` 1) (tableOf 2 fiveRecords) `shouldBe` Right [(4000, hex "0003"), (4200, hex "0004"), (9200, hex "0005")]
+    it "does not cut a file that is smaller than the size" $
+      fmap (`cutsOf` 10000) (tableOf 2 fiveRecords) `shouldBe` Right []
+
   describe "the blocks of a generated file" $ do
     prop "hold every record of a key in the block that blockOf gives for the key" $
       forAll recordSizes $ \records ->
@@ -290,6 +330,13 @@ risingRecords :: Gen [(ByteString, Int)]
 risingRecords = do
   records <- recordSizes
   pure [(key, max 6 size) | ((key, size), earlier) <- zip records (Nothing : map (Just . fst) records), Just key /= earlier]
+
+-- | A run of records of 3 bytes, sorted by their bytes, some of them
+-- equal.
+sortedRun :: Gen ByteString
+sortedRun = do
+  count <- chooseInt (0, 40)
+  BS.concat . sort <$> mapM (const (BS.pack <$> mapM (const (fromIntegral <$> chooseInt (0, 3))) [1 .. 3 :: Int])) [1 .. count]
 
 -- | A list cut into parts, some of them empty.
 cutRecords :: [a] -> Gen [[a]]

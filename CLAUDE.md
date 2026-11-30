@@ -127,9 +127,9 @@ Read a file before any work on what its line names.
   `first-build`.
 - `claude-notes/answers.md`: before work on the answers, the modules of
   `Haskoin.Indexer.Settled`, or the benchmark `answers`.
-- `claude-notes/tip.md`: before work on the tip layer, a fold, the modules
-  of `Haskoin.Indexer.Layers` and `Haskoin.Indexer.Follow`, or the
-  benchmark `follow`.
+- `claude-notes/tip.md`: before work on the tip layer, a fold, a join of
+  base and recent, the modules of `Haskoin.Indexer.Layers` and
+  `Haskoin.Indexer.Follow`, or the benchmark `follow`.
 - `claude-notes/web.md`: before work on the routes, the modules of
   `Haskoin.Indexer.Web`, the program in `app/`, the comparison with
   haskoin-store, or a trial of `hw` against the indexer.

@@ -15,6 +15,7 @@ import Haskoin.Indexer.Build.Runs (builtIndex)
 import Haskoin.Indexer.Follow
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..))
 import Haskoin.Indexer.Follow.Fold (FoldStep (..))
+import Haskoin.Indexer.Follow.Join (DriveRoom (..), JoinStep (..))
 import Haskoin.Indexer.Follow.Loop
 import Haskoin.Indexer.Follow.Watch (WatchFailure (..))
 import Haskoin.Indexer.Hex (blockHash)
@@ -24,7 +25,8 @@ import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestIndex (followerSettings, settledAt, withIndexCopy)
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), OpenFailure (..), describeOpenFailure, settingsFor, withIndex)
-import Haskoin.Indexer.Layers (settledLayers)
+import Haskoin.Indexer.Layers (confirmed, settledLayers)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.WebCalls (Reply (..), get, serveFollower)
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Network.Constants (btcRegTest)
@@ -62,6 +64,8 @@ lastingSpec = describe "a failure of the follower" $ do
     lasting (BlockRefused (Unreadable "resource exhausted")) `shouldBe` False
   it "lets it try again when a fold could not write" $
     lasting (FoldRefused "no space left on device") `shouldBe` False
+  it "lets it try again when a join could not write" $
+    lasting (JoinRefused "no space left on device") `shouldBe` False
 
 linesSpec :: Spec
 linesSpec = describe "the log of a call of the follower" $ do
@@ -84,6 +88,17 @@ linesSpec = describe "the log of a call of the follower" $ do
   it "says why a failure that may pass stopped a call" $
     retryLine (FoldRefused "no space left on device")
       `shouldBe` "The indexer cannot follow the chain now, and tries again later: The blocks could not be written into the settled files: no space left on device"
+  it "says that a join joined the base and recent files, with the height of the last settled block" $
+    joiningLines (Joined 224) `shouldBe` ["The base and recent files of the index are joined into new base files, up to block 224."]
+  it "says what room a join needs on the drive, and what is free, in GB" $
+    -- 70,123,456,789 bytes are 70.1 GB, and 5,000,000,000 are 5.0 GB
+    joiningLines (NoRoom DriveRoom {needed = 70123456789, free = 5000000000})
+      `shouldBe` ["The base and recent files of the index are not joined: the join needs 70.1 GB on the drive, and 5.0 GB are free. The index goes on with its recent files, and the join is tried again after the next fold."]
+  it "says nothing when no join was due" $
+    joiningLines NotDue `shouldBe` []
+  it "says why a join failed, and that it is tried again after the next fold" $
+    joinRetryLine (JoinRefused "no space left on device")
+      `shouldBe` "The indexer cannot join its base and recent files now, and tries again after the next fold: no space left on device"
   where
     -- Hashes of blocks, whose count alone matters here
     hashes count = replicate count (blockHash block210)
@@ -168,6 +183,42 @@ loopSpec = describe "the loop of the follower" $ do
       `shouldBe` ( Right (),
                    ["The indexer cannot follow the chain now, and tries again later: The node's files do not hold the best block 00000000000000000000000000000000000000000000000000000000000000aa yet."]
                  )
+  it "joins the base and recent files when it starts with recent files that hold the bytes of the setting, and logs it" $ \builds -> do
+    -- The start folds to 224
+    logged <- onFollower builds 240 joinEarly $ \_ follower ->
+      withLoop follower (\loop -> linesLogged loop 1)
+    logged `shouldBe` ["The base and recent files of the index are joined into new base files, up to block 224."]
+  it "makes a fold that falls due during a join after the join, and answers the blocks that joined meanwhile" $ \builds -> do
+    entered <- newEmptyMVar
+    released <- newEmptyMVar
+    joins <- newIORef (0 :: Int)
+    let held folder =
+          (joinEarly folder)
+            { onJoinStep = \step -> when (step == RoomReserved) $ do
+                count <- atomicModifyIORef' joins (\seen -> (seen + 1, seen))
+                when (count == 0) (putMVar entered () >> takeMVar released)
+            }
+    -- The start folds 201 to 212 and leaves 213 to 231: 19 blocks, fewer
+    -- than 10 + 12. The loop then joins at 212, and waits in the join.
+    (during, logged, answers) <- onFollower builds 231 held $ \grow follower ->
+      withLoop follower $ \loop -> do
+        takeMVar entered
+        -- 28 blocks: a fold is due
+        grow 240
+        _ <- wakeWith loop Nothing
+        during <- withLayers follower (\layers -> pure (confirmed layers).best)
+        putMVar released ()
+        logged <- linesLogged loop 4
+        (during,logged,) <$> withLayers follower everyAnswer
+    (during, logged)
+      `shouldBe` ( 240,
+                   [ "Blocks 232 to 240 joined the chain.",
+                     "The base and recent files of the index are joined into new base files, up to block 212.",
+                     "The blocks up to 224 are settled in the files of the index.",
+                     "The base and recent files of the index are joined into new base files, up to block 224."
+                   ]
+                 )
+    differences answers builds.answers240 `shouldBe` []
   it "leaves, when it is stopped in a fold, an index that the next start brings to the chain" $ \builds -> do
     entered <- newEmptyMVar
     -- Never filled: the fold waits until the loop is stopped
@@ -225,6 +276,11 @@ onFollower builds height settingsOf action =
 -- blocks above 200 never fold.
 defaults :: FilePath -> FollowSettings
 defaults = followSettings . settingsFor
+
+-- | The settings of 'followerSettings', with a join as soon as the recent
+-- files hold a byte.
+joinEarly :: FilePath -> FollowSettings
+joinEarly folder = (followerSettings folder) {joinAt = 1}
 
 -- | A loop of the follower that a test wakes, and what it logged.
 data Loop = Loop

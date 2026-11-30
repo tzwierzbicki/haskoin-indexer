@@ -89,11 +89,13 @@ dependencies:
   - warp ^>= 3.4.17
 library:
   source-dirs: src
-  # The kernels in C. -O2 so that the C is always optimised, also when the
-  # Haskell is built without optimisation, as haskell-dev does.
+  # The kernels in C, and the room on a drive, which no Haskell library
+  # of the package gives. -O2 so that the C is always optimised, also when
+  # the Haskell is built without optimisation, as haskell-dev does.
   c-sources:
     - cbits/haskoin_indexer_ids.c
     - cbits/haskoin_indexer_mark.c
+    - cbits/haskoin_indexer_room.c
     - cbits/haskoin_indexer_route.c
     - cbits/haskoin_indexer_scan.c
     - cbits/haskoin_indexer_sha256.c

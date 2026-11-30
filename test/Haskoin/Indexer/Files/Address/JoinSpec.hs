@@ -7,6 +7,7 @@
 -- small lists.
 module Haskoin.Indexer.Files.Address.JoinSpec (spec) where
 
+import Data.ByteString qualified as BS
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Vector.Unboxed qualified as VU
@@ -89,24 +90,33 @@ spec = do
     it "refuses a recent record that spends an output that the base record does not have" $
       joinData twoUnspent (recentWith [2000] [] [Output 5 9 25000]) `shouldSatisfy` isLeft
 
-  describe "joinRecords" $ do
+  describe "joinPart" $ do
     it "gives one record to an address of both files, and passes on the record of an address that only the base has" $
-      joinRecords [twoUnspentBytes, spentOnceBytes] [recentSpendBytes] `shouldBe` [Right joinedBytes, Right spentOnceBytes]
+      joinPart (const 0) (twoUnspentBytes <> spentOnceBytes) recentSpendBytes `shouldBe` Right (joinedBytes <> spentOnceBytes)
     it "writes as a base record the recent record of a new address, at its place in the order of the keys" $
-      joinRecords [spentOnceBytes] [newAddressRecent] `shouldBe` [Right newAddressBase, Right spentOnceBytes]
+      joinPart (const 0) spentOnceBytes newAddressRecent `shouldBe` Right (newAddressBase <> spentOnceBytes)
     it "writes the recent records that are after the last record of the base" $
       -- The record of 23 bytes as a recent file has it: one more byte 00
       -- for the count of spent outputs, so 11 bytes follow the size
-      joinRecords [twoUnspentBytes] [foldMap hex ["aabbccddeeff001122334455", "0b", "02" <> "00", "899370", "00", "0000012c" <> "64"]]
-        `shouldBe` [Right twoUnspentBytes, Right spentOnceBytes]
+      joinPart (const 0) twoUnspentBytes (foldMap hex ["aabbccddeeff001122334455", "0b", "02" <> "00", "899370", "00", "0000012c" <> "64"])
+        `shouldBe` Right (twoUnspentBytes <> spentOnceBytes)
     it "gives the records of the base as they are when the recent file has none" $
-      joinRecords [twoUnspentBytes, spentOnceBytes] [] `shouldBe` [Right twoUnspentBytes, Right spentOnceBytes]
-    it "ends with an error at a recent record that spends an output of an address that the base does not have" $
-      map isLeft (joinRecords [spentOnceBytes] [recentSpendBytes]) `shouldBe` [True]
-    it "ends with an error at a recent record that spends an output that its base record does not have" $
+      joinPart (const 0) (twoUnspentBytes <> spentOnceBytes) "" `shouldBe` Right (twoUnspentBytes <> spentOnceBytes)
+    it "starts the search of a key where the function says, and copies the base records before it" $
+      -- The record of 60 bytes of twoUnspent is first: a search that
+      -- starts at its end finds the place of key 0b0b..., before aabb...
+      joinPart (const 60) (twoUnspentBytes <> spentOnceBytes) (otherKey <> BS.drop 12 newAddressRecent)
+        `shouldBe` Right (twoUnspentBytes <> otherKey <> BS.drop 12 newAddressBase <> spentOnceBytes)
+    it "refuses a recent record that spends an output of an address that the base does not have" $
+      joinPart (const 0) spentOnceBytes recentSpendBytes `shouldSatisfy` isLeft
+    it "refuses a recent record that spends an output that its base record does not have" $
       -- The base record of the same address, after the join: the output
       -- of transaction 900 is no longer in it
-      map isLeft (joinRecords [joinedBytes, spentOnceBytes] [recentSpendBytes]) `shouldBe` [True]
+      joinPart (const 0) (joinedBytes <> spentOnceBytes) recentSpendBytes `shouldSatisfy` isLeft
+    it "refuses recent records whose keys do not rise" $
+      joinPart (const 0) spentOnceBytes (newAddressRecent <> newAddressRecent) `shouldSatisfy` isLeft
+    it "refuses a recent record that the part cuts short" $
+      joinPart (const 0) spentOnceBytes (BS.take 20 newAddressRecent) `shouldSatisfy` isLeft
   where
     -- An address that the blocks after the base paid 5,000 satoshis in
     -- transaction 2,000 = 0x7d0, and that transaction 2,001 spent: its
@@ -114,6 +124,8 @@ spec = do
     -- base, and its record in a base file, which is one byte shorter
     newAddressRecent = foldMap hex ["0102030405060708090a0b0c", "0a", "02" <> "00", "a708", "00", "000007d1" <> "01"]
     newAddressBase = foldMap hex ["0102030405060708090a0b0c", "09", "02" <> "00", "a708", "000007d1" <> "01"]
+    -- A key between those of twoUnspent and spentOnce
+    otherKey = hex "0b0b0b0b0b0b0b0b0b0b0b0b"
     baseStart = decodeStart Base twoUnspentBytes
     recentStart = Just <$> decodeStart Recent recentSpendBytes
     -- A record of the recent file for the address of 'twoUnspent': its

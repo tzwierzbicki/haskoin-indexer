@@ -14,9 +14,9 @@
 --
 -- == The problem
 --
--- The base address file has 50 GB and is written once. What the blocks
--- after it change goes to a small recent file, which is written again at
--- each fold. So an address can have two records, and an answer must be
+-- The base address file has 49 GB on mainnet and is written again only
+-- by a join, every few months. What the blocks after it change goes to a
+-- small recent file, which is written again at each fold. So an address can have two records, and an answer must be
 -- the one that a single file of the whole chain would give.
 --
 -- == What a recent record says
@@ -41,8 +41,8 @@
 -- when the recent list does not fill the page.
 --
 -- 'joinData' gives the one record that says the same as the two, and
--- 'joinRecords' the records of the new base that replaces both files
--- when the recent file has grown too large.
+-- 'joinPart' a part of the new base that replaces both files when the
+-- recent file has grown too large ("Haskoin.Indexer.Follow.Join").
 --
 -- Everything here is pure, on what "Haskoin.Indexer.Files.Address.Record"
 -- and "Haskoin.Indexer.Files.Address.Lookup" decoded.
@@ -52,17 +52,20 @@ module Haskoin.Indexer.Files.Address.Join
     withoutSpent,
     newestOfBoth,
     joinData,
-    joinRecords,
+    joinPart,
   )
 where
 
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.Ord (Down (..), comparing)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
 import Haskoin.Indexer.Files.Address.Lookup (Page (..))
-import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), Start (..), decodeRecord, encodeRecord, recordFrame)
+import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), Start (..), decodeRecord, encodeRecord, recordSizeAt)
+import Haskoin.Indexer.Files.Sorted (bytesBelow)
+import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 
 -- | What the settled blocks say of an address, for the question of its
 -- balance. The mempool layer adds its part to this.
@@ -181,40 +184,53 @@ joinData base recent = do
         spent = VU.empty
       }
 
--- | The records of a new base file, from the records of the base file
--- and those of the recent file, each list in the order of the keys. The
--- answer is in that order, and is the bytes of the new file: it goes to
--- 'Haskoin.Indexer.Files.Address.Build.addressStream' as it is.
+-- | A part of a new base file, from the records of the same keys in the
+-- base file and in the recent file, each as whole records in the order
+-- of the keys: the bytes of the records of that part of the new file, in
+-- the order of the keys.
 --
--- A record of an address that only the base has is passed on with no
--- decoding: this is nearly every record of the 50 GB. The lists are read
--- as far as the answer is, so the join of two whole files holds two
--- records in memory at a time.
+-- A record of an address that only the base has is copied with no
+-- decoding: this is nearly every record of the 49 GB of mainnet. The
+-- base records between two recent ones are copied as one run, and only
+-- the records that a recent one joins or follows are walked. The
+-- function finds for a key a place of the base records where the walk
+-- to the key may start: the start of the block of the key, from the
+-- table of first keys, so that no walk is longer than a block.
 --
--- The list ends with the reason at the first record that cannot be
--- joined: one that 'joinData' refuses, or a recent record that spends an
--- output when the base has no record of its address.
-joinRecords ::
-  -- | the records of the base file
-  [ByteString] ->
-  -- | the records of the recent file
-  [ByteString] ->
-  [Either String ByteString]
-joinRecords bases [] = map Right bases
-joinRecords [] (recent : recents) = thenRest (onlyRecent recent) [] recents
-joinRecords (base : bases) (recent : recents) = case compare <$> keyOf base <*> keyOf recent of
-  Left problem -> [Left problem]
-  Right LT -> Right base : joinRecords bases (recent : recents)
-  Right GT -> thenRest (onlyRecent recent) (base : bases) recents
-  Right EQ -> thenRest (ofBoth base recent) bases recents
+-- Refused, with the reason: a record that is not whole, recent records
+-- whose keys do not rise, a pair of records that 'joinData' refuses, and
+-- a recent record that spends an output when the base has no record of
+-- its address.
+joinPart ::
+  -- | for a key, an offset of the base records at a record and not past
+  -- the record of the key, or the place where it would be
+  (ByteString -> Int) ->
+  -- | the base records
+  ByteString ->
+  -- | the recent records
+  ByteString ->
+  Either String ByteString
+joinPart near bases recents = BS.concat . reverse <$> go 0 0 BS.empty []
   where
-    keyOf = fmap fst . recordFrame
-
--- | One record of a join, then the join of the records that are left, or
--- the reason why the join ends.
-thenRest :: Either String ByteString -> [ByteString] -> [ByteString] -> [Either String ByteString]
-thenRest (Left problem) _ _ = [Left problem]
-thenRest record bases recents = record : joinRecords bases recents
+    -- The bytes of the base from the offset from on are not in the
+    -- pieces yet, nor the recent records from the offset at on
+    go :: Int -> Int -> ByteString -> [ByteString] -> Either String [ByteString]
+    go !from !at before pieces
+      | at >= BS.length recents = Right (BS.drop from bases : pieces)
+      | recentSize < addressKeySize + 1 || at + recentSize > BS.length recents = Left ("the recent address record at offset " <> show at <> " of a part is not whole")
+      | key <= before = Left ("the recent address record at offset " <> show at <> " of a part has a key that is not above the key before it")
+      | otherwise = do
+          let start = max from (min (BS.length bases) (near key))
+          place <- (start +) <$> bytesBelow addressKeySize recordSizeAt key (BS.drop start bases)
+          let copied = BS.take (place - from) (BS.drop from bases)
+              baseSize = recordSizeAt bases place
+          if place < BS.length bases && BS.take addressKeySize (BS.drop place bases) == key
+            then (\joined -> go (place + baseSize) (at + recentSize) key (joined : copied : pieces)) =<< ofBoth (BS.take baseSize (BS.drop place bases)) recent
+            else (\new -> go place (at + recentSize) key (new : copied : pieces)) =<< onlyRecent recent
+      where
+        recentSize = recordSizeAt recents at
+        recent = BS.take recentSize (BS.drop at recents)
+        key = BS.take addressKeySize recent
 
 -- | The base record of an address that is new since the base was written,
 -- from its recent record.

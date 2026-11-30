@@ -50,6 +50,24 @@ the chain"; each module header says why it is built as it is.
 - A part of the follower alone (the walk, `chainAbove`, `summarise`): a
   throwaway program, as the working notes say for a timing.
 
+## The join of base and recent
+
+- A join test sets `joinAt = 1`: the 2 GiB of the default are never
+  reached on regtest. The regtest file of ids is one bucket, and the
+  address file one part unless `partBytes = 1`, which makes a part of
+  each block: the only way to test the turn of the parts there.
+- On mainnet a join leaves no recent file: make a copy (`cp -r`, 95 GB,
+  2.5 minutes) of a followed index for each run. `follow ... --join`
+  times each step; `answers ... --follow --join MODE` asks a mode again
+  and again during a join. Compare with a first build at the height of
+  the last fold: `txids-base-H` is `txids`, and so on; the manifest
+  differs only by these names.
+- Recent files near 2 GiB: a first build 9,936 blocks below the best block
+  (`--unsettled`), then `follow` without `--join`: 69 folds, 31 minutes on
+  24 cores, 1.5 GB of recent files. Copy that index before each join.
+- A join on 24 cores is slower than on 4: each collection of the runtime
+  stops every core. Time both.
+
 ## Traps that cost a measure
 
 - A loop over the heights of the table of blocks with `blockAt` decodes
@@ -61,3 +79,7 @@ the chain"; each module header says why it is built as it is.
   before it, 1.4 GB of live data after the 7 folds of a start.
 - `follow` prints the live data after the start and after each `--then`:
   look at it after a start with several folds, not only one.
+- The table of each bucket of a join, kept unevaluated in the list of
+  results, held its 64 MB of records: 25 GB resident on mainnet. A value
+  that threads hand on (a table, a `Seam`) is evaluated in the thread.
+  `follow --join` prints the peak of the join alone: look at it.

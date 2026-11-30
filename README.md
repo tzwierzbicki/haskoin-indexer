@@ -133,7 +133,7 @@ of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
 |---|---|---|
 | `--net NAME` | `btc` | The network of the node: `btc`, `btctest4` or `btcreg`, the names of haskoin-store |
 | `--node DIR` | `~/.bitcoin` | The data folder of the node, or its `-blocksdir`. The block files are in `DIR/blocks` for `btc`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others |
-| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 95 GB for mainnet in November 2026 |
+| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 95 GB for mainnet in November 2026, and 68 GB more for one to two minutes every 3 months, while the indexer joins its files |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
@@ -271,6 +271,9 @@ While it serves, it writes these lines on its standard error:
 | `Block HEIGHT joined the chain.`, `Blocks FIRST to LAST joined the chain.` | The node's files hold new blocks of the best chain |
 | `Blocks FIRST to LAST left the chain.` | The node reorganised: these blocks are no longer in the best chain |
 | `The blocks up to HEIGHT are settled in the files of the index.` | The indexer wrote 144 blocks from memory into its files, about once a day |
+| `The base and recent files of the index are joined into new base files, up to block HEIGHT.` | The files that the daily writes made grew to 2 GiB, and the indexer joined them into its large files, which it wrote again: see `--dir` for the room it takes |
+| `The base and recent files of the index are not joined: the join needs N GB on the drive, and N GB are free. The index goes on with its recent files, and the join is tried again after the next fold.` | The drive has not the room for a second copy of the large files of the index and 1 GiB more. The indexer answers as before, and its daily writes take a little longer each day |
+| `The indexer cannot join its base and recent files now, and tries again after the next fold: WHY` | The join failed, such as on a read that the system refused; it deleted what it wrote, and the indexer answers as before |
 | `The indexer cannot follow the chain now, and tries again later: WHY` | A failure that may pass, such as a read that the system refused; the indexer tries again a minute later, and answers from the blocks it has meanwhile |
 | `The indexer hears the node at ADDRESS, and reads its whole mempool.` | The indexer subscribed to the node's notifications: at the start, and when the connection comes back |
 | `The indexer has the node's mempool: N transactions.` | The whole mempool is read. `, and N that spend outputs that it does not have.` ends the line when some transactions spend an output that neither the index nor the mempool holds: they are left out |

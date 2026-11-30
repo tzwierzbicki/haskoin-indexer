@@ -64,6 +64,7 @@ module Haskoin.Indexer.Follow.Fold
   ( FoldStep (..),
     foldBlocks,
     undoStoppedFold,
+    removeUnnamed,
     journalPath,
   )
 where
@@ -89,11 +90,11 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Foreign.Ptr (castPtr)
 import Haskoin.Block.Common (BlockHash)
-import Haskoin.Indexer.Build.Drive (removeDurably, removeIfThere, syncFolder, withFd, writeAt, writeDurably, writeDurablyWith)
+import Haskoin.Indexer.Build.Drive (readDecoded, removeDurably, removeIfThere, syncFolder, withFd, writeAt, writeDurably, writeDurablyWith)
 import Haskoin.Indexer.Files.Address.Fold (Changes (..), foldRecords)
 import Haskoin.Indexer.Files.Address.Record (Output (..), recordSizeAt)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), encodeEntry, entrySize)
-import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), encodeManifest, fileName, fileNameText, manifestPath)
+import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, fileNameText, manifestPath)
 import Haskoin.Indexer.Files.Sorted (FirstKeys, Stream (..), checkedStream, chunkRecords, keysEnd, mergeRecords, storedKeys)
 import Haskoin.Indexer.Files.Spenders (encodeSpender, spenderSize)
 import Haskoin.Indexer.Files.Txids (txidKeySize, txidSize)
@@ -319,15 +320,27 @@ decodeJournal bytes
       outputs <- mapM (const getWord64be) [1 .. count]
       pure (height, outputs)
 
--- | Deletes the recent files that a manifest does not name: those of
--- the folds before it, and those of a fold that stopped.
+-- | Deletes the sorted files that a manifest does not name, and that the
+-- manifest of the folder does not name either: the recent files of the
+-- folds before it, the base files before a join, and what a fold or a
+-- join that stopped left. A file that the manifest on the drive names is
+-- never deleted, nor any file when that manifest cannot be read: a
+-- follower that failed to open the index after a join or a fold has the
+-- manifest before, and the files that it reads must stay until its next
+-- fold names the files that it keeps.
 removeUnnamed :: FilePath -> Manifest -> IO ()
-removeUnnamed folder manifest = do
-  names <- listDirectory folder
-  let named = [fileNameText name | files <- [manifest.txids, manifest.addresses], Just file <- [files.recent], name <- [file.records, file.keys]]
-      recent name = any (`isPrefixOf` name) ["txids-recent-", "addresses-recent-"]
-  forM_ [name | name <- names, recent name, name `notElem` named] (removeIfThere . (folder </>))
-  syncFolder folder
+removeUnnamed folder manifest =
+  readDecoded decodeManifest (manifestPath folder) >>= mapM_ (\onDrive -> do
+    names <- listDirectory folder
+    let named = concatMap namesOf [manifest, onDrive]
+    forM_ [name | name <- names, sortedFile name, name `notElem` named] (removeIfThere . (folder </>))
+    syncFolder folder)
+  where
+    namesOf named = [fileNameText name | files <- [named.txids, named.addresses], file <- files.base : maybe [] pure files.recent, name <- [file.records, file.keys]]
+    -- The names that a manifest gives a sorted file, and the temporary
+    -- names of their writes
+    sortedFile name = flip any ["txids", "addresses"] $ \kind ->
+      name `elem` [kind, kind <> ".keys"] || any (\part -> (kind <> part) `isPrefixOf` name) ["-recent-", "-base-"]
 
 -- | Undoes a fold that stopped before its manifest, and deletes what a
 -- fold that stopped after it left: see the head of the module. The

@@ -108,6 +108,7 @@ module Haskoin.Indexer.Files.Sorted
     -- * Records read from a file
     chunkRecords,
     mergeRecords,
+    mergeFixed,
 
     -- * The stored table
     storedKeys,
@@ -116,6 +117,10 @@ module Haskoin.Indexer.Files.Sorted
     -- * Finding the block of a key
     Span (..),
     blockOf,
+    bytesBelow,
+
+    -- * A file read in parts
+    cutsOf,
   )
 where
 
@@ -474,6 +479,44 @@ mergeRecords (Right first : old) (next : new)
   | next < first = Right next : mergeRecords (Right first : old) new
   | otherwise = Right first : mergeRecords old (next : new)
 
+-- | Two runs of records of one size, each sorted by all its bytes, as one
+-- sorted run: a part of the file of ids of the join of base and recent.
+-- A record of the second run comes after an equal record of the first.
+-- Bytes after the last whole record of a run are not a record.
+--
+-- The second run is the small one: the records of the first are copied
+-- in runs, between the places of the records of the second, which a
+-- search by halves finds. A merge record by record, as 'mergeRecords'
+-- makes it, would make a value for each of the 1.5 billion ids of
+-- mainnet.
+mergeFixed ::
+  -- | the size of a record
+  Int ->
+  ByteString ->
+  ByteString ->
+  ByteString
+mergeFixed size first second = BS.concat (go 0 0)
+  where
+    count bytes = BS.length bytes `div` max 1 size
+    firsts = count first
+    recordOf bytes rank = BS.take size (BS.drop (rank * size) bytes)
+    -- The pieces from this record of each run on
+    go :: Int -> Int -> [ByteString]
+    go !from !rank
+      | rank >= count second = [BS.drop (from * size) (BS.take (firsts * size) first)]
+      | otherwise =
+          let record = recordOf second rank
+              to = after record from firsts
+           in BS.take ((to - from) * size) (BS.drop (from * size) first) : record : go to (rank + 1)
+    -- The first record of the first run, from low to before high, that
+    -- is above a record, or high when none is
+    after record low high
+      | low >= high = low
+      | recordOf first middle <= record = after record (middle + 1) high
+      | otherwise = after record low middle
+      where
+        middle = (low + high) `div` 2
+
 -- | The bytes of a whole file and its table, in memory: for a part of a
 -- file that the first build holds anyway, and for tests.
 collect :: Stream -> Either String (ByteString, FirstKeys)
@@ -551,3 +594,44 @@ blockOf keys key
       let offset = entryOffset keys block
           next = if block + 1 < count then entryOffset keys (block + 1) else keys.end
        in Span {offset, size = next - offset}
+
+-- | The bytes at the start of whole records, such as a block that
+-- 'blockOf' gives, whose keys are below a key: where the records of the
+-- key start, or would start. With the block of the key, the offset of
+-- the block plus these bytes is that place in the file.
+--
+-- The function gives the size of the record that starts at an offset of
+-- the bytes, as for 'partKeys'. Refused: a record of no byte, or shorter
+-- than its key, or one that passes the end of the bytes.
+bytesBelow ::
+  -- | the size of a key
+  Int ->
+  -- | the size of the record at an offset of the bytes
+  (ByteString -> Int -> Int) ->
+  -- | the key
+  ByteString ->
+  ByteString ->
+  Either String Int
+bytesBelow keySize sizeAt key records = go 0
+  where
+    go at
+      | at >= BS.length records = Right at
+      | size < max 1 keySize || at + size > BS.length records = Left ("the record at offset " <> show at <> " of a block of a sorted file is not whole")
+      | BS.take keySize (BS.drop at records) >= key = Right at
+      | otherwise = go (at + size)
+      where
+        size = sizeAt records at
+
+-- | Where a file is cut into parts of so many bytes at least, the last
+-- one shorter: the offset and the first key of the block that starts
+-- each part after the first, in the order of the file. A part starts at
+-- a block, so the records of a key are in one part, and the first key
+-- of the part after it bounds the keys of a part.
+cutsOf :: FirstKeys -> Int -> [(Int, ByteString)]
+cutsOf keys size = go 0 1
+  where
+    count = keysBlockCount keys
+    go from block
+      | block >= count = []
+      | entryOffset keys block - from >= max 1 size = (entryOffset keys block, entryKey keys block) : go (entryOffset keys block) (block + 1)
+      | otherwise = go from (block + 1)

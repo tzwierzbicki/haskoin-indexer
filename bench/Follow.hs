@@ -5,7 +5,7 @@
 -- a node's blocks folder and an index: a tool of the developers. It
 -- prints one fact a line, as @name: value@.
 --
--- > follow BLOCKS INDEX [--best HASH] [--then HASH]... [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--compare OTHER]
+-- > follow BLOCKS INDEX [--best HASH] [--then HASH]... [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]
 --
 -- It opens the index alone, then walks the node's files alone, then
 -- starts the follower, which repairs a fold that stopped, walks the
@@ -28,7 +28,16 @@
 -- started and ended, after the first call: the calls that end before the
 -- fold did not wait for it.
 --
--- The follower writes the index when it folds: give it a copy.
+-- @--join@ then joins the base and recent files of the index into a new
+-- base ('joinBeside'), whatever the size of the recent files: the time
+-- of each step, the whole time, the room on the drive before and after,
+-- and the largest resident memory of the join, which the start of the
+-- follower does not count: it is set back to the resident memory before
+-- the join (by writing 5 to @\/proc\/self\/clear_refs@). @--parts@
+-- changes the 64 MiB of a part of the address file.
+--
+-- The follower writes the index when it folds and when it joins: give
+-- it a copy.
 --
 -- @--compare OTHER@ starts a second follower on the index of the folder
 -- OTHER, made by the first build at the height of the last fold of the
@@ -43,9 +52,9 @@ module Main (main) where
 
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (wait, withAsync)
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, when)
 import Data.Containers.ListUtils (nubOrd)
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (mapMaybe)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
@@ -54,7 +63,9 @@ import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, headerHash,
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
 import Haskoin.Indexer.Follow
+import Haskoin.Indexer.Build.Drive (freeBytes)
 import Haskoin.Indexer.Follow.Fold (FoldStep (..), journalPath)
+import Haskoin.Indexer.Follow.Join (JoinStep)
 import Haskoin.Indexer.Follow.Watch (describeWatchFailure, startWatch)
 import Haskoin.Indexer.Layers (Layers (..), settledLayers)
 import Haskoin.Indexer.Layers.Tip (Below (..), tipBelow, tipBlocks)
@@ -78,7 +89,8 @@ main = do
   cores <- getNumCapabilities
   line "cores" cores
   let index = settingsFor run.folder
-      settings = (followSettings index) {keep = run.tipKeep, foldSize = run.tipFold}
+      defaults = followSettings index
+      settings = defaults {keep = run.tipKeep, foldSize = run.tipFold, joinAt = 1, partBytes = maybe defaults.partBytes id run.parts}
   -- The index alone, and the walk of the node's files alone
   opening <- getMonotonicTime
   alone <- orOpenFailure . withIndex index node $ \opened -> do
@@ -110,7 +122,14 @@ main = do
         forM_ (reverse done) $ \(step, at, sizes) -> do
           printf "fold step %s done at (s): %.2f\n" (show step) (at - from)
           forM_ sizes $ \(name, size) -> printf "  %s (bytes): %d\n" name size
-  result <- withFollower settings {onFoldStep = noted} node run.best $ \follower -> do
+  joinFrom <- newIORef 0
+  let joinStep :: JoinStep -> IO ()
+      joinStep step = do
+        now <- getMonotonicTime
+        from <- readIORef joinFrom
+        printf "join step %s done at (s): %.2f\n" (show step) (now - from)
+        line "  free on the drive (bytes)" =<< freeBytes run.folder
+  result <- withFollower settings {onFoldStep = noted, onJoinStep = joinStep} node run.best $ \follower -> do
     seconds "start of the follower (s)" . subtract began =<< getMonotonicTime
     foldSteps began
     describeLayers follower
@@ -129,11 +148,12 @@ main = do
         Right done -> printf "follow to %s: %d blocks out, %d in, folds at %s: %.3f s\n" (show hash) (length done.disconnected) (length done.connected) (show done.folded) time
       describeLayers follower
       line "memory of the tip layer and the walk: live data (bytes)" . subtract (fst alone) =<< liveBytes
+    when run.join (joinNow run.folder joinFrom follower)
     forM_ run.compare $ \other -> compareWith settings node (lastBest run) follower other
     line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
   either (die . describeFollowFailure) pure result
   where
-    usage = "follow BLOCKS INDEX [--best HASH] [--then HASH]... [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--compare OTHER]"
+    usage = "follow BLOCKS INDEX [--best HASH] [--then HASH]... [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]"
     orOpenFailure action = action >>= either (die . describeOpenFailure) pure
 
 -- | The calls of @--then@ with the fold beside them: see the head of the
@@ -164,6 +184,23 @@ besideCalls follower = \case
       case followed of
         Left failure -> printf "follow to %s: %s\n" (show hash) (describeFollowFailure failure)
         Right done -> printf "follow to %s: %d blocks in, %.3f s\n" (show hash) (length done.connected) time
+
+-- | Joins the base and recent files, and prints the time of each step,
+-- the whole time and the room on the drive before and after.
+joinNow :: FilePath -> IORef Double -> Follower -> IO ()
+joinNow folder started follower = do
+  line "free on the drive before the join (bytes)" =<< freeBytes folder
+  performMajorGC
+  line "resident memory before the join (bytes)" =<< statusBytes "VmRSS"
+  writeFile "/proc/self/clear_refs" "5"
+  writeIORef started =<< getMonotonicTime
+  (joined, time) <- timed (joinBeside follower)
+  case joined of
+    Left failure -> printf "join: %s\n" (describeFollowFailure failure)
+    Right done -> printf "join: %s, %.1f s\n" (show done) time
+  line "largest resident memory since the start of the join (bytes)" =<< statusBytes "VmHWM"
+  line "free on the drive after the join (bytes)" =<< freeBytes folder
+  describeLayers follower
 
 -- | Prints the heights of the layers, and the sizes of the recent files.
 describeLayers :: Follower -> IO ()
@@ -264,12 +301,14 @@ data Run = Run
     tipFold :: Int,
     hashAt :: Maybe BlockHeight,
     compare :: Maybe FilePath,
-    beside :: Bool
+    beside :: Bool,
+    join :: Bool,
+    parts :: Maybe Int
   }
 
 -- | The run of a command line.
 options :: [String] -> Maybe Run
-options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing, beside = False} rest
+options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing, beside = False, join = False, parts = Nothing} rest
   where
     go run = \case
       [] -> Just run {thens = reverse run.thens}
@@ -279,6 +318,8 @@ options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens
       "--fold" : n : more -> go run {tipFold = read n} more
       "--compare" : other : more -> go run {compare = Just other} more
       "--beside" : more -> go run {beside = True} more
+      "--join" : more -> go run {join = True} more
+      "--parts" : n : more -> go run {parts = Just (read n)} more
       "--hash-at" : height : more -> go run {hashAt = Just (read height)} more
       _ -> Nothing
     hashOf = hexToBlockHash . T.pack

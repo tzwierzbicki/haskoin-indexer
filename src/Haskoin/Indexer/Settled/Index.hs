@@ -259,13 +259,14 @@ withIndex settings node action =
 openIndex :: Settings -> BlocksFolder -> IO (Either OpenFailure (Index, IO ()))
 openIndex settings node = openWith settings node Nothing
 
--- | Opens the index of a folder again after a fold has replaced its
--- manifest, with the action that closes the files of the new value. The
--- tables of first keys of the base files are those of the index before,
--- when the manifest names the same base files: they are most of the
--- memory of an open index, 274 MB on mainnet, and only the first build
--- and a merge change them. The index before stays open, and its readers
--- keep reading it: see "Haskoin.Indexer.Follow".
+-- | Opens the index of a folder again after a fold or a join has
+-- replaced its manifest, with the action that closes the files of the
+-- new value. The tables of first keys of the base files are those of the
+-- index before, when the manifest names the same base files: they are
+-- most of the memory of an open index, 274 MB on mainnet, and only the
+-- first build and a join of base and recent
+-- ("Haskoin.Indexer.Follow.Join") change them. The index before stays
+-- open, and its readers keep reading it: see "Haskoin.Indexer.Follow".
 reopenIndex :: Settings -> BlocksFolder -> Index -> IO (Either OpenFailure (Index, IO ()))
 reopenIndex settings node before = openWith settings node (Just before)
 

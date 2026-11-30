@@ -63,6 +63,15 @@
 -- about 3 GB a second. So the passes of reads cost less than the writes
 -- that they save, and need no room on the drive.
 --
+-- == The buckets outside the first build
+--
+-- The table of first keys of the file of ids starts a block at each
+-- bucket, so the buckets are part of the bytes of the file. The join of
+-- base and recent writes the file again ("Haskoin.Indexer.Follow.Join"),
+-- and must write the bytes of a first build: it takes the count of the
+-- buckets ('txidBuckets') and the first id of each ('bucketStart') from
+-- here.
+--
 -- Everything here is pure. "Haskoin.Indexer.Build.Txids" runs the plan.
 module Haskoin.Indexer.Build.TxidsPlan
   ( Plan (..),
@@ -72,10 +81,13 @@ module Haskoin.Indexer.Build.TxidsPlan
     chunkCount,
     bucketTarget,
     chunkTarget,
+    txidBuckets,
+    bucketStart,
   )
 where
 
 import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word64)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 
 -- | The plan of step 5.
@@ -121,10 +133,9 @@ planTxids :: Machine -> Int -> Plan
 planTxids machine transactions =
   Plan {tasks, buckets, chunkStarts = chunkTarget, groupBytes}
   where
-    records = 12 * max 0 transactions
     chunk = chunkBytes chunkTarget transactions
     tasks = max 1 (min machine.processors (machine.memory `div` (4 * chunk)))
-    buckets = max 1 (ceilDiv records bucketTarget)
+    buckets = txidBuckets transactions
     held = tasks * chunk + 2 * tableBytes transactions + countsBytes transactions chunkTarget buckets
     groupBytes = max (2 * bucketTarget) (machine.memory - machine.memory `div` 8 - held)
 
@@ -182,6 +193,22 @@ groupsOf size counts = go 0
     extend bucket bytes
       | bucket < buckets && bytes + 12 * counts VU.! bucket <= size = extend (bucket + 1) (bytes + 12 * counts VU.! bucket)
       | otherwise = bucket
+
+-- | The buckets of the file of ids of a chain of so many transactions:
+-- one for each 'bucketTarget' bytes of records, and 1 at least. It
+-- depends on the count of transactions alone, so the file is the same
+-- on every machine: see the head of the module.
+txidBuckets :: Int -> Int
+txidBuckets transactions = max 1 (ceilDiv (12 * max 0 transactions) bucketTarget)
+
+-- | The first value of the first 4 bytes of an id, read as a number with
+-- the most significant byte first, that is in a bucket, among so many:
+-- the value times the count of buckets, divided by 2^32, is the bucket
+-- of a value ('Haskoin.Indexer.Kernel.Route.bucketOf'), so a bucket
+-- starts at its rank times 2^32 divided by the count, rounded up. The
+-- rank of the count gives 2^32, where the last bucket ends.
+bucketStart :: Int -> Int -> Word64
+bucketStart buckets bucket = fromInteger ((toInteger bucket * 2 ^ (32 :: Int) + toInteger buckets - 1) `div` toInteger buckets)
 
 -- | A division rounded up, of numbers that are not negative.
 ceilDiv :: Int -> Int -> Int

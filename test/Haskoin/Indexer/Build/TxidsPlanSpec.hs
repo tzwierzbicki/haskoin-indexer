@@ -17,6 +17,7 @@ module Haskoin.Indexer.Build.TxidsPlanSpec (spec) where
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.TxidsPlan
+import Haskoin.Indexer.Kernel.Route (Selector (..), bucketOf)
 import Test.Hspec
 
 spec :: Spec
@@ -71,6 +72,25 @@ spec = do
       groupsOf 12 (VU.fromList [0, 0, 1, 0, 0]) `shouldBe` [(0, 5)]
     it "gives no group for no bucket" $
       groupsOf 12 VU.empty `shouldBe` []
+
+  describe "bucketStart" $ do
+    it "starts bucket 1 of 3 at 2^32 / 3 rounded up" $
+      -- 4,294,967,296 / 3 = 1,431,655,765.33
+      bucketStart 3 1 `shouldBe` 1431655766
+    it "starts the first bucket at 0" $
+      bucketStart 267 0 `shouldBe` 0
+    it "ends the last bucket at 2^32" $
+      bucketStart 3 3 `shouldBe` 4294967296
+    it "gives a value that the router puts in the bucket, and the value before it in the bucket before" $
+      -- 1,431,655,766 × 3 = 4,294,967,298, which is 2^32 + 2;
+      -- 1,431,655,765 × 3 = 4,294,967,295, below 2^32
+      (bucketOf Even 3 1431655766, bucketOf Even 3 1431655765) `shouldBe` (Just 1, Just 0)
+
+  describe "txidBuckets" $ do
+    it "gives the transactions of mainnet 267 buckets" $
+      txidBuckets mainnet `shouldBe` 267
+    it "gives the 530 transactions of the regtest chain one bucket" $
+      txidBuckets 530 `shouldBe` 1
 
   describe "chunkCount" $
     it "gives a last chunk to the starts that are left" $
