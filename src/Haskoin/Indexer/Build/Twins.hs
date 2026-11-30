@@ -36,7 +36,9 @@
 -- They are several when the spender has an input for the same index of
 -- each of the twins. It then has a record for each, and the records are
 -- the same bytes: the first one takes the first twin, and the next one
--- the next twin that has no spender yet.
+-- the next twin that has no spender yet. 'spentTwin' is that choice,
+-- pure as well: the step reads the spender that each twin has, then
+-- writes where the choice says.
 --
 -- This costs two reads and two decodings of a block for each record,
 -- which is a thousand times the cost of a record of the join. It is
@@ -44,9 +46,13 @@
 module Haskoin.Indexer.Build.Twins
   ( Twin (..),
     twinsNamed,
+    hasOutput,
+    spentTwin,
   )
 where
 
+import Data.Word (Word32)
+import Haskoin.Indexer.Build.SpendJoin (SpendRefusal (..))
 import Haskoin.Block.Common (Block (..))
 import Haskoin.Indexer.Files.Txids (idPrefix)
 import Haskoin.Indexer.Scan.BuildRecord (SpendRecord (..))
@@ -78,3 +84,30 @@ twinsNamed spend made spender =
   where
     named = [input.outpoint.hash | input <- spender.inputs, input.outpoint.index == spend.output, idPrefix input.outpoint.hash == spend.txid]
     positions = scanl (+) 0 (map (length . (.outputs)) made.txs)
+
+-- | Whether a twin has the output with this index.
+hasOutput :: Word32 -> Twin -> Bool
+hasOutput output twin = fromIntegral output < twin.outputs
+
+-- | The twin that a spend record spends, from the twins that it can mean
+-- ('twinsNamed'), each with the spender that its output of the record
+-- has already: the first, in the order of the block, that has no
+-- spender yet.
+--
+-- Refused: no twin ('NoTransaction'), and every twin spent already
+-- ('SpentTwice', with the spender of the first). A twin without the
+-- output of the record is refused at once ('NoOutput'), without a look
+-- at the next twin: 'twinsNamed' gives a twin only for an input of the
+-- spender that names that output of it, and a block whose input names an
+-- output that does not exist is not one that a node accepts. The undo
+-- data then does not fit the blocks, and that is the most precise
+-- reason that the build can give.
+spentTwin :: Word32 -> [(Twin, Maybe Word32)] -> Either SpendRefusal Twin
+spentTwin output = go Nothing
+  where
+    go taken = \case
+      [] -> Left (maybe NoTransaction SpentTwice taken)
+      (twin, earlier) : others
+        | not (hasOutput output twin) -> Left NoOutput
+        | Just spender <- earlier -> go (Just (maybe spender id taken)) others
+        | otherwise -> Right twin

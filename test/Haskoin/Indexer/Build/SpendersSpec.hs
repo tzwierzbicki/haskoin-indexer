@@ -26,12 +26,13 @@ import Data.Map.Strict qualified as Map
 import Data.Serialize (encode)
 import Data.Word (Word32)
 import Haskoin.Indexer.Build.Runs
-import Haskoin.Indexer.Build.Scan (describeFailure)
+import Haskoin.Indexer.Build.Scan (describeFailure, releaseParts)
 import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Indexer.Build.SpendJoin (SpendRefusal (..))
 import Haskoin.Indexer.Build.Spenders
 import Haskoin.Indexer.Build.SpendersFiles
+import Haskoin.Indexer.Build.Step (Settings (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), decodeEntry)
 import Haskoin.Indexer.Hex (blockHash, hex)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
@@ -205,7 +206,7 @@ tasksSpec = describe "the ranges and the tasks of spendersToFiles" $ do
     scanned plain blocksFolder $ \folders _ -> do
       (folder, survey) <- surveyed blocksFolder
       told <- newIORef []
-      let settings = Settings {folders, machine = Machine {processors = 3, memory = ample, openFiles = 1024}, spendFiles = KeepSpendFiles}
+      let settings = Settings {folders, machine = Machine {processors = 3, memory = ample, openFiles = 1024}}
       result <- spendersToFiles settings folder survey.tree survey.pairing (\range -> modifyIORef' told (range :))
       result `shouldSatisfy` isRight
       sort <$> readIORef told `shouldReturn` [0, 1, 2]
@@ -248,6 +249,13 @@ tipSpec = describe "the chain of spendersToFiles" $ do
         _ <- scanInto out plain blocksFolder >>= either (fail . describeFailure) pure
         result <- spendersInto out 2 ample short
         fmap (const ()) result `shouldBe` Left (TipNotInFiles 240 (blockHash "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0"))
+  it "stops when the files of the node hold the blocks of the marker of step 2 at other places, as after a reindex" $ \_ ->
+    withFolderOf regtestFiles $ \copy ->
+      withFolderOf [] $ \out -> do
+        _ <- scanInto out plain copy >>= either (fail . describeFailure) pure
+        reindexed copy
+        result <- spendersInto out 2 ample copy
+        fmap (const ()) result `shouldBe` Left (BlocksMoved 240 (blockHash "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0"))
   it "stops when step 2 left no marker" $ \_ ->
     withFolderOf [] $ \out -> do
       result <- spendersInto out 2 ample blocksFolder
@@ -282,7 +290,7 @@ markerSpec = describe "the marker of spendersToFiles" $ do
       again <- spendersInto out 2 ample blocksFolder >>= either (fail . describeSpendersFailure) pure
       fmap (.ranges) again.cost `shouldBe` Just 3
       writtenFiles out `shouldReturn` complete
-  it "adds four files to those of step 2, and changes none of them, when it is told to keep the spend records" $
+  it "adds four files to those of step 2, and changes none of them" $
     withFolderOf [] $ \out -> do
       _ <- scanInto out plain blocksFolder >>= either (fail . describeFailure) pure
       scanFiles <- writtenFiles out
@@ -290,21 +298,27 @@ markerSpec = describe "the marker of spendersToFiles" $ do
       allFiles <- writtenFiles out
       filter (ofStep3 . fst) allFiles `shouldSatisfy` ((== ["build/spenders/complete", "build/spenders/unspent", "index/blocks.dat", "index/spenders.dat"]) . map fst)
       filter (not . ofStep3 . fst) allFiles `shouldBe` scanFiles
-  it "deletes the spend records of step 2, and no other file of step 2, when it is told to" $
-    withFolderOf [] $ \out -> do
-      _ <- scanInto out plain blocksFolder >>= either (fail . describeFailure) pure
-      scanFiles <- writtenFiles out
-      _ <- spendersWith DeleteSpendFiles out 2 ample blocksFolder >>= either (fail . describeSpendersFailure) pure
-      allFiles <- writtenFiles out
-      filter (not . ofStep3 . fst) allFiles `shouldBe` filter (not . isPrefixOf "build/scan/spends/" . fst) scanFiles
-  it "deletes the spend records that a complete run left, when a later run is told to" $
-    withFolderOf [] $ \out -> do
-      _ <- scanInto out plain blocksFolder >>= either (fail . describeFailure) pure
-      _ <- spendersInto out 2 ample blocksFolder >>= either (fail . describeSpendersFailure) pure
-      kept <- writtenFiles out
-      second <- spendersWith DeleteSpendFiles out 2 ample blocksFolder >>= either (fail . describeSpendersFailure) pure
-      second.cost `shouldBe` Nothing
-      writtenFiles out `shouldReturn` filter (not . isPrefixOf "build/scan/spends/" . fst) kept
+  it "stops, and deletes nothing, when its marker is gone and the build deleted the spend records since a complete run" $
+    afterRelease SpendRecords `shouldReturn` (Left (InputDeleted SpendRecords), True)
+  it "stops, and deletes nothing, when its marker is gone and the build deleted txids.dat since a complete run" $
+    afterRelease IdStarts `shouldReturn` (Left (InputDeleted IdStarts), True)
+
+-- | Steps 2 and 3 into a new folder, then the removal of a part of the
+-- files of step 2, as the first build does, and of the marker of step 3,
+-- as a new version of it would: what a third run of step 3 gives, and
+-- whether every file that step 3 wrote is still there as it was.
+afterRelease :: ScanPart -> IO (Either SpendersFailure (), Bool)
+afterRelease part =
+  withFolderOf [] $ \out -> do
+    let folders = foldersIn out
+    _ <- scanInto out plain blocksFolder >>= either (fail . describeFailure) pure
+    _ <- spendersInto out 2 ample blocksFolder >>= either (fail . describeSpendersFailure) pure
+    _ <- releaseParts folders [part]
+    removeFile (spendersMarkerFile folders)
+    written <- filter (ofStep3 . fst) <$> writtenFiles out
+    result <- spendersInto out 2 ample blocksFolder
+    left <- filter (ofStep3 . fst) <$> writtenFiles out
+    pure (fmap (const ()) result, left == written)
 
 -- | One scan of one file at a time, so that the spend records are in
 -- their files in the order of the chain, with these ranges of heights.
@@ -362,10 +376,10 @@ refusedSpec = describe "a spend record that spendersToFiles refuses" $ do
     withFolderOf [] $ \out -> do
       let file = bucketFile (foldersIn out) Spends 0
       _ <- scanInto out (ordered [0]) blocksFolder >>= either (fail . describeFailure) pure
-      -- 835 × 20
+      -- 835 × 20, where 836 × 20 = 16,720
       cutFile file 16700
       result <- spendersInto out 2 ample blocksFolder
-      fmap (const ()) result `shouldBe` Left (ScanFilesDiffer (file <> " has 16700 bytes, and the marker of the scan counts 836 records of 20 bytes in it"))
+      fmap (const ()) result `shouldBe` Left (ScanFilesDiffer (file <> " has 16700 bytes, and the markers of the build say 16720"))
 
 -- | Two transactions of block 127 with the same start of id: the file
 -- of the starts of the ids is changed after step 2, so that the
@@ -409,6 +423,12 @@ messagesSpec = describe "describeSpendersFailure" $ do
   it "says which chain the files of the build describe, when the node does not have it any more" $
     describeSpendersFailure (TipNotInFiles 240 (blockHash "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0"))
       `shouldBe` "The files of the build describe the chain that ends with block 240 (612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0), and the files of the node do not hold that chain any more. The build must start again from the scan of the blocks."
+  it "says that the node's files hold the chain at other places, as after a reindex" $
+    describeSpendersFailure (BlocksMoved 240 (blockHash "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0"))
+      `shouldBe` "The files of the build describe the chain that ends with block 240 (612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0), and the node's files hold its blocks or their undo data at other places now: the node was reindexed. The build must start again from the scan of the blocks."
+  it "says which part of the files of the scan the build deleted" $
+    describeSpendersFailure (InputDeleted SpendRecords)
+      `shouldBe` "The build deleted the spend records of the scan when the steps that read them were complete. The build must start again from the scan of the blocks."
   it "says what differs in the files of the scan" $
     describeSpendersFailure (ScanFilesDiffer "the totals of the blocks have 5 outputs, and the marker of the scan 6")
       `shouldBe` "The files of the build are not what the scan of the blocks left: the totals of the blocks have 5 outputs, and the marker of the scan 6"

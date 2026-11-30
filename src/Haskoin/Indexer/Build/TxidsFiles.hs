@@ -16,13 +16,16 @@
 -- == The files
 --
 -- Step 5 reads @txids.dat@ of step 2 and writes two files of the index,
--- at their final place, and its marker in the folder @txids@ of the
+-- at their final place, and its marker in the folder @id-file@ of the
 -- build folder:
 --
--- > INDEX/txids              the records, sorted ("Haskoin.Indexer.Files.Txids")
--- > INDEX/txids.keys         its table of first keys ("Haskoin.Indexer.Files.Sorted")
--- > BUILD/txids/same-starts  the transactions that share the start of their id
--- > BUILD/txids/complete     the marker
+-- > INDEX/txids                the records, sorted ("Haskoin.Indexer.Files.Txids")
+-- > INDEX/txids.keys           its table of first keys ("Haskoin.Indexer.Files.Sorted")
+-- > BUILD/id-file/same-starts  the transactions that share the start of their id
+-- > BUILD/id-file/complete     the marker
+--
+-- The folder is not named @txids@, as the file of the index is: the
+-- build folder can be the folder of the index.
 --
 -- The step writes no temporary file for its own work: its buckets are in
 -- memory only ("Haskoin.Indexer.Build.TxidsPlan"). The folder of the
@@ -79,14 +82,15 @@ import Data.ByteString qualified as BS
 import Data.Serialize (Get, get, getByteString, getWord32le, getWord64le, isEmpty, put, putByteString, putWord32le, putWord64le, remaining, runGet, runPut)
 import Data.Word (Word32)
 import Haskoin.Indexer.Build.Drive (readDecoded)
+import Haskoin.Indexer.Build.Marker (markerBytes, markerFields)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..))
 import System.FilePath ((</>))
 
--- | The folder of step 5 in the build folder: @txids@. Nothing else
+-- | The folder of step 5 in the build folder: @id-file@. Nothing else
 -- writes there.
 txidsFolder :: ScanFolders -> FilePath
-txidsFolder folders = folders.build </> "txids"
+txidsFolder folders = folders.build </> "id-file"
 
 -- | The file of transaction ids of the index.
 txidsFile :: ScanFolders -> FilePath
@@ -172,8 +176,7 @@ magic = "haskoin-indexer txids 2\n"
 -- line of text, then each field in its order. The height is 4 bytes and
 -- a count 8, least significant byte first, and the hash is its 32 bytes.
 encodeTxidsMarker :: TxidsMarker -> ByteString
-encodeTxidsMarker marker = runPut $ do
-  putByteString magic
+encodeTxidsMarker marker = markerBytes magic $ do
   putWord32le marker.tipHeight
   put marker.tipHash
   mapM_ (putWord64le . fromIntegral) [marker.transactions, marker.buckets, marker.keysBytes, marker.sameStarts]
@@ -181,17 +184,13 @@ encodeTxidsMarker marker = runPut $ do
 -- | The marker from the bytes of its file, or why they are not one:
 -- bytes of another layout, bytes that are cut, or bytes after the end.
 decodeTxidsMarker :: ByteString -> Either String TxidsMarker
-decodeTxidsMarker = runGet $ do
-  start <- getByteString (BS.length magic)
-  unless (start == magic) $ fail "not a marker of step 5 of this version"
+decodeTxidsMarker = markerFields magic "step 5" $ do
   tipHeight <- getWord32le
   tipHash <- get
   transactions <- count
   buckets <- count
   keysBytes <- count
   sameStarts <- count
-  end <- isEmpty
-  unless end $ fail "bytes follow the marker"
   pure TxidsMarker {tipHeight, tipHash, transactions, buckets, keysBytes, sameStarts}
   where
     count :: Get Int

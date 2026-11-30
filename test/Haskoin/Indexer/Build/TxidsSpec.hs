@@ -19,12 +19,12 @@ import Data.ByteString.Builder (toLazyByteString, word32BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (toShort)
 import Data.Either (isRight)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Indexer.Build.ScanFiles
-import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.Txids
 import Haskoin.Indexer.Build.TxidsFiles
 import Haskoin.Indexer.Build.TxidsPlan (Plan (..))
@@ -33,7 +33,9 @@ import Haskoin.Indexer.Files.Txids (candidates, idPrefix, txidKeySize)
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
 import Haskoin.Indexer.Node.BlockFiles (File, bytesFile)
 import Haskoin.Indexer.RegtestData
-import Haskoin.Indexer.Build.Runs (foldersIn, scanRegtest, writtenFiles)
+import Haskoin.Indexer.Build.Runs (foldersIn, scanRegtest, stepSettings, writtenFiles)
+import Haskoin.Indexer.Build.Scan (releaseParts)
+import Haskoin.Indexer.Build.Step (Settings)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..))
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
@@ -228,45 +230,59 @@ markerSpec = describe "the marker of buildTxidsWithPlan" $ do
       BS.writeFile (txidsMarkerFile (foldersIn out)) (encodeTxidsMarker (TxidsMarker 239 first.marker.tipHash 530 1 28 0))
       second <- built single out
       (isJust second.cost, second.marker) `shouldBe` (True, first.marker)
-  it "deletes txids.dat of step 2 when it is asked to, and keeps its own files and its marker" $
-    afterScan $ \out -> do
-      result <- buildTxidsWithPlan single (settingsIn out) {deleteStarts = True}
-      result `shouldSatisfy` isRight
-      mapM doesFileExist [txIdsFile (foldersIn out), txidsFile (foldersIn out), txidsMarkerFile (foldersIn out)] `shouldReturn` [False, True, True]
-  it "keeps txids.dat when it is not asked to delete it" $
+  it "keeps txids.dat of step 2, which step 3 reads too" $
     afterScan $ \out -> do
       _ <- built single out
       doesFileExist (txIdsFile (foldersIn out)) `shouldReturn` True
-  it "deletes txids.dat when it is asked to on a run that finds the marker, and does nothing else" $
+  it "tells the caller each of 7 buckets once" $
     afterScan $ \out -> do
-      _ <- built single out
-      second <- buildTxidsWithPlan single (settingsIn out) {deleteStarts = True}
-      fmap (.cost) second `shouldBe` Right Nothing
-      doesFileExist (txIdsFile (foldersIn out)) `shouldReturn` False
-      third <- buildTxidsWithPlan single (settingsIn out)
-      fmap (.cost) third `shouldBe` Right Nothing
+      told <- newIORef []
+      result <- buildTxidsWithPlan many (settingsIn out) (\bucket -> modifyIORef' told (bucket :))
+      result `shouldSatisfy` isRight
+      sort <$> readIORef told `shouldReturn` [0 .. 6]
 
 -- | A step that cannot run.
 failureSpec :: Spec
 failureSpec = describe "a step 5 that stops" $ do
+  it "stops, and deletes nothing, when its marker is gone and the build deleted txids.dat since a complete run" $
+    afterScan $ \out -> do
+      let folders = foldersIn out
+      _ <- built single out
+      _ <- releaseParts folders [IdStarts]
+      removeFile (txidsMarkerFile folders)
+      written <- mapM BS.readFile [txidsFile folders, txidKeysFile folders, sameStartsFile folders]
+      fmap (.marker) <$> runSingle out `shouldReturn` Left (InputDeleted IdStarts)
+      mapM BS.readFile [txidsFile folders, txidKeysFile folders, sameStartsFile folders] `shouldReturn` written
+  it "stops, and deletes nothing, when its marker is gone and txids.dat is cut" $
+    afterScan $ \out -> do
+      let folders = foldersIn out
+      _ <- built single out
+      removeFile (txidsMarkerFile folders)
+      written <- mapM BS.readFile [txidsFile folders, txidKeysFile folders, sameStartsFile folders]
+      cutFile (txIdsFile folders) 4232
+      _ <- runSingle out
+      mapM BS.readFile [txidsFile folders, txidKeysFile folders, sameStartsFile folders] `shouldReturn` written
   it "stops when step 2 has no marker" $
     withFolderOf [] $ \out ->
-      fmap (.marker) <$> buildTxidsWithPlan single (settingsIn out) `shouldReturn` Left NoScan
+      fmap (.marker) <$> runSingle out `shouldReturn` Left NoScan
   it "stops when txids.dat has fewer bytes than the transactions of the marker of step 2 need" $
     afterScan $ \out -> do
       -- 529 starts of 8 bytes, where 530 are needed
       cutFile (txIdsFile (foldersIn out)) 4232
-      fmap (.marker) <$> buildTxidsWithPlan single (settingsIn out) `shouldReturn` Left (StartsDiffer (txIdsFile (foldersIn out)) 4232 530)
+      fmap (.marker) <$> runSingle out `shouldReturn` Left (StartsDiffer (txIdsFile (foldersIn out)) 4232 530)
   it "stops when txids.dat is not there" $
     afterScan $ \out -> do
       removeFile (txIdsFile (foldersIn out))
-      fmap (.marker) <$> buildTxidsWithPlan single (settingsIn out) `shouldReturn` Left (NoStarts (txIdsFile (foldersIn out)))
+      fmap (.marker) <$> runSingle out `shouldReturn` Left (NoStarts (txIdsFile (foldersIn out)))
   it "stops when the marker of step 2 has more transactions than 4 bytes number" $
     withMarker 4294967297 "" $ \out ->
-      fmap (.marker) <$> buildTxidsWithPlan single (settingsIn out) `shouldReturn` Left (TooManyTransactions 4294967297)
+      fmap (.marker) <$> runSingle out `shouldReturn` Left (TooManyTransactions 4294967297)
   it "says how many bytes txids.dat has and needs" $
     describeTxidsFailure (StartsDiffer "build/scan/txids.dat" 4232 530)
       `shouldBe` "build/scan/txids.dat has 4232 bytes, where the 530 transactions of the marker of step 2 need 4240. Delete the folder of the build to start the first build again."
+  it "says that the build deleted txids.dat" $
+    describeTxidsFailure (InputDeleted IdStarts)
+      `shouldBe` "The build deleted the starts of the transaction ids of the scan when the steps that read them were complete. The build must start again from the scan of the blocks."
   it "says that step 2 is not complete" $
     describeTxidsFailure NoScan `shouldBe` "The file of transaction ids needs step 2 of the first build, which is not complete."
 
@@ -296,11 +312,15 @@ many = Plan {tasks = 3, buckets = 7, chunkStarts = 100, groupBytes = 12 * 90}
 
 -- | The settings of a test: the machine is not read with a plan.
 settingsIn :: FilePath -> Settings
-settingsIn out = Settings {folders = foldersIn out, machine = Machine 4 (1024 * 1024 * 1024) 1024, deleteStarts = False}
+settingsIn out = stepSettings out 4 (1024 * 1024 * 1024)
 
 -- | Step 5 with a plan in the folders of a test, which must succeed.
 built :: Plan -> FilePath -> IO Written
-built plan out = buildTxidsWithPlan plan (settingsIn out) >>= either (fail . describeTxidsFailure) pure
+built plan out = buildTxidsWithPlan plan (settingsIn out) (\_ -> pure ()) >>= either (fail . describeTxidsFailure) pure
+
+-- | Step 5 with the plan 'single' in the folders of a test.
+runSingle :: FilePath -> IO (Either TxidsFailure Written)
+runSingle out = buildTxidsWithPlan single (settingsIn out) (\_ -> pure ())
 
 -- | Step 2 on the regtest folder into a new temporary folder, then the
 -- action with that folder.
@@ -324,6 +344,7 @@ withMarker transactions starts action =
       Marker
         { tipHeight = 7,
           tipHash = blockHash "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+          places = BS.replicate 32 0,
           transactions,
           inputs = 0,
           outputs = 0,
@@ -331,7 +352,8 @@ withMarker transactions starts action =
           spendCounts = VU.fromList [0],
           fundingCounts = VU.fromList [0],
           historyCounts = VU.fromList [0],
-          idBuckets = 1
+          idBuckets = 1,
+          released = []
         }
     action out
 

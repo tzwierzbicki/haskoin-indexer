@@ -35,6 +35,7 @@ module Haskoin.Indexer.RegtestData
     cutFile,
     zeroBytes,
     putBytes,
+    reindexed,
 
     -- * The node's description of its chain
     NodeBlock (..),
@@ -77,7 +78,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Word (Word64)
 import GHC.Generics (Generic)
-import System.Directory (copyFile, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (copyFile, getTemporaryDirectory, removeDirectoryRecursive, renameFile)
 import System.FilePath ((</>))
 import System.Posix.Temp (mkdtemp)
 import Text.Printf (printf)
@@ -196,6 +197,19 @@ putBytes folder name at bytes = do
   -- Byte N of the file has byte N modulo 8 of the key
   let masked = BS.pack (zipWith xor (drop (at `mod` 8) (cycle (BS.unpack key))) (BS.unpack bytes))
   BS.writeFile (folder </> name) (BS.take at file <> masked <> BS.drop (at + BS.length bytes) file)
+
+-- | Gives the blocks and the undo records of block files 1 and 2 of a
+-- copy of the folder each other's places: @blk00001.dat@ and
+-- @rev00001.dat@ become @blk00002.dat@ and @rev00002.dat@, and the
+-- reverse. The chain is the same, at other places, as a node that was
+-- reindexed can have it.
+reindexed :: FilePath -> IO ()
+reindexed folder =
+  forM_ ["blk", "rev"] $ \kind -> do
+    let name number = folder </> printf "%s%05d.dat" (kind :: String) (number :: Int)
+    renameFile (name 1) (folder </> "swapped")
+    renameFile (name 2) (name 1)
+    renameFile (folder </> "swapped") (name 2)
 
 -- | A block of @chain.json@ or of @stale.json@.
 data NodeBlock = NodeBlock

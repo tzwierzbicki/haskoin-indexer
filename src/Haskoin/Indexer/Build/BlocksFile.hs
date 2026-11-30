@@ -83,15 +83,19 @@ runningCounts count totals = VU.scanl' (+) 0 (VU.generate (VS.length totals) (co
 -- data, plus its size (BIP 141). The work of a chain is the sum of the
 -- work of its headers.
 --
--- Refused, with the reason: totals that are not those of this chain (a
--- count of blocks that differs, or a block whose count of transactions
--- is not the one that the map read in the block file), a settled undo
--- record of a block that the chain does not have, and a chain with more
--- transactions than the 4 bytes of a transaction number count.
+-- Refused, with the reason: totals with more transactions than the 4
+-- bytes of a transaction number count, which is checked first, totals
+-- that are not those of this chain (a count of blocks that differs, or a
+-- block whose count of transactions is not the one that the map read in
+-- the block file), and a settled undo record of a block that the chain
+-- does not have. The count of the transactions itself must fit in 4
+-- bytes: 4,294,967,296 transactions are refused.
 -- The list is built as it is read: a caller that writes each record as
 -- it comes holds one at a time.
 blockEntries :: ChainMap -> [SettledUndo] -> VS.Vector BlockResult -> Either String [BlockEntry]
 blockEntries chain settled totals = do
+  when (VU.last firstTxs >= 2 ^ (32 :: Int)) . Left $
+    "the chain has " <> show (VU.last firstTxs) <> " transactions, more than a transaction number of 4 bytes counts"
   unless (VS.length totals == chainLength chain) . Left $
     "the scan has the totals of " <> show (VS.length totals) <> " blocks, and the chain has " <> show (chainLength chain)
   case [b.block.height | (b, result) <- zip (chainBlocks chain) (VS.toList totals), b.block.txCount /= result.txCount] of
@@ -100,8 +104,6 @@ blockEntries chain settled totals = do
   case [record.height | record <- settled, fromIntegral record.height >= chainLength chain] of
     height : _ -> Left ("the scan chose an undo record for block " <> show height <> ", and the chain has no such block")
     [] -> pure ()
-  when (VU.last firstTxs >= 2 ^ (32 :: Int)) . Left $
-    "the chain has " <> show (VU.last firstTxs) <> " transactions, more than a transaction number of 4 bytes counts"
   pure (zipWith4 entry (chainBlocks chain) (VS.toList totals) [0 ..] works)
   where
     firstTxs = runningCounts (.txCount) totals

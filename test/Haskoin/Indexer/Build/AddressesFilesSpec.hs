@@ -17,9 +17,9 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "the names of the files" $
-    it "puts addresses and its table addresses.keys in the index folder, and the marker in the folder addresses of the build folder" $
+    it "puts addresses and its table addresses.keys in the index folder, and the marker in the folder address-file of the build folder" $
       map ($ folders) [addressesFile, addressKeysFile, addressesMarkerFile]
-        `shouldBe` ["/index/addresses", "/index/addresses.keys", "/build/addresses/complete"]
+        `shouldBe` ["/index/addresses", "/index/addresses.keys", "/build/address-file/complete"]
 
   describe "encodeAddressesMarker" $
     it "writes the name and the version of the file, then the tip and each number with its least significant byte first" $
@@ -59,13 +59,13 @@ spec = do
         readAddressesMarker (ScanFolders out out) `shouldReturn` Nothing
     it "gives nothing for a marker that does not decode" $
       withFolderOf [] $ \out -> do
-        createDirectoryIfMissing True (out </> "addresses")
-        BS.writeFile (out </> "addresses" </> "complete") "half a mark"
+        createDirectoryIfMissing True (out </> "address-file")
+        BS.writeFile (out </> "address-file" </> "complete") "half a mark"
         readAddressesMarker (ScanFolders out out) `shouldReturn` Nothing
     it "gives the marker of the folder" $
       withFolderOf [] $ \out -> do
-        createDirectoryIfMissing True (out </> "addresses")
-        BS.writeFile (out </> "addresses" </> "complete") (encodeAddressesMarker marker)
+        createDirectoryIfMissing True (out </> "address-file")
+        BS.writeFile (out </> "address-file" </> "complete") (encodeAddressesMarker marker)
         readAddressesMarker (ScanFolders out out) `shouldReturn` Just marker
   where
     folders = ScanFolders "/index" "/build"

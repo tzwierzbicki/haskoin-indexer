@@ -17,6 +17,7 @@ module Haskoin.Indexer.Build.TwinsSpec (spec) where
 
 import Data.Serialize (decode)
 import Haskoin.Block.Common (Block (..))
+import Haskoin.Indexer.Build.SpendJoin (SpendRefusal (..))
 import Haskoin.Indexer.Build.Twins
 import Haskoin.Indexer.RegtestData (loadBlockAt)
 import Haskoin.Indexer.Scan.BuildRecord (SpendRecord (..))
@@ -24,7 +25,12 @@ import Haskoin.Transaction.Common (Tx)
 import Test.Hspec
 
 spec :: Spec
-spec = beforeAll loadBlock . describe "twinsNamed" $ do
+spec = do
+  namedSpec
+  spentSpec
+
+namedSpec :: Spec
+namedSpec = beforeAll loadBlock . describe "twinsNamed" $ do
   it "names the transaction whose whole id an input of the spender has: transaction 1, whose 2 outputs come after the 2 of the coinbase" $ \block ->
     twinsNamed (SpendRecord "f697acc97c05d5b2" 127 0 143) block (tx block 2) `shouldBe` [Twin 2 2]
   it "names it for the input of transaction 3 that spends its output 1" $ \block ->
@@ -43,3 +49,19 @@ spec = beforeAll loadBlock . describe "twinsNamed" $ do
     loadBlock = either fail pure . decode . snd =<< loadBlockAt 127
     tx :: Block -> Int -> Tx
     tx block index = block.txs !! index
+
+-- | The twin that a record takes, on a made-up pair: the first twin at
+-- position 2 and the second at position 4 of the outputs of their
+-- block, each with the spender that its output has already.
+spentSpec :: Spec
+spentSpec = describe "spentTwin" $ do
+  it "gives the first twin when neither has a spender" $
+    spentTwin 0 [(Twin 2 2, Nothing), (Twin 4 2, Nothing)] `shouldBe` Right (Twin 2 2)
+  it "gives the second twin when the first has a spender already: the second of two records of the same bytes" $
+    spentTwin 0 [(Twin 2 2, Just 143), (Twin 4 2, Nothing)] `shouldBe` Right (Twin 4 2)
+  it "refuses with the spender of the first twin when both have a spender" $
+    spentTwin 0 [(Twin 2 2, Just 143), (Twin 4 2, Just 150)] `shouldBe` Left (SpentTwice 143)
+  it "refuses with no transaction when the record can mean no twin" $
+    spentTwin 0 [] `shouldBe` Left NoTransaction
+  it "refuses a first twin without output 2 at once, though the second has it: no node accepts a spender that names a missing output" $
+    spentTwin 2 [(Twin 2 1, Nothing), (Twin 3 3, Nothing)] `shouldBe` Left NoOutput

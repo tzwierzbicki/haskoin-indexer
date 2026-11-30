@@ -229,8 +229,10 @@ and the counts of transactions and of unspent outputs include the mempool.
 ## The first build
 
 The first build has five steps. Steps 3 and 5 need only the files of step
-2, so their order is free. Each step plans with the whole memory of the
-build, so the steps run one after the other.
+2, so their order is free: the build runs step 3 first, so that the spend
+records, 71.6 GB on mainnet, are deleted before step 5 writes its file.
+Each step plans with the whole memory of the build, so the steps run one
+after the other. "The build as one run" below says how they are joined.
 
 **Step 1: map the chain (seconds).** Read the key of `blocks/xor.dat`. Walk
 each `rev` file from record to record and read only the count of entries of
@@ -391,10 +393,12 @@ two. Two small loops in C count the records and make them.
 
 The file is the same bytes on every machine, whatever its processors and
 its memory. Each bucket starts a block of the file, so the table of first
-keys depends on the count of buckets. That count depends on the count of
-transactions only, unless the memory of the step is too small for two
-buckets of 64 MB in a group: the step then makes smaller buckets, and the
-table differs.
+keys depends on the count of buckets, and that count depends on the count
+of transactions only. A group holds two buckets at least, 128 MB, even
+when the memory of the step is smaller: the step is then above its budget
+by the difference. The alternative, smaller buckets for a smaller budget,
+gave a file that differs from one machine to another, and millions of
+buckets for a budget near zero.
 
 **What the build takes from the machine.** The sizes above (about 500 ranges
 of height, buckets of about 170 MB) are examples for a machine with much
@@ -447,9 +451,11 @@ wrote 233.5 GB of bucket files and 23.9 GB of flat files. No block failed.
 With 24 cores the drive limits the step: the threads spent 78% of their
 time in the reads, 13% in the scanner, 1% in the router and 5% in the
 writes. With 4 cores the reads took 57% and the scanner 31%. On the small
-machine the step held 1 GB more than its plan counted, which is memory of
-the garbage collector. It stayed far inside the 8 GB, but the plan must
-count it.
+machine the step held 1 GB more than its plan counted, which was memory of
+the garbage collector: 1.46 GB at most. In the whole build of today, with
+the same machine and budget, the collector held 0.65 GB at most during
+step 2, the map included, and the step held 86 MB more than its plan and
+the map. The plan now counts 256 MiB for the collector.
 
 The chain gave 3.58 billion spend records, 3.74 billion funding records
 (92.5% of the outputs have an address) and 3.58 billion history records.
@@ -497,12 +503,121 @@ with the indexer (`bench/check/addresses_check.c`) compared every record
 of the file with the records of step 2 and the bits of step 3: the counts,
 the sums, the unspent outputs and the whole history of each address.
 
-Each step writes a marker when it is complete. A build that stops starts
-again at the first step without a marker.
-
 This is a bucket sort on disk. The usual way to build such an index is to
 write sorted runs and merge them. Here the keys are hashes, so buckets of
 equal width hold equal amounts, and no merge is needed.
+
+### The build as one run
+
+`Build.FirstBuild.firstBuild` runs the first build from start to end: the
+map, steps 2, 3, 5 and 4, the manifest, and the removal of the temporary
+files. It reads the machine once, at the start, and every step plans with
+the same two numbers: the processors of the runtime, and a budget of half
+the memory that the system has available. Under a memory limit of the
+control group of the process (cgroup v2), the room under the limit counts
+when it is smaller. A setting replaces either number. The build reports
+through a function that it is given, with typed events: a step started, a
+part of a step is done, a step is complete with its cost, a part of the
+files of step 2 is deleted, the manifest is written. It writes no text:
+the program that calls it decides what its user reads.
+
+**What a start does.** A build can stop at any point: a crash, a loss of
+power, a stop by the user. Each start looks at the folders and continues:
+
+| The folders hold | A start |
+|---|---|
+| The manifest | does nothing, but deletes the temporary files that a build kept, when it is told to |
+| Nothing | maps the chain, takes the best chain of the node's files less its last 100 blocks, writes the hash of its tip to `BUILD/tip`, and runs every step |
+| `BUILD/tip` and no marker: a stop inside step 2 | takes the chain that ends with that block, and runs every step |
+| The markers of the steps that were complete | takes the chain of the marker of step 2, and runs the steps without a marker. A step that stopped inside starts again from nothing |
+| The four markers, and no manifest | checks the size of each file of the index against the markers, writes the manifest, and deletes the temporary files |
+| A marker of step 2 whose chain the node's files do not hold any more | takes the chain of now, and runs every step again |
+| A marker of step 2 whose blocks are at other places in the node's files | the node was reindexed: scans the same chain again, and runs every step again |
+| A step to run that needs a part of the files of step 2 that the build deleted | scans the same chain again, once: this happens when a new version of the indexer changed the marker of step 3 or 5 |
+
+So a build that starts again continues on the chain of its first start,
+and never on the best chain of the moment: the node gets new blocks while
+the build runs, and the indexer follows them when the build is complete.
+
+Four rules make every state of the folders one of these:
+
+1. A step checks its inputs before it deletes anything: their markers, the
+   parts of the files of step 2 that are still there, and the size of each
+   file. A step that cannot run leaves the folders as they are.
+2. A step that runs deletes first the manifest and the markers of the
+   steps after it, then its own marker and its files
+   (`Build.Step.startOver`). A marker is written last, under another name,
+   then renamed, and the folder is synced: it is there whole or not at all.
+3. The build deletes a part of the files of step 2 when no step that is
+   left needs it: the spend records after step 3, `txids.dat` after step 5.
+   It writes the deletion into the marker of step 2 first, then deletes the
+   files, so the marker never promises a file that is gone.
+4. The manifest is written after the four markers, and the funding
+   records, the history records, the bits of step 3 and the folders of the
+   steps are deleted after it. The manifest is the point after which the
+   index is complete.
+
+A marker starts with a line that names its step and the version of its
+layout (`Build.Marker`). A marker of another version counts as no
+marker, so the step runs again, and rule 2 deletes the markers of the
+steps after it. The alternative, code that reads older markers, would keep
+every older layout alive for files that a build deletes when it is
+complete.
+
+**The reindex check.** A reindex writes the blocks again, in an order that
+the node chooses, so a block can be at another place with the same hash.
+The marker of step 2 holds the SHA-256 of the places of every block and
+undo record of its chain: the number of the file, the offset and the size,
+4 bytes each. A start compares it with the places that the map gives the
+same chain, and step 3 compares it again before it reads any block. The
+digest of mainnet is a hash of 23.5 MB, which took 91 milliseconds. The
+place of the tip alone would be cheaper, but a reindex can leave the last
+block where it was and move the others.
+
+**Room on the drive.** The build deletes each temporary file as soon as no
+step needs it. A setting keeps them all, for measures. Measured on mainnet
+to height 978,084, with the files of the build and of the index on one
+drive, the room that the build took above what the drive held before:
+
+| After | Room | What changed |
+|---|---|---|
+| Step 2 | 257.4 GB | the bucket files, `txids.dat`, `totals.dat` and `txs.dat` |
+| Step 3 | 273.7 GB, the peak | `blocks.dat`, `spenders.dat` and the bits |
+| Step 5 | 220.4 GB | the spend records deleted, 71.6 GB; the file of ids written |
+| Deletion of `txids.dat` | 208.6 GB | |
+| Step 4 | 257.6 GB | the address file and its table |
+| The manifest | 95.2 GB | the build folder deleted: the index alone |
+
+A build that keeps its temporary files needs about 341 GB at its end: the
+peak above, the file of ids and the address file. With the 897 GB of the
+node's blocks folder, the build needs 1.17 TB at its peak.
+
+**Measures of the whole build.** Measured on mainnet to height 978,084:
+978,085 blocks, 1,488,907,589 transactions and 4,038,492,113 outputs. Each
+run started from an empty folder, with the node stopped and the machine
+idle. The small machine is simulated with `systemd-run --user --scope -p
+MemoryMax=8G -p MemorySwapMax=0 taskset -c 0-3`, a budget of 5 GB, and the
+node's files dropped from the page cache first.
+
+| | 24 cores | 4 cores, 8 GB allowed |
+|---|---|---|
+| Map | 4.1 seconds | 28.1 seconds |
+| Step 2 | 306 seconds | 454 seconds |
+| Step 3 | 47 seconds | 66 seconds |
+| Step 5 | 12 seconds | 45 seconds |
+| Step 4 | 76 seconds | 188 seconds |
+| Whole build | 449 seconds | 782 seconds |
+| Most memory | 21.8 GB, in step 5 | 4.65 GB, in step 4 |
+| Most memory of the collector | 0.92 GB | 0.88 GB |
+
+Both runs wrote the same bytes, and so did a build that was stopped with
+SIGINT inside step 2 and started again. The steps of the whole build hold
+what the steps before them left in the process: 0.83 GB after step 2 on
+the small machine, which is not memory of the collector. So each step gets
+the budget less what the process holds beyond what it held when the build
+read the machine. Without this, step 5 held 5.5 GB on the small machine.
+The run with 24 cores was made before this change, which matters little
+with a budget of 28 GB.
 
 ### Expected cost of the first build
 
@@ -510,13 +625,14 @@ equal width hold equal amounts, and no merge is needed.
 |---|---|
 | Read from the node's files | 897 GB |
 | Temporary files, written then read | 257.4 GB from step 2 and 0.5 GB from step 3, measured |
-| Final files written | 96 GB |
+| Final files written | 95.2 GB, measured |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
 The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
 to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
 busy. No build does that all the time, hence my estimate of 15 to 30 minutes
-for the whole build. A slower drive or fewer cores make the build longer in
+for the whole build. The measure is 7.5 minutes with 24 cores, and 13
+minutes inside 4 cores and 8 GB ("The build as one run"). A slower drive or fewer cores make the build longer in
 proportion, and an encrypted drive can lower the rate. The rate of the reads
 is measured: on the development machine, whose drive is encrypted, the scan
 of ids read the 787 GB of the block files at 4.0 GB a second, with 24 tasks.
@@ -524,8 +640,9 @@ The rate of the writes is not measured yet. The folder of the temporary
 files is an option: on a machine with a second drive, they can go there,
 which removes most of the writes from the drive that holds the blocks.
 
-The node's files, the index and the temporary files need about 1.25 TB
-together during the build, and about 1 TB after it.
+The node's blocks folder and the build took 1.17 TB together at the peak
+of the build, at the end of step 3, and 0.99 TB after it: 897 GB of the
+node, and 273.7 GB, then 95.2 GB, of the build.
 
 ## Following the chain
 
@@ -643,8 +760,11 @@ src/Haskoin/Indexer/
     BucketFiles  input/output: the open bucket files of one kind
     Doubt        pure: which undo record of a doubt the chain holds
     Scan         input/output: step 2, from the map to its files
-    Tip          pure: the chain of the build, which is the one of the marker
+    Tip          pure: the chain of the build, and the digest of its places
     Drive        input/output: a file written safely, a read and a write at a place
+    Marker       pure: the first line and the end of every marker
+    Step         what the steps share: their folders, their markers, a start over
+    Machine      input/output: the processors, the memory and the open files
     SpendersPlan pure: the work and the memory of each range of step 3
     SpendersFiles the files of step 3, the layout of the bits and the marker
     SpendJoin    pure: the rules of the join of step 3, slowly
@@ -661,6 +781,7 @@ src/Haskoin/Indexer/
     AddressesPlan pure: the memory of each bucket of step 4
     AddressesFiles the files of step 4 and the marker
     Addresses    input/output: step 4, from the buckets to the address file
+    FirstBuild   input/output: the whole build, its states and its events
   Files/       pure: one module for each settled file, its format, read and write
     Blocks, Txs, Spenders, Txids, Manifest
     Sorted       the blocks of a sorted file and the table of first keys
@@ -859,11 +980,10 @@ shows that it limits the build.
     key. This is to be written before the indexer serves Bitcoin Cash,
     because an index without these outputs must be built again.
 12. A pruned node is refused at the start. A node that was reindexed has
-    its blocks at other places: the check at the start sees it, and the
-    indexer builds everything again. This check is not written yet. The
-    hashes of a reindexed node are the same, so a step of the first build
-    that finds the tip of its marker in the node's files does not see the
-    reindex.
+    its blocks at other places, with the same hashes. The first build sees
+    it by the digest of the places in the marker of step 2 ("The build as
+    one run"), and builds everything again. The check for an index that is
+    complete is not written yet.
 13. A block that the node announced can be incomplete in the files for a
     moment. The walk of a file reads only the start of a record, so it
     cannot see that. Whoever reads a block checks that its header has the
@@ -886,8 +1006,9 @@ shows that it limits the build.
    regtest. Then scan mainnet and compute ids only. This measures the real
    speed and replaces my estimates of counts and sizes. This step is
    complete.
-2. **The first build**: all five steps, and the totals checked against the
-   node.
+2. **The first build**: all five steps, joined into one run that can stop
+   and start again, and the totals checked against the node. The run is
+   written and measured on mainnet; the totals are not checked yet.
 3. **Answers from the settled files** and the HTTP routes, compared with
    haskoin-store.
 4. **The tip layer**: new blocks, reorganisations, folds, starts and

@@ -35,12 +35,19 @@ spec = do
     it "takes the undo record of a block from the map: the one at offset 10,116 of rev00003.dat for block 210" $ \(chain, totals) ->
       fmap (\entries -> (entries !! 210).undo) (blockEntries chain [] totals) `shouldBe` Right (Just (Place 3 10116 27))
     it "takes the undo record that the scan chose for a block of a doubt, in the undo file with the number of its block file, and leaves the other blocks" $ \(chain, totals) ->
+      -- files.json gives blocks 209 and 211 the records at offsets 3,120
+      -- and 10,183 of rev00003.dat
       fmap (\entries -> map (\height -> (entries !! height).undo) [209, 210, 211]) (blockEntries chain [SettledUndo 210 10049 27] totals)
-        `shouldBe` fmap (\entries -> [(entries !! 209).undo, Just (Place 3 10049 27), (entries !! 211).undo]) (blockEntries chain [] totals)
+        `shouldBe` Right [Just (Place 3 3120 6889), Just (Place 3 10049 27), Just (Place 3 10183 1)]
     it "refuses the totals of 240 blocks for a chain of 241" $ \(chain, totals) ->
       blockEntries chain [] (VS.take 240 totals) `shouldBe` Left "the scan has the totals of 240 blocks, and the chain has 241"
     it "refuses totals that count 3 transactions in block 5, which has 1 in its block file" $ \(chain, totals) ->
       blockEntries chain [] (totals VS.// [(5, counted 3 2)]) `shouldBe` Left "the scan did not count the transactions that the block file gives block 5"
+    it "refuses totals of 4,294,967,296 transactions, whose count does not fit in 4 bytes" $ \(chain, totals) ->
+      -- block 5 has 1 transaction of the 530: 529 + 4,294,966,767 =
+      -- 4,294,967,296 = 2^32
+      blockEntries chain [] (totals VS.// [(5, counted 4294966767 2)])
+        `shouldBe` Left "the chain has 4294967296 transactions, more than a transaction number of 4 bytes counts"
     it "refuses an undo record that the scan chose for block 241, which the chain does not have" $ \(chain, totals) ->
       blockEntries chain [SettledUndo 241 10049 27] totals `shouldBe` Left "the scan chose an undo record for block 241, and the chain has no such block"
   where

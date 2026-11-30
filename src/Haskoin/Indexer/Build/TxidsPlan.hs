@@ -37,8 +37,15 @@
 -- kernel sorts a bucket of 8 MB as fast as one of 64 MB, so the size of a
 -- bucket costs nothing, and a count that does not depend on the machine
 -- makes a table of first keys that does not depend on it either
--- ("Haskoin.Indexer.Files.Sorted": each bucket starts a block). Only a
--- memory too small for a group of two such buckets makes them smaller.
+-- ("Haskoin.Indexer.Files.Sorted": each bucket starts a block).
+--
+-- A group holds two such buckets at least, whatever the memory: 128 MiB.
+-- A machine whose budget is smaller than that and the chunks still runs
+-- the step, above its budget, rather than stop. Rejected: buckets that
+-- get smaller with the memory, as the plan made them before. They made
+-- the table of first keys depend on the machine, and with a budget near
+-- nothing they made a bucket for each few records: millions of buckets,
+-- and counts that take more memory than the records.
 --
 -- == What a small memory costs
 --
@@ -107,8 +114,9 @@ chunkTarget = 4 * 1024 * 1024
 -- first keys (twice: the tables of the buckets, and the table that joins
 -- them) and the counts of each chunk, less one part in 8, which is left
 -- to the runtime and to the pages of the files that the system writes.
--- The buckets are about 'bucketTarget' bytes, and at most half a group,
--- so that the counts can be above an even share without harm.
+-- The buckets are about 'bucketTarget' bytes, and a group is two of
+-- them at least, so that the counts can be above an even share without
+-- harm.
 planTxids :: Machine -> Int -> Plan
 planTxids machine transactions =
   Plan {tasks, buckets, chunkStarts = chunkTarget, groupBytes}
@@ -116,11 +124,9 @@ planTxids machine transactions =
     records = 12 * max 0 transactions
     chunk = chunkBytes chunkTarget transactions
     tasks = max 1 (min machine.processors (machine.memory `div` (4 * chunk)))
-    -- The first 'buckets' is about the count of the end, as a bound
-    rough = max 1 (ceilDiv records bucketTarget)
-    held = tasks * chunk + 2 * tableBytes transactions + countsBytes transactions chunkTarget rough
-    groupBytes = max 1 (machine.memory - machine.memory `div` 8 - held)
-    buckets = max rough (ceilDiv (2 * records) groupBytes)
+    buckets = max 1 (ceilDiv records bucketTarget)
+    held = tasks * chunk + 2 * tableBytes transactions + countsBytes transactions chunkTarget buckets
+    groupBytes = max (2 * bucketTarget) (machine.memory - machine.memory `div` 8 - held)
 
 -- | The memory, in bytes, that step 5 holds with a plan for a count of
 -- transactions: the chunks of the threads, the largest group, the tables

@@ -1,0 +1,165 @@
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Build.Machine
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- What the machine gives the first build: processors, memory and open
+-- files, read from the system once, after the map of the chain.
+--
+-- == The problem
+--
+-- The plans of the steps are pure: each takes a
+-- t'Haskoin.Indexer.Build.ScanPlan.Machine'. The first build reads it
+-- once, so that the whole build keeps to one budget. Each step gets it
+-- with the memory less what the process holds beyond what it held then
+-- ('residentBytes'): a step can leave memory in the process that neither
+-- the collector nor the C library gives back to the system, and the
+-- budget is for the whole process.
+--
+-- == The memory
+--
+-- The budget of the steps is half of the memory that the system has
+-- available after the map (@MemAvailable@ of @\/proc\/meminfo@, or
+-- @MemFree@ on a kernel older than 3.14), and the other half is left to
+-- the pages of the files, which the steps read and write by the hundred
+-- gigabytes. The map is not in the budget: it stays in memory for the
+-- whole build.
+--
+-- A process in a control group with a limit of memory, as in a
+-- container or under @systemd-run -p MemoryMax=@, sees the memory of the
+-- whole machine in @\/proc\/meminfo@, and a budget from it would have
+-- the process killed. So the room under the limit of its group, and of
+-- each group above it that has one, counts instead when it is smaller.
+-- Only version 2 of the control groups is read, the one of the systemd
+-- of today.
+--
+-- A setting can give the memory that the whole process may use instead.
+-- The budget is then that less the resident memory of the process after
+-- the map (@VmRSS@ of @\/proc\/self\/status@).
+--
+-- == The processors and the open files
+--
+-- The processors are those of the runtime
+-- ('Control.Concurrent.getNumCapabilities', which @+RTS -N@ sets),
+-- unless a setting gives fewer or more. The open files are the hard
+-- limit of the process ('raiseOpenFiles'), less those that it has open.
+module Haskoin.Indexer.Build.Machine
+  ( readMachine,
+    budgetOf,
+    raiseOpenFiles,
+    residentBytes,
+
+    -- * The files of the system, read
+    kibField,
+    controlGroup,
+    groupsAbove,
+  )
+where
+
+import Control.Concurrent (getNumCapabilities)
+import Control.Exception (IOException, try)
+import Data.ByteString.Char8 qualified as BC
+import Data.Maybe (catMaybes, fromMaybe)
+import Haskoin.Indexer.Build.ScanPlan (Machine (..))
+import System.Directory (listDirectory)
+import System.FilePath (takeDirectory)
+import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
+import Text.Read (readMaybe)
+
+-- | What the machine gives a build that has its map, with the processors
+-- and the memory of the whole process that the settings give, if they
+-- do. Raises the limit of the open files.
+readMachine :: Maybe Int -> Maybe Int -> IO Machine
+readMachine processors memory = do
+  capabilities <- getNumCapabilities
+  resident <- residentBytes
+  available <- availableMemory
+  limit <- raiseOpenFiles
+  open <- length <$> listDirectory "/proc/self/fd"
+  pure
+    Machine
+      { processors = max 1 (fromMaybe capabilities processors),
+        memory = budgetOf memory resident available,
+        openFiles = max 0 (limit - open)
+      }
+
+-- | The memory budget of the steps, from the memory that a setting gives
+-- the whole process, the resident memory of the process and the memory
+-- that the system has available, in bytes: see the head of the module.
+budgetOf :: Maybe Int -> Int -> Int -> Int
+budgetOf setting resident available = max 0 (maybe (available `div` 2) (subtract resident) setting)
+
+-- | The memory that the system can give the process now, in bytes.
+availableMemory :: IO Int
+availableMemory = do
+  system <- procKib "/proc/meminfo" "MemAvailable" >>= maybe (procKib "/proc/meminfo" "MemFree") (pure . Just)
+  groups <- groupRooms
+  maybe (ioError (userError "/proc/meminfo gives neither MemAvailable nor MemFree")) (pure . minimum . (: groups)) system
+
+-- | The room under the memory limit of the control group of the process,
+-- and of each group above it that has a limit, in bytes.
+groupRooms :: IO [Int]
+groupRooms =
+  readText "/proc/self/cgroup" >>= \case
+    Just content | Just group <- controlGroup content -> catMaybes <$> mapM room (groupsAbove group)
+    _ -> pure []
+  where
+    room group = do
+      limit <- number (group <> "/memory.max")
+      used <- number (group <> "/memory.current")
+      pure ((-) <$> limit <*> used)
+    -- A limit of "max" is no number, and no limit
+    number file = (>>= readMaybe) <$> readText ("/sys/fs/cgroup" <> file)
+
+-- | The memory that the process holds now, in bytes: @VmRSS@ of
+-- @\/proc\/self\/status@, or 0 when the system does not say.
+residentBytes :: IO Int
+residentBytes = fromMaybe 0 <$> procKib "/proc/self/status" "VmRSS"
+
+-- | A size in kB of a file of @\/proc@, in bytes, if the file has it.
+procKib :: FilePath -> String -> IO (Maybe Int)
+procKib file name = (>>= kibField name) <$> readText file
+
+-- | The text of a file, or 'Nothing' when it cannot be read.
+readText :: FilePath -> IO (Maybe String)
+readText file = either (const Nothing) (Just . BC.unpack) <$> (try (BC.readFile file) :: IO (Either IOException BC.ByteString))
+
+-- | A field of a file of @\/proc@ that gives a size in kB, which are
+-- KiB, in bytes: @VmRSS:   1234 kB@ gives 1,263,616.
+kibField :: String -> String -> Maybe Int
+kibField name content = case [value | field : value : _ <- map words (lines content), field == name <> ":"] of
+  value : _ -> (* 1024) <$> readMaybe value
+  [] -> Nothing
+
+-- | The control group of version 2 of a process, from the text of its
+-- @\/proc\/PID\/cgroup@: the path of the line @0::PATH@.
+controlGroup :: String -> Maybe FilePath
+controlGroup content = case [path | '0' : ':' : ':' : path <- lines content] of
+  path : _ -> Just path
+  [] -> Nothing
+
+-- | A control group and each group above it, without the root, which
+-- has no limit: @\/a\/b@ gives @\/a\/b@ and @\/a@.
+groupsAbove :: FilePath -> [FilePath]
+groupsAbove = takeWhile (`notElem` ["/", ".", ""]) . iterate takeDirectory
+
+-- | Raises the limit of the open files of the process to the most that
+-- the system allows it, and gives that limit: for
+-- 'Haskoin.Indexer.Build.ScanPlan.openFiles'. The usual limit of 1,024
+-- is one that a process may raise by itself. A limit that the system
+-- does not tell is given as 1,024.
+raiseOpenFiles :: IO Int
+raiseOpenFiles = do
+  limits <- getResourceLimit ResourceOpenFiles
+  -- A system that refuses leaves the limit as it was
+  _ <- try (setResourceLimit ResourceOpenFiles limits {softLimit = limits.hardLimit}) :: IO (Either IOException ())
+  count . (.softLimit) <$> getResourceLimit ResourceOpenFiles
+  where
+    count = \case
+      ResourceLimit files -> fromIntegral (min files 1000000000)
+      ResourceLimitInfinity -> 1000000000
+      ResourceLimitUnknown -> 1024

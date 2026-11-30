@@ -26,7 +26,6 @@ module Haskoin.Indexer.Build.Runs
     scanned,
 
     -- * Step 3
-    spendersWith,
     spendersInto,
     spent,
 
@@ -38,23 +37,45 @@ module Haskoin.Indexer.Build.Runs
     addressesWith,
     addressesInto,
     addressed,
+
+    -- * The steps
+    stepSettings,
+
+    -- * The whole build
+    buildSettings,
+    wholeBuild,
+    stoppedAt,
+    startOf,
+    firstPartOf,
+    endOf,
+    releaseOf,
+    Milestone (..),
+    milestones,
+    worked,
+    progress,
   )
 where
 
-import Control.Monad (forM)
+import Control.Exception (Exception, throwIO, try)
+import Control.Monad (forM, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.List (sortOn)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.List (nub, sortOn)
+import Data.Maybe (isJust)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (Storable)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Build.Addresses qualified as Addresses
+import Haskoin.Indexer.Build.FirstBuild qualified as FirstBuild
 import Haskoin.Indexer.Build.Scan
 import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Indexer.Build.Spenders qualified as Spenders
+import Haskoin.Indexer.Build.Step (Settings (..), Step)
 import Haskoin.Indexer.Build.Txids qualified as Txids
+import Haskoin.Indexer.Files.Manifest (Manifest)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), openBlocksFolder)
 import Haskoin.Indexer.Node.ChainMap (Pairing (..), bestChain)
 import Haskoin.Indexer.RegtestData
@@ -134,19 +155,111 @@ scanned plan path action =
 scanRegtest :: FilePath -> IO Marker
 scanRegtest out = scanInto out inOrder blocksFolder >>= either (fail . describeFailure) (pure . (.marker))
 
+-- | The settings of a whole build in the folders of a test: two
+-- processors, a process of 2 GiB, and every block of the chain of the
+-- node, which the regtest files have to block 240.
+buildSettings :: FilePath -> FirstBuild.Settings
+buildSettings out = (FirstBuild.settingsFor (foldersIn out)) {FirstBuild.processors = Just 2, FirstBuild.memory = Just (2 * 1024 * 1024 * 1024), FirstBuild.unsettledBlocks = 0}
+
+-- | A whole build on a folder of the regtest network: what it gives, and
+-- what it told, in its order.
+wholeBuild :: FirstBuild.Settings -> FilePath -> IO (Either FirstBuild.BuildFailure Manifest, [FirstBuild.Event])
+wholeBuild settings path = do
+  node <- openBlocksFolder btcRegTest path
+  told <- newIORef []
+  result <- FirstBuild.firstBuild settings node (\event -> modifyIORef' told (event :))
+  (result,) . reverse <$> readIORef told
+
+-- | A whole build that is stopped, as by a signal, at the first event
+-- that matches: from inside a step when the event is in one. Fails the
+-- test when no event matches.
+stoppedAt :: (FirstBuild.Event -> Bool) -> FirstBuild.Settings -> FilePath -> IO ()
+stoppedAt matches settings path = do
+  node <- openBlocksFolder btcRegTest path
+  result <- try (FirstBuild.firstBuild settings node (\event -> when (matches event) (throwIO Stopped)))
+  case result of
+    Left Stopped -> pure ()
+    Right _ -> fail "the build ended before the event where it should stop"
+
+-- | Whether an event is the start of a step.
+startOf :: Step -> FirstBuild.Event -> Bool
+startOf step = \case
+  FirstBuild.Started started _ -> started == step
+  _ -> False
+
+-- | Whether an event is the first part that a step did: an event from
+-- inside the step.
+firstPartOf :: Step -> FirstBuild.Event -> Bool
+firstPartOf step = \case
+  FirstBuild.Progress working 1 _ -> working == step
+  _ -> False
+
+-- | Whether an event is the end of a step.
+endOf :: Step -> FirstBuild.Event -> Bool
+endOf step = \case
+  FirstBuild.Complete complete _ _ -> complete == step
+  _ -> False
+
+-- | Whether an event is the removal of a part of the files of step 2.
+releaseOf :: ScanPart -> FirstBuild.Event -> Bool
+releaseOf part = \case
+  FirstBuild.Released released -> released == part
+  _ -> False
+
+-- | The exception that stops a build in a test.
+data Stopped = Stopped
+  deriving (Show)
+
+instance Exception Stopped
+
+-- | What a build did with its files, without the times and the counts.
+data Milestone
+  = -- | a step is complete, and whether it did any work
+    Done Step Bool
+  | -- | a part of the files of step 2 was deleted
+    Gone ScanPart
+  | -- | step 2 runs again, for this reason
+    Again FirstBuild.Rescan
+  deriving (Eq, Show)
+
+-- | The milestones of the events of a build, in their order.
+milestones :: [FirstBuild.Event] -> [Milestone]
+milestones events = [milestone | Just milestone <- map of_ events]
+  where
+    of_ = \case
+      FirstBuild.Complete step _ outcome -> Just (Done step (didWork outcome))
+      FirstBuild.Released part -> Just (Gone part)
+      FirstBuild.ScanAgain reason -> Just (Again reason)
+      _ -> Nothing
+    didWork = \case
+      FirstBuild.ScanDone done -> isJust done.cost
+      FirstBuild.SpendersDone done -> isJust done.cost
+      FirstBuild.TxidsDone done -> isJust done.cost
+      FirstBuild.AddressesDone done -> isJust done.cost
+
+-- | The steps that did work, in their order.
+worked :: [FirstBuild.Event] -> [Step]
+worked events = [step | Done step True <- milestones events]
+
+-- | For each step, in the order of its first report, the counts that it
+-- reported as done and the count of its parts.
+progress :: [FirstBuild.Event] -> [(Step, [Int], [Int])]
+progress events = [(step, [done | (s, done, _) <- reports, s == step], nub [parts | (s, _, parts) <- reports, s == step]) | step <- nub [s | (s, _, _) <- reports]]
+  where
+    reports = [(step, done, parts) | FirstBuild.Progress step done parts <- events]
+
+-- | What a step is given in the folders of a test, for this count of
+-- processors and this memory in bytes.
+stepSettings :: FilePath -> Int -> Int -> Settings
+stepSettings out processors memory = Settings {folders = foldersIn out, machine = Machine {processors, memory, openFiles = 1024}}
+
 -- | Step 3 on what step 2 left in the folders of a test, with the
 -- survey of a folder of the regtest network, for this count of
--- processors and this memory in bytes, and with what it does with the
--- spend records of step 2.
-spendersWith :: Spenders.SpendFiles -> FilePath -> Int -> Int -> FilePath -> IO (Either Spenders.SpendersFailure Spenders.Spent)
-spendersWith spendFiles out processors memory path = do
-  (folder, survey) <- surveyed path
-  let settings = Spenders.Settings {folders = foldersIn out, machine = Machine {processors, memory, openFiles = 1024}, spendFiles}
-  Spenders.spendersToFiles settings folder survey.tree survey.pairing (\_ -> pure ())
-
--- | The same, which leaves the spend records of step 2 where they are.
+-- processors and this memory in bytes.
 spendersInto :: FilePath -> Int -> Int -> FilePath -> IO (Either Spenders.SpendersFailure Spenders.Spent)
-spendersInto = spendersWith Spenders.KeepSpendFiles
+spendersInto out processors memory path = do
+  (folder, survey) <- surveyed path
+  Spenders.spendersToFiles (stepSettings out processors memory) folder survey.tree survey.pairing (\_ -> pure ())
 
 -- | Steps 2 and 3 on the regtest folder into a new temporary folder,
 -- with a plan of step 2, and this count of processors and this memory
@@ -162,7 +275,7 @@ spent plan processors memory action =
 -- succeed: what it gives.
 txidsInto :: FilePath -> IO Txids.Written
 txidsInto out =
-  Txids.buildTxids Txids.Settings {folders = foldersIn out, machine = Machine 2 (1024 * 1024 * 1024) 1024, deleteStarts = False}
+  Txids.buildTxids (stepSettings out 2 (1024 * 1024 * 1024)) (\_ -> pure ())
     >>= either (fail . Txids.describeTxidsFailure) pure
 
 -- | The steps before step 4 on the regtest folder, into the folders of
@@ -177,18 +290,16 @@ beforeAddresses plan out = do
 -- | Step 4 on what the steps before left in the folders of a test,
 -- with a folder of the regtest network, for this count of processors
 -- and this memory in bytes, with parts of the test in the place of the
--- usual ones, and with what it does with the bucket files of step 2.
--- The ranks of the buckets that the step reports are left out.
-addressesWith :: (Addresses.Custom -> Addresses.Custom) -> Addresses.BucketFiles -> FilePath -> Int -> Int -> FilePath -> IO (Either Addresses.AddressesFailure Addresses.Written)
-addressesWith change bucketFiles out processors memory path = do
+-- usual ones. The ranks of the buckets that the step reports are left
+-- out.
+addressesWith :: (Addresses.Custom -> Addresses.Custom) -> FilePath -> Int -> Int -> FilePath -> IO (Either Addresses.AddressesFailure Addresses.Written)
+addressesWith change out processors memory path = do
   (folder, _) <- surveyed path
-  let settings = Addresses.Settings {folders = foldersIn out, machine = Machine {processors, memory, openFiles = 1024}, bucketFiles}
-  Addresses.addressesWith (change (Addresses.usual folder)) settings folder (\_ -> pure ())
+  Addresses.addressesWith (change (Addresses.usual folder)) (stepSettings out processors memory) folder (\_ -> pure ())
 
--- | The same on the regtest folder, as the indexer runs the step, which
--- leaves the bucket files of step 2 where they are.
+-- | The same on the regtest folder, as the indexer runs the step.
 addressesInto :: FilePath -> Int -> Int -> IO (Either Addresses.AddressesFailure Addresses.Written)
-addressesInto out processors memory = addressesWith id Addresses.KeepBucketFiles out processors memory blocksFolder
+addressesInto out processors memory = addressesWith id out processors memory blocksFolder
 
 -- | Steps 2, 3, 5 and 4 on the regtest folder into a new temporary
 -- folder, with a plan of step 2, and this count of processors and this

@@ -29,16 +29,24 @@ spec = do
         `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/fundings/00007.dat", "/build/scan/histories/12345.dat"]
     it "gives a spend record 20 bytes, a funding record 28 and a history record 16" $
       map recordSize kinds `shouldBe` [20, 28, 16]
+    it "puts the spend records of the parts that the build deletes in their folder, and the starts of the ids in txids.dat" $
+      map (partPaths folders) [SpendRecords, IdStarts] `shouldBe` [["/build/scan/spends"], ["/build/scan/txids.dat"]]
+    it "gives each file of a part the size that the marker counts: 20 bytes a spend record, 8 bytes a start of id" $
+      -- 6 × 20 and 7 × 20; 3 × 8
+      map (partFiles folders marker) [SpendRecords, IdStarts]
+        `shouldBe` [[("/build/scan/spends/00000.dat", 120), ("/build/scan/spends/00001.dat", 140)], [("/build/scan/txids.dat", 24)]]
 
   describe "encodeMarker" $
     it "writes the name and the version of the file, then each number with its least significant byte first, and each list after its count" $
       encodeMarker marker
         `shouldBe` BS.concat
-          [ "haskoin-indexer scan 1\n",
+          [ "haskoin-indexer scan 2\n",
             -- The height of the tip, and its hash in the byte order of
             -- a header, which is the reverse of the hex
             hex "02000000",
             hex "201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201",
+            -- The 32 bytes of the digest of the places, as they are
+            hex "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             -- 3 transactions, 4 inputs, 5 outputs
             hex "0300000000000000" <> hex "0400000000000000" <> hex "0500000000000000",
             -- 2 ranges, from heights 0 and 1, with 6 and 7 records
@@ -48,7 +56,9 @@ spec = do
             hex "01000000" <> hex "0800000000000000",
             hex "01000000" <> hex "0900000000000000",
             -- 10 buckets of ids
-            hex "0a00000000000000"
+            hex "0a00000000000000",
+            -- 2 parts deleted: the spend records, then txids.dat
+            hex "02000000" <> hex "00" <> hex "01"
           ]
 
   describe "decodeMarker" $ do
@@ -59,8 +69,12 @@ spec = do
     it "refuses bytes after the marker" $
       decodeMarker (encodeMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses a file of another version" $
-      decodeMarker ("haskoin-indexer scan 2\n" <> BS.drop 23 (encodeMarker marker))
+      decodeMarker ("haskoin-indexer scan 1\n" <> BS.drop 23 (encodeMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 2 of this version\nEmpty call stack\n"
+    it "refuses a part of the files that is not one" $
+      -- The last byte names the part: 2 is none
+      decodeMarker (BS.dropEnd 1 (encodeMarker marker) <> hex "02")
+        `shouldBe` Left "Failed reading: the marker names a part of the files that is not one\nEmpty call stack\n"
 
   describe "readMarker" $ do
     it "gives nothing in a folder that has no marker" $
@@ -126,6 +140,7 @@ spec = do
       Marker
         { tipHeight = 2,
           tipHash = blockHash "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+          places = hex "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           transactions = 3,
           inputs = 4,
           outputs = 5,
@@ -133,5 +148,6 @@ spec = do
           spendCounts = VU.fromList [6, 7],
           fundingCounts = VU.fromList [8],
           historyCounts = VU.fromList [9],
-          idBuckets = 10
+          idBuckets = 10,
+          released = [SpendRecords, IdStarts]
         }

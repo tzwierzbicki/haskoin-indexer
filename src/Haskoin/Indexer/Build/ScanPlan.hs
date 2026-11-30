@@ -317,7 +317,8 @@ planScan machine size firstTxs =
 
 -- | The memory, in bytes, that step 2 holds with a plan: for each scan
 -- its two files, the arrays of the scanner and its buffers, for each
--- other file in memory its two files, and what is held once.
+-- other file in memory its two files, and what is held once: 52 bytes
+-- for each block, and 256 MiB for the collector of the runtime.
 planMemory :: Plan -> ChainSize -> Int
 planMemory plan size =
   fixedMemory size
@@ -325,9 +326,21 @@ planMemory plan size =
     + (plan.filesInMemory - plan.scanners) * size.largestFile
 
 -- | What step 2 holds once, in bytes: for each block, 48 bytes of totals
--- and the 4 bytes of the table of the ranges of heights.
+-- and the 4 bytes of the table of the ranges of heights, and
+-- 'collectorMemory'.
 fixedMemory :: ChainSize -> Int
-fixedMemory size = 52 * size.blocks
+fixedMemory size = 52 * size.blocks + collectorMemory
+
+-- | What the collector of the runtime holds during step 2 beside the
+-- map, in bytes: 256 MiB. The large arrays of the step are memory of the
+-- C heap, which the collector does not manage, and the rest is small
+-- values that wait for a collection. Measured on the whole of mainnet,
+-- the collector held at most 120 MB more during the step than after the
+-- map with 4 processors, and 150 MB more with 24. With 4 processors and
+-- a budget of 5 GB, the step held 86 MB more than the rest of its plan
+-- and the map.
+collectorMemory :: Int
+collectorMemory = 256 * 1024 * 1024
 
 -- | A division rounded up, of numbers that are not negative.
 ceilDiv :: Int -> Int -> Int

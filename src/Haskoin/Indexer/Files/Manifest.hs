@@ -62,10 +62,12 @@
 -- folder in it, and no space. t'FileName' holds such names only, so that
 -- every manifest that is written can be read.
 --
--- This module gives the bytes and reads them. The rename, and the sync
+-- This module gives the bytes and reads them, and the name of the file
+-- in the folder of the index ('manifestPath'). The rename, and the sync
 -- before it, are for whoever writes the file.
 module Haskoin.Indexer.Files.Manifest
   ( Manifest (..),
+    manifestPath,
     SortedFiles (..),
     SortedFile (..),
     FileName,
@@ -85,6 +87,7 @@ import Data.Maybe (isJust)
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, hexToBlockHash)
+import System.FilePath ((</>))
 import Text.Read (readMaybe)
 
 -- | What the manifest says: the last settled block, the counts of the
@@ -114,6 +117,10 @@ data Manifest = Manifest
     addresses :: !SortedFiles
   }
   deriving (Eq, Show)
+
+-- | The manifest of the index in a folder: its file @manifest@.
+manifestPath :: FilePath -> FilePath
+manifestPath index = index </> "manifest"
 
 -- | The two files of one sorted file: the large base, and the recent
 -- file, which holds what changed since the base was written. An index

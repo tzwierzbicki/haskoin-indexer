@@ -30,7 +30,7 @@ import Haskoin.Indexer.Build.AddressesFiles
 import Haskoin.Indexer.Build.Runs hiding (addressesWith)
 import Haskoin.Indexer.Build.Runs qualified as Runs
 import Haskoin.Indexer.Build.ScanFiles
-import Haskoin.Indexer.Build.ScanPlan (Machine (..))
+import Haskoin.Indexer.Build.Step (Settings)
 import Haskoin.Indexer.Build.SpendersFiles
 import Haskoin.Indexer.Build.TxidsFiles
 import Haskoin.Indexer.Files.Address.Lookup
@@ -43,7 +43,7 @@ import Haskoin.Indexer.RegtestAddresses
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKeySize)
 import Haskoin.Network.Constants (btcRegTest)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeFile)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeFile, removePathForcibly)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -104,7 +104,7 @@ fileSpec = describe "addressesToFiles, on the regtest chain" $ do
       earlier <- writtenFiles out
       _ <- addressesInto out 2 ample >>= either (fail . describeAddressesFailure) pure
       later <- writtenFiles out
-      [file | file <- later, fst file `notElem` ["index/addresses", "index/addresses.keys", "build/addresses/complete"]] `shouldBe` earlier
+      [file | file <- later, fst file `notElem` ["index/addresses", "index/addresses.keys", "build/address-file/complete"]] `shouldBe` earlier
   it "tells the caller of each bucket once" $
     withFolderOf [] $ \out -> do
       beforeAddresses (planWith 7 [0] 4096) out
@@ -204,7 +204,7 @@ plansSpec = describe "addressesToFiles, with other buckets, tasks and memory" $ 
     addressed inOrder 1 ample $ \one _ ->
       withFolderOf [] $ \out -> do
         beforeAddresses plain out
-        written <- Runs.addressesWith (\custom -> custom {room = const 1}) KeepBucketFiles out 3 ample blocksFolder >>= either (fail . describeAddressesFailure) pure
+        written <- Runs.addressesWith (\custom -> custom {room = const 1}) out 3 ample blocksFolder >>= either (fail . describeAddressesFailure) pure
         -- Each of the 4 buckets has records
         fmap (.grown) written.cost `shouldBe` Just 4
         indexOf out `shouldReturnSame` indexOf one
@@ -251,7 +251,7 @@ replacedSpec = describe "addressesToFiles, when two transactions share the first
       fmap (elem (Output 144 6 2999980000)) (runIdentity (unspentOutputs file found (newest 1000))) `shouldBe` Right True
   it "stops when a whole id cannot be read" $
     withPair $ \out ->
-      fmap (.marker) <$> Runs.addressesWith (\custom -> custom {wholeId = \_ _ -> pure (Left "no such file")}) KeepBucketFiles out 2 ample blocksFolder
+      fmap (.marker) <$> Runs.addressesWith (\custom -> custom {wholeId = \_ _ -> pure (Left "no such file")}) out 2 ample blocksFolder
         `shouldReturn` Left (TxNotRead 143 "no such file")
   where
     -- Steps 2 and 3, then the start of the id of transaction 144 is
@@ -267,7 +267,7 @@ replacedSpec = describe "addressesToFiles, when two transactions share the first
     -- Step 4 with a reader that gives every transaction the id of
     -- transaction 143
     withOneId out =
-      Runs.addressesWith (\custom -> custom {wholeId = \_ _ -> pure (Right (txHash "70bb11d65fec669cc21aa0a1e78a2723055035787c4276e66bae411c15048fee"))}) KeepBucketFiles out 2 ample blocksFolder
+      Runs.addressesWith (\custom -> custom {wholeId = \_ _ -> pure (Right (txHash "70bb11d65fec669cc21aa0a1e78a2723055035787c4276e66bae411c15048fee"))}) out 2 ample blocksFolder
         >>= either (fail . describeAddressesFailure) pure
     shouldReturnSame a b = do
       x <- a
@@ -302,24 +302,9 @@ markerSpec = describe "the marker of addressesToFiles" $ do
       BS.writeFile (addressesMarkerFile (foldersIn out)) (encodeAddressesMarker other)
       second <- addressesInto out 1 ample
       fmap (\written -> (isJust written.cost, written.marker)) second `shouldBe` Right (True, first.marker)
-  it "deletes the funding records and the history records of step 2 when it is asked to, and keeps the other files of the build" $
-    withFolderOf [] $ \out -> do
-      let folders = foldersIn out
-      beforeAddresses inOrder out
-      result <- Runs.addressesWith id DeleteBucketFiles out 1 ample blocksFolder
-      result `shouldSatisfy` isRight
-      mapM (doesDirectoryExist . kindFolder folders) [Fundings, Histories, Spends] `shouldReturn` [False, False, True]
-      mapM (doesFileExist . ($ folders)) [txIdsFile, markerFile, unspentFile, addressesFile, addressesMarkerFile] `shouldReturn` [True, True, True, True, True]
-  it "keeps the funding records and the history records when it is not asked to delete them" $
+  it "keeps the funding records and the history records of step 2: the first build deletes them when the index is complete" $
     addressed inOrder 1 ample $ \out _ ->
       mapM (doesDirectoryExist . kindFolder (foldersIn out)) [Fundings, Histories] `shouldReturn` [True, True]
-  it "deletes them in a later run that finds the marker, and still does nothing else" $
-    addressed inOrder 1 ample $ \out _ -> do
-      second <- Runs.addressesWith id DeleteBucketFiles out 1 ample blocksFolder
-      fmap (.cost) second `shouldBe` Right Nothing
-      mapM (doesDirectoryExist . kindFolder (foldersIn out)) [Fundings, Histories] `shouldReturn` [False, False]
-      third <- Runs.addressesWith id DeleteBucketFiles out 1 ample blocksFolder
-      fmap (.cost) third `shouldBe` Right Nothing
 
 -- | A step that cannot run.
 failureSpec :: Spec
@@ -375,8 +360,9 @@ failureSpec = describe "a step 4 that stops" $ do
     withFolderOf [] $ \out -> do
       let folders = foldersIn out
       beforeAddresses inOrder out
-      first <- Runs.addressesWith id DeleteBucketFiles out 1 ample blocksFolder
+      first <- addressesInto out 1 ample
       first `shouldSatisfy` isRight
+      mapM_ (removePathForcibly . kindFolder folders) [Fundings, Histories]
       removeFile (addressesMarkerFile folders)
       second <- addressesInto out 1 ample
       second `shouldSatisfy` \case
@@ -413,7 +399,7 @@ messagesSpec = describe "describeAddressesFailure" $ do
 
 -- | The settings of a test, for a call of the step itself.
 settingsIn :: FilePath -> Settings
-settingsIn out = Settings {folders = foldersIn out, machine = Machine 3 ample 1024, bucketFiles = KeepBucketFiles}
+settingsIn out = stepSettings out 3 ample
 
 -- | The table of the address file of a test, and the file, for lookups.
 lookupsIn :: FilePath -> IO (FirstKeys, File Identity)

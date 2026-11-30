@@ -36,8 +36,7 @@
 -- is free, and as many tasks run as the processors and that memory
 -- allow. A range that needs more than the whole of the shared memory
 -- runs alone: the step is then above its budget by the difference, and
--- slower, and its result is the same. 'atOnce' says how many ranges of
--- the size of the largest one run together.
+-- slower, and its result is the same.
 --
 -- Everything here is pure. "Haskoin.Indexer.Build.Spenders" runs the
 -- tasks.
@@ -53,7 +52,6 @@ module Haskoin.Indexer.Build.SpendersPlan
     heldOnce,
     sharedMemory,
     taskShare,
-    atOnce,
   )
 where
 
@@ -195,11 +193,3 @@ taskShare ::
   RangeWork ->
   Int
 taskShare shared work = max 1 (min shared (rangeMemory work))
-
--- | How many tasks of the size of the largest range run at once: one
--- for each processor, as far as the shared memory holds them, and one
--- at least. Ranges that are smaller can be more, up to the processors.
-atOnce :: Machine -> Int -> [RangeWork] -> Int
-atOnce machine shared works = max 1 (min (max 1 machine.processors) (min (length works) (shared `div` largest)))
-  where
-    largest = maximum (1 : map rangeMemory works)

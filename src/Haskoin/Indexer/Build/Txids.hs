@@ -72,17 +72,17 @@
 -- The marker is written last, after both files are on the drive, as
 -- step 2 writes its own ("Haskoin.Indexer.Build.Drive.writeDurably"). A
 -- run that finds the marker of the chain of the marker of step 2 does
--- nothing. Any other run starts the step from nothing: it deletes its
--- marker first, then the folder @txids@ of the build folder, with
--- @same-starts@, and @txids@ and @txids.keys@ of the index. It changes
--- nothing of step 2.
---
--- With 'deleteStarts', the step deletes @txids.dat@ when its marker is
--- on the drive, and also when a run finds the marker. Step 3 reads
--- @txids.dat@ too, so a build asks for it only when step 3 is complete.
+-- nothing. Any other run first looks at @txids.dat@: the marker of step
+-- 2 must not say that the build deleted it, and it must have 8 bytes
+-- for each transaction. A step that cannot run stops there, and deletes
+-- nothing. Then it starts from nothing: it deletes the manifest and the
+-- marker of step 4, then its own marker, then the folder @txids@ of the
+-- build folder, with @same-starts@, and @txids@ and @txids.keys@ of the
+-- index ('Haskoin.Indexer.Build.Step.startOver'). It changes nothing of
+-- step 2: the first build deletes @txids.dat@ when steps 3 and 5 are
+-- both complete.
 module Haskoin.Indexer.Build.Txids
   ( -- * The step
-    Settings (..),
     buildTxids,
     buildTxidsWithPlan,
     Written (..),
@@ -94,10 +94,10 @@ module Haskoin.Indexer.Build.Txids
   )
 where
 
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, takeMVar, withMVar)
 import Control.DeepSeq (force)
 import Control.Exception (Exception, IOException, bracket, displayException, evaluate, handle, throwIO, try)
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.Vector qualified as V
@@ -108,8 +108,8 @@ import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Haskoin.Indexer.Build.Drive
-import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), readMarker, scanFolder, txIdsFile)
-import Haskoin.Indexer.Build.ScanPlan (Machine)
+import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart, readMarker, txIdsFile)
+import Haskoin.Indexer.Build.Step (Settings (..), Step (TxidsStep), deletedInput, describeDeleted, startOver)
 import Haskoin.Indexer.Build.Tasks (inThreads)
 import Haskoin.Indexer.Build.TxidsFiles
 import Haskoin.Indexer.Build.TxidsPlan
@@ -117,24 +117,10 @@ import Haskoin.Indexer.Files.Sorted (FirstKeys, concatKeys, keysEnd, storedKeys)
 import Haskoin.Indexer.Files.Txids (sameStarts, txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Kernel.Ids (Window (..), countStarts, spreadStarts)
 import Haskoin.Indexer.Kernel.Sort (Layout (..), sortBuffer)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, removePathForcibly)
+import System.Directory (doesFileExist, getFileSize)
 import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd)
 import Text.Printf (printf)
-
--- | What step 5 is given.
-data Settings = Settings
-  { -- | the folder of the index and the folder of the temporary files
-    folders :: !ScanFolders,
-    -- | The processors and the memory that the step may use. The open
-    -- files do not count: the step opens two files for each processor
-    -- at most.
-    machine :: !Machine,
-    -- | whether the step deletes @txids.dat@ of step 2 when it is
-    -- complete: see the head of the module
-    deleteStarts :: !Bool
-  }
-  deriving (Eq, Show)
 
 -- | A step 5 that is complete.
 data Written = Written
@@ -204,6 +190,10 @@ data TxidsFailure
   | -- | The marker of step 2 has this many transactions: more than the 4
     -- bytes of a number of the file count.
     TooManyTransactions !Int
+  | -- | The build deleted this part of the files of step 2, which the
+    -- step reads, when a run of the step before was complete: step 2
+    -- must run again.
+    InputDeleted !ScanPart
   | -- | The files do not hold what the step expects of them: @txids.dat@
     -- changed during the step, or this program has a mistake. The text
     -- says what differs.
@@ -220,55 +210,56 @@ describeTxidsFailure = \case
   StartsDiffer path size transactions ->
     printf "%s has %d bytes, where the %d transactions of the marker of step 2 need %d. Delete the folder of the build to start the first build again." path size transactions (8 * transactions)
   TooManyTransactions transactions -> printf "The chain has %d transactions, and the file of transaction ids numbers 4,294,967,296 at most." transactions
+  InputDeleted part -> describeDeleted part
   FilesDiffer what -> "The file of transaction ids is not what its step expects: " <> what
 
 -- | Step 5 of the first build, with the plan of 'planTxids' for the
 -- machine of the settings and the transactions of the marker of step 2.
 -- See the head of the module.
-buildTxids :: Settings -> IO (Either TxidsFailure Written)
+--
+-- The action is called with the rank of each bucket when it is written,
+-- by one thread at a time: for a caller that shows progress.
+buildTxids :: Settings -> (Int -> IO ()) -> IO (Either TxidsFailure Written)
 buildTxids settings = buildWith (planTxids settings.machine) settings
 
 -- | Step 5 with a plan that the caller gives: for a test, and for a
 -- measure of plans that 'planTxids' does not make. The machine of the
 -- settings is not read.
-buildTxidsWithPlan :: Plan -> Settings -> IO (Either TxidsFailure Written)
+buildTxidsWithPlan :: Plan -> Settings -> (Int -> IO ()) -> IO (Either TxidsFailure Written)
 buildTxidsWithPlan plan = buildWith (const plan)
 
 -- | Step 5 with the plan for the count of transactions of the marker of
 -- step 2.
-buildWith :: (Int -> Plan) -> Settings -> IO (Either TxidsFailure Written)
-buildWith planFor settings = try $ do
+buildWith :: (Int -> Plan) -> Settings -> (Int -> IO ()) -> IO (Either TxidsFailure Written)
+buildWith planFor settings report = try $ do
   scan <- maybe (throwIO NoScan) pure =<< readMarker folders
   found <- readTxidsMarker folders
-  written <- case found of
+  case found of
     Just marker | marker.tipHeight == scan.tipHeight && marker.tipHash == scan.tipHash && marker.transactions == scan.transactions -> pure (Written marker Nothing)
     _ -> do
-      startOver folders
-      (marker, cost) <- fromNothing (planFor scan.transactions) folders scan
+      -- Before anything is deleted: a step that cannot run leaves the
+      -- folders as they are
+      checkStarts folders scan
+      startOver folders TxidsStep
+      (marker, cost) <- fromNothing (planFor scan.transactions) folders scan report
       writeDurably (txidsMarkerFile folders) (encodeTxidsMarker marker)
       pure (Written marker (Just cost))
-  when settings.deleteStarts $ do
-    removeIfThere (txIdsFile folders)
-    there <- doesDirectoryExist (scanFolder folders)
-    when there (syncFolder (scanFolder folders))
-  pure written
   where
     folders = settings.folders
 
--- | Deletes all that step 5 writes, the marker first, and makes its
--- folders again, empty.
-startOver :: ScanFolders -> IO ()
-startOver folders = do
-  createDirectoryIfMissing True (txidsFolder folders)
-  createDirectoryIfMissing True folders.index
-  -- The marker goes first, and its removal is on the drive before any
-  -- other file is touched: a marker never stands beside files that are
-  -- not whole
-  removeIfThere (txidsMarkerFile folders)
-  syncFolder (txidsFolder folders)
-  removePathForcibly (txidsFolder folders)
-  mapM_ removeIfThere [txidsFile folders, txidKeysFile folders]
-  createDirectoryIfMissing True (txidsFolder folders)
+-- | Throws why the step cannot read the starts of the ids that the
+-- marker of step 2 describes: too many of them, a file that the build
+-- deleted, or a file that is not there or not of their size.
+checkStarts :: ScanFolders -> Marker -> IO ()
+checkStarts folders scan = do
+  when (scan.transactions > 2 ^ (32 :: Int)) (throwIO (TooManyTransactions scan.transactions))
+  forM_ (deletedInput TxidsStep scan) (throwIO . InputDeleted)
+  there <- doesFileExist path
+  unless there (throwIO (NoStarts path))
+  size <- fromIntegral <$> getFileSize path
+  unless (size == 8 * scan.transactions) (throwIO (StartsDiffer path size scan.transactions))
+  where
+    path = txIdsFile folders
 
 -- | The file of the starts of the ids, as the passes read it.
 data Input = Input
@@ -282,6 +273,9 @@ data Input = Input
 -- | What the passes over the groups share.
 data Run = Run
   { input :: !Input,
+    -- | called with the rank of each bucket when it is written, by one
+    -- thread at a time
+    written :: !(Int -> IO ()),
     -- | the threads that work at once
     tasks :: !Int,
     buckets :: !Int,
@@ -297,18 +291,16 @@ data Run = Run
     totals :: !(VU.Vector Int)
   }
 
--- | Step 5 in folders that hold nothing of it: the marker to write, and
--- what the step cost. The caller writes the marker.
-fromNothing :: Plan -> ScanFolders -> Marker -> IO (TxidsMarker, TxidsCost)
-fromNothing plan folders scan = do
-  when (transactions > 2 ^ (32 :: Int)) (throwIO (TooManyTransactions transactions))
-  there <- doesFileExist (txIdsFile folders)
-  unless there (throwIO (NoStarts (txIdsFile folders)))
-  size <- fromIntegral <$> getFileSize (txIdsFile folders)
-  unless (size == 8 * transactions) (throwIO (StartsDiffer (txIdsFile folders) size transactions))
+-- | Step 5 in folders that hold nothing of it, from starts that
+-- 'checkStarts' accepts: the marker to write, and what the step cost.
+-- The caller writes the marker.
+fromNothing :: Plan -> ScanFolders -> Marker -> (Int -> IO ()) -> IO (TxidsMarker, TxidsCost)
+fromNothing plan folders scan report = do
   ((counts, countWork), countPass) <- timed (countChunks input tasks buckets chunks)
+  reporting <- newMVar ()
   let totals = VU.generate buckets (\b -> sum [fromIntegral (counts VS.! (c * buckets + b)) | c <- [0 .. chunks - 1]])
-      run = Run {input, tasks, buckets, chunks, counts, before = placesBefore chunks buckets counts, totals}
+      written bucket = withMVar reporting (const (report bucket))
+      run = Run {input, written, tasks, buckets, chunks, counts, before = placesBefore chunks buckets counts, totals}
       groups = groupsOf plan.groupBytes totals
       largest = maximum (0 : map (groupRecords run) groups)
   createFlat output (txidSize * transactions)
@@ -434,6 +426,7 @@ sortGroup run memory output (first, end) = do
       (table,) <$> evaluate (force (sameStarts sorted))
     ((), writing) <- timed (writeAt output descriptor (txidSize * (start + places VU.! (bucket - first))) at size)
     putMVar (tables V.! (bucket - first)) keys
+    run.written bucket
     pure mempty {sortTime = sorting, tableTime = tabling, writeTime = writing}
   keys <- mapM takeMVar (V.toList tables)
   pure (keys, work)

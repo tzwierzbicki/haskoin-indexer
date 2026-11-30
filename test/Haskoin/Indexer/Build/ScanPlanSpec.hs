@@ -49,11 +49,12 @@ spec = do
       -- are 1,440 MB, and 3,532 buffers of 256 kB are 926 MB
       let plan = planScan (Machine 4 5000000000 1024) mainnet evenBlocks
       (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (4, 4, 8, 262144)
-    it "says that this plan holds 2,417,892,608 bytes" $
-      -- 52 bytes for each of 1,000,000 blocks, 4 scans of 190,000,000
-      -- with 883 buffers of 262,144 each, and 4 files of 170,000,000:
-      -- 52,000,000 + 4 × (190,000,000 + 231,473,152) + 680,000,000
-      planMemory (planScan (Machine 4 5000000000 1024) mainnet evenBlocks) mainnet `shouldBe` 2417892608
+    it "says that this plan holds 2,686,328,064 bytes" $
+      -- 52 bytes for each of 1,000,000 blocks, 268,435,456 of the
+      -- collector, 4 scans of 190,000,000 with 883 buffers of 262,144
+      -- each, and 4 files of 170,000,000: 52,000,000 + 268,435,456 + 4 ×
+      -- (190,000,000 + 231,473,152) + 680,000,000
+      planMemory (planScan (Machine 4 5000000000 1024) mainnet evenBlocks) mainnet `shouldBe` 2686328064
     it "starts the ranges of heights of a chain of blocks of 1,500 transactions each 4,608.3 blocks" $
       -- 1,000,000 blocks in 217 ranges
       VU.toList (VU.take 4 (planScan (Machine 4 5000000000 1024) mainnet evenBlocks).heightRanges) `shouldBe` [0, 4609, 9217, 13825]
@@ -76,21 +77,25 @@ spec = do
     it "does not cut the buckets of the same machine when the process may open 4,096 files" $ do
       let plan = planScan (Machine 4 2000000000 4096) mainnet evenBlocks
       (plan.keyBuckets, VU.length plan.heightRanges) `shouldBe` (1147, 747)
-    it "gives 4 processors with 2 GB smaller buffers, of 134,676 bytes, and keeps 8 files in memory" $ do
-      -- 52 MB, 4 scans of 190 MB and 4 files of 170 MB are 1,492 MB:
-      -- 508,000,000 bytes are left for 4 × 943 = 3,772 buffers
+    it "gives 4 processors with 2 GB smaller buffers, of 63,511 bytes, and keeps 8 files in memory" $ do
+      -- 52,000,000, 268,435,456 of the collector, 4 scans of 190,000,000
+      -- and 4 files of 170,000,000 are 1,760,435,456: 239,564,544 bytes
+      -- are left for 4 × 943 = 3,772 buffers, 63,511.3 each
       let plan = planScan (Machine 4 2000000000 1024) mainnet evenBlocks
-      (plan.scanners, plan.filesInMemory, plan.bufferBytes) `shouldBe` (4, 8, 134676)
-    it "reads no file ahead with 4 processors and 1 GB: 4 scans, 4 files in memory, and buffers of 49,840 bytes" $ do
-      -- 52 MB and 4 scans of 190 MB are 812 MB: a fifth file of 170 MB
-      -- does not fit with the smallest buffers. 188,000,000 bytes are
-      -- left for the 3,772 buffers.
+      (plan.scanners, plan.filesInMemory, plan.bufferBytes) `shouldBe` (4, 8, 63511)
+    it "reads no file ahead with 4 processors and 1 GB, and runs 3 scans: 3 files in memory, and buffers of 38,729 bytes" $ do
+      -- 52,000,000, 268,435,456 of the collector and 4 scans of
+      -- 190,000,000 with 943 buffers of 16,384 are 1,142,235,904: too
+      -- much. 3 scans are 936,785,792, and a fourth file of 170,000,000
+      -- does not fit. 63,214,208 bytes and the 2,829 smallest buffers,
+      -- 46,350,336, are left for 2,829 buffers: 38,729.8 each
       let plan = planScan (Machine 4 1000000000 1024) mainnet evenBlocks
-      (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (4, 4, 4, 49840)
-    it "plans one scan with the smallest buffers for 200 MB, and says that it holds 257,450,112 bytes, more than it was given" $ do
-      -- 52,000,000 + 190,000,000 + 943 buffers of 16,384 bytes
+      (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (3, 3, 3, 38729)
+    it "plans one scan with the smallest buffers for 200 MB, and says that it holds 525,885,568 bytes, more than it was given" $ do
+      -- 52,000,000 + 268,435,456 of the collector + 190,000,000 + 943
+      -- buffers of 16,384 bytes
       let plan = planScan (Machine 4 200000000 1024) mainnet evenBlocks
-      (plan.scanners, plan.filesInMemory, plan.bufferBytes, planMemory plan mainnet) `shouldBe` (1, 1, 16384, 257450112)
+      (plan.scanners, plan.filesInMemory, plan.bufferBytes, planMemory plan mainnet) `shouldBe` (1, 1, 16384, 525885568)
     it "plans the regtest chain with one bucket of each kind for each task of a later step: 8 for each of 2 processors" $ do
       chain <- chainOf blocksFolder
       let numbers = firstTxNumbers chain

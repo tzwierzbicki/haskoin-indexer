@@ -14,9 +14,12 @@
 --
 -- == The files
 --
--- > INDEX/addresses            the address records, sorted ("Haskoin.Indexer.Files.Address.Record")
--- > INDEX/addresses.keys       its table of first keys ("Haskoin.Indexer.Files.Sorted")
--- > BUILD/addresses/complete   the marker
+-- > INDEX/addresses              the address records, sorted ("Haskoin.Indexer.Files.Address.Record")
+-- > INDEX/addresses.keys         its table of first keys ("Haskoin.Indexer.Files.Sorted")
+-- > BUILD/address-file/complete  the marker
+--
+-- The folder is not named @addresses@, as the file of the index is: the
+-- build folder can be the folder of the index.
 --
 -- The step writes no temporary file: a bucket is sorted and encoded in
 -- memory ("Haskoin.Indexer.Build.Addresses"). The folder of the build
@@ -48,20 +51,19 @@ module Haskoin.Indexer.Build.AddressesFiles
   )
 where
 
-import Control.Monad (unless)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
-import Data.Serialize (Get, get, getByteString, getWord32le, getWord64le, isEmpty, put, putByteString, putWord32le, putWord64le, runGet, runPut)
+import Data.Serialize (Get, get, getWord32le, getWord64le, put, putWord32le, putWord64le)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.Drive (readDecoded)
+import Haskoin.Indexer.Build.Marker (markerBytes, markerFields)
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..))
 import System.FilePath ((</>))
 
--- | The folder of step 4 in the build folder: @addresses@. Nothing else
--- writes there.
+-- | The folder of step 4 in the build folder: @address-file@. Nothing
+-- else writes there.
 addressesFolder :: ScanFolders -> FilePath
-addressesFolder folders = folders.build </> "addresses"
+addressesFolder folders = folders.build </> "address-file"
 
 -- | The base address file of the index.
 addressesFile :: ScanFolders -> FilePath
@@ -114,8 +116,7 @@ magic = "haskoin-indexer addresses 1\n"
 -- every other number 8, least significant byte first, and the hash is
 -- its 32 bytes.
 encodeAddressesMarker :: AddressesMarker -> ByteString
-encodeAddressesMarker marker = runPut $ do
-  putByteString magic
+encodeAddressesMarker marker = markerBytes magic $ do
   putWord32le marker.tipHeight
   put marker.tipHash
   mapM_ (putWord64le . fromIntegral) [marker.addresses, marker.bytes, marker.keysBytes, marker.transactions, marker.unspent]
@@ -125,9 +126,7 @@ encodeAddressesMarker marker = runPut $ do
 -- | The marker from the bytes of its file, or why they are not one:
 -- bytes of another layout, bytes that are cut, or bytes after the end.
 decodeAddressesMarker :: ByteString -> Either String AddressesMarker
-decodeAddressesMarker = runGet $ do
-  start <- getByteString (BS.length magic)
-  unless (start == magic) $ fail "not a marker of step 4 of this version"
+decodeAddressesMarker = markerFields magic "step 4" $ do
   tipHeight <- getWord32le
   tipHash <- get
   addresses <- count
@@ -138,8 +137,6 @@ decodeAddressesMarker = runGet $ do
   received <- getWord64le
   balance <- getWord64le
   replaced <- count
-  end <- isEmpty
-  unless end $ fail "bytes follow the marker"
   pure AddressesMarker {tipHeight, tipHash, addresses, bytes, keysBytes, transactions, unspent, received, balance, replaced}
   where
     count :: Get Int

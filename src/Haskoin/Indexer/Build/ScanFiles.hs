@@ -60,7 +60,15 @@
 -- from a plan that they would compute again, since the memory that is
 -- given to the build can change between two runs. It has the count of
 -- the records of each bucket file, so a later step knows the size of
--- its work, and sees a file that is not the one that was written.
+-- its work, and sees a file that is not the one that was written. It
+-- has the digest of the places of the chain in the node's files, so a
+-- later run sees a node that was reindexed
+-- ("Haskoin.Indexer.Build.Tip").
+--
+-- The first build deletes the temporary files of the step when no step
+-- needs them any more, a t'ScanPart' at a time. The marker then says
+-- which parts are gone: it is written again before the files are
+-- deleted ('Haskoin.Indexer.Build.Scan.releaseParts').
 --
 -- This module is pure, but for the read of the marker.
 -- "Haskoin.Indexer.Build.Scan" writes the files.
@@ -77,6 +85,7 @@ module Haskoin.Indexer.Build.ScanFiles
     recordSize,
     kindFolder,
     bucketFile,
+    bucketFileSizes,
 
     -- * The undo records of the doubts
     SettledUndo (..),
@@ -84,6 +93,12 @@ module Haskoin.Indexer.Build.ScanFiles
     encodeSettled,
     decodeSettled,
     readSettled,
+
+    -- * The parts that the build deletes
+    ScanPart (..),
+    partPaths,
+    partFiles,
+    partName,
 
     -- * The marker
     Marker (..),
@@ -97,20 +112,23 @@ module Haskoin.Indexer.Build.ScanFiles
 where
 
 import Control.Exception (IOException, try)
-import Control.Monad (replicateM, unless)
+import Control.Monad (replicateM)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
-import Data.Serialize (Get, Put, get, getByteString, getWord32le, getWord64le, isEmpty, put, putByteString, putWord32le, putWord64le, runGet, runPut)
+import Data.Serialize (Get, Put, get, getByteString, getWord32le, getWord64le, getWord8, put, putByteString, putWord32le, putWord64le, putWord8, runGet, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Indexer.Build.Drive (readDecoded)
+import Haskoin.Indexer.Build.Marker (markerBytes, markerFields)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
+import Haskoin.Indexer.Scan.BuildRecord (idPrefixSize)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
@@ -250,13 +268,61 @@ kindFolder folders kind = scanFolder folders </> name
 bucketFile :: ScanFolders -> RecordKind -> Int -> FilePath
 bucketFile folders kind bucket = kindFolder folders kind </> printf "%05d.dat" bucket
 
+-- | The bucket files of a kind, each with its count of bytes, from the
+-- count of records of each bucket that the marker gives.
+bucketFileSizes :: ScanFolders -> RecordKind -> VU.Vector Int -> [(FilePath, Int)]
+bucketFileSizes folders kind counts = [(bucketFile folders kind bucket, recordSize kind * count) | (bucket, count) <- zip [0 ..] (VU.toList counts)]
+
+-- | A part of the temporary files of step 2 that the first build
+-- deletes as soon as the steps that read it are complete, before the
+-- index is: 72 GB of spend records and 12 GB of @txids.dat@ on mainnet,
+-- which leave room for the files of steps 5 and 4
+-- ("Haskoin.Indexer.Build.FirstBuild"). The other temporary files go
+-- when the index is complete.
+data ScanPart
+  = -- | the spend records, which step 3 reads
+    SpendRecords
+  | -- | @txids.dat@, the starts of the ids, which steps 3 and 5 read
+    IdStarts
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The files and the folders of a part.
+partPaths :: ScanFolders -> ScanPart -> [FilePath]
+partPaths folders = \case
+  SpendRecords -> [kindFolder folders Spends]
+  IdStarts -> [txIdsFile folders]
+
+-- | The files of a part, each with the count of bytes that the marker
+-- gives it: for a step that looks at its inputs before it starts.
+partFiles :: ScanFolders -> Marker -> ScanPart -> [(FilePath, Int)]
+partFiles folders marker = \case
+  SpendRecords -> bucketFileSizes folders Spends marker.spendCounts
+  IdStarts -> [(txIdsFile folders, idPrefixSize * marker.transactions)]
+
+-- | What a part is, for a message.
+partName :: ScanPart -> String
+partName = \case
+  SpendRecords -> "the spend records of the scan"
+  IdStarts -> "the starts of the transaction ids of the scan"
+
 -- | What a complete step 2 leaves for the steps after it.
+--
+-- A marker says only what is there. When the build deletes a part of
+-- the temporary files, it first writes the marker again with that part
+-- in 'released', and only then deletes the files: a step that needs the
+-- part sees in the marker that it is gone, before it deletes anything
+-- of its own.
 data Marker = Marker
   { -- | the height of the last block that was scanned
     tipHeight :: !BlockHeight,
     -- | The hash of that block: the chain that the files describe. A
     -- later step works on the chain that ends there, and on no other.
     tipHash :: !BlockHash,
+    -- | The SHA-256 of the places of the blocks and of the undo records
+    -- of the chain in the node's files
+    -- ('Haskoin.Indexer.Build.Tip.chainPlaces'), which a reindex of the
+    -- node changes.
+    places :: !ByteString,
     -- | the transactions of the chain: the records of @txs.dat@ and of
     -- @txids.dat@
     transactions :: !Int,
@@ -278,28 +344,35 @@ data Marker = Marker
     -- are the same buckets
     historyCounts :: !(VU.Vector Int),
     -- | the buckets that the plan gives step 5 for the ids
-    idBuckets :: !Int
+    idBuckets :: !Int,
+    -- | the parts of the temporary files that the build deleted, in
+    -- their order, each once
+    released :: ![ScanPart]
   }
   deriving (Eq, Show)
 
 -- | The first bytes of a marker: what the file is, and the version of
--- its layout.
+-- its layout. Version 2 has the places of the chain and the parts that
+-- were deleted, and comes with the file of the settled undo records: a
+-- build folder of version 1 is scanned again.
 magic :: ByteString
-magic = "haskoin-indexer scan 1\n"
+magic = "haskoin-indexer scan 2\n"
 
 -- | The bytes of a marker: the name and the version of the file, as a
--- line of text, then each field in its order. A
--- number is 8 bytes and a height 4, least significant byte first, the
--- hash is its 32 bytes, and a list starts with its count in 4 bytes.
+-- line of text, then each field in its order. A number is 8 bytes and a
+-- height 4, least significant byte first, a hash is its 32 bytes, and a
+-- list starts with its count in 4 bytes. A part is one byte: 0 for the
+-- spend records, 1 for @txids.dat@.
 encodeMarker :: Marker -> ByteString
-encodeMarker marker = runPut $ do
-  putByteString magic
+encodeMarker marker = markerBytes magic $ do
   putWord32le marker.tipHeight
   put marker.tipHash
+  putByteString marker.places
   mapM_ number [marker.transactions, marker.inputs, marker.outputs]
   list putWord32le marker.heightRanges
   mapM_ (list number) [marker.spendCounts, marker.fundingCounts, marker.historyCounts]
   number marker.idBuckets
+  list putWord8 (VU.fromList (map (fromIntegral . fromEnum) marker.released))
   where
     number :: Int -> Put
     number = putWord64le . fromIntegral
@@ -307,25 +380,28 @@ encodeMarker marker = runPut $ do
     list one items = putWord32le (fromIntegral (VU.length items)) >> VU.mapM_ one items
 
 -- | The marker from the bytes of its file, or why they are not one:
--- bytes of another layout, bytes that are cut, or bytes after the end.
+-- bytes of another layout, bytes that are cut, bytes after the end, or
+-- a part that is not one.
 decodeMarker :: ByteString -> Either String Marker
-decodeMarker = runGet $ do
-  start <- getByteString (BS.length magic)
-  unless (start == magic) $ fail "not a marker of step 2 of this version"
+decodeMarker = markerFields magic "step 2" $ do
   tipHeight <- getWord32le
   tipHash <- get
+  places <- getByteString 32
   [transactions, inputs, outputs] <- replicateM 3 number
   heightRanges <- list getWord32le
   [spendCounts, fundingCounts, historyCounts] <- replicateM 3 (list number)
   idBuckets <- number
-  end <- isEmpty
-  unless end $ fail "bytes follow the marker"
-  pure Marker {tipHeight, tipHash, transactions, inputs, outputs, heightRanges, spendCounts, fundingCounts, historyCounts, idBuckets}
+  released <- mapM part . VU.toList =<< list getWord8
+  pure Marker {tipHeight, tipHash, places, transactions, inputs, outputs, heightRanges, spendCounts, fundingCounts, historyCounts, idBuckets, released}
   where
     number :: Get Int
     number = fromIntegral <$> getWord64le
     list :: (VU.Unbox a) => Get a -> Get (VU.Vector a)
     list one = getWord32le >>= \count -> VU.replicateM (fromIntegral count) one
+    part :: Word8 -> Get ScanPart
+    part byte
+      | fromIntegral byte <= fromEnum (maxBound :: ScanPart) = pure (toEnum (fromIntegral byte))
+      | otherwise = fail "the marker names a part of the files that is not one"
 
 -- | The marker of the build folder, if step 2 is complete there:
 -- 'Nothing' when there is no marker, or when its file does not decode,

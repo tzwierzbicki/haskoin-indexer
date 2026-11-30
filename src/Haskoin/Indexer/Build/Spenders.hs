@@ -19,8 +19,9 @@
 --
 -- == What it does
 --
--- 'spendersToFiles' reads what step 2 left and reads no block, but for
--- the map of the chain. It writes the table of blocks
+-- 'spendersToFiles' reads what step 2 left, and the map of the chain. It
+-- reads blocks of the node's files only for a spend of twins (below).
+-- It writes the table of blocks
 -- ("Haskoin.Indexer.Build.BlocksFile") while its tasks run: they work
 -- from the same counts, in memory, and not from the file. For each
 -- range of heights of step 2, a task:
@@ -44,7 +45,10 @@
 -- the chain that ends there from the map that it is given
 -- ("Haskoin.Indexer.Build.Tip"). It never takes the best chain of the
 -- map: the node has new blocks since step 2, and the files of step 2
--- know nothing of them.
+-- know nothing of them. A map whose blocks or undo records are at other
+-- places than when step 2 read them, as after a reindex, stops the
+-- step: the table of blocks would name the old places, and step 2 must
+-- run again.
 --
 -- == The bits at the border of two ranges
 --
@@ -75,16 +79,18 @@
 --
 -- The marker is written last, after every file was written to the
 -- drive, under another name, then renamed. A run that finds the marker
--- of the tip of step 2 does nothing. Any other run starts step 3 from
--- nothing: it deletes its marker first, then the folder @spenders@ of
--- the build folder, and @spenders.dat@ and @blocks.dat@ of the index
--- folder. It deletes nothing of step 2.
---
--- When the step is complete it deletes the spend records of step 2, if
--- its settings say so ('DeleteSpendFiles'): nothing reads them after
--- it. A run that finds its marker deletes them too, when they are still
--- there: a run that stopped between the marker and the removal leaves
--- them.
+-- of the tip of step 2 does nothing. Any other run first reads what it
+-- needs of step 2, and looks at the size of each file that it reads:
+-- the marker of step 2 must not say that the build deleted a part that
+-- the step reads, the totals of the blocks and the undo records of the
+-- doubts are read whole, and each other file must have the size that
+-- the marker gives it. A step that cannot run stops there, and deletes
+-- nothing. Then it starts step 3 from nothing: it deletes the manifest
+-- and the marker of step 4, then its own marker, then the folder
+-- @spenders@ of the build folder, and @spenders.dat@ and @blocks.dat@
+-- of the index folder ('Haskoin.Indexer.Build.Step.startOver'). It
+-- deletes nothing of step 2: the first build deletes the spend records
+-- when the step is complete.
 --
 -- == A spend that is refused
 --
@@ -97,8 +103,6 @@
 -- An 'IOError', such as a drive that is full, is thrown as it is.
 module Haskoin.Indexer.Build.Spenders
   ( -- * The step
-    Settings (..),
-    SpendFiles (..),
     spendersToFiles,
     Spent (..),
     SpendersCost (..),
@@ -114,7 +118,7 @@ where
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (Exception, bracket, throwIO, try)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, void)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
@@ -127,54 +131,29 @@ import Data.Word (Word32, Word8)
 import Foreign.Marshal.Alloc (callocBytes, free)
 import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
-import Foreign.Storable (peekByteOff)
+import Foreign.Storable (peekByteOff, sizeOf)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Build.BlocksFile (blockEntries, runningCounts)
-import Haskoin.Indexer.Build.Drive (createFlat, readAt, removeIfThere, syncFile, syncFolder, timed, withFd, withMemory, writeAt, writeDurably, writeDurablyWith)
-import Haskoin.Indexer.Build.ScanFiles (Marker (..), RecordKind (Spends), ScanFolders (..), bucketFile, kindFolder, readMarker, readSettled, scanFolder, storedRecords, totalsFile, txIdsFile, txsFile)
+import Haskoin.Indexer.Build.Drive (createFlat, readAt, sizesDiffer, syncFile, syncFolder, timed, withFd, withMemory, writeAt, writeDurably, writeDurablyWith)
+import Haskoin.Indexer.Build.ScanFiles (Marker (..), RecordKind (Spends), ScanFolders (..), ScanPart (..), bucketFile, partFiles, readMarker, readSettled, storedRecords, totalsFile, txIdsFile, txsFile)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.SpendJoin (IndexError, RangeBlocks (..), SpendRefusal (..), Stop (..))
 import Haskoin.Indexer.Build.SpendersFiles
 import Haskoin.Indexer.Build.SpendersPlan (RangeWork (..), blocksOfRange, pieceRecords, rangeMemory, rangeWorks, sharedMemory, taskShare)
 import Haskoin.Indexer.Build.Tasks (Room, inThreads, newRoom, withRoom)
-import Haskoin.Indexer.Build.Tip (markedChain)
-import Haskoin.Indexer.Build.Twins (Twin (..), twinsNamed)
+import Haskoin.Indexer.Build.Step (Settings (..), Step (SpendersStep), deletedInput, describeDeleted, startOver)
+import Haskoin.Indexer.Build.Tip (ChainGone (..), markedChain)
+import Haskoin.Indexer.Build.Twins (Twin (..), hasOutput, spentTwin, twinsNamed)
 import Haskoin.Indexer.Build.UnspentBits (markUnspent, packUnspent)
-import Haskoin.Indexer.Files.Blocks (encodeEntry, entrySize)
-import Haskoin.Indexer.Kernel.Spend (indexTxs, joinSpends, placeSpender, slotCount, slotSize, spendSize)
+import Haskoin.Indexer.Files.Blocks (BlockEntry, encodeEntry, entrySize)
+import Haskoin.Indexer.Kernel.Spend (indexTxs, joinSpends, placeSpender, slotCount, slotSize, spendSize, spenderAt)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, readBlock)
 import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), Pairing, chainBlock)
-import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..), IdPrefix (..), SpendRecord (..))
+import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..), IdPrefix (..), SpendRecord (..), TxPlace)
 import Haskoin.Util (encodeHex)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, removePathForcibly)
-import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Unistd (fileSynchronise)
 import Text.Printf (printf)
-
--- | What step 3 is given besides the map of the node's files.
-data Settings = Settings
-  { -- | the folder of the index and the folder of the temporary files:
-    -- those of step 2
-    folders :: !ScanFolders,
-    -- | The processors and the memory that the step may use. A task
-    -- has two files open at most, so the open files are no limit.
-    machine :: !Machine,
-    -- | what becomes of the spend records of step 2
-    spendFiles :: !SpendFiles
-  }
-  deriving (Eq, Show)
-
--- | What step 3 does with the spend records of step 2 when it is
--- complete.
-data SpendFiles
-  = -- | Deletes them: 72 GB on mainnet, which nothing reads after this
-    -- step. What the indexer does.
-    DeleteSpendFiles
-  | -- | Leaves them: for a measure of the step that is run again, and
-    -- for a look at the records after a build.
-    KeepSpendFiles
-  deriving (Eq, Show)
 
 -- | A step 3 that is complete.
 data Spent = Spent
@@ -285,6 +264,14 @@ data SpendersFailure
     -- of the node's files, or a block before it has no undo record
     -- there: the files of the node are not those that were scanned.
     TipNotInFiles !BlockHeight !BlockHash
+  | -- | The chain that ends with this block is in the node's files, and
+    -- a block or an undo record of it is at another place than when
+    -- step 2 read it: the node was reindexed.
+    BlocksMoved !BlockHeight !BlockHash
+  | -- | The build deleted this part of the files of step 2, which the
+    -- step reads, when a run of the step before was complete: step 2
+    -- must run again.
+    InputDeleted !ScanPart
   | -- | The files of step 2 are not what its marker says, or not those
     -- of the chain of the map: the text says what differs.
     ScanFilesDiffer !String
@@ -307,6 +294,12 @@ describeSpendersFailure = \case
       "The files of the build describe the chain that ends with block %d (%s), and the files of the node do not hold that chain any more. The build must start again from the scan of the blocks."
       height
       (blockHashToHex hash)
+  BlocksMoved height hash ->
+    printf
+      "The files of the build describe the chain that ends with block %d (%s), and the node's files hold its blocks or their undo data at other places now: the node was reindexed. The build must start again from the scan of the blocks."
+      height
+      (blockHashToHex hash)
+  InputDeleted part -> describeDeleted part
   ScanFilesDiffer what -> "The files of the build are not what the scan of the blocks left: " <> what
   BlockNotRead height why -> printf "Block %d could not be read again from the files of the node: %s" height why
   SpendRefused refused -> case refused.refusal of
@@ -354,42 +347,65 @@ spendersToFiles settings node tree pairing report =
     Nothing -> pure (Left ScanNotComplete)
     Just scanned ->
       readSpendersMarker settings.folders >>= \case
-        Just marker | marker.tipHeight == scanned.tipHeight && marker.tipHash == scanned.tipHash -> do
-          tidy settings
-          pure (Right (Spent marker Nothing))
-        _ -> case markedChain scanned tree pairing of
-          Left _ -> pure (Left (TipNotInFiles scanned.tipHeight scanned.tipHash))
-          Right chain -> try $ do
-            startOver settings.folders
-            (marker, cost) <- spendersFromNothing settings node scanned chain report
-            tidy settings
-            pure (Spent marker (Just cost))
-
--- | Deletes all that step 3 writes, the marker first, and makes its
--- folders again, empty.
-startOver :: ScanFolders -> IO ()
-startOver folders = do
-  createDirectoryIfMissing True (spendersFolder folders)
-  createDirectoryIfMissing True folders.index
-  -- The marker goes first, and its removal is on the drive before any
-  -- other file is touched: a marker never stands beside files that are
-  -- not whole
-  removeIfThere (spendersMarkerFile folders)
-  syncFolder (spendersFolder folders)
-  removePathForcibly (spendersFolder folders)
-  mapM_ removeIfThere [spendersFile folders, blocksFile folders]
-  createDirectoryIfMissing True (spendersFolder folders)
-
--- | Deletes the spend records of step 2, when the settings say so and
--- they are there: for a step 3 that is complete.
-tidy :: Settings -> IO ()
-tidy settings = when (settings.spendFiles == DeleteSpendFiles) $ do
-  there <- doesDirectoryExist spends
-  when there $ do
-    removePathForcibly spends
-    syncFolder (scanFolder settings.folders)
+        Just marker | marker.tipHeight == scanned.tipHeight && marker.tipHash == scanned.tipHash -> pure (Right (Spent marker Nothing))
+        _ -> try $ do
+          -- Before anything is deleted: a step that cannot run leaves
+          -- the folders as they are
+          chain <- either (throwIO . gone scanned) pure (markedChain scanned tree pairing)
+          forM_ (deletedInput SpendersStep scanned) (throwIO . InputDeleted)
+          maybe (pure ()) (throwIO . ScanFilesDiffer) =<< sizesDiffer (inputFiles settings.folders scanned)
+          inputs <- readInputs settings.folders scanned chain
+          startOver settings.folders SpendersStep
+          (marker, cost) <- spendersFromNothing settings node scanned chain inputs report
+          pure (Spent marker (Just cost))
   where
-    spends = kindFolder settings.folders Spends
+    gone scanned = \case
+      TipGone _ -> TipNotInFiles scanned.tipHeight scanned.tipHash
+      PlacesMoved -> BlocksMoved scanned.tipHeight scanned.tipHash
+
+-- | The files of step 2 that step 3 reads, each with the count of its
+-- bytes, which the marker of step 2 gives: the places of the
+-- transactions, the totals of the blocks, the starts of the ids and the
+-- spend records of each range of heights.
+inputFiles :: ScanFolders -> Marker -> [(FilePath, Int)]
+inputFiles folders scanned =
+  [ (txsFile folders, sizeOf (undefined :: TxPlace) * scanned.transactions),
+    (totalsFile folders, sizeOf (undefined :: BlockResult) * (fromIntegral scanned.tipHeight + 1))
+  ]
+    <> concatMap (partFiles folders scanned) [IdStarts, SpendRecords]
+
+-- | What step 3 reads of step 2 in memory, before it writes anything.
+data Inputs = Inputs
+  { -- | the totals of each block, by height
+    totals :: !(VS.Vector BlockResult),
+    -- | the record of each block of the table of blocks, built as it is
+    -- read
+    entries :: [BlockEntry],
+    -- | the number of the first transaction and of the first output of
+    -- each block, by height, and the count of the chain
+    firstTxs :: !(VU.Vector Int),
+    firstOutputs :: !(VU.Vector Int),
+    -- | the work of each range of heights
+    works :: ![RangeWork]
+  }
+
+-- | Reads the totals of the blocks and the undo records of the blocks
+-- of doubts, and checks them against the chain and the marker of step
+-- 2. Throws 'ScanFilesDiffer' with what differs.
+readInputs :: ScanFolders -> Marker -> ChainMap -> IO Inputs
+readInputs folders scanned chain = do
+  totals <- maybe (differ "the file of the totals does not hold whole records") pure . storedRecords =<< BS.readFile (totalsFile folders)
+  settled <- either (differ . ("the undo records of the blocks of doubts: " <>)) pure =<< readSettled folders
+  entries <- either differ pure (blockEntries chain settled totals)
+  let firstTxs = runningCounts (.txCount) totals
+      firstOutputs = runningCounts (.outputCount) totals
+  forM_ [("transactions", VU.last firstTxs, scanned.transactions), ("outputs", VU.last firstOutputs, scanned.outputs), ("spend records", VS.foldl' (\total block -> total + block.spendCount) 0 totals, VU.sum scanned.spendCounts)] $ \(what, summed, marked) ->
+    unless (summed == marked) . differ $ printf "the totals of the blocks have %d %s, and the marker of the scan %d" summed (what :: String) marked
+  works <- either differ pure (rangeWorks scanned.heightRanges scanned.spendCounts firstTxs firstOutputs)
+  pure Inputs {totals, entries, firstTxs, firstOutputs, works}
+  where
+    differ :: String -> IO a
+    differ = throwIO . ScanFilesDiffer
 
 -- | What the tasks of a run share.
 data Run = Run
@@ -413,22 +429,14 @@ data Run = Run
     room :: !Room
   }
 
--- | Step 3 for the chain of the marker of step 2, in folders that hold
--- nothing of the step: its marker, which is on the drive, and what it
--- cost.
-spendersFromNothing :: Settings -> BlocksFolder -> Marker -> ChainMap -> (Int -> IO ()) -> IO (SpendersMarker, SpendersCost)
-spendersFromNothing settings node scanned chain report = do
-  totals <- maybe (differ "the file of the totals does not hold whole records") pure . storedRecords =<< BS.readFile (totalsFile folders)
-  settled <- either (differ . ("the undo records of the blocks of doubts: " <>)) pure =<< readSettled folders
-  entries <- either differ pure (blockEntries chain settled totals)
-  let firstTxs = runningCounts (.txCount) totals
-      firstOutputs = runningCounts (.outputCount) totals
-      blocks = VS.length totals
+-- | Step 3 for the chain of the marker of step 2, with what it read of
+-- step 2, in folders that hold nothing of the step: its marker, which
+-- is on the drive, and what it cost.
+spendersFromNothing :: Settings -> BlocksFolder -> Marker -> ChainMap -> Inputs -> (Int -> IO ()) -> IO (SpendersMarker, SpendersCost)
+spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTxs, firstOutputs, works} report = do
+  let blocks = VS.length totals
       outputs = VU.last firstOutputs
       spends = VU.sum scanned.spendCounts
-  forM_ [("transactions", VU.last firstTxs, scanned.transactions), ("outputs", outputs, scanned.outputs), ("spend records", VS.foldl' (\total block -> total + block.spendCount) 0 totals, spends)] $ \(what, summed, marked) ->
-    unless (summed == marked) . differ $ printf "the totals of the blocks have %d %s, and the marker of the scan %d" summed (what :: String) marked
-  works <- either differ pure (rangeWorks scanned.heightRanges scanned.spendCounts firstTxs firstOutputs)
   let writeTable = writeDurablyWith (blocksFile folders) $ \file ->
         forM_ entries (either (differ . ("a block has no record in the table of blocks: " <>)) (BS.hPut file) . encodeEntry)
   createFlat (spendersFile folders) (4 * outputs)
@@ -526,10 +534,7 @@ indexRange run work blocks table slots cost =
 -- each piece with the index of the range.
 joinRange :: Run -> RangeWork -> RangeBlocks -> Ptr Word8 -> Int -> Ptr Word32 -> IORef SpendersCost -> IO ()
 joinRange run work blocks table slots part cost =
-  withFd path ReadOnly $ \descriptor -> do
-    size <- fromIntegral . fileSize <$> getFdStatus descriptor
-    unless (size == spendSize * work.spends) . throwIO . ScanFilesDiffer $
-      printf "%s has %d bytes, and the marker of the scan counts %d records of %d bytes in it" path (size :: Int) work.spends spendSize
+  withFd path ReadOnly $ \descriptor ->
     withMemory (spendSize * pieceRecords) $ \piece ->
       forM_ [0, pieceRecords .. work.spends - 1] $ \from -> do
         let count = min pieceRecords (work.spends - from)
@@ -566,15 +571,11 @@ settleTwins run blocks part spend = do
     tx : _ -> pure tx
     [] -> throwIO (BlockNotRead at.height ("it has no transaction at index " <> show at.index))
   let base = fromIntegral (blocks.outputStarts VS.! fromIntegral (spend.height - blocks.firstHeight)) :: Int
-      place taken = \case
-        [] -> refuse run spend (maybe NoTransaction SpentTwice taken)
-        twin : others
-          | fromIntegral spend.output >= twin.outputs -> refuse run spend NoOutput
-          | otherwise ->
-              placeSpender part (base + twin.position + fromIntegral spend.output) spend.spender >>= \case
-                Nothing -> pure ()
-                Just earlier -> place (Just (maybe earlier id taken)) others
-  place Nothing (twinsNamed spend made spender)
+      slot twin = base + twin.position + fromIntegral spend.output
+  -- A twin without the output has no slot of it to read
+  twins <- forM (twinsNamed spend made spender) $ \twin ->
+    (twin,) <$> if hasOutput spend.output twin then spenderAt part (slot twin) else pure Nothing
+  either (refuse run spend) (\twin -> void (placeSpender part (slot twin) spend.spender)) (spentTwin spend.output twins)
 
 -- | The block at a height, read again from the node's files at the
 -- place that the map of the chain gives it, and decoded. Throws when

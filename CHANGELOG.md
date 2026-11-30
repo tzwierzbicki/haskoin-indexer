@@ -29,6 +29,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   outputs and its history.
 - Step 5 of the first build writes the sorted file of transaction ids and
   its table of first keys, with no temporary file.
+- The first build as one run: the map of the chain, steps 2 to 5 and the
+  manifest, inside one budget of memory and one count of processors that
+  it takes from the machine and its memory limit, with typed events of its
+  progress. It can be stopped at any point and continues on the chain of
+  its first start, deletes each temporary file as soon as no step needs
+  it, and builds again when the node's files hold the blocks at other
+  places, as after a reindex.
 - Formats of the files of the index, with their writers and readers: the
   table of blocks, the flat arrays of transactions and spenders, the
   sorted file of transaction ids, the address file and the manifest.

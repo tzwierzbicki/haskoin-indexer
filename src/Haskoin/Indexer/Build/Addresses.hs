@@ -110,17 +110,17 @@
 --
 -- The marker of "Haskoin.Indexer.Build.AddressesFiles" is written last.
 -- A run that finds it, for the tip of the marker of step 2, does
--- nothing. Any other run starts the step from nothing: it deletes its
--- marker first, then the folder @addresses@ of the build folder, and
--- @addresses@ and @addresses.keys@ of the index. It changes nothing of
--- the steps before it, but for the bucket files of step 2, which it
--- deletes at its end when the settings say so.
+-- nothing. Any other run starts the step from nothing: it deletes the
+-- manifest of the index and its own marker first, then the folder
+-- @addresses@ of the build folder, and @addresses@ and @addresses.keys@
+-- of the index ('Haskoin.Indexer.Build.Step.startOver'). It changes
+-- nothing of the steps before it: the first build deletes their
+-- temporary files when the index is complete.
 --
 -- Before it deletes anything, the step looks at each file that it
 -- reads whole: one that is not there, or that has not the bytes that
--- the marker of step 2 gives it, stops the step, and the folders stay
--- as they are. This is what a run finds when the bucket files were
--- deleted and its own marker is gone: step 2 must run again.
+-- the markers give it, stops the step, and the folders stay as they
+-- are.
 --
 -- == The chain
 --
@@ -156,8 +156,6 @@
 -- does not count: a machine of 4 cores would not see that gain.
 module Haskoin.Indexer.Build.Addresses
   ( -- * The step
-    Settings (..),
-    BucketFiles (..),
     addressesToFiles,
 
     -- * The step with parts that a test replaces
@@ -175,8 +173,8 @@ where
 
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (Exception, IOException, finally, mask, onException, throwIO, try)
-import Control.Monad (foldM, forM_, unless, when)
+import Control.Exception (Exception, finally, mask, onException, throwIO, try)
+import Control.Monad (foldM, forM_, unless)
 import Data.Bifunctor (first)
 import Data.Bits (clearBit, shiftR, testBit, (.&.))
 import Data.ByteString qualified as BS
@@ -190,10 +188,10 @@ import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.AddressesFiles
 import Haskoin.Indexer.Build.AddressesPlan (bucketNeed, grownRoom, recordsRoom, sharedMemory, taskCount, tooLarge)
-import Haskoin.Indexer.Build.Drive (createFlat, readAt, removeIfThere, syncFile, syncFolder, timed, withFd, withMemory, writeAt, writeDurably, writeDurablyWith)
+import Haskoin.Indexer.Build.Drive (createFlat, readAt, sizesDiffer, syncFile, syncFolder, timed, withFd, withMemory, writeAt, writeDurably, writeDurablyWith)
 import Haskoin.Indexer.Build.Replaced (ChainTx (..), nodeTx, replacedTxs)
-import Haskoin.Indexer.Build.ScanFiles (Marker (..), RecordKind (..), ScanFolders (..), bucketFile, kindFolder, readMarker, scanFolder)
-import Haskoin.Indexer.Build.ScanPlan (Machine (..))
+import Haskoin.Indexer.Build.ScanFiles (Marker (..), RecordKind (..), ScanFolders (..), bucketFile, bucketFileSizes, readMarker)
+import Haskoin.Indexer.Build.Step (Settings (..), Step (AddressesStep), startOver)
 import Haskoin.Indexer.Build.SpendersFiles (SpendersMarker (..), blocksFile, readSpendersMarker, unspentBytes, unspentFile)
 import Haskoin.Indexer.Build.Tasks (Room, borrowRoom, giveRoom, inThreads, newRoom, takeRoom)
 import Haskoin.Indexer.Build.TxidsFiles (TxidsMarker (..), readSameStarts, readTxidsMarker)
@@ -208,37 +206,11 @@ import Haskoin.Indexer.Kernel.Sort (Layout (..), sortBuffer)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Transaction.Common (TxHash)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, removePathForcibly)
 import System.IO (Handle)
-import System.Posix.Files (FileStatus, fileSize, getFdStatus, getFileStatus)
+import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO (OpenMode (ReadOnly, WriteOnly))
 import System.Posix.Types (Fd)
 import Text.Printf (printf)
-
--- | What step 4 is given besides the node's files.
-data Settings = Settings
-  { -- | the folder of the index and the folder of the temporary files:
-    -- those of the steps before
-    folders :: !ScanFolders,
-    -- | The processors and the memory that the step may use. A task
-    -- has three files open at most, so the open files are no limit.
-    machine :: !Machine,
-    -- | what becomes of the funding records and of the history records
-    -- of step 2
-    bucketFiles :: !BucketFiles
-  }
-  deriving (Eq, Show)
-
--- | What step 4 does with the funding records and the history records
--- of step 2 when it is complete.
-data BucketFiles
-  = -- | Deletes them: 162 GB on mainnet, which nothing reads after this
-    -- step. What the indexer does.
-    DeleteBucketFiles
-  | -- | Leaves them: for a measure of the step that is run again, and
-    -- for a look at the records after a build.
-    KeepBucketFiles
-  deriving (Eq, Show)
 
 -- | A step 4 that is complete.
 data Written = Written
@@ -396,9 +368,7 @@ addressesWith custom settings node report =
     Nothing -> pure (Left ScanNotComplete)
     Just scanned ->
       readAddressesMarker settings.folders >>= \case
-        Just marker | sameTip scanned marker.tipHeight marker.tipHash -> do
-          tidy settings
-          pure (Right (Written marker Nothing))
+        Just marker | sameTip scanned marker.tipHeight marker.tipHash -> pure (Right (Written marker Nothing))
         _ -> do
           spenders <- readSpendersMarker settings.folders
           txids <- readTxidsMarker settings.folders
@@ -409,10 +379,9 @@ addressesWith custom settings node report =
               | otherwise -> try $ do
                   -- Before anything is deleted: a step that cannot run
                   -- leaves the folders as they are
-                  mapM_ (uncurry sized) (inputFiles settings.folders scanned)
-                  startOver settings.folders
+                  maybe (pure ()) differ =<< sizesDiffer (inputFiles settings.folders scanned)
+                  startOver settings.folders AddressesStep
                   (marker, cost) <- fromNothing custom settings node scanned ids report
-                  tidy settings
                   pure (Written marker (Just cost))
             (Nothing, _) -> pure (Left SpendersNotComplete)
             (_, Nothing) -> pure (Left TxidsNotComplete)
@@ -420,31 +389,6 @@ addressesWith custom settings node report =
 -- | Whether a marker names the tip of the marker of step 2.
 sameTip :: Marker -> BlockHeight -> BlockHash -> Bool
 sameTip scanned height hash = scanned.tipHeight == height && scanned.tipHash == hash
-
--- | Deletes all that step 4 writes, the marker first, and makes its
--- folders again, empty.
-startOver :: ScanFolders -> IO ()
-startOver folders = do
-  createDirectoryIfMissing True (addressesFolder folders)
-  createDirectoryIfMissing True folders.index
-  -- The marker goes first, and its removal is on the drive before any
-  -- other file is touched: a marker never stands beside files that are
-  -- not whole
-  removeIfThere (addressesMarkerFile folders)
-  syncFolder (addressesFolder folders)
-  removePathForcibly (addressesFolder folders)
-  mapM_ removeIfThere [addressesFile folders, addressKeysFile folders]
-  createDirectoryIfMissing True (addressesFolder folders)
-
--- | Deletes the funding records and the history records of step 2,
--- when the settings say so and they are there: for a step 4 that is
--- complete.
-tidy :: Settings -> IO ()
-tidy settings = when (settings.bucketFiles == DeleteBucketFiles) $ do
-  forM_ [Fundings, Histories] $ \kind -> do
-    there <- doesDirectoryExist (kindFolder settings.folders kind)
-    when there (removePathForcibly (kindFolder settings.folders kind))
-  syncFolder (scanFolder settings.folders)
 
 -- | Stops the build: its files are not what the steps before left.
 differ :: String -> IO a
@@ -572,27 +516,14 @@ chainTable folders scanned = do
     count = fromIntegral scanned.tipHeight + 1
 
 -- | The files of steps 2 and 3 that the step reads whole, each with
--- the count of its bytes, which the marker of step 2 gives: the two
--- files of each bucket, the bits of the unspent outputs and the table
--- of blocks.
+-- the count of its bytes, which the marker of step 2 gives: the bits of
+-- the unspent outputs, the table of blocks and the two files of each
+-- bucket.
 inputFiles :: ScanFolders -> Marker -> [(FilePath, Int)]
 inputFiles folders scanned =
   [(unspentFile folders, unspentBytes scanned.outputs), (blocksFile folders, entrySize * (fromIntegral scanned.tipHeight + 1))]
-    <> bucketFiles Fundings fundingSize scanned.fundingCounts
-    <> bucketFiles Histories historySize scanned.historyCounts
-  where
-    bucketFiles kind size counts = [(bucketFile folders kind bucket, size * count) | (bucket, count) <- zip [0 ..] (VU.toList counts)]
-
--- | Stops the build unless a file is there with exactly this count of
--- bytes: a file of another size is not the one that a marker
--- describes, and a file that is not there was deleted since. A
--- complete step 4 deletes the bucket files of step 2 when it is asked
--- to: step 2 must then run again before step 4 can.
-sized :: FilePath -> Int -> IO ()
-sized path size =
-  (try (getFileStatus path) :: IO (Either IOException FileStatus)) >>= \case
-    Left _ -> differ (printf "%s is not there" path)
-    Right status -> same path (fromIntegral (fileSize status)) size
+    <> bucketFileSizes folders Fundings scanned.fundingCounts
+    <> bucketFileSizes folders Histories scanned.historyCounts
 
 -- | Stops the build unless a file has the count of bytes that the
 -- markers give it.

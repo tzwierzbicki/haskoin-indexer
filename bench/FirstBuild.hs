@@ -1,74 +1,71 @@
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 
--- | The steps of the first build that exist, on a node's blocks folder,
--- with what they cost: a tool of the developers. It maps the chain,
--- runs step 2, the scan, step 3, the spenders, step 5, the file of
--- transaction ids, and step 4, the address file, which needs the three
--- before it, for the processors
--- of the runtime (@+RTS -N@) and a budget of memory, and prints the plan
--- of each step, the files that it wrote and its cost, one fact a line,
--- as @name: value@. It exits with a failure when a step stopped.
+-- | The first build on a node's blocks folder, with what it costs: a
+-- tool of the developers. Without @--step@, it runs the whole build as
+-- the indexer does ("Haskoin.Indexer.Build.FirstBuild"), and prints
+-- what each step left and cost, and the cost of the whole build, one
+-- fact a line, as @name: value@. It exits with a failure when the build
+-- stopped.
 --
--- > first-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--delete-spends] [--delete-buckets] [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]
+-- > first-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--keep] [--unsettled N] [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]
+--
+-- The whole build deletes its temporary files as the indexer does, and
+-- @--keep@ keeps them, for a measure of a step alone after it. It
+-- leaves out the last 100 blocks of the chain of the node's files, or
+-- @--unsettled N@.
 --
 -- @--step@ runs one step alone, on what the steps before it left in the
 -- two folders: 2, 3, 4 or 5. With a step other than 2 the program has
--- no way to the code of step 2, and writes nothing that step 2 wrote.
--- Step 5 leaves @txids.dat@ of step 2 where it is.
+-- no way to the code of step 2, and writes nothing that step 2 wrote. A
+-- step alone deletes no file of the steps before it. Its chain is the
+-- one of the marker of step 2, when the folders have one whose tip is
+-- in the node's files, and the best chain of the map when not
+-- ("Haskoin.Indexer.Build.Tip.buildChain").
 --
--- The chain is the one of the marker of step 2, when the folders have
--- one whose tip is in the node's files, and the best chain of the map
--- when not ("Haskoin.Indexer.Build.Tip"): a node that got blocks since
--- the scan does not make the program scan again. For a scan of the
--- chain of today, give it folders that hold no build.
+-- @--memory@ is what the whole program may use: the steps get it less
+-- the resident memory after the map. Without it, they get half of the
+-- memory that the system has available after the map
+-- ("Haskoin.Indexer.Build.Machine").
 --
--- @--memory@ is what the whole program may use: a step gets it less
--- the resident memory after the map. Without it, a step gets half of
--- the memory that the system has available after the map
--- (@MemAvailable@ of @\/proc\/meminfo@), and leaves the rest to the
--- pages of the files.
---
--- Step 3 leaves the spend records of step 2 where they are, so that it
--- can be measured again: @--delete-spends@ has it delete them, as the
--- indexer does. Step 4 leaves the funding records and the history
--- records of step 2 in the same way, and @--delete-buckets@ has it
--- delete them.
---
--- @--files@ scans some block files only, for a measure of step 2: the
--- step then writes no marker, the flat files still have the size of the
--- whole chain, and the later steps do not run. The six options after it
--- replace a number of the plan of step 2, to compare plans.
---
--- The program deletes nothing else when it is done: the files of the
--- steps stay in the two folders. A step that finds its marker for the
--- chain there does nothing.
+-- @--files@ scans some block files only, for a measure of step 2 alone:
+-- the step then writes no marker, the flat files still have the size of
+-- the whole chain, and the later steps do not run. The six options
+-- after it replace a number of the plan of step 2 alone, to compare
+-- plans.
 --
 -- The peak memory is @VmHWM@ of @\/proc\/self\/status@, set back after
--- the map as @scan-chain@ does. The open files are counted in
--- @\/proc\/self\/fd@ each time a block file is done.
+-- the map as @scan-chain@ does, and at the start of each step of the
+-- whole build. The open files are counted in @\/proc\/self\/fd@ each
+-- time a block file is done.
 module Main (main) where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Exception (evaluate)
 import Control.Monad (forM_, unless, when)
 import Data.Char (isDigit)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
-import Data.Maybe (fromMaybe, isNothing)
+import Data.ByteString qualified as BS
+import Data.Maybe (fromMaybe, isJust)
 import Data.Vector.Unboxed qualified as VU
 import GHC.Stats (RTSStats (..), getRTSStats)
 import Haskoin.Block.Common (blockHashToHex)
 import Haskoin.Indexer.Build.Addresses qualified as Addresses
 import Haskoin.Indexer.Build.AddressesFiles (AddressesMarker (..))
+import Haskoin.Indexer.Build.FirstBuild
+import Haskoin.Indexer.Build.Machine (readMachine)
 import Haskoin.Indexer.Build.Scan qualified as Scan
 import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Build.ScanPlan
 import Haskoin.Indexer.Build.Spenders qualified as Spenders
 import Haskoin.Indexer.Build.SpendersFiles (SpendersMarker (..))
-import Haskoin.Indexer.Build.Tip (buildChain)
+import Haskoin.Indexer.Build.Step (stepNumber)
+import Haskoin.Indexer.Build.Step qualified as Step
+import Haskoin.Indexer.Build.Tip (buildChain, unsettled)
 import Haskoin.Indexer.Build.Txids qualified as Txids
 import Haskoin.Indexer.Build.TxidsFiles (TxidsMarker (..))
+import Haskoin.Indexer.Files.Manifest (encodeManifest)
 import Haskoin.Indexer.Node.BlocksFolder
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Scan.Plan (FileBlocks (..), filesOfChain, firstTxNumbers)
@@ -89,13 +86,13 @@ data Options = Options
     buildPath :: Maybe FilePath,
     chosenNetwork :: Network,
     memoryLimit :: Maybe Int,
-    -- | the one step to run, or every step
+    -- | the one step to run, or the whole build
     onlyStep :: Maybe Int,
-    -- | whether step 3 deletes the spend records of step 2
-    deleteSpends :: Bool,
-    -- | whether step 4 deletes the funding records and the history
-    -- records of step 2
-    deleteBuckets :: Bool,
+    -- | whether the whole build keeps its temporary files
+    keep :: Bool,
+    -- | the blocks at the top of the chain that the whole build leaves
+    -- out
+    unsettledCount :: Int,
     fileRange :: Maybe (Int, Int),
     -- | the numbers that replace those of the plan of step 2
     chosenScanners :: Maybe Int,
@@ -119,49 +116,108 @@ data Bench = Bench
 main :: IO ()
 main = do
   options <- either (die . (<> usage)) pure . parseOptions =<< getArgs
-  processors <- getNumCapabilities
   folder <- openBlocksFolder options.chosenNetwork options.folderPath
   let folders = ScanFolders options.indexPath (fromMaybe options.indexPath options.buildPath)
-  marker <- readMarker folders
-  (survey, mapTime) <- timed (either (die . show) pure =<< surveyFolder processors folder)
-  printMap marker survey mapTime
-  afterMap <- statusBytes "VmRSS"
-  line "map: resident bytes after the map" afterMap
-  available <- meminfoBytes "MemAvailable"
-  limit <- Scan.raiseOpenFiles
-  open <- openFiles
-  let machine = Machine {processors, memory = maybe (available `div` 2) (subtract afterMap) options.memoryLimit, openFiles = limit - open}
-      bench = Bench {options, folder, survey, folders, machine}
-      runs step = maybe True (== step) options.onlyStep
-  line "machine: processors" machine.processors
-  line "machine: memory budget of a step, bytes" machine.memory
-  line "machine: files that a step may open" machine.openFiles
-  writeFile "/proc/self/clear_refs" "5"
-  when (runs 2) (scanStep bench marker)
-  when (runs 3 && isNothing options.fileRange) (spendersStep bench)
-  when (runs 5 && isNothing options.fileRange) (txidsStep bench)
-  when (runs 4 && isNothing options.fileRange) (addressesStep bench)
-  peak <- statusBytes "VmHWM"
-  line "memory: peak resident bytes" peak
-  line "memory: peak resident bytes, less those after the map" (peak - afterMap)
+  when (options.onlyStep /= Just 2 && forStepTwo options) (die "--files and the numbers of the plan are for --step 2")
+  maybe (wholeBuild options folder folders) (oneStep options folder folders) options.onlyStep
   line "read: bytes that the program read, the map included" =<< bytesReadSoFar
   stats <- getRTSStats
   line "memory: most memory of the collector, bytes" stats.max_mem_in_use_bytes
   seconds "memory: seconds of collection" (fromIntegral stats.gc_elapsed_ns / 1e9)
 
--- | The lines of the map: the chain of the build, and whether it is the
--- one of a marker of step 2.
-printMap :: Maybe Marker -> Survey -> Double -> IO ()
-printMap marker survey mapTime = do
-  let chain = buildChain marker survey.tree survey.pairing
-      tip = (chainTip chain).block
+-- | Whether the options give a part of the chain or a number of the
+-- plan of step 2.
+forStepTwo :: Options -> Bool
+forStepTwo options =
+  isJust options.fileRange
+    || any isJust [options.chosenScanners, options.chosenReaders, options.chosenInMemory, options.chosenBuffer, options.chosenKeyBuckets, options.chosenRanges]
+
+-- | The whole build, as the indexer runs it, with the lines of each
+-- event.
+wholeBuild :: Options -> BlocksFolder -> ScanFolders -> IO ()
+wholeBuild options folder folders = do
+  let settings =
+        (settingsFor folders)
+          { memory = options.memoryLimit,
+            temporaryFiles = if options.keep then KeepTemporaryFiles else DeleteTemporaryFiles,
+            unsettledBlocks = options.unsettledCount
+          }
+  mapped <- newIORef Nothing
+  firstBuild settings folder (printEvent folders mapped) >>= either (\failure -> putStrLn ("failed: " <> describeBuildFailure failure) >> exitFailure) (const (pure ()))
+
+-- | The lines of an event of the whole build. The peak memory of each
+-- step is the peak since its start. The chain of the map is kept for the
+-- plan of step 2, which is printed with the machine.
+printEvent :: ScanFolders -> IORef (Maybe ChainMap) -> Event -> IO ()
+printEvent folders mapped = \case
+  Mapped survey chain mapTime -> do
+    writeIORef mapped (Just chain)
+    printMap survey chain mapTime
+    line "map: peak resident bytes" =<< statusBytes "VmHWM"
+    line "map: resident bytes after the map" =<< statusBytes "VmRSS"
+  MachineRead machine -> do
+    printMachine machine
+    readIORef mapped >>= mapM_ (\chain -> printPlan (Scan.planOf (Step.Settings folders machine) chain) (chainSize (firstTxNumbers chain) (filesOfChain chain)))
+  ScanAgain reason -> putStrLn ("build: the scan runs again: " <> show reason)
+  Started step machine -> do
+    writeFile "/proc/self/clear_refs" "5"
+    line (printf "step %d: resident bytes at the start" (stepNumber step)) =<< statusBytes "VmRSS"
+    line (printf "step %d: memory budget, bytes" (stepNumber step)) machine.memory
+    hPutStrLn stderr (printf "step %d started" (stepNumber step))
+  Progress step done parts -> hPutStrLn stderr (printf "step %d: %d of %d" (stepNumber step) done parts)
+  Complete step time outcome -> do
+    case outcome of
+      ScanDone done -> printScanned done time
+      SpendersDone done -> printSpent done time
+      TxidsDone done -> printTxids done time
+      AddressesDone done -> printAddresses done time
+    line (printf "step %d: peak resident bytes" (stepNumber step)) =<< statusBytes "VmHWM"
+    stats <- getRTSStats
+    line (printf "step %d: most memory of the collector so far, bytes" (stepNumber step)) stats.max_mem_in_use_bytes
+  Released part -> putStrLn ("build: deleted " <> partName part)
+  Finished manifest time -> do
+    BS.putStr (encodeManifest manifest)
+    seconds "build: seconds" time
+
+-- | The lines of the map: the chain of the build.
+printMap :: Survey -> ChainMap -> Double -> IO ()
+printMap survey chain mapTime = do
+  let tip = (chainTip chain).block
   line "map: blocks of the chain of the build" (chainLength chain)
   line "map: tip height" tip.height
   printf "map: tip hash: %s\n" (blockHashToHex tip.hash)
   line "map: tip of the best chain of the node's files" (chainTip (bestChain survey.tree survey.pairing)).block.height
-  printf "map: the chain is the one of a marker of step 2: %s\n" (if fmap (.tipHash) marker == Just tip.hash then "yes" else "no" :: String)
   line "map: doubts" (length survey.pairing.doubts)
   seconds "map: seconds" mapTime
+
+-- | The lines of what the machine gives the steps.
+printMachine :: Machine -> IO ()
+printMachine machine = do
+  line "machine: processors" machine.processors
+  line "machine: memory budget of a step, bytes" machine.memory
+  line "machine: files that a step may open" machine.openFiles
+
+-- | One step alone, on what the steps before it left in the folders.
+oneStep :: Options -> BlocksFolder -> ScanFolders -> Int -> IO ()
+oneStep options folder folders step = do
+  processors <- getNumCapabilities
+  marker <- readMarker folders
+  (survey, mapTime) <- timed (either (die . show) pure =<< surveyFolder processors folder)
+  printMap survey (buildChain marker survey.tree survey.pairing) mapTime
+  afterMap <- statusBytes "VmRSS"
+  line "map: resident bytes after the map" afterMap
+  machine <- readMachine Nothing options.memoryLimit
+  printMachine machine
+  let bench = Bench {options, folder, survey, folders, machine}
+  writeFile "/proc/self/clear_refs" "5"
+  case step of
+    2 -> scanStep bench marker
+    3 -> spendersStep bench
+    5 -> txidsStep bench
+    _ -> addressesStep bench
+  peak <- statusBytes "VmHWM"
+  line "memory: peak resident bytes" peak
+  line "memory: peak resident bytes, less those after the map" (peak - afterMap)
 
 -- | Step 2: plans it, runs it, and prints its plan, its files and its
 -- cost.
@@ -172,7 +228,6 @@ scanStep bench marker = do
   let options = bench.options
       files = filesOfChain chain
       size = chainSize numbers files
-      estimate = estimateRecords size
       planned = planScan bench.machine size numbers
       plan =
         Plan
@@ -185,6 +240,26 @@ scanStep bench marker = do
             bufferBytes = fromMaybe planned.bufferBytes options.chosenBuffer
           }
       toScan = filter (maybe (const True) inside options.fileRange . (.file)) files
+  printPlan plan size
+  line "scan: files" (length toScan)
+  progress <- newIORef (0 :: Int, 0 :: Int)
+  let report number = do
+        opened <- openFiles
+        (finished, _) <- atomicModifyIORef' progress (\(n, most) -> let next = (n + 1, max most opened) in (next, next))
+        hPutStrLn stderr (printf "scanned blk%05d.dat, %d of %d" number finished (length toScan))
+      doubts = bench.survey.pairing.doubts
+  (result, time) <- timed $ case options.fileRange of
+    Nothing -> Scan.scanWithPlan plan bench.folders bench.folder chain doubts report
+    Just _ -> Scan.scanPart plan bench.folders bench.folder chain doubts toScan report
+  either (\failure -> putStrLn ("failed: " <> Scan.describeFailure failure) >> exitFailure) (`printScanned` time) result
+  line "files: most open files" . snd =<< readIORef progress
+  where
+    inside (first, final) number = first <= number && number <= final
+
+-- | The lines of the plan of step 2, and of the chain that it is for.
+printPlan :: Plan -> ChainSize -> IO ()
+printPlan plan size = do
+  let estimate = estimateRecords size
   line "chain: transactions" size.transactions
   line "chain: bytes of the blocks" size.blockBytes
   line "chain: largest block file with its undo file, bytes" size.largestFile
@@ -200,49 +275,33 @@ scanStep bench marker = do
   line "plan: bytes of a buffer" plan.bufferBytes
   line "plan: bucket files" (bucketFiles plan)
   line "plan: memory that the plan holds, bytes" (planMemory plan size)
-  line "scan: files" (length toScan)
-  progress <- newIORef (0 :: Int, 0 :: Int)
-  let report number = do
-        opened <- openFiles
-        (finished, _) <- atomicModifyIORef' progress (\(n, most) -> let next = (n + 1, max most opened) in (next, next))
-        hPutStrLn stderr (printf "scanned blk%05d.dat, %d of %d" number finished (length toScan))
-      doubts = bench.survey.pairing.doubts
-  (result, time) <- timed $ case options.fileRange of
-    Nothing -> Scan.scanWithPlan plan bench.folders bench.folder chain doubts report
-    Just _ -> Scan.scanPart plan bench.folders bench.folder chain doubts toScan report
-  case result of
-    Left failure -> putStrLn ("failed: " <> Scan.describeFailure failure) >> exitFailure
-    Right done -> do
-      printMarker done.marker
-      case done.cost of
-        Nothing -> putStrLn "scan: nothing to do, the marker of this chain is there"
-        Just cost -> printCost cost time
-  line "files: most open files" . snd =<< readIORef progress
-  where
-    inside (first, final) number = first <= number && number <= final
+
+-- | What step 2 left, and what it cost when it ran.
+printScanned :: Scan.Scanned -> Double -> IO ()
+printScanned done time = do
+  printMarker done.marker
+  maybe (putStrLn "scan: nothing to do, the marker of this chain is there") (`printCost` time) done.cost
 
 -- | Step 3, on what step 2 left: runs it, and prints its counts and its
 -- cost. Nothing here calls step 2.
 spendersStep :: Bench -> IO ()
 spendersStep bench = do
-  let settings =
-        Spenders.Settings
-          { folders = bench.folders,
-            machine = bench.machine,
-            spendFiles = if bench.options.deleteSpends then Spenders.DeleteSpendFiles else Spenders.KeepSpendFiles
-          }
-      report range = hPutStrLn stderr (printf "joined the range of heights %d" range)
-  (result, time) <- timed (Spenders.spendersToFiles settings bench.folder bench.survey.tree bench.survey.pairing report)
-  case result of
-    Left failure -> putStrLn ("failed: " <> Spenders.describeSpendersFailure failure) >> exitFailure
-    Right done -> do
-      line "spenders: tip height" done.marker.tipHeight
-      line "spenders: outputs" done.marker.outputs
-      line "spenders: outputs with a spender" done.marker.spent
-      line "spenders: outputs with no spender" done.marker.unspent
-      case done.cost of
-        Nothing -> putStrLn "spenders: nothing to do, the marker of this chain is there"
-        Just cost -> printSpendersCost done.marker cost time
+  let report range = hPutStrLn stderr (printf "joined the range of heights %d" range)
+  (result, time) <- timed (Spenders.spendersToFiles (stepSettings bench) bench.folder bench.survey.tree bench.survey.pairing report)
+  either (\failure -> putStrLn ("failed: " <> Spenders.describeSpendersFailure failure) >> exitFailure) (`printSpent` time) result
+
+-- | What a step alone is given.
+stepSettings :: Bench -> Step.Settings
+stepSettings bench = Step.Settings {folders = bench.folders, machine = bench.machine}
+
+-- | What step 3 left, and what it cost when it ran.
+printSpent :: Spenders.Spent -> Double -> IO ()
+printSpent done time = do
+  line "spenders: tip height" done.marker.tipHeight
+  line "spenders: outputs" done.marker.outputs
+  line "spenders: outputs with a spender" done.marker.spent
+  line "spenders: outputs with no spender" done.marker.unspent
+  maybe (putStrLn "spenders: nothing to do, the marker of this chain is there") (\cost -> printSpendersCost done.marker cost time) done.cost
 
 -- | What step 3 cost: its time, its speed, its tasks, and the share of
 -- each kind of work in the time that the threads spent, summed.
@@ -271,17 +330,16 @@ printSpendersCost marker cost time = do
 -- cost. Nothing here calls step 2.
 txidsStep :: Bench -> IO ()
 txidsStep bench = do
-  let settings = Txids.Settings {folders = bench.folders, machine = bench.machine, deleteStarts = False}
-  (result, time) <- timed (Txids.buildTxids settings)
-  case result of
-    Left failure -> putStrLn ("failed: " <> Txids.describeTxidsFailure failure) >> exitFailure
-    Right done -> do
-      line "txids: tip height" done.marker.tipHeight
-      line "txids: transactions" done.marker.transactions
-      line "txids: buckets" done.marker.buckets
-      case done.cost of
-        Nothing -> putStrLn "txids: nothing to do, the marker of this chain is there"
-        Just cost -> printTxidsCost cost time
+  (result, time) <- timed (Txids.buildTxids (stepSettings bench) (\_ -> pure ()))
+  either (\failure -> putStrLn ("failed: " <> Txids.describeTxidsFailure failure) >> exitFailure) (`printTxids` time) result
+
+-- | What step 5 left, and what it cost when it ran.
+printTxids :: Txids.Written -> Double -> IO ()
+printTxids done time = do
+  line "txids: tip height" done.marker.tipHeight
+  line "txids: transactions" done.marker.transactions
+  line "txids: buckets" done.marker.buckets
+  maybe (putStrLn "txids: nothing to do, the marker of this chain is there") (`printTxidsCost` time) done.cost
 
 -- | What step 5 cost: its time, its passes, and the share of each kind
 -- of work in the time that the threads spent, summed.
@@ -307,29 +365,23 @@ printTxidsCost cost time = do
 -- counts and its cost. Nothing here calls another step.
 addressesStep :: Bench -> IO ()
 addressesStep bench = do
-  let settings =
-        Addresses.Settings
-          { folders = bench.folders,
-            machine = bench.machine,
-            bucketFiles = if bench.options.deleteBuckets then Addresses.DeleteBucketFiles else Addresses.KeepBucketFiles
-          }
-      report bucket = hPutStrLn stderr (printf "wrote the addresses of bucket %d" bucket)
-  (result, time) <- timed (Addresses.addressesToFiles settings bench.folder report)
-  case result of
-    Left failure -> putStrLn ("failed: " <> Addresses.describeAddressesFailure failure) >> exitFailure
-    Right done -> do
-      line "addresses: tip height" done.marker.tipHeight
-      line "addresses: address keys" done.marker.addresses
-      line "addresses: bytes of the file" done.marker.bytes
-      line "addresses: bytes of the table of first keys" done.marker.keysBytes
-      line "addresses: transactions of all the histories" done.marker.transactions
-      line "addresses: unspent outputs" done.marker.unspent
-      line "addresses: satoshis received, summed" (toInteger done.marker.received)
-      line "addresses: satoshis of the balances, summed" (toInteger done.marker.balance)
-      line "addresses: outputs that a later transaction replaced" done.marker.replaced
-      case done.cost of
-        Nothing -> putStrLn "addresses: nothing to do, the marker of this chain is there"
-        Just cost -> printAddressesCost done.marker cost time
+  let report bucket = hPutStrLn stderr (printf "wrote the addresses of bucket %d" bucket)
+  (result, time) <- timed (Addresses.addressesToFiles (stepSettings bench) bench.folder report)
+  either (\failure -> putStrLn ("failed: " <> Addresses.describeAddressesFailure failure) >> exitFailure) (`printAddresses` time) result
+
+-- | What step 4 left, and what it cost when it ran.
+printAddresses :: Addresses.Written -> Double -> IO ()
+printAddresses done time = do
+  line "addresses: tip height" done.marker.tipHeight
+  line "addresses: address keys" done.marker.addresses
+  line "addresses: bytes of the file" done.marker.bytes
+  line "addresses: bytes of the table of first keys" done.marker.keysBytes
+  line "addresses: transactions of all the histories" done.marker.transactions
+  line "addresses: unspent outputs" done.marker.unspent
+  line "addresses: satoshis received, summed" (toInteger done.marker.received)
+  line "addresses: satoshis of the balances, summed" (toInteger done.marker.balance)
+  line "addresses: outputs that a later transaction replaced" done.marker.replaced
+  maybe (putStrLn "addresses: nothing to do, the marker of this chain is there") (\cost -> printAddressesCost done.marker cost time) done.cost
 
 -- | What step 4 cost: its time, its speed, its tasks, and the share of
 -- each kind of work in the time that the threads spent, summed.
@@ -401,7 +453,7 @@ parseOptions :: [String] -> Either String Options
 parseOptions = \case
   folder : index : rest
     | not ("--" `isPrefixOf` folder) && not ("--" `isPrefixOf` index) ->
-        go (Options folder index Nothing btc Nothing Nothing False False Nothing Nothing Nothing Nothing Nothing Nothing Nothing) rest
+        go (Options folder index Nothing btc Nothing Nothing False unsettled Nothing Nothing Nothing Nothing Nothing Nothing Nothing) rest
   _ -> Left "the blocks folder or the index folder is missing"
   where
     go options = \case
@@ -410,8 +462,8 @@ parseOptions = \case
       "--network" : name : rest -> maybe (Left ("no network " <> name)) (\net -> go options {chosenNetwork = net} rest) (netByName name)
       "--memory" : size : rest | Just bytes <- sizeBytes size -> go options {memoryLimit = Just bytes} rest
       "--step" : n : rest | Just step <- readMaybe n, step `elem` [2, 3, 4, 5 :: Int] -> go options {onlyStep = Just step} rest
-      "--delete-spends" : rest -> go options {deleteSpends = True} rest
-      "--delete-buckets" : rest -> go options {deleteBuckets = True} rest
+      "--keep" : rest -> go options {keep = True} rest
+      "--unsettled" : n : rest | Just count <- readMaybe n, count >= 0 -> go options {unsettledCount = count} rest
       "--files" : range : rest
         | (first, '-' : final) <- span isDigit range,
           Just a <- readMaybe first,
@@ -431,15 +483,15 @@ parseOptions = \case
 -- | How to call the program.
 usage :: String
 usage =
-  "\n\nfirst-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--delete-spends] [--delete-buckets]\n\
+  "\n\nfirst-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--keep] [--unsettled N]\n\
   \            [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]\n\
   \  --step           the one step to run, on what the steps before it left: 2, the scan, 3, the spenders, 4, the addresses,\n\
-  \                   which needs steps 3 and 5, or 5, the transaction ids\n\
+  \                   which needs steps 3 and 5, or 5, the transaction ids. Without it, the whole build.\n\
   \  --build          the folder of the temporary files, instead of the index folder\n\
   \  --network        btc (the default), btctest, btctest4, btcreg, bch, ...\n\
   \  --memory         the memory that the whole program may use: bytes, or with M or G for MiB or GiB\n\
-  \  --delete-spends  step 3 deletes the spend records of step 2 when it is complete\n\
-  \  --delete-buckets step 4 deletes the funding records and the history records of step 2 when it is complete\n\
+  \  --keep           the whole build keeps its temporary files\n\
+  \  --unsettled      the blocks at the top of the chain that the whole build leaves out: 100 by default\n\
   \  --files          the numbers of the first and of the last block file to scan: a measure of step 2, with no marker\n\
   \  --scanners       the block files scanned at once, instead of the count of the plan\n\
   \  --readers        the block files read at once\n\

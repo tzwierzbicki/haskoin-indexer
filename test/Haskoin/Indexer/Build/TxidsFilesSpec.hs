@@ -17,9 +17,9 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "the names of the files" $
-    it "puts txids and its table txids.keys in the index folder, and the marker and same-starts in the folder txids of the build folder" $
+    it "puts txids and its table txids.keys in the index folder, and the marker and same-starts in the folder id-file of the build folder" $
       map ($ folders) [txidsFile, txidKeysFile, txidsMarkerFile, sameStartsFile]
-        `shouldBe` ["/index/txids", "/index/txids.keys", "/build/txids/complete", "/build/txids/same-starts"]
+        `shouldBe` ["/index/txids", "/index/txids.keys", "/build/id-file/complete", "/build/id-file/same-starts"]
 
   describe "encodeSameStarts" $ do
     it "writes the name and the version of the file, then the count of each group and its numbers, least significant byte first" $
@@ -80,13 +80,13 @@ spec = do
         readTxidsMarker (ScanFolders out out) `shouldReturn` Nothing
     it "gives nothing for a marker that does not decode" $
       withFolderOf [] $ \out -> do
-        createDirectoryIfMissing True (out </> "txids")
-        BS.writeFile (out </> "txids" </> "complete") "half a mark"
+        createDirectoryIfMissing True (out </> "id-file")
+        BS.writeFile (out </> "id-file" </> "complete") "half a mark"
         readTxidsMarker (ScanFolders out out) `shouldReturn` Nothing
     it "gives the marker of the folder" $
       withFolderOf [] $ \out -> do
-        createDirectoryIfMissing True (out </> "txids")
-        BS.writeFile (out </> "txids" </> "complete") (encodeTxidsMarker marker)
+        createDirectoryIfMissing True (out </> "id-file")
+        BS.writeFile (out </> "id-file" </> "complete") (encodeTxidsMarker marker)
         readTxidsMarker (ScanFolders out out) `shouldReturn` Just marker
   where
     folders = ScanFolders "/index" "/build"

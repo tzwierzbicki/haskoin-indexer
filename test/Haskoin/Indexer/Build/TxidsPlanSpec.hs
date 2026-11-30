@@ -38,12 +38,14 @@ spec = do
     it "says that this plan holds the chunks, all the records, the tables and the counts" $
       -- 24 × 33,554,432 + 17,870,493,108 + 2 × 61,140,506 + 1,520,832
       planMemory (planTxids (Machine 24 (32 * gib) 1024) mainnet) mainnet `shouldBe` 18799601320
-    it "gives a memory too small for two buckets of 64 MiB in a group smaller buckets, of half a group each" $
+    it "keeps buckets of 64 MiB, two to a group, with a memory too small for two of them" $
       -- 268,435,456 less 33,554,432, less 2 chunks, twice 61,140,506 and
-      -- 1,520,832: 43,970,316 bytes for a group. Twice the records, in
-      -- groups of that size: 35,740,986,216 / 43,970,316 = 812.8
+      -- 1,520,832 leaves 43,970,316 bytes, below 2 × 67,108,864
       planTxids (Machine 2 (256 * mib) 1024) mainnet
-        `shouldBe` Plan {tasks = 2, buckets = 813, chunkStarts = 4194304, groupBytes = 43970316}
+        `shouldBe` Plan {tasks = 2, buckets = 267, chunkStarts = 4194304, groupBytes = 134217728}
+    it "gives a budget of no memory one thread, 267 buckets and groups of two buckets" $
+      planTxids (Machine 4 0 1024) mainnet
+        `shouldBe` Plan {tasks = 1, buckets = 267, chunkStarts = 4194304, groupBytes = 134217728}
     it "gives no more threads than chunks of a quarter of the memory" $
       -- 4 chunks of 33,554,432 are a quarter of 512 MiB
       (planTxids (Machine 24 (512 * mib) 1024) mainnet).tasks `shouldBe` 4

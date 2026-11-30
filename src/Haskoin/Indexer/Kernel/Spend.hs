@@ -69,6 +69,7 @@ module Haskoin.Indexer.Kernel.Spend
     spendSize,
     joinSpends,
     placeSpender,
+    spenderAt,
 
     -- * A whole range at once
     kernelSpenders,
@@ -172,11 +173,17 @@ joinSpends blocks chainTxs table slots records count part =
 -- kernel does: least significant byte first. An output that has a
 -- spender keeps it: its number is given, and nothing is written.
 placeSpender :: Ptr Word32 -> Int -> Word32 -> IO (Maybe Word32)
-placeSpender part output spender = do
+placeSpender part output spender =
+  spenderAt part output >>= \case
+    Nothing -> Nothing <$ pokeElemOff part output (fromLittle spender)
+    earlier -> pure earlier
+
+-- | The spender that an output of the part of a range has, by the rank
+-- of the output in the range, or nothing when it has none yet.
+spenderAt :: Ptr Word32 -> Int -> IO (Maybe Word32)
+spenderAt part output = do
   earlier <- peekElemOff part output
-  if earlier /= noSpender
-    then pure (Just (fromLittle earlier))
-    else Nothing <$ pokeElemOff part output (fromLittle spender)
+  pure (if earlier == noSpender then Nothing else Just (fromLittle earlier))
 
 -- | A number of 4 bytes that was read from bytes with the least
 -- significant first, as the processor has it, and back.

@@ -89,16 +89,6 @@ spec = do
       taskShare 3000000 (work 10 1000 3000) `shouldBe` 2657632
     it "is the whole shared memory for a task that needs more, which then runs alone" $
       taskShare 1000000 (work 10 1000 3000) `shouldBe` 1000000
-
-  describe "atOnce" $ do
-    it "is the tasks of the size of the largest range that the shared memory holds: 2 of 2,657,632 bytes in 6,000,000" $
-      atOnce (machine 4 0) 6000000 [work 10 1000 3000, work 10 1000 3000, work 5 10 20] `shouldBe` 2
-    it "is not above the processors" $
-      atOnce (machine 2 0) 60000000 [work 10 1000 3000, work 10 1000 3000, work 5 10 20] `shouldBe` 2
-    it "is not above the ranges" $
-      atOnce (machine 8 0) 60000000 [work 10 1000 3000, work 10 1000 3000, work 5 10 20] `shouldBe` 3
-    it "is one when the shared memory holds no task" $
-      atOnce (machine 4 0) 100 [work 10 1000 3000] `shouldBe` 1
   where
     firstTxs = VU.fromList [0, 1, 3, 6, 7, 10]
     firstOutputs = VU.fromList [0, 2, 5, 9, 10, 15]

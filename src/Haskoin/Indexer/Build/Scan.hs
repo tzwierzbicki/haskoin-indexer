@@ -21,7 +21,11 @@
 -- the id of each transaction in two flat files, the spend records in a
 -- file for each range of heights, the funding and the history records in
 -- a file for each bucket of address keys, the totals of each block, and
--- a marker. No later step reads a block again.
+-- a marker. The later steps read a block again in two rare cases only:
+-- step 3 reads two blocks for each spend of a transaction of a block
+-- that has another transaction with the same first 8 bytes of id (none
+-- on mainnet), and step 4 reads the whole ids of the transactions that
+-- share the first 8 bytes of their id (four on mainnet).
 --
 -- == How
 --
@@ -55,10 +59,17 @@
 --
 -- A run that finds the marker of the chain that it is asked to scan does
 -- nothing. Any other run starts step 2 from nothing: it deletes the
--- marker first, then the folder @scan@ of the build folder with all that
--- is in it, and @txs.dat@ of the index folder. Nothing of a run that
+-- manifest of the index and the markers of the later steps, then its
+-- own marker, then the folder @scan@ of the build folder with all that
+-- is in it, and @txs.dat@ of the index folder
+-- ('Haskoin.Indexer.Build.Step.startOver'). Nothing of a run that
 -- stopped is used again: a file that was half written has no record of
 -- where it stopped, and the step is a few minutes.
+--
+-- The first build deletes the temporary files of the step when the
+-- steps that read them are complete ('releaseParts'). The marker then
+-- says which parts are gone, and a step that needs one of them refuses
+-- to run: step 2 must run again.
 --
 -- == A block that fails
 --
@@ -78,7 +89,6 @@
 -- An 'IOError', such as a drive that is full, is thrown as it is.
 module Haskoin.Indexer.Build.Scan
   ( -- * The step
-    Settings (..),
     scanToFiles,
     scanWithPlan,
     scanPart,
@@ -90,8 +100,9 @@ module Haskoin.Indexer.Build.Scan
     ScanFailure (..),
     describeFailure,
 
-    -- * The open files of the process
-    raiseOpenFiles,
+    -- * The parts that the build deletes
+    releaseParts,
+
   )
 where
 
@@ -99,7 +110,7 @@ import Control.Concurrent.Async (concurrently, mapConcurrently_, replicateConcur
 import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (Exception, IOException, bracket, finally, mask_, throwIO, try)
+import Control.Exception (Exception, bracket, finally, mask_, throwIO, try)
 import Control.Monad (filterM, forM_, replicateM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -107,7 +118,7 @@ import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortOn)
+import Data.List (nub, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -122,9 +133,11 @@ import Data.Serialize (decode)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Build.BucketFiles
 import Haskoin.Indexer.Build.Doubt (Claim (..), Settled (..), claims, holdsClaims, settleUndo)
-import Haskoin.Indexer.Build.Drive (createFlat, removeIfThere, syncFile, syncFolder, timed, writeAt, writeDurably)
+import Haskoin.Indexer.Build.Drive (createFlat, syncFile, syncFolder, timed, writeAt, writeDurably)
 import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Build.ScanPlan
+import Haskoin.Indexer.Build.Step (Settings (..), Step (ScanStep), startOver)
+import Haskoin.Indexer.Build.Tip (chainPlaces)
 import Haskoin.Indexer.Kernel.Route (Buckets, RouteError, Selector (..), drain, route, withBuckets)
 import Haskoin.Indexer.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..), unmaskInPlace)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, Batch (..), BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords, withRecordScans)
@@ -135,24 +148,13 @@ import Haskoin.Indexer.Node.UndoFiles (checksumSize, decodeUndo)
 import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..))
 import Haskoin.Indexer.Scan.Plan (FileBlocks (..), fileBlocks, fileJobs, filesOfChain, firstTxNumbers, recordCapacity, recordsEnd, undoEnd)
 import Haskoin.Indexer.Scan.Totals (FailedBlock (..), Failure (..))
-import System.Directory (createDirectoryIfMissing, removePathForcibly)
+import System.Directory (removePathForcibly)
 import System.FilePath ((</>))
 import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, openFd)
-import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
 import Text.Printf (printf)
-
--- | What step 2 is given besides the chain.
-data Settings = Settings
-  { -- | the folder of the index and the folder of the temporary files
-    folders :: !ScanFolders,
-    -- | the processors, the memory and the open files that the step may
-    -- use
-    machine :: !Machine
-  }
-  deriving (Eq, Show)
 
 -- | A step 2 that is complete.
 data Scanned = Scanned
@@ -270,23 +272,6 @@ describeFailure = \case
         failed.place.offset
         (fileName BlockFile failed.place.file)
 
--- | Raises the limit of the open files of the process to the most that
--- the system allows it, and gives that limit: for
--- 'Haskoin.Indexer.Build.ScanPlan.openFiles'. The usual limit of 1,024
--- is one that a process may raise by itself. A limit that the system
--- does not tell is given as 1,024.
-raiseOpenFiles :: IO Int
-raiseOpenFiles = do
-  limits <- getResourceLimit ResourceOpenFiles
-  -- A system that refuses leaves the limit as it was
-  _ <- try (setResourceLimit ResourceOpenFiles limits {softLimit = limits.hardLimit}) :: IO (Either IOException ())
-  count . (.softLimit) <$> getResourceLimit ResourceOpenFiles
-  where
-    count = \case
-      ResourceLimit files -> fromIntegral (min files 1000000000)
-      ResourceLimitInfinity -> 1000000000
-      ResourceLimitUnknown -> 1024
-
 -- | The plan of step 2 for these settings and this chain.
 planOf :: Settings -> ChainMap -> Plan
 planOf settings chain = planScan settings.machine (chainSize firstTxs (filesOfChain chain)) firstTxs
@@ -314,7 +299,7 @@ scanWithPlan plan folders node chain doubts report = do
   case found of
     Just marker | marker.tipHeight == tip.height && marker.tipHash == tip.hash -> pure (Right (Scanned marker Nothing))
     _ -> try $ do
-      startOver folders
+      startOver folders ScanStep
       (marker, cost) <- scanFromNothing plan folders node chain doubts (filesOfChain chain) (writeDurably (markerFile folders) . encodeMarker) report
       pure (Scanned marker (Just cost))
   where
@@ -330,24 +315,28 @@ scanWithPlan plan folders node chain doubts report = do
 -- counts are those of the blocks that were scanned.
 scanPart :: Plan -> ScanFolders -> BlocksFolder -> ChainMap -> [Doubt] -> [FileBlocks] -> (Int -> IO ()) -> IO (Either ScanFailure Scanned)
 scanPart plan folders node chain doubts files report = try $ do
-  startOver folders
+  startOver folders ScanStep
   (marker, cost) <- scanFromNothing plan folders node chain doubts files (const (pure ())) report
   pure (Scanned marker (Just cost))
 
--- | Deletes all that step 2 writes, the marker first, and makes its
--- folders again, empty.
-startOver :: ScanFolders -> IO ()
-startOver folders = do
-  createDirectoryIfMissing True (scanFolder folders)
-  createDirectoryIfMissing True folders.index
-  -- The marker goes first, and its removal is on the drive before any
-  -- other file is touched: a marker never stands beside files that are
-  -- not whole
-  removeIfThere (markerFile folders)
-  syncFolder (scanFolder folders)
-  removePathForcibly (scanFolder folders)
-  removeIfThere (txsFile folders)
-  createDirectoryIfMissing True (scanFolder folders)
+-- | Deletes these parts of the temporary files of a complete step 2:
+-- writes the marker again with the parts among those that are gone,
+-- then deletes their files, and gives the parts that the marker did not
+-- name yet. A part that is gone already is deleted again, which does
+-- nothing when its files are gone too: a run that stopped between the
+-- marker and the files leaves them, and the next one deletes them. Does
+-- nothing without a marker.
+releaseParts :: ScanFolders -> [ScanPart] -> IO [ScanPart]
+releaseParts folders parts =
+  readMarker folders >>= \case
+    Nothing -> pure []
+    Just marker -> do
+      let released = sort (nub (marker.released <> parts))
+      unless (released == marker.released) $
+        writeDurably (markerFile folders) (encodeMarker marker {released})
+      forM_ (concatMap (partPaths folders) parts) removePathForcibly
+      syncFolder (scanFolder folders)
+      pure (filter (`notElem` marker.released) (nub parts))
 
 -- | The bucket files that a plan has for a kind of record.
 bucketsOf :: Plan -> RecordKind -> Int
@@ -684,6 +673,7 @@ finish run transactions = do
     Marker
       { tipHeight = tip.height,
         tipHash = tip.hash,
+        places = chainPlaces run.chain,
         transactions,
         inputs = summed (.inputCount),
         outputs = summed (.outputCount),
@@ -691,7 +681,8 @@ finish run transactions = do
         spendCounts,
         fundingCounts,
         historyCounts,
-        idBuckets = run.plan.idBuckets
+        idBuckets = run.plan.idBuckets,
+        released = []
       }
   where
     tip = (chainTip run.chain).block

@@ -58,6 +58,9 @@ library
       Haskoin.Indexer.Build.BucketFiles
       Haskoin.Indexer.Build.Doubt
       Haskoin.Indexer.Build.Drive
+      Haskoin.Indexer.Build.FirstBuild
+      Haskoin.Indexer.Build.Machine
+      Haskoin.Indexer.Build.Marker
       Haskoin.Indexer.Build.Replaced
       Haskoin.Indexer.Build.Scan
       Haskoin.Indexer.Build.ScanFiles
@@ -66,6 +69,7 @@ library
       Haskoin.Indexer.Build.SpendersFiles
       Haskoin.Indexer.Build.SpendersPlan
       Haskoin.Indexer.Build.SpendJoin
+      Haskoin.Indexer.Build.Step
       Haskoin.Indexer.Build.Tasks
       Haskoin.Indexer.Build.Tip
       Haskoin.Indexer.Build.Twins
@@ -180,6 +184,8 @@ test-suite spec
       Haskoin.Indexer.Build.BucketFilesSpec
       Haskoin.Indexer.Build.DoubtSpec
       Haskoin.Indexer.Build.DriveSpec
+      Haskoin.Indexer.Build.FirstBuildSpec
+      Haskoin.Indexer.Build.MachineSpec
       Haskoin.Indexer.Build.MarkCases
       Haskoin.Indexer.Build.ReplacedSpec
       Haskoin.Indexer.Build.Runs
@@ -190,6 +196,7 @@ test-suite spec
       Haskoin.Indexer.Build.SpendersPlanSpec
       Haskoin.Indexer.Build.SpendersSpec
       Haskoin.Indexer.Build.SpendJoinSpec
+      Haskoin.Indexer.Build.StepSpec
       Haskoin.Indexer.Build.TasksSpec
       Haskoin.Indexer.Build.TipSpec
       Haskoin.Indexer.Build.TwinsSpec
