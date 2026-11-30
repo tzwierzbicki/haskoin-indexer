@@ -42,8 +42,9 @@ module Haskoin.Indexer.Scan.Record
     BlockScan (..),
     blockWeight,
 
-    -- * For the binding of the kernel
+    -- * For the bindings of the kernel
     peekHash,
+    pokeHash,
   )
 where
 

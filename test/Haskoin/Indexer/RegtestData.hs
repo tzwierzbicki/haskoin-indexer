@@ -23,8 +23,10 @@ module Haskoin.Indexer.RegtestData
     loadBlockFile,
     loadUndoFile,
     loadUnmaskedBlockFile,
+    loadUnmaskedUndoFile,
     loadBlocks,
     loadBlockAt,
+    loadUndoRecords,
     withFolderOf,
 
     -- * The node's description of its chain
@@ -102,9 +104,17 @@ loadUndoFile = BS.readFile . printf "%s/rev%05d.dat" blocksFolder
 -- modulo 8 of the key. The zero bytes that the node reserved at the end of
 -- @blk00004.dat@ then read as the key, repeated.
 loadUnmaskedBlockFile :: Int -> IO ByteString
-loadUnmaskedBlockFile number = do
-  key <- loadXorKey
-  BS.pack . zipWith xor (cycle (BS.unpack key)) . BS.unpack <$> loadBlockFile number
+loadUnmaskedBlockFile number = unmasked <$> loadXorKey <*> loadBlockFile number
+
+-- | The bytes of the undo file with this number, 0 to 4, with the mask
+-- taken off, as 'loadUnmaskedBlockFile' does.
+loadUnmaskedUndoFile :: Int -> IO ByteString
+loadUnmaskedUndoFile number = unmasked <$> loadXorKey <*> loadUndoFile number
+
+-- | The bytes of a file from its first byte, with the mask of a key taken
+-- off.
+unmasked :: ByteString -> ByteString -> ByteString
+unmasked key = BS.pack . zipWith xor (cycle (BS.unpack key)) . BS.unpack
 
 -- | The bytes of each of the 250 blocks of the block files, unmasked, by
 -- the hash of the block as @files.json@ has it.
@@ -125,6 +135,19 @@ loadBlockAt height = do
   node <- (!! height) <$> loadChain
   blocks <- loadBlocks
   pure (node.txCount, blocks Map.! node.hash)
+
+-- | The undo record of each of the 246 blocks that have one, unmasked, by
+-- the hash of the block as @files.json@ has it: the undo data, then its
+-- checksum of 32 bytes.
+loadUndoRecords :: IO (Map Text ByteString)
+loadUndoRecords = do
+  files <- loadFiles
+  Map.unions <$> mapM recordsOf (zip [0 ..] files.undoFiles)
+  where
+    recordsOf :: (Int, NodeUndoFile) -> IO (Map Text ByteString)
+    recordsOf (number, file) = do
+      bytes <- loadUnmaskedUndoFile number
+      pure (Map.fromList [(r.block, BS.take (r.size + 32) (BS.drop r.offset bytes)) | r <- file.records])
 
 -- | Runs an action on a new folder that holds copies of these files of
 -- the regtest folder, such as @blk00000.dat@, then removes it.

@@ -13,7 +13,19 @@ import Haskoin.Indexer.Scan.Totals
 import Test.Hspec
 
 spec :: Spec
-spec = describe "Totals" $ do
+spec = do
+  totalsSpec
+  describe "RecordTotals" $ do
+    it "adds the totals of the blocks, the fees and the counts of the records of two sets of files" $
+      -- Fees that pass 64 bits together: 2^63 + 2^63 = 2^64
+      RecordTotals mempty {blocks = 1} 9223372036854775808 10 20 30 <> RecordTotals mempty {blocks = 2} 9223372036854775808 1 2 3
+        `shouldBe` RecordTotals mempty {blocks = 3} 18446744073709551616 11 22 33
+    it "is the totals of no block and no record when nothing was scanned" $
+      (mempty :: RecordTotals) `shouldBe` RecordTotals (Totals 0 0 0 0 0 0 0 0 0 []) 0 0 0 0
+
+-- | The totals of the scan of the ids.
+totalsSpec :: Spec
+totalsSpec = describe "Totals" $ do
   it "adds every count of two sets of files" $
     (later <> earlier) {failed = []}
       `shouldBe` Totals {files = 3, blocks = 30, txs = 300, witnessTxs = 200, inputs = 500, outputs = 700, bytes = 9000, baseBytes = 7000, amount = 18446744073709551616, failed = []}

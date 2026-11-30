@@ -77,13 +77,20 @@ module Haskoin.Indexer.Kernel.Scan
     -- * The mask of the files
     unmask,
     unmaskInPlace,
+
+    -- * The structures of the kernel
+    -- $structures
+    KernelPlace (..),
+    kernelPlace,
+    KernelBlock (..),
+    scanError,
   )
 where
 
+import Control.Exception (bracket)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BI
-import Control.Exception (bracket)
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.List (scanl')
 import Data.Vector.Storable qualified as VS
@@ -113,13 +120,20 @@ data BlockPlace = BlockPlace
   }
   deriving (Eq, Show)
 
+-- $structures
+-- The structures of the C header that both scans share, for
+-- "Haskoin.Indexer.Kernel.ScanRecords", the binding of the scan with
+-- records. Nothing else needs them.
+
 -- | A block that the kernel refused.
 data ScanError = ScanError
   { refusal :: !Refusal,
-    -- | The offset in the block of the field that is wrong or cut. The
-    -- size of the block for 'Mutated', and 0 for a block that was not
-    -- read: 'OutsideBuffer', and 'WrongTxCount' for a count that no block
-    -- of this size can have.
+    -- | The offset of the field that is wrong or cut: in the block, or in
+    -- the undo data for a refusal that names the undo data. The size of
+    -- the block for 'Mutated' and 'WrongRoot', and 0 for a block that
+    -- was not read: 'OutsideBuffer', 'UndoOutsideBuffer', 'UndoChecksum',
+    -- 'TxNumberOverflow', and 'WrongTxCount' for a count that no block of
+    -- this size can have.
     offset :: !Int
   }
   deriving (Eq, Show)
@@ -151,13 +165,56 @@ data Refusal
     -- tree: a block with transactions twice, which has the merkle root of
     -- the block without the copies (CVE-2012-2459).
     Mutated
-  | -- | the amounts of the outputs do not sum in 64 bits
+  | -- | the amounts of the outputs of the block, or its fees, do not sum
+    -- in 64 bits
     AmountOverflow
   | -- | the place of the block is not inside the bytes
     OutsideBuffer
-  | -- | The records do not fit in their array. This binding sizes the
-    -- array from the places, so it never gives this.
+  | -- | The records do not fit in their arrays. The bindings size the
+    -- arrays from the blocks, so they never give this.
     NoRoom
+  | -- | The place of the undo record, with its checksum, is not inside
+    -- the bytes of the undo file. From here to 'UndoAmountOverflow', the
+    -- undo record is what is wrong, the offset is one of the undo data,
+    -- and only the scan with records gives the refusal.
+    UndoOutsideBuffer
+  | -- | The checksum of the undo record is not the one of its undo data
+    -- after the hash of the block before: a record that is damaged, or
+    -- that the node is writing, or the record of another block.
+    UndoChecksum
+  | -- | the undo data ends inside a field
+    UndoTruncated
+  | -- | A number of the undo data does not fit in its field, or a compact
+    -- size is not in its shortest form or is above 33,554,432.
+    UndoBadNumber
+  | -- | The undo data has not one entry for each transaction but the
+    -- coinbase, or a block with such transactions has no undo record.
+    UndoTxCount
+  | -- | An entry of the undo data has not one output for each input of
+    -- its transaction: the record of a rival block, when its checksum is
+    -- right.
+    UndoInputCount
+  | -- | bytes are left after the last entry of the undo data
+    UndoTrailingBytes
+  | -- | A spent output has a height of 0: undo data that Bitcoin Core
+    -- wrote before version 0.15, which gives no height for most outputs.
+    -- The first build needs the height: such a node must be reindexed.
+    UndoNoHeight
+  | -- | a spent output has a height above the one of the block
+    UndoHeightAbove
+  | -- | the amounts of the outputs that a transaction spends do not sum
+    -- in 64 bits
+    UndoAmountOverflow
+  | -- | A transaction pays more than the outputs that it spends: the
+    -- amounts of the undo data are not those of this block.
+    NegativeFee
+  | -- | A transaction of the block would have a number above
+    -- 4,294,967,294: the largest number of 32 bits is kept free.
+    TxNumberOverflow
+  | -- | The merkle root of the ids is not the one that was given with the
+    -- block: a byte of a transaction is not the one that the header
+    -- commits to. Only the scan with records compares the roots.
+    WrongRoot
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The scan of the bytes of one block that must have this count of
@@ -271,7 +328,11 @@ blockScan records first block
             inputCount = fromIntegral block.inputCount,
             outputCount = fromIntegral block.outputCount
           }
-  | otherwise = Left (ScanError (refusalOf block.status) (fromIntegral block.stoppedAt))
+  | otherwise = Left (scanError block)
+
+-- | The refusal of a block whose status is not 0.
+scanError :: KernelBlock -> ScanError
+scanError block = ScanError (refusalOf block.status) (fromIntegral block.stoppedAt)
 
 -- | The refusal with this number in the C header, which starts at 1. The
 -- kernel gives no other number. A number that is added to the header and
@@ -302,15 +363,21 @@ instance Storable KernelPlace where
     pokeByteOff p 8 place.size
     pokeByteOff p 12 place.txCount
 
--- | @struct haskoin_indexer_scan_block@, 64 bytes: the totals of a block,
+-- | @struct haskoin_indexer_scan_block@, 88 bytes: the totals of a block,
 -- or the status that refuses it and the place where the scan stopped.
 data KernelBlock = KernelBlock
   { merkleRoot :: !Hash256,
     amount :: !Word64,
+    -- | 0 from the scan of the ids, as are the three counts of records
+    fees :: !Word64,
     baseSize :: !Word32,
     txCount :: !Word32,
+    witnessTxCount :: !Word32,
     inputCount :: !Word32,
     outputCount :: !Word32,
+    spendCount :: !Word32,
+    fundingCount :: !Word32,
+    historyCount :: !Word32,
     status :: !Word32,
     stoppedAt :: !Word32
   }
@@ -319,18 +386,23 @@ data KernelBlock = KernelBlock
 -- the same numbers. Only the kernel writes one, so nothing is written
 -- here.
 instance Storable KernelBlock where
-  sizeOf _ = 64
+  sizeOf _ = 88
   alignment _ = 8
   peek p =
     KernelBlock
       <$> peekHash (castPtr p)
       <*> peekByteOff p 32
       <*> peekByteOff p 40
-      <*> peekByteOff p 44
       <*> peekByteOff p 48
       <*> peekByteOff p 52
       <*> peekByteOff p 56
       <*> peekByteOff p 60
+      <*> peekByteOff p 64
+      <*> peekByteOff p 68
+      <*> peekByteOff p 72
+      <*> peekByteOff p 76
+      <*> peekByteOff p 80
+      <*> peekByteOff p 84
   poke _ _ = pure ()
 
 -- | The true bytes, from bytes as they are in a block or undo file: byte

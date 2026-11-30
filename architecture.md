@@ -309,6 +309,23 @@ a task reads, then scans, so a core waits while its task reads: 8 tasks on 4
 cores were 42% faster than 4. The first build must therefore read ahead of
 its scans, or run more tasks than cores.
 
+The scan with records, which is the whole of step 2 but the writing of
+its files, was measured on ranges of 100 block files of the same node (13.3
+GB of blocks and 2.0 GB of undo data for each range), with the machine
+idle. No block failed.
+
+| | 24 cores | 4 cores, 8 GB allowed | 4 cores, 8 GB allowed |
+|---|---|---|---|
+| Files scanned at once | 24 | 4 | 8 |
+| Speed, blocks and undo data | 3.1 to 3.8 GB a second | 2.0 GB a second | 2.4 GB a second |
+| Most memory, the map included | 4.6 GB | 1.4 GB | 1.9 GB |
+
+A task of this scan holds 170 MB: its block file, its undo file and 13 MB
+of arrays for the records. The records of 100 block files take 4.4 to 4.9
+GB, a third of the bytes of their blocks: 16 bytes for each transaction, 20
+for a spend record, 28 for a funding record and 16 for a history record.
+For the whole chain this gives 254 GB of temporary files at most.
+
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
 
@@ -321,7 +338,7 @@ equal width hold equal amounts, and no merge is needed.
 | | Amount |
 |---|---|
 | Read from the node's files | 897 GB |
-| Temporary files, written then read | 250 GB |
+| Temporary files, written then read | 254 GB at most |
 | Final files written | 96 GB |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
@@ -434,8 +451,12 @@ src/Haskoin/Indexer/
   Kernel/      the bindings of the kernels in C
     Sha256       the hashes that Haskell makes
     Scan         the scan of many blocks of a file in one call, the unmasking
+    ScanRecords  the scan that fills the arrays of the records of step 2
+    Sort         the sort of an array of fixed-size records by a key
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
+    BuildRecord  the records of step 2 of the first build, as C lays them out
+    AddressKey   pure: the address key of a script, with haskoin-core
     Reference    pure: the scan with the decoder of haskoin-core
     Plan         pure: the chain by block file, the memory of a task, how many at once
     Totals       pure: a block checked against the map, the totals of a scan
@@ -467,15 +488,28 @@ haskoin-store does for its own.
   kernel asks the processor once, at run time, whether it has them, and
   uses plain C when it has not.
 - **The scanner of step 2.** It takes one block file and its undo file in
-  memory, and fills buffers with the records of step 2. The code written so
-  far finds each transaction, its sizes, its counts of inputs and outputs
-  and its id, and computes the merkle root of each block. It reads the
-  format as Bitcoin Core does, and refuses what Bitcoin Core refuses. On
-  the whole of mainnet, 978,161 blocks, every merkle root was the one of
-  the header. The 787 GB of the chain took 8 minutes of one core in the
-  kernel: 1.6 GB a second for one thread.
-- **The sort of steps 4 and 5.** It sorts one bucket of fixed-size records
-  in place.
+  memory, and fills arrays with the records of step 2: the place and the
+  start of the id of each transaction, the spend records, the funding and
+  history records with their address keys, and the totals of each block
+  with its fees. It reads the format as Bitcoin Core does, and refuses what
+  Bitcoin Core refuses. It checks the undo record against its block: the
+  checksum, the count of the transactions and of the inputs of each, the
+  heights and the amounts. It computes the merkle root of each block from
+  the ids, and a block with a root that is not the one of its header leaves
+  no record. A second scan of the same code computes the ids only. With
+  that scan, every merkle root of the whole of mainnet, 978,161 blocks, was
+  the one of its header, and the 787 GB of the chain took 8 minutes of one
+  core in the kernel: 1.6 GB a second for one thread. The scan with records
+  agrees with the Haskell reference on 147,981 blocks of 48 files of
+  mainnet, from 2009 to 2026, and one thread scans about 1 GB a second.
+- **The sort of steps 4 and 5.** It sorts an array of fixed-size records in
+  place, by a key that is a range of bytes of each record, compared as
+  unsigned bytes. So a number in a key is written with its most significant
+  byte first. It is a radix sort from the first byte of the key, and needs
+  no memory but its array. On one core it sorts 29 to 42 million records a
+  second, 5 to 9 times as many as `qsort` of the C library: about 5 minutes
+  of one core for steps 4 and 5 together. A version with a second buffer
+  was at most 1.3 times as fast for twice the memory, and was rejected.
 
 Four rules keep the C small and safe:
 
@@ -591,7 +625,8 @@ limits the build.
     for most spent outputs, and the node never writes its undo files again.
     Step 3 of the first build needs the height. So the indexer refuses a
     node whose undo files still hold such records, and asks for a
-    `-reindex` of the node.
+    `-reindex` of the node. The scanner has a status of its own for a spent
+    output with no height.
 
 ## Build order
 

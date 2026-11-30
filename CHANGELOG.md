@@ -15,5 +15,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the proof.
 - Scan of the whole main chain, several block files at once, with each
   block checked against its merkle root.
+- Scanner writes the records of the first build: the places and ids of the
+  transactions, the spends, and the fundings and histories by address key,
+  with the fees of each block, from the block and undo files.
+- Sort kernel in C for the first build: a radix sort in place of
+  fixed-size records by a key of bytes.
 - SHA-256 with the SHA instructions of x86-64 processors, and in plain C on
   the others.

@@ -47,13 +47,13 @@
  * Haskoin.Indexer.Scan.Reference is the slow Haskell function that says
  * what the right result is.
  *
- * What comes next, and where it goes: the outpoint of each input, and the
- * amount and a key of the script of each output, are further arrays of
- * records that haskoin_indexer_scan_blocks fills, each with its capacity.
- * In haskoin_indexer_scan.c the inputs and the outputs are stepped over
- * in two functions, which are the only places to change. The totals of
- * inputs and outputs of a block, which this scan gives, are the sizes of
- * those arrays.
+ * There are two scans, which share the walk of a block.
+ * haskoin_indexer_scan_blocks gives the record of each transaction with
+ * its whole id, and reads no undo data. haskoin_indexer_scan_records is
+ * the scan of step 2 of the first build: it reads each block with its undo
+ * record, which has the outputs that the block spends, and fills five
+ * arrays with what the index is built from. See "The scan with records"
+ * below.
  */
 
 #ifndef HASKOIN_INDEXER_SCAN_H
@@ -89,12 +89,57 @@ enum haskoin_indexer_scan_status {
     HASKOIN_INDEXER_SCAN_TRAILING = 8,
     /* two equal ids, or two equal nodes, side by side in the merkle tree */
     HASKOIN_INDEXER_SCAN_MUTATED = 9,
-    /* the amounts of the outputs do not sum in 64 bits */
+    /* the amounts of the outputs of the block, or its fees, do not sum in
+     * 64 bits */
     HASKOIN_INDEXER_SCAN_AMOUNT = 10,
     /* the place of the block is not inside the buffer */
     HASKOIN_INDEXER_SCAN_OUTSIDE = 11,
     /* the records of the block do not fit in the array of the caller */
     HASKOIN_INDEXER_SCAN_NO_ROOM = 12,
+
+    /* From here to HASKOIN_INDEXER_SCAN_UNDO_AMOUNT, the undo record is
+     * what is wrong, and stopped_at is an offset in the undo data. Only
+     * haskoin_indexer_scan_records gives these and the statuses after
+     * them. */
+
+    /* the place of the undo record, with its checksum, is not inside the
+     * buffer of the undo file */
+    HASKOIN_INDEXER_SCAN_UNDO_OUTSIDE = 13,
+    /* the checksum of the undo record is not the one of its undo data
+     * after the hash of the block before: a record that is damaged, or
+     * that the node is writing, or the record of another block */
+    HASKOIN_INDEXER_SCAN_UNDO_CHECKSUM = 14,
+    /* the undo data ends inside a field */
+    HASKOIN_INDEXER_SCAN_UNDO_TRUNCATED = 15,
+    /* a number of the undo data does not fit in its field, or a compact
+     * size is not in its shortest form or is above 33,554,432 */
+    HASKOIN_INDEXER_SCAN_UNDO_BAD_NUMBER = 16,
+    /* the undo data has not one entry for each transaction but the
+     * coinbase, or a block with such transactions has no undo record */
+    HASKOIN_INDEXER_SCAN_UNDO_TX_COUNT = 17,
+    /* an entry of the undo data has not one output for each input of its
+     * transaction */
+    HASKOIN_INDEXER_SCAN_UNDO_INPUT_COUNT = 18,
+    /* bytes are left after the last entry of the undo data */
+    HASKOIN_INDEXER_SCAN_UNDO_TRAILING = 19,
+    /* a spent output has a height of 0: undo data that Bitcoin Core wrote
+     * before version 0.15, which gives no height for most outputs */
+    HASKOIN_INDEXER_SCAN_UNDO_NO_HEIGHT = 20,
+    /* a spent output has a height above the one of the block */
+    HASKOIN_INDEXER_SCAN_UNDO_HEIGHT = 21,
+    /* the amounts of the outputs that a transaction spends do not sum in
+     * 64 bits */
+    HASKOIN_INDEXER_SCAN_UNDO_AMOUNT = 22,
+
+    /* a transaction pays more than the outputs that it spends */
+    HASKOIN_INDEXER_SCAN_NEGATIVE_FEE = 23,
+    /* A transaction of the block would have a number above 4,294,967,294.
+     * The largest number of 32 bits is kept free, for a caller that needs
+     * a value that is no transaction. */
+    HASKOIN_INDEXER_SCAN_TX_NUMBER = 24,
+    /* The merkle root of the ids is not the one that the caller gave: a
+     * byte of a transaction is not the one that the header commits to. */
+    HASKOIN_INDEXER_SCAN_ROOT = 25,
 };
 
 /*
@@ -131,31 +176,54 @@ struct haskoin_indexer_scan_tx {
 };
 
 /*
- * The result for one block. 64 bytes, with no gap between the fields.
+ * The result for one block. 88 bytes, with no gap between the fields.
  * When status is not HASKOIN_INDEXER_SCAN_OK, every other field but
- * stopped_at is 0, and the records of the transactions of the block hold
- * nothing of use.
+ * stopped_at is 0, and the block has no record in any array of
+ * haskoin_indexer_scan_records. The records of its transactions in the
+ * array of haskoin_indexer_scan_blocks then hold nothing of use.
  */
 struct haskoin_indexer_scan_block {
     /* the merkle root of the ids, in the byte order of the header */
     uint8_t merkle_root[HASKOIN_INDEXER_SCAN_HASH];
     /* the sum of the amounts of the outputs, in satoshis */
     uint64_t amount;
+    /* The sum of the fees of the transactions but the coinbase, in
+     * satoshis: for each, the amounts of the outputs that it spends less
+     * the amounts of its outputs. 0 from haskoin_indexer_scan_blocks,
+     * which does not read the undo data. */
+    uint64_t fees;
     /* bytes of the block without the witness data: its weight is
      * 3 * base_size + its size */
     uint32_t base_size;
     uint32_t tx_count;
-    /* the inputs of all the transactions, the one of the coinbase too */
+    /* the transactions that have a witness: those whose size is not
+     * their size without the witness */
+    uint32_t witness_tx_count;
+    /* the inputs of all the transactions, those of the coinbase too */
     uint32_t input_count;
     uint32_t output_count;
+    /* The spend, funding and history records of the block. 0 from
+     * haskoin_indexer_scan_blocks. The block has tx_count places and
+     * starts of ids. Its spend records are one for each input but those
+     * of its first transaction, which has one input in a block of a
+     * chain. */
+    uint32_t spend_count;
+    uint32_t funding_count;
+    uint32_t history_count;
     /* enum haskoin_indexer_scan_status */
     uint32_t status;
-    /* When the block is refused: the offset in the block of what is wrong.
+    /* When the block is refused: the offset of what is wrong, in the
+     * block, or in the undo data for a status that names the undo data.
      * The field that is cut or wrong, in most cases. The transaction that
-     * has no input or no output. The size of the block for
-     * HASKOIN_INDEXER_SCAN_MUTATED. 0 when the block was not read: a
-     * place outside the buffer or with no room for its records, and a
-     * tx_count of 0. */
+     * has no input or no output, or that pays more than it spends. The
+     * size of the block for HASKOIN_INDEXER_SCAN_MUTATED and
+     * HASKOIN_INDEXER_SCAN_ROOT. The count of an
+     * entry of the undo data for HASKOIN_INDEXER_SCAN_UNDO_INPUT_COUNT,
+     * and the spent output for the statuses of a height and of
+     * HASKOIN_INDEXER_SCAN_UNDO_AMOUNT. 0 when the block was not read: a
+     * place outside the buffer, no room for its records, a tx_count that
+     * no block of this size has, numbers of transactions above 32 bits,
+     * and a wrong checksum. */
     uint32_t stopped_at;
 };
 
@@ -180,6 +248,264 @@ size_t haskoin_indexer_scan_blocks(
     const struct haskoin_indexer_scan_place *places, size_t block_count,
     struct haskoin_indexer_scan_tx *txs, size_t tx_capacity,
     struct haskoin_indexer_scan_block *blocks);
+
+/* ---- The scan with records ---- */
+
+/*
+ * Step 2 of the first build. For each block, with its undo record:
+ *
+ *   - for each transaction, its place (struct haskoin_indexer_scan_tx_place)
+ *     and the start of its id (struct haskoin_indexer_scan_tx_id), in two
+ *     arrays with the same indices;
+ *   - for each input but the one of the coinbase, a spend record;
+ *   - for each output whose script has an address, a funding record;
+ *   - for each input but the one of the coinbase that spends an output
+ *     whose script has an address, a history record;
+ *   - the totals of the block, with its fees.
+ *
+ * The undo data has the outputs that a block spends, in the order of its
+ * inputs: for each, the height of the block that made it, its amount and
+ * its script. So a block is complete by itself, and nothing is looked up
+ * in another block.
+ *
+ * The ids of a block must have the merkle root that the caller gives,
+ * from the header of the map of the chain. The scan of the ids leaves
+ * that comparison to its caller. This one cannot: the records of a block
+ * are in the arrays before its root is known, and a block with a wrong
+ * byte must leave none.
+ *
+ * The undo record is not trusted more than the block. Its checksum must
+ * be the one of its data after the hash of the block before, which the
+ * caller has from the map of the chain. It must have one entry for each
+ * transaction but the coinbase, and each entry one output for each input.
+ * A height must be above 0 and not above the one of the block. Each
+ * disagreement is a status of its own, since the map can give a block the
+ * record of a rival block with the same parent: the caller then tries
+ * another record.
+ *
+ * The format of the undo data is the one of Bitcoin Core 32.1
+ * (CBlockUndo, TxInUndoFormatter, ScriptCompression), which
+ * Haskoin.Indexer.Node.UndoFiles describes. The short forms of a script
+ * are read as far as the address key needs: forms 0 and 1 give the script
+ * of a key hash and of a script hash, and forms 2 to 5 are a script that
+ * pays to a bare public key, which has no address. So nothing here
+ * computes on the curve, and a public key of these forms is not checked.
+ *
+ * A record is a plain structure in the byte order of the processor, with
+ * no gap between its fields, and not a format of the index. Each kind has
+ * the field that the next step sorts it by at a fixed place: one more
+ * call can put the records of an array in buckets, the spend records by
+ * height, the others by the first bits of their key.
+ */
+
+/* Bytes of the start of an id that a record keeps. */
+#define HASKOIN_INDEXER_SCAN_ID_PREFIX 8
+
+/* Bytes of an address key. */
+#define HASKOIN_INDEXER_SCAN_ADDRESS_KEY 12
+
+/*
+ * The kinds of script that have an address on a network, besides the two
+ * that every network has: a key hash (OP_DUP OP_HASH160, 20 bytes,
+ * OP_EQUALVERIFY OP_CHECKSIG) and a script hash (OP_HASH160, 20 bytes,
+ * OP_EQUAL). Bits to combine.
+ */
+enum haskoin_indexer_scan_address_kinds {
+    /* A witness program, on a network with SegWit: OP_0 and 20 or 32
+     * bytes, or OP_1 to OP_16 and 2 to 40 bytes. */
+    HASKOIN_INDEXER_SCAN_WITNESS = 1,
+    /* A script hash of 256 bits, on Bitcoin Cash: OP_HASH256, 32 bytes,
+     * OP_EQUAL. */
+    HASKOIN_INDEXER_SCAN_SCRIPT32 = 2,
+};
+
+/*
+ * The address key of an output script: the first 12 bytes of its SHA-256,
+ * when the script has an address on a network with these kinds. Writes
+ * the key and gives 1, or gives 0 and writes nothing.
+ *
+ * "Has an address" is what haskoin-core answers (scriptToAddressBS): the
+ * script is one of the kinds above, byte for byte, with its hash or
+ * program pushed by a direct push. A script that pays to a bare public
+ * key has none, nor has a multisig or a data output. One case of
+ * haskoin-core is not here: on Bitcoin Cash, an output that holds tokens
+ * starts with a token prefix (the byte ef), and its address is the one of
+ * the script after the prefix. Such a script has no key here.
+ *
+ * "script" may be NULL when "size" is 0.
+ */
+int haskoin_indexer_scan_address_key(
+    const uint8_t *script, size_t size, uint32_t kinds,
+    uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY]);
+
+/*
+ * A block to scan with its undo record. 104 bytes, with no gap between
+ * the fields. All of it comes from the map of the chain.
+ */
+struct haskoin_indexer_scan_job {
+    /* where the block is in the buffer of the block file, and the count
+     * of its transactions */
+    struct haskoin_indexer_scan_place block;
+    /* the offset of the undo data in the buffer of the undo file */
+    uint64_t undo_offset;
+    /* bytes of the undo data, without the checksum of 32 bytes that
+     * follows it in the buffer */
+    uint32_t undo_size;
+    /* 0 for a block with no undo record, which the first block of a chain
+     * is: it must then have a coinbase only. Else 1. */
+    uint32_t has_undo;
+    /* the height of the block */
+    uint32_t height;
+    /* the number of the first transaction of the block: the count of the
+     * transactions of the chain before it */
+    uint32_t first_tx;
+    /* the hash of the block before, in the byte order of a header: the
+     * checksum of the undo record covers it */
+    uint8_t previous[HASKOIN_INDEXER_SCAN_HASH];
+    /* The merkle root of the header of the block, in the byte order of
+     * the header. The ids of the block must have this root, or the block
+     * is refused: its records are written before the root is known, so
+     * the scan compares it, and takes the records back. */
+    uint8_t merkle_root[HASKOIN_INDEXER_SCAN_HASH];
+};
+
+/*
+ * The place of a transaction: the two fields of the file of transactions
+ * of the index. 8 bytes.
+ */
+struct haskoin_indexer_scan_tx_place {
+    /* the offset of the first byte of the transaction in its block */
+    uint32_t offset;
+    /* the position of its first output among the outputs of its block:
+     * the count of the outputs of the transactions before it */
+    uint32_t first_output;
+};
+
+/* The first 8 bytes of the id of a transaction, in the byte order of the
+ * hash, which is the order of an outpoint. 8 bytes. */
+struct haskoin_indexer_scan_tx_id {
+    uint8_t prefix[HASKOIN_INDEXER_SCAN_ID_PREFIX];
+};
+
+/*
+ * An input that spends an output: which output, and who spends it. 20
+ * bytes, with no gap between the fields. The next step finds the number
+ * of the output from the height and the start of the id.
+ */
+struct haskoin_indexer_scan_spend {
+    /* the first 8 bytes of the id of the transaction that made the
+     * output, as the outpoint of the input has them */
+    uint8_t id[HASKOIN_INDEXER_SCAN_ID_PREFIX];
+    /* The height of the block that made the output, from the undo data:
+     * above 0, and at most the height of the block of the input. */
+    uint32_t height;
+    /* the index of the output in the transaction that made it */
+    uint32_t output;
+    /* the number of the transaction of the input */
+    uint32_t spender;
+};
+
+/*
+ * An output that pays to an address. 28 bytes, with no gap between the
+ * fields.
+ */
+struct haskoin_indexer_scan_funding {
+    uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY];
+    /* the number of the transaction of the output */
+    uint32_t tx;
+    /* the index of the output in its transaction */
+    uint32_t output;
+    /* The amount in satoshis: a uint64_t in the byte order of the
+     * processor, to read and write with memcpy. It is bytes here because
+     * a field of 8 bytes would bring the record to 32 bytes, and the
+     * chain has 4 billion of them. */
+    uint8_t amount[8];
+};
+
+/*
+ * A transaction that spends an output of an address. 16 bytes, with no
+ * gap between the fields: the first 16 bytes of a funding record. An
+ * address that a transaction spends from with several inputs has one
+ * record for each input.
+ */
+struct haskoin_indexer_scan_history {
+    uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY];
+    /* the number of the transaction of the input */
+    uint32_t tx;
+};
+
+/* A count of records for each array of a scan with records. */
+struct haskoin_indexer_scan_counts {
+    /* the places of the transactions, and the starts of their ids */
+    size_t txs;
+    size_t spends;
+    size_t fundings;
+    size_t histories;
+};
+
+/*
+ * The arrays that a scan with records fills. 13 fields of the size of a
+ * pointer, with no gap between them. tx_places and tx_ids both have room
+ * for capacity.txs records. A pointer may be NULL when its capacity is 0.
+ */
+struct haskoin_indexer_scan_records {
+    struct haskoin_indexer_scan_tx_place *tx_places;
+    struct haskoin_indexer_scan_tx_id *tx_ids;
+    struct haskoin_indexer_scan_spend *spends;
+    struct haskoin_indexer_scan_funding *fundings;
+    struct haskoin_indexer_scan_history *histories;
+    /* the room of each array, from the caller */
+    struct haskoin_indexer_scan_counts capacity;
+    /* the records that the call wrote to each array */
+    struct haskoin_indexer_scan_counts count;
+};
+
+/*
+ * The most records of each kind that a block of "block_size" bytes can
+ * have: the room that haskoin_indexer_scan_records wants before it scans
+ * such a block. A transaction takes 60 bytes or more, an input 41, and an
+ * output that pays to an address 13: 8 of amount, 1 of size, and a script
+ * of 4 bytes or more.
+ */
+void haskoin_indexer_scan_room(uint32_t block_size,
+                               struct haskoin_indexer_scan_counts *room);
+
+/*
+ * Scans blocks of one block file with their undo records: step 2 of the
+ * first build.
+ *
+ * "block_data" is the bytes of the block file and "undo_data" those of the
+ * undo file with the same number, both unmasked. "kinds" is the kinds of
+ * address of the network: enum haskoin_indexer_scan_address_kinds.
+ *
+ * The call sets "records->count" to 0, then scans the jobs in their
+ * order. The records of a block follow, in each array, those of the
+ * blocks before it that were not refused, and "results" gives the counts
+ * of each block. Inside a block, the records of each array are in the
+ * order of the transactions, then of their inputs or outputs. A block
+ * that is refused leaves no record, and changes nothing for the others.
+ *
+ * The call stops before the first block for which an array has not the
+ * room of haskoin_indexer_scan_room left. It gives that block the status
+ * HASKOIN_INDEXER_SCAN_NO_ROOM and returns its index: the count of the
+ * jobs that are done, scanned or refused, each with its result. The
+ * caller takes the records out of the arrays and calls again with the
+ * jobs that are left. When the call returns 0 with jobs to do, the arrays
+ * are too small for the first block, whatever they hold. Returns
+ * "job_count" when every job is done.
+ *
+ * The buffers and the arrays must not overlap. No pointer may be NULL
+ * unless its size, its count or its capacity is 0.
+ */
+size_t haskoin_indexer_scan_records(
+    const uint8_t *block_data, size_t block_size,
+    const uint8_t *undo_data, size_t undo_size,
+    const struct haskoin_indexer_scan_job *jobs, size_t job_count,
+    uint32_t kinds,
+    struct haskoin_indexer_scan_records *records,
+    struct haskoin_indexer_scan_block *results);
+
+/* ---- The mask of the files ---- */
 
 /*
  * Unmasks, in place, "size" bytes of a block or undo file: byte N of the

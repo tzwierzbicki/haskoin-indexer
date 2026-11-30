@@ -16,7 +16,6 @@ import Data.Either (isLeft)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (encode)
-import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word8)
@@ -28,6 +27,7 @@ import Haskoin.Indexer.Node.BlockFiles (noXorKey, xorKey)
 import Haskoin.Indexer.Node.BlockFiles qualified as BlockFiles
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestReads (loadKey)
+import Haskoin.Indexer.Scan.ByHand
 import Haskoin.Indexer.Scan.NodeCases
 import Haskoin.Indexer.Scan.Record
 import Haskoin.Indexer.Scan.Reference qualified as Reference
@@ -252,12 +252,6 @@ isCut _ _ _ = False
 changed :: Int -> Word8 -> ByteString -> ByteString
 changed at change bytes = BS.take at bytes <> BS.singleton (BS.index bytes at `xor` change) <> BS.drop (at + 1) bytes
 
--- | A byte as two hex digits.
-printf2 :: Int -> String
-printf2 byte = [digits !! (byte `div` 16), digits !! (byte `mod` 16)]
-  where
-    digits = "0123456789abcdef"
-
 -- | A regtest block file, unmasked, the place of each of its blocks with
 -- the count of transactions that the node gives, and the scan of each
 -- block from its bytes alone.
@@ -274,37 +268,6 @@ fileAndPlaces number = do
       [BlockPlace b.offset b.size (txCounts Map.! b.hash) | b <- placed],
       [scanBlock (txCounts Map.! b.hash) (blocks Map.! b.hash) | b <- placed]
     )
-
--- | A block from the hex of its transactions: a header of 80 zero bytes,
--- which a scan does not read, the count in one byte, and the
--- transactions.
-block :: [Text] -> ByteString
-block txs = hex (T.replicate 160 "0" <> T.pack (printf2 (length txs)) <> mconcat txs)
-
--- | An input of 41 bytes: an outpoint of 36 bytes, an empty script and a
--- sequence number.
-input :: Text
-input = T.replicate 64 "0" <> "ffffffff" <> "00" <> "ffffffff"
-
--- | An output of 9 bytes: 50 coins, 5,000,000,000 satoshis, to an empty
--- script.
-output :: Text
-output = "00f2052a01000000" <> "00"
-
--- | A transaction without a witness of version 1, from the hex of its
--- inputs and of its outputs, each with its count, and of its lock time.
-txWith :: Text -> Text -> Text -> Text
-txWith inputs outputs lockTime = "01000000" <> inputs <> outputs <> lockTime
-
--- | The smallest transaction, 60 bytes: one input and one output, with
--- this lock time, which tells two of them apart.
-plainTx :: Text -> Text
-plainTx = txWith ("01" <> input) ("01" <> output)
-
--- | The smallest transaction in the extended format of BIP 144, with
--- these flags and this witness, and a lock time of 0.
-witnessTx :: Text -> Text -> Text
-witnessTx flags witness = "01000000" <> "00" <> flags <> "01" <> input <> "01" <> output <> witness <> "00000000"
 
 -- | Bytes that are not a block, each with the count of transactions that
 -- is asked, and the refusal that the kernel must give.

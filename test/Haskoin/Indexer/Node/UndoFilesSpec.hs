@@ -195,6 +195,46 @@ spec = do
           unsafeUseAsCStringLen output.script $ \(script, _) -> pure (script >= start && script < start `plusPtr` size)
       inUndo `shouldBe` replicate 255 False
 
+  describe "decodeStored" $ do
+    it "gives the four outputs that tx 1 of block 204 spends as the undo data stores them: a script as it is, and public keys in forms 2, 4 and 5" $ do
+      Right undo <- storedUndoOfHeight 204
+      decodeStored undo
+        `shouldBe` Right
+          [ [ StoredOutput 70 True 5000000000 (WholeScript (hex "002005ff8a2108da650bc0a6bd1c0bc1e658a4b19be119fe6884de6b46ba4b5e325c")),
+              StoredOutput 71 True 5000000000 (PublicKeyForm 2 (hex "b965f915a4ff8b476f86c0290299574ce67483380bf9254bbfa88364773ed313")),
+              StoredOutput 123 False 4999990000 (PublicKeyForm 4 (hex "f0c56edcb0ec067ddb75e05e9ccc65be28362b611c7bbd4ae701f358c28668b8")),
+              StoredOutput 123 False 4999990000 (PublicKeyForm 5 (hex "1cbfd7838f325d7a0fdb4fcd734b1d3ddd37ffff552c2a18d08a1f7128ec578a"))
+            ]
+          ]
+    it "gives the key hash that block 121 spends as form 0 and its 20 bytes" $ do
+      Right undo <- storedUndoOfHeight 121
+      decodeStored undo `shouldBe` Right [[StoredOutput 1 True 5000000000 (KeyHashForm (hex "49f6432bcd4b9ea228756810bd715be312731056"))]]
+    it "reads a public key in form 4 whose x is not on the curve: only the script that is built from it needs the curve" $
+      -- One transaction, one input, height 1, one coin, form 4, x = 0
+      decodeStored (hex "010102000904" <> BS.replicate 32 0)
+        `shouldBe` Right [[StoredOutput 1 False 100000000 (PublicKeyForm 4 (BS.replicate 32 0))]]
+    it "refuses undo data with a byte after its last script" $ do
+      Right undo <- storedUndoOfHeight 121
+      decodeStored (undo <> hex "00") `shouldSatisfy` isLeft
+
+  describe "restoreScript" $ do
+    it "builds the script that pays to a key hash from form 0" $
+      restoreScript (KeyHashForm (hex "49f6432bcd4b9ea228756810bd715be312731056"))
+        `shouldBe` Right (hex "76a91449f6432bcd4b9ea228756810bd715be31273105688ac")
+    it "builds the script that pays to a script hash from form 1" $
+      restoreScript (ScriptHashForm (hex "daa141d86e8d979784657ab0f19a4509b43d02d2"))
+        `shouldBe` Right (hex "a914daa141d86e8d979784657ab0f19a4509b43d02d287")
+    it "builds the script that pays to a public key of 33 bytes from form 2, with no check of the key" $
+      restoreScript (PublicKeyForm 2 (BS.replicate 32 0))
+        `shouldBe` Right (hex "2102" <> BS.replicate 32 0 <> hex "ac")
+    it "builds the script that pays to a public key of 65 bytes from form 4: the script that the node gives for the third output that block 204 spends" $
+      restoreScript (PublicKeyForm 4 (hex "f0c56edcb0ec067ddb75e05e9ccc65be28362b611c7bbd4ae701f358c28668b8"))
+        `shouldBe` Right (hex "4104f0c56edcb0ec067ddb75e05e9ccc65be28362b611c7bbd4ae701f358c28668b84cbce242ef7d0d632923feeadb9f02f30d75eb745e513cf93b6cad3b13b4d40aac")
+    it "refuses form 4 with an x that is not on the curve" $
+      restoreScript (PublicKeyForm 4 (BS.replicate 32 0)) `shouldSatisfy` isLeft
+    it "gives a script that is stored as it is" $
+      restoreScript (WholeScript (hex "51024e73")) `shouldBe` Right (hex "51024e73")
+
   describe "varInt" $ do
     -- The examples of serialize.h of Bitcoin Core
     forM_ varIntExamples $ \(bytes, number) ->

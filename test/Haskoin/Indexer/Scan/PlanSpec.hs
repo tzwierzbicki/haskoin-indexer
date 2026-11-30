@@ -1,5 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | The plan of the scan of a chain: the blocks of each file of the
 -- regtest node, the bytes to read and the memory of each file, and the
@@ -7,7 +8,11 @@
 module Haskoin.Indexer.Scan.PlanSpec (spec) where
 
 import Data.Set qualified as Set
+import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (blockHashToHex)
+import Haskoin.Indexer.Hex (blockHash)
+import Haskoin.Indexer.Kernel.Scan (BlockPlace (..))
+import Haskoin.Indexer.Kernel.ScanRecords (BlockJob (..), Capacity (..), UndoPlace (..))
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestReads
@@ -57,3 +62,72 @@ spec = do
       workerCount 8 100000000 150000000 `shouldBe` 1
     it "runs 1 worker with no budget at all" $
       workerCount 8 0 150000000 `shouldBe` 1
+
+  describe "firstTxNumbers" $ do
+    it "gives each block of the regtest chain the count of the transactions below it" $ do
+      numbers <- firstTxNumbers <$> chainOf blocksFolder
+      -- chain.json: one transaction in each block up to 120, two in
+      -- block 121, and so on: sum(b["tx_count"] for b in c[:height])
+      map (numbers VU.!) [0, 1, 2, 121, 122, 131, 132, 240] `shouldBe` [0, 1, 2, 121, 123, 150, 406, 529]
+    it "ends with the count of the transactions of the whole chain, 530, after the numbers of the 241 blocks" $ do
+      numbers <- firstTxNumbers <$> chainOf blocksFolder
+      (VU.length numbers, VU.last numbers) `shouldBe` (242, 530)
+
+  describe "fileJobs" $ do
+    it "gives block 131, alone in blk00001.dat, its place, its undo data, its height, the number 150, the hash of block 130 and its merkle root" $ do
+      numbers <- firstTxNumbers <$> chainOf blocksFolder
+      files <- filesOf blocksFolder
+      -- files.json: the block is 49,350 bytes at offset 8, and its undo
+      -- data 7,649 bytes at offset 8 of rev00001.dat
+      fileJobs numbers (files !! 1)
+        `shouldBe` [ BlockJob
+                       { block = BlockPlace 8 49350 256,
+                         undo = Just (UndoPlace 8 7649),
+                         height = 131,
+                         firstTx = 150,
+                         previous = blockHash "412c0f90501cdf753d56a7b3d91c485c1751c3edf903df031b7e2ba5796430cc",
+                         merkleRoot = "912fbf8ac0b898e93fe6c29fa54041547790d31153b3123c8cb3cbaf8c7a1e54"
+                       }
+                   ]
+    it "gives the first block of the chain no undo record, and the number 0" $ do
+      numbers <- firstTxNumbers <$> chainOf blocksFolder
+      files <- filesOf blocksFolder
+      take 1 (concatMap (fileJobs numbers) files)
+        `shouldBe` [ BlockJob
+                       { block = BlockPlace 8 285 1,
+                         undo = Nothing,
+                         height = 0,
+                         firstTx = 0,
+                         -- The first block has the hash of no block
+                         -- before it
+                         previous = blockHash "0000000000000000000000000000000000000000000000000000000000000000",
+                         merkleRoot = "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a"
+                       }
+                   ]
+    it "gives the 13 blocks of blk00004.dat, heights 228 to 240, the numbers 517 to 529: each has one transaction" $ do
+      numbers <- firstTxNumbers <$> chainOf blocksFolder
+      files <- filesOf blocksFolder
+      [(job.height, job.firstTx) | job <- fileJobs numbers (files !! 4)]
+        `shouldBe` zip [228 .. 240] [517 .. 529]
+
+  describe "undoEnd" $
+    it "reads each undo file up to the end of the checksum of its last record of the chain" $ do
+      files <- filesOf blocksFolder
+      -- files.json: the last record of rev00004.dat, of block 240, is 1
+      -- byte at offset 500, and its checksum ends at 500 + 1 + 32 = 533
+      map undoEnd files `shouldBe` [6253, 7689, 14000, 11050, 533]
+
+  describe "recordCapacity" $
+    it "gives the arrays of a file of small blocks the room of a block of 4,000,000 bytes" $ do
+      files <- filesOf blocksFolder
+      -- 4,000,000 / 60 = 66,666, 4,000,000 / 41 = 97,560 and
+      -- 4,000,000 / 13 = 307,692
+      recordCapacity (files !! 4) `shouldBe` Capacity {txs = 66666, spends = 97560, fundings = 307692, histories = 97560}
+
+  describe "recordsPeak" $
+    it "holds for blk00004.dat its 3,426 bytes, the 533 of its undo file, 13,194,192 bytes of arrays and 1,024 for each of its 13 blocks" $ do
+      files <- filesOf blocksFolder
+      -- The arrays: 16 × 66,666 + 20 × 97,560 + 28 × 307,692 + 16 ×
+      -- 97,560 = 1,066,656 + 1,951,200 + 8,615,376 + 1,560,960 =
+      -- 13,194,192. In all: 3,426 + 533 + 13,194,192 + 13,312
+      recordsPeak (files !! 4) `shouldBe` 13211463

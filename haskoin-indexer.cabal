@@ -47,6 +47,7 @@ library
   exposed-modules:
       Haskoin.Indexer
       Haskoin.Indexer.Kernel.Scan
+      Haskoin.Indexer.Kernel.ScanRecords
       Haskoin.Indexer.Kernel.Sha256
       Haskoin.Indexer.Node.BlockFiles
       Haskoin.Indexer.Node.BlocksFolder
@@ -54,6 +55,8 @@ library
       Haskoin.Indexer.Node.ChainMap
       Haskoin.Indexer.Node.HashIndex
       Haskoin.Indexer.Node.UndoFiles
+      Haskoin.Indexer.Scan.AddressKey
+      Haskoin.Indexer.Scan.BuildRecord
       Haskoin.Indexer.Scan.Chain
       Haskoin.Indexer.Scan.Plan
       Haskoin.Indexer.Scan.Record
@@ -117,6 +120,7 @@ test-suite spec
   main-is: Spec.hs
   other-modules:
       Haskoin.Indexer.Hex
+      Haskoin.Indexer.Kernel.ScanRecordsSpec
       Haskoin.Indexer.Kernel.ScanSpec
       Haskoin.Indexer.Kernel.Sha256Spec
       Haskoin.Indexer.Node.BlockFilesSpec
@@ -127,9 +131,13 @@ test-suite spec
       Haskoin.Indexer.Node.UndoFilesSpec
       Haskoin.Indexer.RegtestData
       Haskoin.Indexer.RegtestReads
+      Haskoin.Indexer.Scan.AddressKeySpec
+      Haskoin.Indexer.Scan.ByHand
       Haskoin.Indexer.Scan.ChainSpec
+      Haskoin.Indexer.Scan.KeyCases
       Haskoin.Indexer.Scan.NodeCases
       Haskoin.Indexer.Scan.PlanSpec
+      Haskoin.Indexer.Scan.RecordCases
       Haskoin.Indexer.Scan.ReferenceSpec
       Haskoin.Indexer.Scan.TotalsSpec
       Paths_haskoin_indexer

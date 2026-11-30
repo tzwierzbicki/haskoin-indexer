@@ -23,6 +23,7 @@ module Haskoin.Indexer.RegtestReads
 
     -- * The folder
     surveyOf,
+    chainOf,
     filesOf,
 
     -- * The places of @files.json@
@@ -39,7 +40,7 @@ import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Node.BlockFiles (BlockRecord, FileError, Place (..), Walk (..), XorKey, blockRecords, bytesFile, xorKey)
 import Haskoin.Indexer.Node.BlocksFolder (Survey (..), openBlocksFolder, surveyFolder)
-import Haskoin.Indexer.Node.ChainMap (bestChain)
+import Haskoin.Indexer.Node.ChainMap (ChainMap, bestChain)
 import Haskoin.Indexer.Node.UndoFiles (UndoRecord, undoRecords)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.Plan (FileBlocks, filesOfChain)
@@ -79,12 +80,16 @@ walkUndoFile number = walkUndoBytes <$> loadKey <*> pure number <*> loadUndoFile
 surveyOf :: FilePath -> IO Survey
 surveyOf path = either (fail . show) pure =<< surveyFolder 4 =<< openBlocksFolder btcRegTest path
 
+-- | The map of the main chain of a folder of the regtest network.
+chainOf :: FilePath -> IO ChainMap
+chainOf path = do
+  survey <- surveyOf path
+  pure (bestChain survey.tree survey.pairing)
+
 -- | The blocks of the main chain of a folder of the regtest network, by
 -- file, as a scan takes them.
 filesOf :: FilePath -> IO [FileBlocks]
-filesOf path = do
-  survey <- surveyOf path
-  pure (filesOfChain (bestChain survey.tree survey.pairing))
+filesOf path = filesOfChain <$> chainOf path
 
 -- | The place of each of the 250 blocks, by its hash, from @files.json@.
 loadPlacedBlocks :: IO (Map BlockHash Place)

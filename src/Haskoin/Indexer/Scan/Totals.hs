@@ -34,6 +34,13 @@
 -- caller decides what to do with it. On a node that is running, the
 -- likely cause is a block that the node is still writing.
 --
+-- == The scan with records
+--
+-- The scan of step 2 of the first build gives more for each block: its
+-- fees and the counts of its records. t'RecordTotals' adds them to the
+-- totals above. That scan compares the merkle root itself, so a block of
+-- it fails only by a refusal of the kernel.
+--
 -- Everything here is pure.
 module Haskoin.Indexer.Scan.Totals
   ( Totals (..),
@@ -43,6 +50,11 @@ module Haskoin.Indexer.Scan.Totals
     blockTotals,
     fileTotals,
     witnessTxCount,
+
+    -- * The scan with records
+    RecordTotals (..),
+    recordTotals,
+    fileRecordTotals,
   )
 where
 
@@ -55,6 +67,7 @@ import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Indexer.Kernel.Scan (ScanError)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.ChainMap (LinkedBlock (..))
+import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..))
 import Haskoin.Indexer.Scan.Record (BlockScan (..), TxRecord)
 import Numeric.Natural (Natural)
 
@@ -184,3 +197,67 @@ witnessTxCount records = foldl' count 0 [0 .. VS.length records - 1]
   where
     numbers = VS.unsafeCast records :: VS.Vector Word32
     count n i = if numbers VS.! (13 * i + 9) /= numbers VS.! (13 * i + 10) then n + 1 else n
+
+-- | The totals of a scan with records: those of the blocks that were not
+-- refused, and what their undo records add. Each field is a sum, so
+-- totals combine with '<>'.
+data RecordTotals = RecordTotals
+  { -- | the totals that the scan of the ids gives too
+    scanned :: !Totals,
+    -- | The sum of the fees of all the transactions, in satoshis. A
+    -- natural number, as the sum of the amounts is.
+    fees :: !Natural,
+    -- | the spend records: the inputs that spend an output
+    spends :: !Int,
+    -- | the funding records: the outputs that have an address
+    fundings :: !Int,
+    -- | the history records: the inputs that spend an output that has an
+    -- address
+    histories :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The totals of two scans.
+instance Semigroup RecordTotals where
+  a <> b = RecordTotals (a.scanned <> b.scanned) (a.fees + b.fees) (a.spends + b.spends) (a.fundings + b.fundings) (a.histories + b.histories)
+
+-- | The totals of no block.
+instance Monoid RecordTotals where
+  mempty = RecordTotals mempty 0 0 0 0
+
+-- | Every field but the totals of the scan is a number kept evaluated.
+instance NFData RecordTotals where
+  rnf totals = rnf totals.scanned
+
+-- | The totals of one block of a scan with records: of its result, or of
+-- its refusal, which lists it as a failed block.
+recordTotals :: LinkedBlock -> Either ScanError BlockResult -> RecordTotals
+recordTotals block = \case
+  Left refusal -> RecordTotals (Totals 0 0 0 0 0 0 0 0 0 [FailedBlock block.height block.hash block.place (Refused refusal)]) 0 0 0 0
+  Right result ->
+    RecordTotals
+      { scanned =
+          Totals
+            { files = 0,
+              blocks = 1,
+              txs = result.txCount,
+              witnessTxs = result.witnessTxCount,
+              inputs = result.inputCount,
+              outputs = result.outputCount,
+              bytes = block.place.size,
+              baseBytes = result.baseSize,
+              amount = fromIntegral result.amount,
+              failed = []
+            },
+        fees = fromIntegral result.fees,
+        spends = result.spendCount,
+        fundings = result.fundingCount,
+        histories = result.historyCount
+      }
+
+-- | The totals of the scan with records of one block file: its blocks,
+-- and the result of the kernel for each, in the same order.
+fileRecordTotals :: [LinkedBlock] -> [Either ScanError BlockResult] -> RecordTotals
+fileRecordTotals blocks results = foldl' (<>) oneFile (zipWith recordTotals blocks results)
+  where
+    oneFile = RecordTotals (Totals 1 0 0 0 0 0 0 0 0 []) 0 0 0 0

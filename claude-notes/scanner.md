@@ -10,9 +10,19 @@ kernel does and what it refuses.
 - A whole chain: `Scan.Plan.filesOfChain`, `workerCount`, then
   `Scan.Chain.scanChain`. One file: `scanFile`, which reads into memory of
   the C heap, unmasks in place, scans in one call and checks each root.
-- The kernel returns the merkle root and does not compare it:
+- The scan of the ids returns the merkle root and does not compare it:
   `Scan.Totals.checkBlock` compares it with `header.merkle` of the map,
-  because only the header of the map was proven by its hash.
+  because only the header of the map was proven by its hash. The scan with
+  records gets the root in its job and compares it in C.
+- The records of step 2: `Scan.Plan.firstTxNumbers chain` once, then
+  `Scan.Chain.scanChainRecords workers folder numbers files sink report`.
+  The sink gets each `Batch` of a file. One block: `scanBlockRecords`.
+  The pure reference is `Scan.Reference.scanRecords`.
+- The scan with records asks for the worst-case room of a block before it
+  scans it, and returns at a block that does not fit: `withRecordScans`
+  empties the arrays and calls again. No block is scanned twice.
+- A block whose undo record is refused is a failed block: the scan does not
+  try the other records of a `Doubt` yet.
 - `withBlockScans` frees the records when its action ends: the action must
   force all that it keeps (`evaluate . force`).
 - The root proves the ids, not the witnesses: a changed witness byte gives
@@ -29,8 +39,11 @@ kernel does and what it refuses.
   `_Static_assert` in the C file and the `Storable` instance.
 - `Refusal` is in the order of the C enum, from 1. Add to both at the end.
 - Inputs and outputs are stepped over in `skip_inputs` and `skip_outputs`
-  only: the records of the next step are emitted there, into further arrays
-  with a capacity each. The totals of a first scan give their exact sizes.
+  only, and the records are written there when they get an emitter.
+- A `Refusal` constructor must not share its name with a `Failure`
+  constructor of `Scan.Totals`: hence `WrongRoot` beside `RootDiffers`.
+- A test of a damaged undo record takes the map from the undamaged folder:
+  the survey of the damaged copy ends the chain before the block.
 - Bitcoin Core is the authority on the format, and a regtest node of one's
   own says whether it decodes a block: `submitblock` answers "Block decode
   failed" or something else. The `Node` class of `generate.py` starts one.
@@ -43,6 +56,8 @@ kernel does and what it refuses.
   not compile it. In a copy of the sources: `stack build --bench
   --no-run-benchmarks`, then the binary of `stack path --dist-dir`, with
   `BLOCKS_FOLDER [--network N] [--workers N] [--memory SIZE] [--files A-B]`.
+  `--records` scans with the records of step 2, and `--agree STEP` compares
+  the kernel with the reference on one block in STEP.
 - The smallest machine, simulated: `systemd-run --user --scope -p
   MemoryMax=8G -p MemorySwapMax=0 taskset -c 0-3 PROGRAM ... +RTS -N4`.
 - A read of many GB leaves the files in the page cache: a second run is not

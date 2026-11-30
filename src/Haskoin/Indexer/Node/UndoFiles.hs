@@ -69,7 +69,8 @@
 --   'decodeUndo' gives the bytes that are in the file.
 -- * __A point that is not on the curve__, in forms 4 and 5. The node only
 --   uses these forms for a valid public key. 'decodeUndo' refuses one that
---   is not.
+--   is not. 'decodeStored' leaves the script in its form and does not look
+--   at the key.
 --
 -- == What this module refuses
 --
@@ -97,6 +98,12 @@ module Haskoin.Indexer.Node.UndoFiles
     SpentOutput (..),
     decodeUndo,
 
+    -- * The undo data as it is stored
+    StoredOutput (..),
+    StoredScript (..),
+    decodeStored,
+    restoreScript,
+
     -- * The encodings of Bitcoin Core
     varInt,
     decompressAmount,
@@ -111,7 +118,7 @@ module Haskoin.Indexer.Node.UndoFiles
   )
 where
 
-import Control.Monad (replicateM, unless, void, when)
+import Control.Monad (replicateM, unless, void, when, (>=>))
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -120,7 +127,7 @@ import Data.Serialize.Get (Get, getByteString, getWord8, remaining, runGet)
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as VGM
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word32, Word64)
+import Data.Word (Word32, Word64, Word8)
 import Crypto.Secp256k1 (exportPubKey, importPubKey)
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256Pieces)
@@ -238,7 +245,56 @@ data SpentOutput = SpentOutput
 -- of the block, with one output for each input, in the order of the
 -- inputs.
 decodeUndo :: ByteString -> Either String [[SpentOutput]]
-decodeUndo = runGet (listOf (listOf spentOutput) <* end)
+decodeUndo = decodeStored >=> traverse (traverse restored)
+  where
+    restored stored = do
+      script <- restoreScript stored.script
+      pure SpentOutput {height = stored.height, coinbase = stored.coinbase, amount = stored.amount, script}
+
+-- | An output that an input spends, with its script as the undo data
+-- stores it: t'SpentOutput' before its script is built again.
+--
+-- Use it when the whole script is not needed. Whether a spent output has
+-- an address shows in the stored form, and the form of a public key
+-- costs a square root on the curve to turn into a script: the scan of the
+-- first build reads 3.6 billion spent outputs and needs the address
+-- only.
+data StoredOutput = StoredOutput
+  { -- | as the height of a t'SpentOutput'
+    height :: !Word32,
+    -- | whether the output is one of a coinbase
+    coinbase :: !Bool,
+    -- | the amount, in satoshis
+    amount :: !Word64,
+    script :: !StoredScript
+  }
+  deriving (Eq, Show)
+
+-- | An output script as the undo data stores it: @ScriptCompression@ of
+-- Bitcoin Core. The bytes are copies, and do not keep the undo data
+-- alive.
+data StoredScript
+  = -- | Form 0: the 20 bytes of the hash of a public key, for a script
+    -- that pays to that hash.
+    KeyHashForm !ByteString
+  | -- | Form 1: the 20 bytes of the hash of a script, for a script that
+    -- pays to that hash.
+    ScriptHashForm !ByteString
+  | -- | Forms 2 to 5, with the form: the 32 bytes of the x of a public
+    -- key, for a script that pays to that key. Forms 2 and 3 are a key of
+    -- 33 bytes that starts with @02@ or @03@. Forms 4 and 5 are a key of
+    -- 65 bytes whose y is even or odd.
+    PublicKeyForm !Word8 !ByteString
+  | -- | Any other script, as it is.
+    WholeScript !ByteString
+  deriving (Eq, Show)
+
+-- | The outputs that a block spends, as 'decodeUndo' gives them, with
+-- each script in its stored form. It refuses what 'decodeUndo' refuses,
+-- but a public key of form 4 or 5 that is not a point of the curve, which
+-- only 'restoreScript' can see.
+decodeStored :: ByteString -> Either String [[StoredOutput]]
+decodeStored = runGet (listOf (listOf storedOutput) <* end)
   where
     end = do
       left <- remaining
@@ -249,16 +305,16 @@ listOf :: Get a -> Get [a]
 listOf item = compactSize >>= (`replicateM` item)
 
 -- | One spent output: @TxInUndoFormatter@ of Bitcoin Core.
-spentOutput :: Get SpentOutput
-spentOutput = do
+storedOutput :: Get StoredOutput
+storedOutput = do
   code <- varInt32
   let height = code `shiftR` 1
   -- Always 0 since Bitcoin Core 0.15, and the version of a transaction
   -- before. The node reads a VARINT here, and so does this.
   when (height > 0) (void varInt32)
   amount <- decompressAmount <$> varInt
-  script <- outputScript
-  pure SpentOutput {height, coinbase = odd code, amount, script}
+  script <- storedScript
+  pure StoredOutput {height, coinbase = odd code, amount, script}
 
 -- | A number in the @VARINT@ of Bitcoin Core, which is not the compact
 -- size of the network protocol. The bytes are in base 128, the most
@@ -298,20 +354,34 @@ decompressAmount compressed
     -- digits before them
     (rest, zeros) = (compressed - 1) `divMod` 10
 
--- | The output script, from its form in the undo data:
--- @ScriptCompression@ of Bitcoin Core.
-outputScript :: Get ByteString
-outputScript =
+-- | An output script in its form of the undo data: a @VARINT@ that is
+-- the form, then the bytes. Forms 0 to 5 are the short forms, and any
+-- other value is the length of the script plus 6.
+storedScript :: Get StoredScript
+storedScript =
   varInt32 >>= \case
-    0 -> payToPublicKeyHash <$> getByteString 20
-    1 -> payToScriptHash <$> getByteString 20
-    2 -> payToPublicKey . BS.cons 0x02 <$> getByteString 32
-    3 -> payToPublicKey . BS.cons 0x03 <$> getByteString 32
-    4 -> payToPublicKey <$> (uncompressed . BS.cons 0x02 =<< getByteString 32)
-    5 -> payToPublicKey <$> (uncompressed . BS.cons 0x03 =<< getByteString 32)
-    form -> getByteString (fromIntegral form - specialForms)
+    0 -> KeyHashForm <$> getByteString 20
+    1 -> ScriptHashForm <$> getByteString 20
+    form
+      | form < specialForms -> PublicKeyForm (fromIntegral form) <$> getByteString 32
+      | otherwise -> WholeScript <$> getByteString (fromIntegral (form - specialForms))
   where
     specialForms = 6
+
+-- | The whole output script from its stored form: @DecompressScript@ of
+-- Bitcoin Core. It fails for a public key of form 4 or 5 that is not a
+-- point of the curve, and for a 'PublicKeyForm' with another form than 2
+-- to 5, which 'decodeStored' never gives.
+restoreScript :: StoredScript -> Either String ByteString
+restoreScript = \case
+  KeyHashForm hash -> Right (payToPublicKeyHash hash)
+  ScriptHashForm hash -> Right (payToScriptHash hash)
+  PublicKeyForm 2 x -> Right (payToPublicKey (BS.cons 0x02 x))
+  PublicKeyForm 3 x -> Right (payToPublicKey (BS.cons 0x03 x))
+  PublicKeyForm 4 x -> payToPublicKey <$> uncompressed (BS.cons 0x02 x)
+  PublicKeyForm 5 x -> payToPublicKey <$> uncompressed (BS.cons 0x03 x)
+  PublicKeyForm form _ -> Left ("the undo data has no form " <> show form <> " of a public key")
+  WholeScript script -> Right script
 
 -- | @OP_DUP OP_HASH160@, the 20 bytes, @OP_EQUALVERIFY OP_CHECKSIG@.
 payToPublicKeyHash :: ByteString -> ByteString
@@ -332,7 +402,7 @@ payToPublicKey key = BS.cons (fromIntegral (BS.length key)) key <> BS.pack [0xac
 --
 -- The 33 bytes of forms 2 and 3 never come here: the node keeps them
 -- without a check that they are a point of the curve.
-uncompressed :: ByteString -> Get ByteString
+uncompressed :: ByteString -> Either String ByteString
 uncompressed compressed = case importPubKey compressed of
-  Just key -> pure (exportPubKey False key)
-  Nothing -> fail "a public key of the undo data is not a point of the curve"
+  Just key -> Right (exportPubKey False key)
+  Nothing -> Left "a public key of the undo data is not a point of the curve"
