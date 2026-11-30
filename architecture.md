@@ -13,9 +13,10 @@ This document proposes the design of an indexer that answers every question
   has a few large files that are written once, one flat file that is updated
   in place, and the last blocks in memory.
 - The **first build** reads every block once, in parallel on all cores, and
-  never writes at a random place. I expect 15 to 30 minutes on this machine
-  (24 cores, 60 GB of memory, NVMe). This is an estimate. Step 1 of the
-  build order measures it.
+  never writes at a random place. I expect 15 to 30 minutes on the machine
+  it is developed on (24 cores, 60 GB of memory, NVMe). This is an estimate.
+  Step 1 of the build order measures it. The indexer is not made for that
+  machine: principle 7.
 - A **question of the wallet** costs a fixed, small number of disk reads:
   2 for the balance of an address, about 10 for a full transaction.
 - The indexer serves **the same HTTP routes and the same JSON as
@@ -86,6 +87,17 @@ blockchain.info routes of haskoin-store. They are not part of this design.
    changes memory.
 6. **Every answer is exact.** A short hash only makes the index smaller. It
    never makes an answer wrong.
+7. **No machine is assumed.** The indexer runs on most Linux machines, and
+   a smaller machine only makes it slower. The count of threads comes from
+   the system when the indexer starts, or from an option. The sizes that
+   depend on memory, such as the count of buckets of the first build, are
+   computed from the memory the indexer may use. The code is compiled for
+   any processor of its family, never for the one that builds it: a faster
+   instruction is used only after the processor says at run time that it
+   has it, and plain C does the same work elsewhere. Every path of the
+   node's files and of the indexer's own files is an option. The numbers of
+   this document that name a count of cores or an amount of memory are
+   measurements or estimates on one machine, not limits of the design.
 
 ## Words used in this document
 
@@ -235,6 +247,18 @@ in key order, so the base file is the buckets one after the other.
 **Step 5: transaction ids.** Group the id prefixes by their first bits, sort
 each group in memory, and write the base file.
 
+**What the build takes from the machine.** The sizes above (about 500 ranges
+of height, buckets of about 170 MB) are examples for a machine with much
+memory. The build computes them: it runs as many tasks at once as the system
+has processors, unless an option says otherwise, and it chooses the count of
+ranges and of buckets so that the tasks that run at once fit in the memory
+it may use. More buckets make each of them smaller, at no other cost than
+more open files. A task of step 2 needs one block file and its undo file
+(about 150 MB together) and its buffers. The parts that do not shrink are
+small: the table of blocks (0.2 GB) and one bit for each output (0.5 GB).
+The aim is a build that completes on a machine with 4 cores and 8 GB of
+memory, only slower. That aim is not measured yet.
+
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
 
@@ -249,19 +273,19 @@ equal width hold equal amounts, and no merge is needed.
 | Read from the node's files | 870 GB |
 | Temporary files, written then read | 250 GB |
 | Final files written | 95 GB |
-| Processor time | about 1 to 2 hours of one core, so a few minutes on 24 |
+| Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
 The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
 to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
-busy. The drive of this machine is encrypted (LUKS), which can lower that
-rate. Step 1 of the build order measures it. On a machine with a second
-drive, the temporary files can go there, which removes most of the writes
-from the drive that holds the blocks. The second drive of this machine holds
-Windows and cannot be used.
+busy. A slower drive or fewer cores make the build longer in proportion,
+and an encrypted drive can lower the rate. Step 1 of the build order
+measures it on the development machine, whose drive is encrypted. The folder
+of the temporary files is an option: on a machine with a second drive, they
+can go there, which removes most of the writes from the drive that holds the
+blocks.
 
 The node's files, the index and the temporary files need about 1.25 TB
-together during the build, and about 1 TB after it. The drive has 1.6 TB
-free, so it has room for that.
+together during the build, and about 1 TB after it.
 
 ## Following the chain
 
@@ -376,8 +400,9 @@ kernels. Cabal and Stack compile C files of a package with no other tool, as
 haskoin-store does for its own.
 
 - **SHA-256.** The `crypton` library that haskoin-core uses has no code for
-  the SHA instructions of the processor. I checked its compiled code on this
-  machine. This processor has the instructions.
+  the SHA instructions of the processor. I checked its compiled code. The
+  kernel asks the processor once, at run time, whether it has them, and
+  uses plain C when it has not.
 - **The scanner of step 2.** It takes one block file and its undo file in
   memory, and fills buffers with the records of step 2.
 - **The sort of steps 4 and 5.** It sorts one bucket of fixed-size records
