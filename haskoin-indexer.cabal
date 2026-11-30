@@ -19,6 +19,8 @@ license-file:   LICENSE
 build-type:     Simple
 tested-with:
     GHC == 9.12.4
+extra-source-files:
+    cbits/haskoin_indexer_sha256.h
 extra-doc-files:
     README.md
     CHANGELOG.md
@@ -27,13 +29,20 @@ extra-doc-files:
 library
   exposed-modules:
       Haskoin.Indexer
+      Haskoin.Indexer.Kernel.Sha256
   other-modules:
       Paths_haskoin_indexer
   hs-source-dirs:
       src
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
+  cc-options: -Wall -Wextra -O2
+  include-dirs:
+      cbits
+  c-sources:
+      cbits/haskoin_indexer_sha256.c
   build-depends:
       base >=4.21.2.0 && <4.22
+    , bytestring >=0.12.2.0 && <0.13
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-store-data >=4.0.0 && <4.1
   default-language: GHC2024
@@ -47,6 +56,7 @@ executable haskoin-indexer
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
       base >=4.21.2.0 && <4.22
+    , bytestring >=0.12.2.0 && <0.13
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
@@ -56,15 +66,20 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Haskoin.Indexer.Kernel.Sha256Spec
       Paths_haskoin_indexer
   hs-source-dirs:
       test
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      base >=4.21.2.0 && <4.22
+      QuickCheck >=2.17.1.0 && <2.18
+    , base >=4.21.2.0 && <4.22
+    , bytestring >=0.12.2.0 && <0.13
+    , crypton >=1.1.5 && <1.2
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , hspec >=2.11.18 && <2.12
+    , text >=2.1.4 && <2.2
   default-language: GHC2024
   build-tool-depends: hspec-discover:hspec-discover

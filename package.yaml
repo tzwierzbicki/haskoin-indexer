@@ -16,6 +16,9 @@ extra-doc-files:
   - README.md
   - CHANGELOG.md
   - architecture.md
+# The headers of the kernels in C, which a build from the source archive needs
+extra-source-files:
+  - cbits/*.h
 language: GHC2024
 ghc-options:
   - -Wall
@@ -29,12 +32,19 @@ ghc-options:
   - -Wredundant-constraints
 dependencies:
   - base ^>= 4.21.2.0
+  - bytestring ^>= 0.12.2.0
   # The types of the chain: blocks, transactions, scripts, addresses
   - haskoin-core ^>= 3.0.0
   # The JSON of the answers, which is the one of Haskoin Store
   - haskoin-store-data ^>= 4.0.0
 library:
   source-dirs: src
+  # The kernels in C. -O2 so that the C is always optimised, also when the
+  # Haskell is built without optimisation, as haskell-dev does.
+  c-sources:
+    - cbits/haskoin_indexer_sha256.c
+  include-dirs: cbits
+  cc-options: -Wall -Wextra -O2
 executables:
   haskoin-indexer:
     main: Main.hs
@@ -60,3 +70,8 @@ tests:
     dependencies:
       - haskoin-indexer
       - hspec ^>= 2.11.18
+      # The SHA-256 of haskoin-core, to compare the kernel with
+      - crypton ^>= 1.1.5
+      - QuickCheck ^>= 2.17.1.0
+      # The hex of a digest, as haskoin-core writes it
+      - text ^>= 2.1.4

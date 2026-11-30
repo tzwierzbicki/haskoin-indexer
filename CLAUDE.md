@@ -136,8 +136,12 @@ No file yet.
 
 ### Traps
 
-- `haskell-dev test` fails with "The test binary has no test" while the
-  package has no spec. Delete this entry with the first spec.
+- After a change to `cc-options`, touch the `.c` files: Stack does not
+  compile a C file again for new flags.
+- `cbits/check/run.sh` runs the kernels under the address and
+  undefined-behaviour sanitizers. A new kernel adds a `*_check.c` there.
+- `OverloadedStrings` is not part of GHC2024: a module with string literals
+  of another type than `String` needs the pragma.
 - An output that pays to a public key has no address: `outputAddress` of
   haskoin-core answers `Nothing` for it. It has no place in the address file.
 - `crypton` 1.1.5, which haskoin-core hashes with, has no code for the SHA
