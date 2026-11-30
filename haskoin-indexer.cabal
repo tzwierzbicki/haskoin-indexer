@@ -21,6 +21,22 @@ tested-with:
     GHC == 9.12.4
 extra-source-files:
     cbits/haskoin_indexer_sha256.h
+    test/data/regtest/README.md
+    test/data/regtest/generate.py
+    test/data/regtest/chain.json
+    test/data/regtest/files.json
+    test/data/regtest/stale.json
+    test/data/regtest/blocks/blk00000.dat
+    test/data/regtest/blocks/blk00001.dat
+    test/data/regtest/blocks/blk00002.dat
+    test/data/regtest/blocks/blk00003.dat
+    test/data/regtest/blocks/blk00004.dat
+    test/data/regtest/blocks/rev00000.dat
+    test/data/regtest/blocks/rev00001.dat
+    test/data/regtest/blocks/rev00002.dat
+    test/data/regtest/blocks/rev00003.dat
+    test/data/regtest/blocks/rev00004.dat
+    test/data/regtest/blocks/xor.dat
 extra-doc-files:
     README.md
     CHANGELOG.md

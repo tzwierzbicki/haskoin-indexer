@@ -147,7 +147,8 @@ No file yet.
 - `crypton` 1.1.5, which haskoin-core hashes with, has no code for the SHA
   instructions of the processor: its compiled library holds none. Hence the
   SHA-256 kernel in C.
-- `architecture.md` gives the formats of Bitcoin Core's files from memory of
-  its source. Nothing was run against a node: check a format before code
-  relies on it.
+- The formats of `blk`, `rev` and `xor.dat` are checked against Bitcoin
+  Core 32.1: `test/data/regtest/README.md` says what the check proves and
+  gives the layout of the undo data. `chain.json` there is the node's own
+  description of the chain, which a test of a reader compares with.
 

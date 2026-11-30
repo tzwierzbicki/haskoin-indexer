@@ -19,6 +19,12 @@ extra-doc-files:
 # The headers of the kernels in C, which a build from the source archive needs
 extra-source-files:
   - cbits/*.h
+  # The files of a regtest node and its description of them, which the
+  # tests of the readers compare: test/data/regtest/README.md
+  - test/data/regtest/README.md
+  - test/data/regtest/generate.py
+  - test/data/regtest/*.json
+  - test/data/regtest/blocks/*.dat
 language: GHC2024
 ghc-options:
   - -Wall

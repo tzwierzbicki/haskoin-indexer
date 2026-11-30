@@ -27,10 +27,12 @@ This document proposes the design of an indexer that answers every question
 
 All sizes and counts in this document are my estimates for Bitcoin mainnet in
 late 2026: about 975,000 blocks, 1.4 billion transactions, 3.6 billion inputs,
-3.8 billion outputs, 770 GB of block files and 100 GB of undo files. The
-formats of Bitcoin Core's files are written from my knowledge of its source
-code. I did not check them against a running node for this document. Step 1
-of the build order checks them.
+3.8 billion outputs, 770 GB of block files and 100 GB of undo files. Step 1
+of the build order measures them.
+
+The formats of Bitcoin Core's block files, undo files and `xor.dat` are
+checked against files that a Bitcoin Core 32.1 node wrote on regtest.
+`test/data/regtest/README.md` says what the check proves.
 
 ## What the wallet asks
 
@@ -431,11 +433,21 @@ limits the build.
    the main chain. The others are skipped.
 2. Block files are XOR-masked since Bitcoin Core 28. A node without
    `xor.dat` has a key of zeros.
-3. The node reserves space ahead in its files, so a file ends with zeros.
-   The reader stops at the first record without the network's magic bytes.
-4. An undo file holds its records in the order the blocks were connected,
-   and holds records of blocks that left the main chain. The pairing goes
-   by order, then by the count of transactions, and the checksum decides.
+3. The node reserves space ahead in its files, so a file can end with zero
+   bytes. The node does not mask them: once the file is unmasked, they read
+   as the key repeated, not as zeros. The reader stops at the first record
+   that does not start with the network's magic bytes or does not fit in the
+   file. A file that the node has left for the next one ends exactly at its
+   last record.
+4. An undo file holds its records in the order in which the node first
+   connected the blocks. This is not the order of the block file. It holds
+   the records of blocks that left the main chain, and no record for a block
+   that was never connected. The blocks of the main chain in one block file
+   were connected in height order, so the pairing takes them by height and
+   goes forward through the records. A record belongs to a block when its
+   checksum is right for the hash of the block before. Two blocks with the
+   same parent that spend the same outputs have identical records, checksum
+   included: either record is correct for both.
 5. The first block has no undo record. A coinbase has no entry in the undo
    record of its block.
 6. Two coinbase transactions of 2010 have the same id as two earlier ones.
@@ -448,8 +460,11 @@ limits the build.
    first build. At the tip, the lookup also searches the block in progress.
 9. An address that appears several times in one transaction has that
    transaction once in its history, and each output in its unspent outputs.
-10. The undo files store a script that pays to a public key in a short
-    form. The full script is computed again when a transaction is served.
+10. The undo files store the three oldest kinds of script in a short form:
+    pay to public key hash, pay to script hash and pay to a public key. For
+    an uncompressed public key they keep x and the parity of y only, so the
+    full script needs a square root modulo the prime of the curve. The full
+    script is computed again when a transaction is served.
 11. On Bitcoin Cash, a script can start with token data. The address key
     comes from the script after the token data, as haskoin-core does.
 12. A pruned node is refused at the start. A node that was reindexed has
