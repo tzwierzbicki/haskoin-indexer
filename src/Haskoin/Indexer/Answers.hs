@@ -24,14 +24,19 @@
 -- == The design
 --
 -- An answer joins three layers (@architecture.md@, "The three layers of
--- an answer"). Only the first, the settled files, is written: each
--- function here asks the modules of @Haskoin.Indexer.Settled@ and builds
--- the answer from what they give. Those give the forms that the other
--- layers will join, before the answer is built: a t'TxData', whose
--- spenders the tip adds to, totals of an address, transactions by
--- number, unspent outputs with their transactions. What is pure here,
--- the order of a list, its limits and the forms of haskoin-store, stays
--- when the other layers come.
+-- an answer"). Two are written: the settled files and the tip layer
+-- above them ("Haskoin.Indexer.Layers"). A function here takes one value
+-- of the layers, so that its answer is of one state of the chain.
+--
+-- Blocks and transactions are read as the settled ones are, through the
+-- facts that both layers give ("Haskoin.Indexer.Settled.Confirmed"): a
+-- transaction of the tip layer is in the node's files as a settled one
+-- is. An address is joined here: its totals are those of its records in
+-- the address files, plus what the tip layer pays it, less what the tip
+-- layer spends of it; its transactions and its unspent outputs are those
+-- of the tip layer, newest, then those of the settled files. What is pure
+-- here, the order of a list, its limits and the forms of haskoin-store,
+-- stays when the mempool layer comes.
 --
 -- Each function runs the reads of its question several at once, and ends
 -- with a t'Failure' when a file holds what cannot be right.
@@ -42,8 +47,9 @@
 --   blocks of other branches that it saw at a height.
 -- * The two pairs of coinbases of mainnet that have the same id: see
 --   'transactions'.
--- * The indexer knows the settled blocks only, for now: the best block is
---   the last settled block, 100 below the best block of the node.
+-- * The best block is the best block of the node's files that the
+--   layers hold, which the follower brings up to date when the node
+--   connects a block ("Haskoin.Indexer.Follow").
 module Haskoin.Indexer.Answers
   ( -- * Blocks
     TxList (..),
@@ -66,89 +72,128 @@ module Haskoin.Indexer.Answers
   )
 where
 
+import Control.Monad (when)
 import Data.ByteString.Short qualified as BSS
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
-import Data.List (sortBy)
+import Data.List (sortBy, sortOn)
 import Data.Maybe (catMaybes)
 import Data.Ord (Down (..), comparing)
+import Data.Set qualified as Set
 import Data.Word (Word32, byteSwap32)
 import Haskoin.Address (Address, addressToScriptBS, scriptToAddressBS)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Indexer.Files.Address.Join (Totals (..))
-import Haskoin.Indexer.Files.Address.Lookup (Page (..))
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, heightOfHash)
-import Haskoin.Indexer.Files.Manifest (Manifest (..))
+import Haskoin.Indexer.Files.Address.Join (Totals (..), newestOfBoth)
+import Haskoin.Indexer.Files.Address.Lookup (Page (..), pageOf)
+import Haskoin.Indexer.Files.Address.Record (Output (..))
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Layers (Layers (..), confirmed)
+import Haskoin.Indexer.Layers.Tip (Below (..), Tip, tipBelow, tipFundings, tipSpent)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, scriptKey)
+import Haskoin.Indexer.Scan.Summary (Spent (..))
 import Haskoin.Indexer.Settled.Addresses
 import Haskoin.Indexer.Settled.Blocks (TxList (..), blockData, blockTxs)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (SettledTx (..), findTx, fullTx)
 import Haskoin.Store.Data (Balance (..), BlockData, BlockRef (..), Transaction, TxRef (..), Unspent (..), toTransactionWithId)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash)
 import Haskoin.Util (eitherToMaybe)
 
--- | The best block, as haskoin-store gives it: the last settled block,
--- for now.
-bestBlock :: Index -> TxList -> IO (Either Failure BlockData)
-bestBlock index list =
+-- | The best block, as haskoin-store gives it: the best block of the
+-- node's files that the layers hold.
+bestBlock :: Layers -> TxList -> IO (Either Failure BlockData)
+bestBlock layers list =
   runLookup $
-    maybe (defect TableOfBlocks "it has no block at the height of the manifest") pure
-      =<< blockData index list index.manifest.height
+    maybe (defect TableOfBlocks "it has no block at the height of the best block") pure
+      =<< blockData chain list chain.best
+  where
+    chain = confirmed layers
 
 -- | The blocks at heights, in the order of the heights, each once. A
--- height that the index settles no block at gives none.
-blocksAtHeights :: Index -> TxList -> [BlockHeight] -> IO (Either Failure [BlockData])
-blocksAtHeights index list heights = runLookup (catMaybes <$> inParallel index (blockData index list) (nubOrd heights))
+-- height above the best block gives none.
+blocksAtHeights :: Layers -> TxList -> [BlockHeight] -> IO (Either Failure [BlockData])
+blocksAtHeights layers list heights = runLookup (catMaybes <$> inParallel layers.settled (blockData (confirmed layers) list) (nubOrd heights))
 
 -- | The 100 latest blocks, newest first, as @\/block\/latest@ of
 -- haskoin-store: never the first block of the chain, at height 0.
-latestBlocks :: Index -> TxList -> IO (Either Failure [BlockData])
-latestBlocks index list = blocksAtHeights index list (takeWhile (> 0) (take 100 [top, top - 1 ..]))
+latestBlocks :: Layers -> TxList -> IO (Either Failure [BlockData])
+latestBlocks layers list = blocksAtHeights layers list (takeWhile (> 0) (take 100 [top, top - 1 ..]))
   where
-    top = index.manifest.height
+    top = (confirmed layers).best
 
 -- | The transactions of a block of the main chain, in their order in it,
--- or 'Nothing' for a block that the index does not settle.
-blockTransactions :: Index -> BlockHash -> IO (Either Failure (Maybe [Transaction]))
-blockTransactions index hash = runLookup $ case heightOfHash index.blocks hash of
+-- or 'Nothing' for a block that is not in the chain.
+blockTransactions :: Layers -> BlockHash -> IO (Either Failure (Maybe [Transaction]))
+blockTransactions layers hash = runLookup $ case chain.heightOfHash hash of
   Nothing -> pure Nothing
-  Just height -> fmap (map (uncurry (toTransactionWithId index.network))) <$> blockTxs index height
+  Just height -> fmap (map (uncurry (toTransactionWithId layers.settled.network))) <$> blockTxs chain height
+  where
+    chain = confirmed layers
 
 -- | The transactions of ids, in the order of the ids, each once. An id
--- that no settled transaction has gives none.
+-- that no transaction of the chain has gives none.
 --
 -- Two pairs of coinbases of mainnet have the same id (@architecture.md@,
 -- edge case 6). The id gives the later one, as in haskoin-store. The
 -- earlier one stays in the transactions of its block and in the history
 -- of its addresses, where haskoin-store moved it to the later block. The
 -- four pay to a public key, which has no address: no history shows them.
-transactions :: Index -> [TxHash] -> IO (Either Failure [Transaction])
-transactions index txids = runLookup (catMaybes <$> inParallel index full (nubOrd txids))
+transactions :: Layers -> [TxHash] -> IO (Either Failure [Transaction])
+transactions layers txids = runLookup (catMaybes <$> inParallel layers.settled full (nubOrd txids))
   where
-    full txid = findTx index txid >>= traverse (\found -> toTransactionWithId index.network found.txid <$> fullTx index found)
+    chain = confirmed layers
+    full txid = findTx chain txid >>= traverse (\found -> toTransactionWithId layers.settled.network found.txid <$> fullTx chain found)
 
 -- | The raw transactions of ids, in the order of the ids, each once. An
--- id that no settled transaction has gives none.
-rawTransactions :: Index -> [TxHash] -> IO (Either Failure [Tx])
-rawTransactions index txids = runLookup (map (\found -> found.tx) . catMaybes <$> inParallel index (findTx index) (nubOrd txids))
+-- id that no transaction of the chain has gives none.
+rawTransactions :: Layers -> [TxHash] -> IO (Either Failure [Tx])
+rawTransactions layers txids = runLookup (map (\found -> found.tx) . catMaybes <$> inParallel layers.settled (findTx (confirmed layers)) (nubOrd txids))
 
 -- | The balance of each address, in the order of the addresses: one read
--- of the address file for each.
-balances :: Index -> [Address] -> IO (Either Failure [Balance])
-balances index = runLookup . inParallel index balanceOf
+-- of each address file for each, and the tip layer in memory.
+balances :: Layers -> [Address] -> IO (Either Failure [Balance])
+balances layers = runLookup . inParallel layers.settled balanceOf
   where
     balanceOf address = do
-      found <- maybe (pure Nothing) (findRecord index) (keyOf address)
-      totals <- orDefect AddressFile (settledTotals found)
+      (settled, atTip) <- case keyOf address of
+        Nothing -> pure (zero, TipAddress [] [])
+        Just key -> do
+          records <- findRecords layers.settled key
+          (,tipAddress layers.tip key) <$> orDefect AddressFile (settledTotals records)
+      let gained = sum [output.amount | output <- atTip.funded]
+          lost = sum [spent.amount | spent <- atTip.spent]
+          made = fromIntegral (length atTip.funded)
+          gone = fromIntegral (length atTip.spent)
+          txs = Set.size (Set.fromList (map (\output -> output.tx) atTip.funded <> map (\spent -> spent.spender) atTip.spent))
+      when (settled.unspentCount + made < gone || settled.balance + gained < lost) $
+        defect AddressFile "the blocks of the tip spend outputs of an address that its records do not have"
       pure
         Balance
           { address,
-            confirmed = totals.balance,
+            confirmed = settled.balance + gained - lost,
             unconfirmed = 0,
-            utxo = totals.unspentCount,
-            txs = totals.txCount,
-            received = totals.received
+            utxo = settled.unspentCount + made - gone,
+            txs = settled.txCount + fromIntegral txs,
+            received = settled.received + gained
           }
+    zero = Totals {txCount = 0, unspentCount = 0, balance = 0, received = 0}
+
+-- | What the tip layer says of an address.
+data TipAddress = TipAddress
+  { -- | the outputs of its blocks that pay it, oldest first
+    funded :: [Output],
+    -- | the outputs of the address that its blocks spend
+    spent :: [Spent]
+  }
+
+-- | What the tip layer says of the address of a key.
+tipAddress :: Tip -> AddressKey -> TipAddress
+tipAddress tip key = TipAddress {funded = tipFundings tip key, spent = tipSpent tip key}
+
+-- | The numbers of the transactions of the tip layer of an address,
+-- newest first, each once.
+tipHistory :: TipAddress -> [Word32]
+tipHistory atTip = Set.toDescList (Set.fromList (map (\output -> output.tx) atTip.funded <> map (\spent -> spent.spender) atTip.spent))
 
 -- | The key of an address in the address file: none for an address with
 -- no script.
@@ -178,36 +223,40 @@ data Start
     AtBlock !BlockHeight
   deriving (Eq, Show)
 
--- | The page of the settled part of a list that limits want, or
--- 'Nothing' when the start is a transaction that the index does not
--- have.
-settledPage :: Index -> Limits -> Lookup (Maybe Page)
-settledPage index limits = fmap page <$> start
+-- | The page of a list that limits want, or 'Nothing' when the start is
+-- a transaction that the chain does not have.
+pageFor :: Confirmed -> Limits -> Lookup (Maybe Page)
+pageFor chain limits = fmap page <$> start
   where
     start = case limits.start of
       Nothing -> pure (Just Nothing)
-      Just (AtBlock height) -> pure (Just (lastTxAt index.blocks height))
-      Just (AtTx txid) -> fmap (\found -> Just found.number) <$> findTx index txid
+      Just (AtBlock height) -> pure (Just (lastTxAt chain height))
+      Just (AtTx txid) -> fmap (\found -> Just found.number) <$> findTx chain txid
     page from = Page {from, skip = fromIntegral limits.offset, limit = limitOf limits}
 
 -- | The number of the last transaction of a block, or 'Nothing' above the
--- settled blocks, where every settled transaction is below.
-lastTxAt :: Blocks -> BlockHeight -> Maybe Word32
-lastTxAt blocks height = (\entry -> entry.firstTx + entry.txCount - 1) <$> blockAt blocks height
+-- best block, where every transaction is below.
+lastTxAt :: Confirmed -> BlockHeight -> Maybe Word32
+lastTxAt chain height = (\entry -> entry.firstTx + entry.txCount - 1) <$> chain.entryAt height
 
 -- | The most entries that limits want.
 limitOf :: Limits -> Int
 limitOf limits = if limits.limit == 0 then maxBound else fromIntegral limits.limit
 
 -- | The transactions of an address, newest first, as haskoin-store lists
--- them: by block, then by place in the block.
-addressTxs :: Index -> Address -> Limits -> IO (Either Failure [TxRef])
-addressTxs index address limits = runLookup $ do
-  found <- maybe (pure Nothing) (findRecord index) (keyOf address)
-  page <- settledPage index limits
-  case (,) <$> found <*> page of
+-- them: by block, then by place in the block. Those of the tip layer come
+-- first, then those of the settled files.
+addressTxs :: Layers -> Address -> Limits -> IO (Either Failure [TxRef])
+addressTxs layers address limits = runLookup $ do
+  page <- pageFor chain limits
+  case (,) <$> keyOf address <*> page of
     Nothing -> pure []
-    Just (record, from) -> historyTxs index record from
+    Just (key, from) -> do
+      records <- findRecords layers.settled key
+      let atTip = tipHistory (tipAddress layers.tip key)
+      txRefs chain =<< newestOfBoth (\part -> pure (pageOf part id atTip)) (settledHistory layers.settled records) from
+  where
+    chain = confirmed layers
 
 -- | The unspent outputs of addresses, newest first, each once, in the
 -- order of haskoin-store ('unspentOrder'), then cut by the offset and the
@@ -215,24 +264,33 @@ addressTxs index address limits = runLookup $ do
 --
 -- Each address gives its newest outputs, as many as the offset and the
 -- limit together, and the other outputs of the transaction of the last
--- one ('newestUnspent'); the lists are joined and ordered, then cut.
-unspents :: Index -> [Address] -> Limits -> IO (Either Failure [Unspent])
-unspents index addresses limits = runLookup $ do
-  page <- settledPage index limits
+-- one: those of the tip layer that its blocks do not spend, then those of
+-- the settled files that the tip layer does not spend ('newestOutputs').
+-- The lists are joined and ordered, then cut.
+unspents :: Layers -> [Address] -> Limits -> IO (Either Failure [Unspent])
+unspents layers addresses limits = runLookup $ do
+  page <- pageFor chain limits
   case page of
     Nothing -> pure []
     Just from -> do
-      lists <- inParallel index (unspentOf from) (nubOrdOn fst [(key, address) | address <- addresses, Just key <- [keyOf address]])
+      lists <- inParallel layers.settled (unspentOf from) (nubOrdOn fst [(key, address) | address <- addresses, Just key <- [keyOf address]])
       pure (take (limitOf limits) (drop (fromIntegral limits.offset) (sortBy unspentOrder (concat lists))))
   where
+    chain = confirmed layers
+    below = tipBelow layers.tip
     -- So many outputs of each address, saturated at the largest Int
     wanted = fromIntegral (min (toInteger (maxBound :: Int)) (toInteger limits.offset + toInteger (limitOf limits)))
-    unspentOf from (key, _) =
-      findRecord index key >>= \case
-        Nothing -> pure []
-        Just record -> do
-          outputs <- newestUnspent index record from.from wanted
-          map unspent <$> unspentTxs index key outputs
+    unspentOf from (key, _) = do
+      records <- findRecords layers.settled key
+      let atTip = tipAddress layers.tip key
+          gone = Set.fromList [(spent.tx, spent.position) | spent <- atTip.spent]
+          made =
+            sortOn
+              (\output -> (Down output.tx, output.position))
+              [output | output <- atTip.funded, (output.tx, output.position) `Set.notMember` gone, maybe True (output.tx <=) from.from]
+          spentSettled = [Output {tx = spent.tx, position = spent.position, amount = spent.amount} | spent <- atTip.spent, spent.tx < below.txCount]
+      outputs <- newestOutputs made spentSettled (settledUnspent layers.settled records from.from) wanted
+      map unspent <$> unspentTxs chain key outputs
     unspent output =
       let script = BSS.fromShort output.script
        in Unspent
@@ -240,7 +298,7 @@ unspents index addresses limits = runLookup $ do
               outpoint = OutPoint {hash = output.txid, index = output.index},
               value = output.value,
               script,
-              address = eitherToMaybe (scriptToAddressBS index.network script)
+              address = eitherToMaybe (scriptToAddressBS layers.settled.network script)
             }
 
 -- | The order of haskoin-store for unspent outputs, newest first: by

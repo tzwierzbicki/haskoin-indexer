@@ -36,6 +36,7 @@ module Haskoin.Indexer.RegtestData
     zeroBytes,
     putBytes,
     reindexed,
+    grownTo,
 
     -- * The node's description of its chain
     NodeBlock (..),
@@ -76,9 +77,10 @@ import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Word (Word64)
 import GHC.Generics (Generic)
-import System.Directory (copyFile, getTemporaryDirectory, removeDirectoryRecursive, renameFile)
+import System.Directory (copyFile, getTemporaryDirectory, removeDirectoryRecursive, removePathForcibly, renameFile)
 import System.FilePath ((</>))
 import System.Posix.Temp (mkdtemp)
 import Text.Printf (printf)
@@ -210,6 +212,31 @@ reindexed folder =
     renameFile (name 1) (folder </> "swapped")
     renameFile (name 2) (name 1)
     renameFile (folder </> "swapped") (name 2)
+
+-- | Makes the block and undo files of a copy of the folder those that the
+-- node had written when the block of the first hash was the last block
+-- that it stored, and the undo record of the block of the second hash
+-- the last undo record: the files before the one of each record whole,
+-- the file of the record cut after it and followed by 4,096 zero bytes,
+-- as the node reserves them, and no file after it. The node writes each
+-- file at its end only, so such a copy is its folder at that moment, and
+-- a copy grows as the node's folder does when it is made again for later
+-- records.
+grownTo :: FilePath -> Text -> Text -> IO ()
+grownTo folder lastBlock lastUndo = do
+  files <- loadFiles
+  cutAfter [(file.file, [(placed.hash, placed.offset + placed.size) | placed <- file.blocks]) | file <- files.blockFiles] lastBlock
+  -- The checksum of 32 bytes follows each undo record
+  cutAfter [(file.file, [(placed.block, placed.offset + placed.size + 32) | placed <- file.records]) | file <- files.undoFiles] lastUndo
+  where
+    cutAfter files wanted = case [(number, end) | (number, (_, ends)) <- zip [0 :: Int ..] files, Just end <- [lookup wanted ends]] of
+      [] -> fail ("the regtest files have no record of block " <> show wanted)
+      (last', end) : _ -> forM_ (zip [0 ..] files) $ \(number, (name, _)) -> do
+        let path = folder </> T.unpack name
+        case compare number last' of
+          LT -> copyFile (blocksFolder </> T.unpack name) path
+          EQ -> BS.writeFile path . (<> BS.replicate 4096 0) . BS.take end =<< BS.readFile (blocksFolder </> T.unpack name)
+          GT -> removePathForcibly path
 
 -- | A block of @chain.json@ or of @stale.json@.
 data NodeBlock = NodeBlock

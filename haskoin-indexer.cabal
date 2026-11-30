@@ -80,6 +80,7 @@ library
       Haskoin.Indexer.Build.UnspentBits
       Haskoin.Indexer.Build.UnspentMark
       Haskoin.Indexer.Files.Address.Build
+      Haskoin.Indexer.Files.Address.Fold
       Haskoin.Indexer.Files.Address.Join
       Haskoin.Indexer.Files.Address.Lookup
       Haskoin.Indexer.Files.Address.Pack
@@ -91,6 +92,10 @@ library
       Haskoin.Indexer.Files.Txids
       Haskoin.Indexer.Files.Txs
       Haskoin.Indexer.Files.Vlq
+      Haskoin.Indexer.Follow
+      Haskoin.Indexer.Follow.Chain
+      Haskoin.Indexer.Follow.Fold
+      Haskoin.Indexer.Follow.Watch
       Haskoin.Indexer.Kernel.Ids
       Haskoin.Indexer.Kernel.Mark
       Haskoin.Indexer.Kernel.Route
@@ -99,6 +104,9 @@ library
       Haskoin.Indexer.Kernel.Sha256
       Haskoin.Indexer.Kernel.Sort
       Haskoin.Indexer.Kernel.Spend
+      Haskoin.Indexer.Layers
+      Haskoin.Indexer.Layers.Packed
+      Haskoin.Indexer.Layers.Tip
       Haskoin.Indexer.Node.BlockFiles
       Haskoin.Indexer.Node.BlocksFolder
       Haskoin.Indexer.Node.BlockTable
@@ -111,9 +119,11 @@ library
       Haskoin.Indexer.Scan.Plan
       Haskoin.Indexer.Scan.Record
       Haskoin.Indexer.Scan.Reference
+      Haskoin.Indexer.Scan.Summary
       Haskoin.Indexer.Scan.Totals
       Haskoin.Indexer.Settled.Addresses
       Haskoin.Indexer.Settled.Blocks
+      Haskoin.Indexer.Settled.Confirmed
       Haskoin.Indexer.Settled.Index
       Haskoin.Indexer.Settled.Txs
   other-modules:
@@ -214,6 +224,7 @@ test-suite spec
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.Files.Address.BuildSpec
       Haskoin.Indexer.Files.Address.Cases
+      Haskoin.Indexer.Files.Address.FoldSpec
       Haskoin.Indexer.Files.Address.JoinSpec
       Haskoin.Indexer.Files.Address.LookupSpec
       Haskoin.Indexer.Files.Address.PackSpec
@@ -225,6 +236,7 @@ test-suite spec
       Haskoin.Indexer.Files.TxidsSpec
       Haskoin.Indexer.Files.TxsSpec
       Haskoin.Indexer.Files.VlqSpec
+      Haskoin.Indexer.FollowSpec
       Haskoin.Indexer.Hex
       Haskoin.Indexer.Kernel.IdsSpec
       Haskoin.Indexer.Kernel.MarkSpec
@@ -241,6 +253,7 @@ test-suite spec
       Haskoin.Indexer.Node.HashIndexSpec
       Haskoin.Indexer.Node.UndoFilesSpec
       Haskoin.Indexer.RegtestAddresses
+      Haskoin.Indexer.RegtestAnswers
       Haskoin.Indexer.RegtestData
       Haskoin.Indexer.RegtestIndex
       Haskoin.Indexer.RegtestReads
@@ -317,6 +330,34 @@ benchmark answers
 benchmark first-build
   type: exitcode-stdio-1.0
   main-is: FirstBuild.hs
+  other-modules:
+      Measure
+  hs-source-dirs:
+      bench
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T"
+  build-depends:
+      async >=2.2.6 && <2.3
+    , base >=4.21.2.0 && <4.22
+    , bytestring >=0.12.2.0 && <0.13
+    , cereal >=0.5.8.3 && <0.6
+    , containers ==0.7.*
+    , deepseq >=1.5.1.0 && <1.6
+    , directory >=1.3.10.1 && <1.4
+    , filepath >=1.5.5.0 && <1.6
+    , haskoin-core >=3.0.0 && <3.1
+    , haskoin-indexer
+    , haskoin-store-data >=4.0.0 && <4.1
+    , secp256k1-haskell >=3.0.0 && <3.1
+    , stm >=2.5.3.1 && <2.6
+    , text >=2.1.4 && <2.2
+    , transformers >=0.6.3.0 && <0.7
+    , unix >=2.8.8.0 && <2.9
+    , vector >=0.13.2.0 && <0.14
+  default-language: GHC2024
+
+benchmark follow
+  type: exitcode-stdio-1.0
+  main-is: Follow.hs
   other-modules:
       Measure
   hs-source-dirs:

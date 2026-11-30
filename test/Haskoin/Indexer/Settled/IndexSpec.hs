@@ -36,13 +36,13 @@ openSpec = aroundAll withRegtestIndex . describe "withIndex" $ do
     opened `shouldSatisfy` \case
       Left (NoManifest _) -> True
       _ -> False
-  it "refuses a manifest that names recent files, which only a later version writes" $ \regtest -> do
+  it "refuses a manifest that names a recent file of ids that the folder does not have" $ \regtest -> do
     let withRecent index = do
           manifest <- BS.readFile (index </> "manifest")
           -- The line goes before the last line, "end"
           BS.writeFile (index </> "manifest") (BS.take (BS.length manifest - 4) manifest <> "txids-recent recent recent.keys 0\nend\n")
     opened <- withChangedCopy regtest.folder withRecent noChange (\_ -> pure ())
-    opened `shouldBe` Left RecentFiles
+    differs "recent.keys" opened `shouldBe` True
   it "refuses a file of transactions with fewer than the 530 records of the manifest" $ \regtest -> do
     -- 530 × 8 = 4,240 bytes, less one record
     opened <- withChangedCopy regtest.folder (\index -> cutFile (index </> "txs.dat") 4232) noChange (\_ -> pure ())

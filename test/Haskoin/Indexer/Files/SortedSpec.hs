@@ -10,7 +10,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word16BE, word32BE)
 import Data.ByteString.Lazy qualified as BL
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.List (nub)
 import Data.Text (Text)
 import Haskoin.Indexer.Files.Sorted
@@ -176,6 +176,31 @@ spec = do
     it "refuses a record that is shorter than a key" $
       collect (sortedStream 4 ["abc"]) `shouldSatisfy` isLeft
 
+  describe "checkedStream" $ do
+    it "ends the file with the first failure among its records" $
+      collect (checkedStream 1 [Right "\x01\&a", Left "a defect", Right "\x02\&b"]) `shouldBe` Left "a defect"
+
+  describe "chunkRecords" $ do
+    it "gives a record that two chunks hold, whole" $
+      -- Records of 3 bytes in chunks of 2 and 4 bytes
+      chunkRecords (const 3) ["ab", "cdef"] `shouldBe` [Right "abc", Right "def"]
+    it "gives a record larger than a chunk from all its chunks" $
+      -- The first byte is the size of the record
+      chunkRecords firstByteSize ["\x06\&a", "b", "cd", "e\x02", "f"] `shouldBe` [Right "\x06\&abcde", Right "\x02\&f"]
+    it "ends with a failure for bytes at the end that are not a whole record" $
+      chunkRecords (const 3) ["abcd"] `shouldBe` [Right "abc", Left "a sorted file ends inside the record at offset 3"]
+    it "ends with a failure for bytes that cannot start a record" $
+      -- A size of 0 in the first byte is not a size
+      chunkRecords firstByteSize ["\x02\&a\x00\&bc"] `shouldBe` [Right "\x02\&a", Left "the bytes at offset 2 of a sorted file are not a record"]
+    it "gives no record for a file of no byte" $
+      chunkRecords (const 3) [] `shouldBe` []
+
+  describe "mergeRecords" $ do
+    it "gives the records of the file and the new ones in the order of their bytes" $
+      mergeRecords [Right "a1", Right "c3"] ["b2", "d4"] `shouldBe` [Right "a1", Right "b2", Right "c3", Right "d4"]
+    it "gives nothing after a failure among the records of the file" $
+      dropWhile isRight (mergeRecords [Right "a1", Left "a defect", Right "c3"] ["b2", "d4"]) `shouldBe` [Left "a defect"]
+
   describe "the blocks of a generated file" $ do
     prop "hold every record of a key in the block that blockOf gives for the key" $
       forAll recordSizes $ \records ->
@@ -204,6 +229,14 @@ spec = do
 -- | Five records with keys of 2 bytes, as their key in hex and their size.
 fiveRecords :: [(Text, Int)]
 fiveRecords = [("0001", 3000), ("0002", 1000), ("0003", 200), ("0004", 5000), ("0005", 10)]
+
+-- | The size of a record whose first byte is its size, that byte
+-- included; a first byte of 0 is not a size.
+firstByteSize :: ByteString -> Int
+firstByteSize bytes = case BS.uncons bytes of
+  Nothing -> 0
+  Just (0, _) -> -1
+  Just (size, _) -> fromIntegral size
 
 -- | Three records of 2,000 bytes: the byte 01, 02 or 03, which is the key,
 -- then zeros.

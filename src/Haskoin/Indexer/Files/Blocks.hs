@@ -101,6 +101,7 @@
 module Haskoin.Indexer.Files.Blocks
   ( -- * The record of a block
     BlockEntry (..),
+    blockEntry,
     entrySize,
     encodeEntry,
     decodeEntry,
@@ -135,6 +136,7 @@ import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Node.BlockFiles (Place (..), headerSize)
 import Haskoin.Indexer.Node.HashIndex (HashIndex, firstRow, indexHashes)
+import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..))
 
 -- | A settled block of the main chain: what the table of blocks keeps of
 -- it. Its height is its rank in the table, and is not in the record.
@@ -169,6 +171,39 @@ data BlockEntry = BlockEntry
     work :: !Integer
   }
   deriving (Eq, Show)
+
+-- | The entry of one block in the table of blocks, from the totals of its
+-- scan: the first build makes one for each block of the chain, and a fold
+-- one for each block that it settles.
+blockEntry ::
+  BlockHeader ->
+  -- | where the block is in the node's files
+  Place ->
+  -- | where its undo data is
+  Maybe Place ->
+  -- | the number of its first transaction
+  Word32 ->
+  -- | the number of its first output
+  Word64 ->
+  -- | the work of the chain up to it, the block included
+  Integer ->
+  BlockResult ->
+  BlockEntry
+blockEntry header place undo firstTx firstOutput work result =
+  BlockEntry
+    { header,
+      block = place,
+      undo,
+      firstTx,
+      txCount = fromIntegral result.txCount,
+      outputCount = fromIntegral result.outputCount,
+      inputCount = fromIntegral result.inputCount,
+      firstOutput,
+      fees = result.fees,
+      outputValue = result.amount,
+      weight = fromIntegral (3 * result.baseSize + place.size),
+      work
+    }
 
 -- | Bytes of a record.
 entrySize :: Int

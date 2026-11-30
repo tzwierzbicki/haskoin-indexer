@@ -13,17 +13,23 @@
 module Haskoin.Indexer.RegtestAddresses
   ( NodeAddress (..),
     nodeAddresses,
+    addressOf,
+    named,
   )
 where
 
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
+import Data.Text qualified as T
 import Data.Word (Word32, Word64)
+import Haskoin.Address (Address, textToAddr)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Scan.RecordCases (keyOf)
+import Haskoin.Network.Constants (btcRegTest)
 
 -- | What blocks of the node say of an address.
 data NodeAddress = NodeAddress
@@ -74,3 +80,11 @@ nodeAddresses nodes =
     inputs = [(number, (txid, vout)) | (number, tx) <- txs, NodeInput {txid = Just txid, vout = Just vout} <- tx.inputs]
     spent = Set.fromList (map snd inputs)
     spenders = Map.fromListWith (<>) [(key, [number]) | (number, outpoint) <- inputs, Just key <- [Map.lookup outpoint keyOfOutput]]
+
+-- | An address of the chain, from the name that the node gives it.
+addressOf :: NodeAddress -> Address
+addressOf node = named (read node.name)
+
+-- | An address of regtest from its name.
+named :: String -> Address
+named name = fromMaybe (error ("not an address of regtest: " <> name)) (textToAddr btcRegTest (T.pack name))

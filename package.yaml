@@ -137,6 +137,20 @@ benchmarks:
     dependencies:
       - haskoin-indexer
       - aeson ^>= 2.2.5.1
+  # The start of the follower of the chain, a new block, a fold and the
+  # memory of the tip layer, and the answers of an index that folds
+  # against those of an index built directly: bench/Follow.hs
+  follow:
+    main: Follow.hs
+    source-dirs: bench
+    other-modules:
+      - Measure
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - '"-with-rtsopts=-N -T"'
+    dependencies:
+      - haskoin-indexer
 tests:
   spec:
     main: Spec.hs

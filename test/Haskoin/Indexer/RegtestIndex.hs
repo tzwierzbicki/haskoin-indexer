@@ -9,6 +9,7 @@ module Haskoin.Indexer.RegtestIndex
   ( Regtest (..),
     withRegtestIndex,
     withChangedCopy,
+    withIndexCopy,
     Reads (..),
     countedIndex,
   )
@@ -21,6 +22,7 @@ import Haskoin.Indexer.CountedFile (countedReads)
 import Haskoin.Indexer.Node.BlockFiles (Place)
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.RegtestData (NodeBlock, blocksFolder, loadChain, regtestFiles, withFolderOf)
+import Haskoin.Indexer.Layers (Layers, settledLayers)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (copyFile, listDirectory)
@@ -32,6 +34,8 @@ data Regtest = Regtest
   { -- | the folder of the build, which holds the index in @index@
     folder :: FilePath,
     index :: Index,
+    -- | the index, with no block above its last settled block
+    layers :: Layers,
     -- | the main chain as the node describes it
     chain :: [NodeBlock]
   }
@@ -45,7 +49,7 @@ withRegtestIndex action =
   builtIndex id blocksFolder $ \out _ -> do
     node <- openBlocksFolder btcRegTest blocksFolder
     chain <- loadChain
-    withIndex (settingsFor (out </> "index")) node (\index -> action Regtest {folder = out, index, chain}) >>= either (fail . describeOpenFailure) pure
+    withIndex (settingsFor (out </> "index")) node (\index -> action Regtest {folder = out, index, layers = settledLayers index, chain}) >>= either (fail . describeOpenFailure) pure
 
 -- | Opens a copy of the index of a build on a copy of the regtest folder,
 -- after a change to each copy, and runs an action with it: what the
@@ -54,13 +58,20 @@ withRegtestIndex action =
 withChangedCopy :: FilePath -> (FilePath -> IO ()) -> (FilePath -> IO ()) -> (Index -> IO a) -> IO (Either OpenFailure a)
 withChangedCopy out changeIndex changeNode action =
   withFolderOf regtestFiles $ \nodeCopy ->
-    withFolderOf [] $ \indexCopy -> do
-      names <- listDirectory (out </> "index")
-      forM_ names (\name -> copyFile (out </> "index" </> name) (indexCopy </> name))
+    withIndexCopy out $ \indexCopy -> do
       changeIndex indexCopy
       changeNode nodeCopy
       node <- openBlocksFolder btcRegTest nodeCopy
       withIndex (settingsFor indexCopy) node action
+
+-- | Runs an action on a new folder that holds a copy of the index of a
+-- build, then removes it.
+withIndexCopy :: FilePath -> (FilePath -> IO a) -> IO a
+withIndexCopy out action =
+  withFolderOf [] $ \indexCopy -> do
+    names <- listDirectory (out </> "index")
+    forM_ names (\name -> copyFile (out </> "index" </> name) (indexCopy </> name))
+    action indexCopy
 
 -- | The reads of an index so far, by file: the offset and the count of
 -- bytes of each read of a file of the index, and the place of each read
@@ -75,14 +86,14 @@ data Reads = Reads
   }
   deriving (Eq, Show)
 
--- | An index that reads another and notes each of its reads, and the
--- action that gives them.
+-- | An index that reads another and notes each of its reads of its base
+-- files, and the action that gives them.
 countedIndex :: Index -> IO (Index, IO Reads)
 countedIndex index = do
   (txs, txsReads) <- countedReads index.txs
   (spenders, spendersReads) <- countedReads index.spenders
-  (txidFile, txidReads) <- countedReads index.txids.file
-  (addressFile, addressReads) <- countedReads index.addresses.file
+  (txidFile, txidReads) <- countedReads index.txids.base.file
+  (addressFile, addressReads) <- countedReads index.addresses.base.file
   (block, blockReads) <- counted index.node.block
   (undo, undoReads) <- counted index.node.undo
   let noted = Reads <$> txsReads <*> spendersReads <*> txidReads <*> addressReads <*> blockReads <*> undoReads
@@ -93,8 +104,8 @@ countedIndex index = do
           blocks = index.blocks,
           txs,
           spenders,
-          txids = Sorted {keys = index.txids.keys, file = txidFile},
-          addresses = Sorted {keys = index.addresses.keys, file = addressFile},
+          txids = SortedPair {base = Sorted {keys = index.txids.base.keys, file = txidFile}, recent = index.txids.recent},
+          addresses = SortedPair {base = Sorted {keys = index.addresses.base.keys, file = addressFile}, recent = index.addresses.recent},
           node = NodeReads {block, undo},
           readsAtOnce = index.readsAtOnce
         },

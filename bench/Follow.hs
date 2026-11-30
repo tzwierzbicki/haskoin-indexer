@@ -1,0 +1,246 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- | The cost of the follower of the chain ("Haskoin.Indexer.Follow") on
+-- a node's blocks folder and an index: a tool of the developers. It
+-- prints one fact a line, as @name: value@.
+--
+-- > follow BLOCKS INDEX [--best HASH] [--then HASH]... [--keep N] [--fold N] [--hash-at HEIGHT] [--compare OTHER]
+--
+-- It opens the index alone, then walks the node's files alone, then
+-- starts the follower, which repairs a fold that stopped, walks the
+-- files, summarises the blocks above the last settled block, and folds
+-- when the tip layer is long enough: the time of each, the time of each
+-- step of a fold, and the memory that the tip layer adds to the open
+-- index, and the sizes of the files that a fold writes whole: its journal
+-- and the recent files. @--best@ names the best block of the start, which is the one
+-- with the most work without it. Each @--then@ is a call of the follower
+-- with the best block of this hash, timed: a hash one block above the
+-- best block of the start measures a new block, and the same hash an
+-- update with no new block. @--keep@ and @--fold@ change the 100 blocks
+-- that the tip layer keeps and the 144 of a fold. @--hash-at@ prints the
+-- hash of the block at a height after the start, for a later @--best@.
+--
+-- The follower writes the index when it folds: give it a copy.
+--
+-- @--compare OTHER@ starts a second follower on the index of the folder
+-- OTHER, made by the first build at the height of the last fold of the
+-- first one, to the best block that the command line names last, and
+-- compares the answers of both to the same questions,
+-- with the tip layer and on the settled files alone: blocks, the
+-- transactions of blocks of the tip layer and of the blocks below it,
+-- the transactions that they spend, and the addresses that these pay and
+-- spend from. It prints the count of questions and of answers that
+-- differ, and the first ones.
+module Main (main) where
+
+import Control.Concurrent (getNumCapabilities)
+import Control.Monad (forM, forM_)
+import Data.Containers.ListUtils (nubOrd)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Maybe (mapMaybe)
+import Data.Text qualified as T
+import GHC.Clock (getMonotonicTime)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
+import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, headerHash, hexToBlockHash)
+import Haskoin.Indexer.Answers
+import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
+import Haskoin.Indexer.Follow
+import Haskoin.Indexer.Follow.Fold (FoldStep (..), journalPath)
+import Haskoin.Indexer.Follow.Watch (describeWatchFailure, startWatch)
+import Haskoin.Indexer.Layers (Layers (..), settledLayers)
+import Haskoin.Indexer.Layers.Tip (Below (..), tipBelow, tipBlocks)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
+import Haskoin.Indexer.Settled.Index
+import Haskoin.Network.Constants (btc)
+import Haskoin.Store.Data (BlockData (..), StoreInput (..), StoreOutput (..), Transaction (..))
+import Haskoin.Transaction.Common (OutPoint (..))
+import Measure (line, seconds, statusBytes, timed)
+import System.Directory (getFileSize)
+import System.Environment (getArgs)
+import System.Exit (die)
+import System.Mem (performMajorGC)
+import System.FilePath ((</>))
+import Text.Printf (printf)
+
+main :: IO ()
+main = do
+  run <- maybe (die usage) pure . options =<< getArgs
+  node <- openBlocksFolder btc run.blocks
+  cores <- getNumCapabilities
+  line "cores" cores
+  let index = settingsFor run.folder
+      settings = (followSettings index) {keep = run.tipKeep, foldSize = run.tipFold}
+  -- The index alone, and the walk of the node's files alone
+  opening <- getMonotonicTime
+  alone <- orOpenFailure . withIndex index node $ \opened -> do
+    seconds "index opened alone (s)" . subtract opening =<< getMonotonicTime
+    live <- liveBytes
+    (walked, walkTime) <- timed (startWatch settings.walkers node opened.blocks)
+    either (die . describeWatchFailure) (const (pure ())) walked
+    seconds "first walk of the node's files (s)" walkTime
+    pure (live, opened.manifest.height)
+  line "settled height" (snd alone)
+  line "memory of the open index alone: live data (bytes)" (fst alone)
+  -- The start of the follower, with the time of each step of its folds
+  began <- getMonotonicTime
+  steps <- newIORef []
+  let noted step = do
+        now <- getMonotonicTime
+        -- The sizes of the recent files that a fold just wrote, before a
+        -- later fold deletes them
+        sizes <- case step of
+          Journaled -> (\size -> [("fold-journal", size)]) <$> getFileSize (journalPath run.folder)
+          Committed -> recentSizes run.folder
+          _ -> pure []
+        modifyIORef' steps ((step, now, sizes) :)
+      -- The time of each step of the folds since the last call, from a
+      -- moment before them
+      foldSteps from = do
+        done <- readIORef steps
+        writeIORef steps []
+        forM_ (reverse done) $ \(step, at, sizes) -> do
+          printf "fold step %s done at (s): %.2f\n" (show step) (at - from)
+          forM_ sizes $ \(name, size) -> printf "  %s (bytes): %d\n" name size
+  result <- withFollower settings {onFoldStep = noted} node run.best $ \follower -> do
+    seconds "start of the follower (s)" . subtract began =<< getMonotonicTime
+    foldSteps began
+    describeLayers follower
+    forM_ run.hashAt $ \height -> withLayers follower $ \layers -> do
+      found <- orDie (blocksAtHeights layers CoinbaseOnly [height])
+      forM_ found $ \block -> printf "hash of block %d: %s\n" height (T.unpack (blockHashToHex (headerHash block.header)))
+    live <- liveBytes
+    line "memory of the open index and the tip layer: live data (bytes)" live
+    line "memory of the tip layer and the walk: live data (bytes)" (live - fst alone)
+    forM_ run.thens $ \hash -> do
+      called <- getMonotonicTime
+      (followed, time) <- timed (followChain follower (Just hash))
+      foldSteps called
+      case followed of
+        Left failure -> printf "follow to %s: %s\n" (show hash) (describeFollowFailure failure)
+        Right done -> printf "follow to %s: %d blocks out, %d in, folds at %s: %.3f s\n" (show hash) (length done.disconnected) (length done.connected) (show done.folded) time
+      describeLayers follower
+      line "memory of the tip layer and the walk: live data (bytes)" . subtract (fst alone) =<< liveBytes
+    forM_ run.compare $ \other -> compareWith settings node (lastBest run) follower other
+    line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
+  either (die . describeFollowFailure) pure result
+  where
+    usage = "follow BLOCKS INDEX [--best HASH] [--then HASH]... [--keep N] [--fold N] [--hash-at HEIGHT] [--compare OTHER]"
+    orOpenFailure action = action >>= either (die . describeOpenFailure) pure
+
+-- | Prints the heights of the layers, and the sizes of the recent files.
+describeLayers :: Follower -> IO ()
+describeLayers follower = withLayers follower $ \layers -> do
+  let below = tipBelow layers.tip
+  line "last settled block" below.height
+  line "blocks of the tip layer" (length (tipBlocks layers.tip))
+  let manifest = layers.settled.manifest
+  forM_ [("txids", manifest.txids.recent), ("addresses", manifest.addresses.recent)] $ \(name, recent) ->
+    forM_ recent $ \file -> line ("recent file of " <> name <> " (bytes)") file.size
+
+-- | The recent files of the folder and their tables, as the manifest
+-- names them, with their sizes.
+recentSizes :: FilePath -> IO [(String, Integer)]
+recentSizes folder = do
+  text <- readFile (folder </> "manifest")
+  -- A line of a recent file: its kind, the file, its table, its size
+  let named = [name | kind : files <- map words (lines text), kind `elem` ["txids-recent", "addresses-recent"], name <- take 2 files]
+  forM named $ \name -> (,) name <$> getFileSize (folder </> name)
+
+-- | The live data after a collection, in bytes.
+liveBytes :: IO Int
+liveBytes = do
+  performMajorGC
+  fromIntegral . (.gc.gcdetails_live_bytes) <$> getRTSStats
+
+-- | The best block that the command line names last.
+lastBest :: Run -> Maybe BlockHash
+lastBest run = case reverse run.thens of
+  hash : _ -> Just hash
+  [] -> run.best
+
+-- | Compares the answers of the follower with those of a follower of
+-- another index, to the same best block: see the head of the module.
+compareWith :: FollowSettings -> BlocksFolder -> Maybe BlockHash -> Follower -> FilePath -> IO ()
+compareWith settings node best follower other = do
+  result <- withFollower (followSettings (settingsFor other)) {keep = settings.keep, foldSize = settings.foldSize} node best $ \reference ->
+    withLayers reference $ \theirs -> withLayers follower $ \ours -> do
+      questions <- questionsOf theirs
+      printf "questions: %d\n" (length questions)
+      forM_ [("with the tip layer", id), ("on the settled files alone", \layers -> settledLayers layers.settled)] $ \(name, part) -> do
+        (differing, time) <- timed (forM questions (\question -> (,) question.name <$> ((/=) <$> question.ask (part ours) <*> question.ask (part theirs))))
+        let wrong = [asked | (asked, True) <- differing]
+        printf "answers that differ %s: %d of %d, in %.0f s\n" (name :: String) (length wrong) (length differing) time
+        mapM_ (printf "  differs: %s\n") (take 10 wrong)
+  either (die . describeFollowFailure) pure result
+
+-- | A question, by its name, and its answer shown.
+data Question = Question {name :: String, ask :: Layers -> IO String}
+
+-- | The questions of a comparison, from the answers of the layers of the
+-- reference: the blocks of the tip layer and 144 below it, the
+-- transactions of some of these blocks, the transactions that they
+-- spend, and the addresses of their inputs and outputs.
+questionsOf :: Layers -> IO [Question]
+questionsOf layers = do
+  let below = tipBelow layers.tip
+      top = below.height + fromIntegral (length (tipBlocks layers.tip))
+      heights = [below.height - 143 .. top]
+      sampled = [height | height <- heights, height `mod` 12 == 0]
+  hashes <- map (\block -> headerHash block.header) <$> orDie (blocksAtHeights layers CoinbaseOnly sampled)
+  txs <- fmap concat . forM hashes $ \hash -> take 50 . concat <$> orDie (blockTransactions layers hash)
+  let spent = nubOrd [input.outpoint.hash | tx <- txs, input@StoreInput {} <- tx.inputs]
+      addresses = take 3000 (nubOrd (mapMaybe (\output -> output.address) (concatMap (\tx -> tx.outputs) txs) <> [address | tx <- txs, StoreInput {address = Just address} <- tx.inputs]))
+      ids = nubOrd (map (\tx -> tx.txid) txs) <> take 2000 spent
+      page = Limits {limit = 100, offset = 0, start = Nothing}
+  pure $
+    [ask "best block" (\l -> bestBlock l EveryTx), ask "latest blocks" (\l -> latestBlocks l EveryTx)]
+      <> [ask ("blocks at " <> show height) (\l -> blocksAtHeights l EveryTx [height]) | height <- heights]
+      <> [ask ("transactions of block " <> show hash) (\l -> blockTransactions l hash) | hash <- take 4 hashes]
+      <> [ask ("transactions " <> show (take 1 group)) (\l -> transactions l group) | group <- chunks 100 ids]
+      <> [ask ("raw transactions " <> show (take 1 group)) (\l -> rawTransactions l group) | group <- chunks 100 ids]
+      <> [ask ("balances " <> show (take 1 group)) (\l -> balances l group) | group <- chunks 100 addresses]
+      <> [ask ("history " <> show address) (\l -> addressTxs l address page) | address <- addresses]
+      <> [ask ("history from " <> show top <> " " <> show address) (\l -> addressTxs l address page {start = Just (AtBlock (top - 50))}) | address <- take 500 addresses]
+      <> [ask ("unspent " <> show (take 1 group)) (\l -> unspents l group page) | group <- chunks 10 addresses]
+  where
+    ask :: (Show a) => String -> (Layers -> IO a) -> Question
+    ask name answer = Question {name, ask = fmap show . answer}
+
+-- | Lists of so many items, the last one shorter.
+chunks :: Int -> [a] -> [[a]]
+chunks size = \case
+  [] -> []
+  items -> take size items : chunks size (drop size items)
+
+-- | The result of a lookup, or the end of the program with its failure.
+orDie :: IO (Either Failure a) -> IO a
+orDie action = action >>= either (die . describeFailure) pure
+
+-- | What the command line asks.
+data Run = Run
+  { blocks :: FilePath,
+    folder :: FilePath,
+    best :: Maybe BlockHash,
+    thens :: [BlockHash],
+    tipKeep :: Int,
+    tipFold :: Int,
+    hashAt :: Maybe BlockHeight,
+    compare :: Maybe FilePath
+  }
+
+-- | The run of a command line.
+options :: [String] -> Maybe Run
+options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing} rest
+  where
+    go run = \case
+      [] -> Just run {thens = reverse run.thens}
+      "--best" : hash : more -> hashOf hash >>= \found -> go run {best = Just found} more
+      "--then" : hash : more -> hashOf hash >>= \found -> go run {thens = found : run.thens} more
+      "--keep" : n : more -> go run {tipKeep = read n} more
+      "--fold" : n : more -> go run {tipFold = read n} more
+      "--compare" : other : more -> go run {compare = Just other} more
+      "--hash-at" : height : more -> go run {hashAt = Just (read height)} more
+      _ -> Nothing
+    hashOf = hexToBlockHash . T.pack
+options _ = Nothing

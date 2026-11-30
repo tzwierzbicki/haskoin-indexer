@@ -88,6 +88,7 @@ module Haskoin.Indexer.Node.UndoFiles
   ( -- * Undo files
     UndoRecord (..),
     undoRecords,
+    undoRecordsFrom,
 
     -- * The checksum
     checksumSize,
@@ -120,6 +121,7 @@ module Haskoin.Indexer.Node.UndoFiles
   )
 where
 
+import Control.DeepSeq (NFData (..), rwhnf)
 import Control.Monad (replicateM, replicateM_, unless, void, when, (>=>))
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
@@ -154,6 +156,10 @@ data UndoRecord = UndoRecord
 -- | An undo record in an unboxed vector is its four numbers: the survey
 -- of a node keeps a million of them until the blocks are linked. The five
 -- declarations that follow are what "Data.Vector.Unboxed" asks for that.
+-- | Every field is kept evaluated.
+instance NFData UndoRecord where
+  rnf = rwhnf
+
 instance VU.IsoUnbox UndoRecord (Place, Int) where
   toURepr record = (record.place, record.txCount)
   fromURepr (place, txCount) = UndoRecord {place, txCount}
@@ -186,7 +192,21 @@ undoRecords ::
   Int ->
   File m ->
   m (Either FileError (Walk records))
-undoRecords pack = walkRecords pack maxCompactSize checksumSize undoStart
+undoRecords pack net key number = undoRecordsFrom pack net key number 0
+
+-- | 'undoRecords' from the first record at an offset of the file.
+undoRecordsFrom ::
+  (Monad m, Monoid records) =>
+  ([UndoRecord] -> records) ->
+  Network ->
+  XorKey ->
+  -- | the number in the name of the file
+  Int ->
+  -- | the offset of the first record to read
+  Int ->
+  File m ->
+  m (Either FileError (Walk records))
+undoRecordsFrom pack = walkRecords pack maxCompactSize checksumSize undoStart
   where
     undoStart place = either (const Nothing) (Just . UndoRecord place) . runGet compactSize
 

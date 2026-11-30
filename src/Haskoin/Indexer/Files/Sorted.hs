@@ -102,7 +102,12 @@ module Haskoin.Indexer.Files.Sorted
     -- * A file from its records
     Stream (..),
     sortedStream,
+    checkedStream,
     collect,
+
+    -- * Records read from a file
+    chunkRecords,
+    mergeRecords,
 
     -- * The stored table
     storedKeys,
@@ -415,10 +420,59 @@ sortedStream ::
   Int ->
   [ByteString] ->
   Stream
-sortedStream keySize = go (noRecords keySize)
+sortedStream keySize = checkedStream keySize . map Right
+
+-- | The file of these records, as 'sortedStream' makes it, or the first
+-- failure among them: for records read from another file, or joined by
+-- a rule that can find a defect. The file then ends with that failure.
+checkedStream ::
+  -- | the size of a key
+  Int ->
+  [Either String ByteString] ->
+  Stream
+checkedStream keySize = go (noRecords keySize)
   where
     go !filling [] = End (firstKeys filling)
-    go !filling (record : rest) = Record record (go (addRecord (BS.take keySize record) (BS.length record) filling) rest)
+    go _ (Left why : _) = End (Left why)
+    go !filling (Right record : rest) = Record record (go (addRecord (BS.take keySize record) (BS.length record) filling) rest)
+
+-- | The records of a file, in their order, from its bytes in chunks of any
+-- size, as a lazy read gives them: a file larger than the memory is read
+-- with a few chunks in memory at a time. A record larger than a chunk is
+-- gathered from its chunks once, not grown chunk by chunk.
+--
+-- The size of a record comes from its first bytes: a positive size, 0
+-- when the bytes are too few to say it, or a negative number when they
+-- cannot start a record. Bytes that are not a record, and bytes at the
+-- end that are not a whole record, end the list with a failure.
+chunkRecords :: (ByteString -> Int) -> [ByteString] -> [Either String ByteString]
+chunkRecords sizeOf = go 0 BS.empty
+  where
+    -- at: the offset in the file of the bytes that are left
+    go :: Int -> ByteString -> [ByteString] -> [Either String ByteString]
+    go !at left chunks
+      | size > 0 && size <= BS.length left = Right (BS.take size left) : go (at + size) (BS.drop size left) chunks
+      | size < 0 = [Left ("the bytes at offset " <> show at <> " of a sorted file are not a record")]
+      | null chunks = if BS.null left then [] else [Left ("a sorted file ends inside the record at offset " <> show at)]
+      | otherwise = let (more, rest) = gather (max size (BS.length left + 1) - BS.length left) chunks in go at (BS.concat (left : more)) rest
+      where
+        size = sizeOf left
+    -- Chunks that hold at least so many bytes, or all of them
+    gather :: Int -> [ByteString] -> ([ByteString], [ByteString])
+    gather need = \case
+      chunk : rest | need > 0 -> let (more, after) = gather (need - BS.length chunk) rest in (chunk : more, after)
+      chunks -> ([], chunks)
+
+-- | Records of a file and new records, both sorted by all their bytes, as
+-- one sorted list: the records of a recent file after a fold. A failure
+-- among the records of the file ends the list.
+mergeRecords :: [Either String ByteString] -> [ByteString] -> [Either String ByteString]
+mergeRecords old [] = old
+mergeRecords [] new = map Right new
+mergeRecords (Left why : _) _ = [Left why]
+mergeRecords (Right first : old) (next : new)
+  | next < first = Right next : mergeRecords (Right first : old) new
+  | otherwise = Right first : mergeRecords old (next : new)
 
 -- | The bytes of a whole file and its table, in memory: for a part of a
 -- file that the first build holds anyway, and for tests.

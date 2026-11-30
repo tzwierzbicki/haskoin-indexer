@@ -1,0 +1,351 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Follow.Fold
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- A fold: the lowest blocks of the tip layer written into the settled
+-- files (@architecture.md@, "Following the chain").
+--
+-- == The problem
+--
+-- The settled files must take the blocks of a fold without a moment
+-- when a reader, or the next start after a stop of the program or of the
+-- machine, sees part of them. The flat files grow at their end, the file
+-- of spenders also changes in place, for the outputs of older blocks that
+-- the fold spends, and the recent sorted files are written again.
+--
+-- == The design
+--
+-- The manifest is the one point where a fold takes effect: it names the
+-- counts of the flat files and the recent files. Everything that a fold
+-- writes before it is invisible to a reader of the manifest before:
+--
+-- 1. The journal: the outputs of older blocks whose spender the fold
+--    writes in place, and the block that the fold ends at, on the drive
+--    first ('journalPath').
+-- 2. @txs.dat@, @spenders.dat@ and @blocks.dat@ grow by the records of
+--    the fold, after the counts of the manifest, where a reader of the
+--    manifest before reads nothing.
+-- 3. The spenders of the older outputs, in place. A reader of the
+--    manifest before reads each as no spender: its number is not below
+--    the count of transactions of that manifest.
+-- 4. The new recent files, under new names, with the height of the fold.
+-- 5. The manifest, replaced in one rename.
+-- 6. The journal and the recent files before are deleted.
+--
+-- A fold that stops before step 5 leaves the manifest before, and the
+-- next start ('undoStoppedFold') writes no spender again at each output
+-- of the journal, cuts the flat files to the counts of the manifest, and
+-- deletes the files that the manifest does not name. The tip layer then
+-- holds the blocks of the fold again, from the node's files. A fold that
+-- fails without a stop of the program does the same before the next
+-- fold. Writing the same values again in the next fold is not enough: it
+-- can take other blocks, after a change of its settings or a
+-- reorganisation of blocks that the tip layer no longer keeps, and a
+-- spender that it does not write would stay, and become a spender when
+-- the count of transactions passes it.
+--
+-- A reader of the manifest before that reads a spender while the fold
+-- writes it gets no spender, also from a read that sees part of the
+-- write: the 4 bytes were @ffffffff@, and any mix of these bytes with
+-- those of the new number is at least that number, at or above the count
+-- of transactions of that manifest.
+--
+-- A reader of the index before a fold keeps it open, with its recent
+-- files, until it ends: a file that is deleted while it is open stays on
+-- the drive until it is closed.
+module Haskoin.Indexer.Follow.Fold
+  ( FoldStep (..),
+    foldBlocks,
+    undoStoppedFold,
+    journalPath,
+  )
+where
+
+import Control.Concurrent (getNumCapabilities)
+import Control.Concurrent.Async (forConcurrently_)
+import Control.Exception (IOException, try)
+import Control.Monad (forM_, unless)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE)
+import Data.Bits (shiftL, (.|.))
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
+import Data.ByteString.Builder (byteString, toLazyByteString, word32BE, word64BE)
+import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Short (toShort)
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.List (isPrefixOf, partition)
+import Data.Serialize (encode, runGet)
+import Data.Serialize.Get (getBytes, getWord32be, getWord64be, remaining)
+import Data.Vector.Storable qualified as VS
+import Data.Word (Word32, Word64)
+import Foreign.Ptr (castPtr)
+import Haskoin.Block.Common (BlockHash)
+import Haskoin.Indexer.Build.Drive (removeDurably, removeIfThere, syncFolder, withFd, writeAt, writeDurably, writeDurablyWith)
+import Haskoin.Indexer.Files.Address.Fold (Changes (..), foldRecords)
+import Haskoin.Indexer.Files.Address.Record (Output (..), recordSizeAt)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), encodeEntry, entrySize)
+import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), encodeManifest, fileName, fileNameText, manifestPath)
+import Haskoin.Indexer.Files.Sorted (FirstKeys, Stream (..), checkedStream, chunkRecords, keysEnd, mergeRecords, storedKeys)
+import Haskoin.Indexer.Files.Spenders (encodeSpender, spenderSize)
+import Haskoin.Indexer.Files.Txids (txidKeySize, txidSize)
+import Haskoin.Indexer.Files.Txs (encodeTxPlace, txPlaceSize)
+import Haskoin.Indexer.Layers.Packed (Packed, records)
+import Haskoin.Indexer.Layers.Tip (Taken (..), TipBlock (..), tipFacts)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
+import Haskoin.Indexer.Scan.Summary (Spent (..), decodeSpent, decodeSpenderRecord)
+import System.Directory (listDirectory)
+import System.FilePath ((</>))
+import System.IO (Handle)
+import System.Posix.Files (setFdSize)
+import System.Posix.IO (OpenMode (WriteOnly))
+import System.Posix.Unistd (fileSynchronise)
+
+-- | The steps of a fold, in their order: the fold tells each when it is
+-- done. A test stops a fold after each.
+data FoldStep
+  = Journaled
+  | Appended
+  | SpentInPlace
+  | TxidsWritten
+  | AddressesWritten
+  | Committed
+  | Cleaned
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The journal of a fold, in the folder of an index.
+journalPath :: FilePath -> FilePath
+journalPath folder = folder </> "fold-journal"
+
+-- | Writes the blocks that a fold takes from the tip layer into the
+-- settled files of the index in a folder, whose manifest is the one
+-- given, and gives the new manifest: see the head of the module. The
+-- action is told each step when it is done. A fold whose records cannot
+-- be written ends with the reason, and the manifest before stays.
+foldBlocks :: FilePath -> Manifest -> Taken -> (FoldStep -> IO ()) -> IO (Either String Manifest)
+foldBlocks folder before taken tell = runExceptT $ do
+  top <- case reverse taken.blocks of
+    block : _ -> pure block
+    [] -> throwE "a fold of no block"
+  let (txidRecords, spenderRecords, fundingRecords, spentRecords) = tipFacts taken.facts
+      height = before.height + fromIntegral (length taken.blocks)
+      txCount = top.entry.firstTx + top.entry.txCount
+      outputCount = top.entry.firstOutput + fromIntegral top.entry.outputCount
+  spenders <- except (traverse decodeSpenderRecord (records spenderRecords))
+  let (older, newer) = partition ((< before.outputCount) . fst) spenders
+  entries <- except (traverse (\block -> encodeEntry block.entry) taken.blocks)
+  -- What a fold before this one that failed left: its blocks can differ
+  ExceptT (undoStoppedFold folder before)
+  -- 1
+  lift (writeDurably (journalPath folder) (encodeJournal height top.hash (map fst older)))
+  lift (tell Journaled)
+  -- 2
+  lift $ do
+    replaceEnd (path before.txs) (txPlaceSize * fromIntegral before.txCount) (BS.concat [encodeTxPlace place | block <- taken.blocks, place <- VS.toList block.places])
+    replaceEnd (path before.spenders) (spenderSize * fromIntegral before.outputCount) (newSpenders before.outputCount outputCount newer)
+    replaceEnd (path before.blocks) (entrySize * (fromIntegral before.height + 1)) (BS.concat entries)
+    tell Appended
+  -- 3
+  lift (writeInPlace (path before.spenders) [(output, Just spender) | (output, spender) <- older] >> tell SpentInPlace)
+  -- 4
+  txidFiles <- writeSorted "txids" height $ do
+    old <- recentChunks before.txids
+    pure (checkedStream txidKeySize (mergeRecords (chunkRecords (const txidSize) old) (records txidRecords)))
+  lift (tell TxidsWritten)
+  -- 5
+  changes <- except (changesOf fundingRecords spentRecords)
+  addressFiles <- writeSorted "addresses" height $ do
+    old <- recentChunks before.addresses
+    pure (checkedStream addressKeySize (foldRecords before.txCount changes (chunkRecords addressRecordSize old)))
+  lift (tell AddressesWritten)
+  -- 6
+  let after =
+        Manifest
+          { height,
+            hash = top.hash,
+            txCount,
+            outputCount,
+            blocks = before.blocks,
+            txs = before.txs,
+            spenders = before.spenders,
+            txids = SortedFiles {base = before.txids.base, recent = Just txidFiles},
+            addresses = SortedFiles {base = before.addresses.base, recent = Just addressFiles}
+          }
+  lift (writeDurably (manifestPath folder) (encodeManifest after) >> tell Committed)
+  -- 7
+  lift $ do
+    removeDurably (journalPath folder)
+    removeUnnamed folder after
+    tell Cleaned
+  pure after
+  where
+    path :: FileName -> FilePath
+    path name = folder </> fileNameText name
+    -- The recent file of a kind and its table, from the records that an
+    -- action reads and joins: the stream is made inside the write, so
+    -- that nothing holds the records that were written
+    writeSorted kind height stream = do
+      let names = (,) <$> fileName (kind <> "-recent-" <> show height) <*> fileName (kind <> "-recent-" <> show height <> ".keys")
+      (records', keys') <- maybe (throwE ("no name for the recent file of " <> kind)) pure names
+      written <- lift (writeDurablyWith (path records') (\handle -> writeStream handle =<< stream))
+      table <- either (\why -> lift (removeIfThere (path records')) >> throwE why) pure written
+      lift (writeDurably (path keys') (storedKeys table))
+      pure SortedFile {records = records', keys = keys', size = keysEnd table}
+    -- The bytes of the recent file of a kind before the fold, read as
+    -- they are used
+    recentChunks :: SortedFiles -> IO [ByteString]
+    recentChunks files = maybe (pure []) (fmap BL.toChunks . BL.readFile . path . (\file -> file.records)) files.recent
+
+-- | The spenders of the outputs of a fold, from the first output of the
+-- fold to the count of outputs after it: the spender that the fold gives
+-- an output, or none. The pairs are in the order of the outputs.
+newSpenders :: Word64 -> Word64 -> [(Word64, Word32)] -> ByteString
+newSpenders from to spent = BS.concat (go from spent)
+  where
+    go output pairs
+      | output >= to = []
+      | (number, spender) : rest <- pairs, number == output = encodeSpender (Just spender) : go (output + 1) rest
+      | otherwise = encodeSpender Nothing : go (output + 1) pairs
+
+-- | The changes of a fold for each address, in the order of the keys,
+-- from its records of funded outputs (the funding records of the first
+-- build) and of spent outputs ("Haskoin.Indexer.Scan.Summary").
+changesOf :: Packed -> Packed -> Either String [Changes]
+changesOf fundings spent = do
+  funded <- traverse funding (records fundings)
+  gone <- traverse spending (records spent)
+  pure (merge funded gone)
+  where
+    funding record = case BS.length record of
+      28 -> Right (keyOf record, Output {tx = numberAt 12 4 record, position = numberAt 16 4 record, amount = numberAt 20 8 record})
+      _ -> Left "a funding record of the tip layer is cut short"
+    spending record = (\output -> (output.key, (Output {tx = output.tx, position = output.position, amount = output.amount}, output.spender))) <$> decodeSpent record
+    keyOf record = AddressKey (toShort (BS.take addressKeySize record))
+    -- Both lists are in the order of the keys
+    merge [] [] = []
+    merge funded gone = case (funded, gone) of
+      ((key, _) : _, (other, _) : _) | key > other -> changesOf' other
+      ((key, _) : _, _) -> changesOf' key
+      ([], (key, _) : _) -> changesOf' key
+      where
+        changesOf' key =
+          let (mine, otherFunded) = span ((== key) . fst) funded
+              (mineGone, otherGone) = span ((== key) . fst) gone
+           in Changes {key, funded = map snd mine, spent = map snd mineGone} : merge otherFunded otherGone
+
+-- | A number of so many bytes at an offset of a record, most significant
+-- byte first.
+numberAt :: (Num a) => Int -> Int -> ByteString -> a
+numberAt at width = fromIntegral . BS.foldl' (\n byte -> n `shiftL` 8 .|. fromIntegral byte) (0 :: Word64) . BS.take width . BS.drop at
+
+-- | The size of the address record that starts these bytes, as
+-- 'Haskoin.Indexer.Files.Sorted.chunkRecords' asks it: 0 when the bytes
+-- end before its size, and -1 when they are not the start of a record.
+-- The size of a record is a count of at most 7 bytes after its key.
+addressRecordSize :: ByteString -> Int
+addressRecordSize bytes = case recordSizeAt bytes 0 of
+  0 | BS.length bytes >= addressKeySize + 7 -> -1
+  size -> size
+
+-- | Writes the records of a sorted file, many at a time, and gives its
+-- table of first keys, or the failure that ends its records.
+writeStream :: Handle -> Stream -> IO (Either String FirstKeys)
+writeStream handle = go [] (0 :: Int)
+  where
+    go pending count = \case
+      Record record rest
+        | count >= 4096 -> flush pending >> go [record] 1 rest
+        | otherwise -> go (record : pending) (count + 1) rest
+      End table -> flush pending >> pure table
+    flush pending = BS.hPut handle (BS.concat (reverse pending))
+
+-- | Writes bytes into a file at an offset, cuts the file where they end,
+-- and has the system write it to the drive.
+replaceEnd :: FilePath -> Int -> ByteString -> IO ()
+replaceEnd path at bytes =
+  withFd path WriteOnly $ \descriptor -> do
+    unsafeUseAsCStringLen bytes $ \(pointer, size) -> writeAt path descriptor at (castPtr pointer) size
+    setFdSize descriptor (fromIntegral (at + BS.length bytes))
+    fileSynchronise descriptor
+
+-- | Writes the spender of each output in place, or no spender, several
+-- parts of the file at once, and has the system write the file to the
+-- drive. The outputs are in their order, so that each part writes near
+-- places.
+writeInPlace :: FilePath -> [(Word64, Maybe Word32)] -> IO ()
+writeInPlace path spent = do
+  parts <- getNumCapabilities
+  let size = max 1 ((length spent + parts - 1) `div` max 1 parts)
+  forConcurrently_ (chunks size spent) $ \part ->
+    withFd path WriteOnly $ \descriptor ->
+      forM_ part $ \(output, spender) ->
+        unsafeUseAsCStringLen (encodeSpender spender) $ \(pointer, count) ->
+          writeAt path descriptor (spenderSize * fromIntegral output) (castPtr pointer) count
+  withFd path WriteOnly fileSynchronise
+  where
+    chunks size items = case splitAt size items of
+      ([], _) -> []
+      (part, rest) -> part : chunks size rest
+
+-- | The first line of a journal: the name of the format and its version.
+journalLine :: ByteString
+journalLine = BC.pack "haskoin-indexer-fold-journal 1\n"
+
+-- | The bytes of a journal: its first line, the height and the hash of
+-- the block that the fold ends at, then each output whose spender it
+-- writes in place, as 8 bytes, most significant first.
+encodeJournal :: Word32 -> BlockHash -> [Word64] -> ByteString
+encodeJournal height hash outputs =
+  journalLine <> BL.toStrict (toLazyByteString (word32BE height <> byteString (encode hash) <> foldMap word64BE outputs))
+
+-- | A journal from its bytes: the height of the fold, and the outputs.
+decodeJournal :: ByteString -> Either String (Word32, [Word64])
+decodeJournal bytes
+  | not (journalLine `BS.isPrefixOf` bytes) = Left "the file is not a journal of a fold"
+  | otherwise = runGet journal (BS.drop (BS.length journalLine) bytes)
+  where
+    journal = do
+      height <- getWord32be
+      _ <- getBytes 32
+      count <- (`div` 8) <$> remaining
+      outputs <- mapM (const getWord64be) [1 .. count]
+      pure (height, outputs)
+
+-- | Deletes the recent files that a manifest does not name: those of
+-- the folds before it, and those of a fold that stopped.
+removeUnnamed :: FilePath -> Manifest -> IO ()
+removeUnnamed folder manifest = do
+  names <- listDirectory folder
+  let named = [fileNameText name | files <- [manifest.txids, manifest.addresses], Just file <- [files.recent], name <- [file.records, file.keys]]
+      recent name = any (`isPrefixOf` name) ["txids-recent-", "addresses-recent-"]
+  forM_ [name | name <- names, recent name, name `notElem` named] (removeIfThere . (folder </>))
+  syncFolder folder
+
+-- | Undoes a fold that stopped before its manifest, and deletes what a
+-- fold that stopped after it left: see the head of the module. The
+-- manifest is the one of the folder. A journal that does not decode ends
+-- with the reason, and the index stays as it is.
+undoStoppedFold :: FilePath -> Manifest -> IO (Either String ())
+undoStoppedFold folder manifest = runExceptT $ do
+  journal <- lift (try (BS.readFile (journalPath folder)) :: IO (Either IOException ByteString))
+  case journal of
+    Left _ -> pure ()
+    Right bytes -> do
+      (height, outputs) <- except (decodeJournal bytes)
+      unless (height <= manifest.height) . lift $ do
+        writeInPlace (path manifest.spenders) [(output, Nothing) | output <- outputs]
+        replaceEnd (path manifest.txs) (txPlaceSize * fromIntegral manifest.txCount) BS.empty
+        replaceEnd (path manifest.spenders) (spenderSize * fromIntegral manifest.outputCount) BS.empty
+        replaceEnd (path manifest.blocks) (entrySize * (fromIntegral manifest.height + 1)) BS.empty
+      lift (removeDurably (journalPath folder))
+  lift (removeUnnamed folder manifest)
+  where
+    path name = folder </> fileNameText name

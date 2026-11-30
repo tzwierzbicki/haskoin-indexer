@@ -8,12 +8,14 @@
 -- fact a line, as @name: value@. It exits with a failure when the build
 -- stopped.
 --
--- > first-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--keep] [--unsettled N] [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]
+-- > first-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--keep] [--unsettled N] [--best HASH] [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]
 --
 -- The whole build deletes its temporary files as the indexer does, and
 -- @--keep@ keeps them, for a measure of a step alone after it. It
 -- leaves out the last 100 blocks of the chain of the node's files, or
--- @--unsettled N@.
+-- @--unsettled N@. @--best HASH@ ends the chain at the block of that
+-- hash, and not at the block with the most work: an index of a height
+-- that a later new block of the node does not change.
 --
 -- @--step@ runs one step alone, on what the steps before it left in the
 -- two folders: 2, 3, 4 or 5. With a step other than 2 the program has
@@ -48,9 +50,10 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
 import Data.ByteString qualified as BS
 import Data.Maybe (fromMaybe, isJust)
+import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU
 import GHC.Stats (RTSStats (..), getRTSStats)
-import Haskoin.Block.Common (blockHashToHex)
+import Haskoin.Block.Common (BlockHash, blockHashToHex, hexToBlockHash)
 import Haskoin.Indexer.Build.Addresses qualified as Addresses
 import Haskoin.Indexer.Build.AddressesFiles (AddressesMarker (..))
 import Haskoin.Indexer.Build.FirstBuild
@@ -93,6 +96,8 @@ data Options = Options
     -- | the blocks at the top of the chain that the whole build leaves
     -- out
     unsettledCount :: Int,
+    -- | the best block of the chain, instead of the one with the most work
+    bestHash :: Maybe BlockHash,
     fileRange :: Maybe (Int, Int),
     -- | the numbers that replace those of the plan of step 2
     chosenScanners :: Maybe Int,
@@ -140,7 +145,8 @@ wholeBuild options folder folders = do
         (settingsFor folders)
           { memory = options.memoryLimit,
             temporaryFiles = if options.keep then KeepTemporaryFiles else DeleteTemporaryFiles,
-            unsettledBlocks = options.unsettledCount
+            unsettledBlocks = options.unsettledCount,
+            bestBlock = options.bestHash
           }
   mapped <- newIORef Nothing
   firstBuild settings folder (printEvent folders mapped) >>= either (\failure -> putStrLn ("failed: " <> describeBuildFailure failure) >> exitFailure) (const (pure ()))
@@ -453,7 +459,7 @@ parseOptions :: [String] -> Either String Options
 parseOptions = \case
   folder : index : rest
     | not ("--" `isPrefixOf` folder) && not ("--" `isPrefixOf` index) ->
-        go (Options folder index Nothing btc Nothing Nothing False unsettled Nothing Nothing Nothing Nothing Nothing Nothing Nothing) rest
+        go (Options folder index Nothing btc Nothing Nothing False unsettled Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing) rest
   _ -> Left "the blocks folder or the index folder is missing"
   where
     go options = \case
@@ -464,6 +470,7 @@ parseOptions = \case
       "--step" : n : rest | Just step <- readMaybe n, step `elem` [2, 3, 4, 5 :: Int] -> go options {onlyStep = Just step} rest
       "--keep" : rest -> go options {keep = True} rest
       "--unsettled" : n : rest | Just count <- readMaybe n, count >= 0 -> go options {unsettledCount = count} rest
+      "--best" : hash : rest | Just found <- hexToBlockHash (T.pack hash) -> go options {bestHash = Just found} rest
       "--files" : range : rest
         | (first, '-' : final) <- span isDigit range,
           Just a <- readMaybe first,
@@ -483,7 +490,7 @@ parseOptions = \case
 -- | How to call the program.
 usage :: String
 usage =
-  "\n\nfirst-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--keep] [--unsettled N]\n\
+  "\n\nfirst-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--keep] [--unsettled N] [--best HASH]\n\
   \            [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]\n\
   \  --step           the one step to run, on what the steps before it left: 2, the scan, 3, the spenders, 4, the addresses,\n\
   \                   which needs steps 3 and 5, or 5, the transaction ids. Without it, the whole build.\n\
@@ -492,6 +499,7 @@ usage =
   \  --memory         the memory that the whole program may use: bytes, or with M or G for MiB or GiB\n\
   \  --keep           the whole build keeps its temporary files\n\
   \  --unsettled      the blocks at the top of the chain that the whole build leaves out: 100 by default\n\
+  \  --best           the hash of the block that ends the chain, instead of the one with the most work\n\
   \  --files          the numbers of the first and of the last block file to scan: a measure of step 2, with no marker\n\
   \  --scanners       the block files scanned at once, instead of the count of the plan\n\
   \  --readers        the block files read at once\n\

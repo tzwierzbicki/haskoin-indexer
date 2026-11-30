@@ -9,9 +9,10 @@ This document proposes the design of an indexer that answers every question
   (`blk*.dat`) and undo files (`rev*.dat`) stay the only place where
   transactions are stored. The indexer adds about 96 GB of small files that
   say where things are.
-- The indexer has **no database, no write-ahead log and no undo log**. It
-  has a few large files that are written once, one flat file that is updated
-  in place, and the last blocks in memory.
+- The indexer has **no database, no write-ahead log and no undo log of
+  blocks**: a reorganisation changes only memory. It has a few large files
+  that are written once, one flat file that is updated in place, a small
+  journal while a fold writes, and the last blocks in memory.
 - The **first build** reads every block once, in parallel on all cores, and
   never writes at a random place. I expect 15 to 30 minutes on the machine
   it is developed on (24 cores, 60 GB of memory, NVMe). This is an estimate.
@@ -195,15 +196,17 @@ recent file that holds what changed since the base was written. A record of
 the recent address file adds history and unspent outputs, and lists the
 outputs of the base that are now spent, with their count and their sum, so
 that the two starts give the balance. A lookup reads both and joins them.
-The indexer writes the recent files again at each fold. When the recent
-address file passes 5 GB, about twice a year, the indexer joins base and
-recent into a new base. Readers use the old files until the new ones are
-complete.
+The indexer writes the recent files again at each fold, under names that
+hold the height of the fold (`txids-recent-978084`), beside those before
+them: the manifest says which are current. When the recent address file
+passes 5 GB, which 7 folds on mainnet put at about 8 months (see
+"Following the chain", "Measured"), the indexer joins base and recent into
+a new base. Readers use the old files until the new ones are complete.
 
 `spenders.dat` is the one file that is updated in place: a fold writes the
-spender of each old output that the folded blocks spend. This write gives the
-same result when it is done twice, which is what makes it safe (see "A
-crash").
+spender of each old output that the folded blocks spend. A fold that stops
+before its manifest undoes this write at the next start, from a journal
+(see "A crash").
 
 ## The three layers of an answer
 
@@ -216,10 +219,40 @@ An answer joins three layers, oldest first:
 
 The tip layer and the mempool layer are immutable values. For each block, a
 pure function computes a block summary from the bytes of the block and of its
-undo data: the id of each transaction, what each address gains and loses, and
-which outputs are spent. The tip layer is the list of these summaries. A
-request takes the current value of the three layers once and answers from it,
-so an answer never mixes two states of the chain.
+undo data (`Scan.Summary`): the id of each transaction, what each address
+gains and loses, and which outputs are spent. It scans the block with the
+kernel of step 2 of the first build, so a fold writes the bytes that the
+first build would write. A request takes the current value of the three
+layers once and answers from it, so an answer never mixes two states of the
+chain.
+
+The tip layer (`Layers.Tip`) keeps, for each block, its record as
+`blocks.dat` would hold it, its hash, and the place of each transaction in
+the block. The other facts of all its blocks are in four arrays of sorted
+records: the transaction ids, as in the `txids` file; the spender of each
+output that a block of the layer spends; the outputs that pay an address,
+as the funding records of step 2; and the spent outputs of an address. One
+binary search finds the facts of a key in all the blocks of the layer. Each
+fact carries the number of a transaction, so the facts above a height are
+those from a number on: a reorganisation and a fold cut the arrays there.
+The arrays are sorted again by the sort kernel when blocks join the layer.
+On mainnet, a layer of 100 blocks takes 62 to 68 MB of live data, and a
+layer of 243 blocks 160 MB, with what the follower keeps of the node's
+files ("Following the chain", "Measured").
+
+A transaction of the tip layer is read as a settled one is: its block in
+the node's files, its place in the block, the undo data, and the spenders
+of its outputs. Only a few small facts come from memory instead of the
+settled files: the record of a block, the place of a transaction, the
+spender of an output, and the transactions whose id starts with 8 given
+bytes. The readers of the settled files take these facts from one
+interface (`Settled.Confirmed`), which the settled files give alone or
+with the tip layer joined (`Layers`). One reader then serves both layers,
+and an answer that names a settled output spent at the tip needs no code
+of its own. A reader for each layer would write each answer twice, and
+their join once more. For an address, `Answers` joins the outputs that
+the tip layer pays to it and spends from it to its record of the address
+files: its balance, its counts, its history and its unspent outputs.
 
 The rules that join the mempool to a balance are those of haskoin-store: the
 confirmed balance loses the confirmed outputs that the mempool spends, the
@@ -646,39 +679,189 @@ node, and 273.7 GB, then 95.2 GB, of the build.
 
 ## Following the chain
 
-**A new block.** The node says on its ZeroMQ `sequence` channel that a block
-is connected. The indexer reads the new records at the end of the last `blk`
-and `rev` files, computes the summary of the block and adds it to the tip
-layer. Each input of the block needs the number of the transaction it
-spends. This is one lookup in the `txids` files for each input, about 7,000
-for a full block. At one block every ten minutes this cost does not matter.
+**One call.** `followChain` (`Follow`) brings the layers up to date with
+the chain that the node's files hold: the new blocks, a reorganisation,
+and the folds that fall due. Step 5 calls it when the node says on its
+ZeroMQ `sequence` channel that a block is connected, with the hash of the
+best block that the node gives by RPC. Without a hash, the best block is
+the one with the most work among the blocks that have undo data. A
+question runs on one value of the layers (`withLayers`), whatever the
+follower does meanwhile. One call runs at a time.
 
-**A reorganisation.** The node says which blocks are disconnected. The
-indexer drops their summaries from the tip layer and adds the summaries of
+**What the node's files hold** (`Follow.Watch`). At the start, the
+follower walks every block and undo file once, as step 1 of the first
+build does. It checks on the way that each settled block and its undo
+record are still at the places that `blocks.dat` gives: a node that was
+reindexed is refused, and the index must be built again. It keeps the
+blocks that are not settled, their undo records, and the place where the
+walk of each file ended. A later call walks only from these places: the
+last block file, the last undo file, the files after them, and the undo
+files of the blocks that have no undo record yet. Bitcoin Core writes a
+new block only at the end of its last block file, and its undo data only
+in the undo file with the number of the block file. A walk stops before a
+record that passes the end of its file, which the node may be writing,
+and the next walk starts there. On mainnet the first walk takes 4 s when
+the node's files are in the cache of the system, and 10 to 19 s when part
+of them are not.
+
+**Which chain** (`Follow.Chain`). Each block that the walk keeps links to
+a settled block through its parents, which gives its height and the work
+of its chain. The best block is the one that the node names, or else the
+block with the most work among those whose chain above the settled blocks
+has undo records; of two with the same work, the first in the files, as
+in the map of the first build. The chain of the best block must leave the
+settled chain at its last block. When it leaves it lower, the node
+reorganised deeper than the tip layer, and the call fails with
+`DeepReorganisation`: the index must be built again (decision 5). A best
+block that the files do not hold yet, or that has no undo record yet,
+fails with its own reason, and a later call succeeds.
+
+An undo record belongs to a block whose parent its checksum names, in the
+file of its number, with one transaction more than its entries. Two blocks
+with one parent and one count of transactions in one file fit the same
+records. The blocks of such a family take the records in the order in
+which the node wrote them, the first block in the file the first record,
+as the map of the first build pairs a file by order. This matters when
+their records are the same bytes: the place of the record that
+`blocks.dat` names is then the one that the first build names. The scan
+of the summary tries each record that fits, and refuses the records that
+do not hold one output for each input. When it accepts two that differ,
+the follower refuses the block: the first build asks the chain in that
+case (edge case 4), and the follower does not.
+
+**A new block.** The follower reads the block and its undo records,
+computes the summary of the block and adds it to the tip layer. Each input
+of the block needs the number of the transaction it spends: in the tip
+layer, in the `txids` files, or in a block of the same call. Blocks are
+summarised in batches of 16, on all the cores, from one value of the
+layers, so that a start does not sort the arrays of the tip layer once for
+each block. On mainnet, a call with one new block takes 0.16 to 0.18 s,
+and a call with no new block 0.02 to 0.04 s.
+
+**A reorganisation.** The follower drops from the tip layer the blocks
+above the block where the new chain leaves it, and adds the summaries of
 the new blocks. Nothing on disk changes. This is why there is no undo log.
 
-**A fold.** When the tip layer holds 144 blocks more than the 100 it must
-keep, the indexer folds the oldest 144: about once a day. It writes new
-recent files, adds the new records at the end of the flat files, writes the
-spenders of the old outputs, then replaces the manifest in one rename. One
-fold a day, and not one for each block, keeps the writes low: a few GB a
-day.
+**A fold** (`Follow.Fold`). When the tip layer holds 144 blocks more than
+the 100 it must keep, the follower folds the oldest 144: about once a day.
+In this order:
 
-**A start.** The indexer reads the manifest, checks that the last settled
-block is still at its place in the node's files, and computes the summaries
-of the blocks above it again. This is 100 to 250 blocks: a few seconds.
+1. It writes a journal: the block that the fold ends at, and the old
+   outputs whose spender the fold writes in place.
+2. It adds the records of the blocks at the end of `txs.dat`,
+   `spenders.dat` and `blocks.dat`, after the counts of the manifest.
+3. It writes the spenders of the old outputs in `spenders.dat`, in place.
+4. It writes the new recent `txids` file and its table of first keys,
+   then the new recent address file and its table, under the height of
+   the fold. A recent record is the record before the fold with the
+   blocks of the fold on top (`Files.Address.Fold`).
+5. It replaces the manifest, in one rename.
+6. It deletes the journal and the recent files before.
+
+The follower then opens the new index, which shares the base files with
+the one before, and publishes the layers with the shorter tip layer. A
+question that took the layers before keeps the index before, and its
+recent files, open until it ends: a file that is deleted while it is open
+stays on the drive until it is closed. One fold a day, and not one for
+each block, keeps the writes low. On mainnet a fold of 144 blocks adds
+5.3 MB to `txs.dat` and 6.3 MB to `spenders.dat`, writes the spenders of
+330,000 to 437,000 older outputs in place, at most as many pages of 4 kB,
+and writes the recent files again: 33 MB after the first fold, 192 MB
+after the seventh. It takes 10 to 13 s, of which 4 to 8 s write the
+spenders in place. A fold reads the recent files before it and writes the
+new ones record by record, so its memory does not grow with them.
+
+**A start.** The follower reads the manifest, undoes a fold that stopped,
+walks the node's files, and computes the summaries of the blocks above the
+last settled block again. This is 100 to 243 blocks. On mainnet a start
+takes 8 to 19 s with 99 blocks above the settled ones, and 26 to 29 s with
+243: the walk of the node's files, then about 50 ms for the summary of
+each block. A follower that was stopped
+for a week, 1,108 blocks, starts in 138 s on 24 cores and 151 s on 4
+cores, with its 7 folds.
 
 **A crash.** The manifest is the only commit point. Before the rename, the
 old manifest names complete files, and the records added at the end of the
 flat files are past the counts it holds, so they are ignored. A spender
 written in place for a fold that did not complete has a number at or above
-the count of settled transactions. Such a number is read as "none", and the
-tip layer gives the true spender. The next fold writes the same values
-again.
+the count of settled transactions of that manifest, which is read as
+"none", and the tip layer gives the true spender. This also holds for a
+read that sees part of a write: the 4 bytes were `ffffffff`, and any mix of
+them with the bytes of the new number is at least that number. The next
+start, and a fold after a fold that failed, undo what the journal names:
+the spenders go back to "none", the flat files are cut to the counts of the
+manifest, and the recent files that the manifest does not name are
+deleted. To write the same values again at the next fold is not enough:
+that fold can take other blocks, after a reorganisation, and a spender that
+it does not write would stay, and become a true spender once the count of
+transactions passes it. A test stops a fold after each of its steps, and
+checks that the next start gives the answers of an index built at once.
 
 **A reorganisation deeper than the tip layer** (more than 100 blocks) has
 never happened on Bitcoin. The indexer then builds everything again. On a
 test network, where it does happen, a build takes seconds to minutes.
+
+### Measured
+
+`bench/Follow.hs` measured the follower on mainnet, built for release, on
+the machine of "The cost of each question", while the user's node ran and
+took about one core. Index A is the first build at height 978,084, index
+B the first build at 977,940, 144 blocks lower, and index C the first
+build at 977,076, 1,008 blocks lower. Each follower went to block 978,184,
+so B folds once and C folds 7 times, and both then settle 978,084, as A
+does. The smallest machine is the scope of 4 cores and 8 GB of "The cost
+of each question". The load average before each run is given: it fell
+from an earlier build, with the processors 95% idle.
+
+| Measure | 24 cores | 4 cores, 8 GB |
+|---|---|---|
+| Open the index | 0.6 to 1.0 s | 0.7 to 0.9 s |
+| Walk all the node's files once, alone | 4 s from the cache, 16 to 19 s | 10 to 14 s |
+| Start of A: 99 blocks above the settled ones | 8.1 s (load 11) | 19.0 s (load 4) |
+| Start of B: 243 blocks above the settled ones | 28.6 s (load 8) | 25.9 s (load 6) |
+| A call with one new block | 0.18 s | 0.16 s |
+| A call with no new block | 0.04 s | 0.02 s |
+| The call with the new block of B that folds 144 blocks | 13.3 s | 10.4 s |
+| That fold: the journal, then the end of the flat files | 1.1 s, 0.9 s | 0.8 s, 0.4 s |
+| The spenders of the older outputs, in place | 8.1 s | 7.0 s |
+| The recent file of ids, then the recent address file | 0.2 s, 2.2 s | 0.1 s, 1.6 s |
+| Live data of the open index alone | 498 MB | 498 MB |
+| Live data that the tip layer and the walk add: 100 blocks | 62 to 68 MB | 62 to 68 MB |
+| The same with 243 blocks | 160 MB | 160 MB |
+| Largest resident memory of the program | 2.1 GB | 2.0 to 2.4 GB |
+
+The start of A on 24 cores walked the node's files from the cache, after
+the walk alone: the start is mostly that walk. The largest resident
+memory comes from the walk, which reads the start of every record of the
+node's files: its live data stays under 1.05 GB.
+
+Index C folded 7 times at its start, one day of blocks each time: the
+recent files grow by about 7 MB of ids and 20 MB of addresses a day, and
+the time to write them by about 0.5 s a day. On 24 cores, at a load
+average that fell from 19:
+
+| Fold, settled height | Recent ids | Recent addresses | Their writing | The spenders in place |
+|---|---|---|---|---|
+| 1, 977,220 | 6.3 MB | 26.4 MB | 2.2 s | 8.1 s |
+| 2, 977,364 | 10.4 MB | 48.2 MB | 2.8 s | 7.4 s |
+| 3, 977,508 | 18.0 MB | 68.0 MB | 3.8 s | 5.3 s |
+| 4, 977,652 | 25.4 MB | 87.7 MB | 4.0 s | 6.1 s |
+| 5, 977,796 | 32.8 MB | 108.0 MB | 4.6 s | 6.1 s |
+| 6, 977,940 | 40.3 MB | 126.9 MB | 5.3 s | 4.4 s |
+| 7, 978,084 | 48.2 MB | 143.6 MB | 5.4 s | 3.8 s |
+
+At this rate the recent address file reaches 5 GB after about 250 folds,
+8 months, and the ids 1.8 GB; addresses that come back make it slower.
+Their writing then takes about 2 minutes, from the 22 ms for each MB of
+the address file and 16 ms for each MB of the ids that these folds took.
+This is an estimate from one week. A fold holds the follower meanwhile,
+so a new block waits for it: step 5 decides whether a fold runs beside
+new blocks.
+
+On 4 cores and 8 GB the same start took 151 s, at a load average of 23
+that fell after a build: the spenders in place 6.9 to 9.6 s a fold, and
+the recent files 1.3 to 3.7 s. Its largest resident memory was 2.8 GB,
+and the tip layer and the walk held 70 MB of live data after the 7 folds.
 
 ## The mempool and the node
 
@@ -701,9 +884,11 @@ block. `hw` already handles a server that no longer knows a transaction.
 
 ## The cost of each question
 
-Disk reads for one item, when nothing is in the cache of the system. The
-index has no recent files yet: each of them will add one read to the
-questions that read its base file.
+Disk reads for one item, when nothing is in the cache of the system, on an
+index with no recent files. Each recent file adds one read to the
+questions that read its base file. A block of the tip layer needs no read
+for what memory holds: its record, the places of its transactions, its
+ids and its spenders.
 
 | Question | Reads | How |
 |---|---|---|
@@ -766,6 +951,28 @@ to 2.7 GB. The estimate of 10,000 reads in well under a second for the
 balances of a wallet holds: 5,000 balances took 38 ms with nothing
 cached. The slowest full transactions are payouts of 4,000 outputs: each
 has about 2,500 spenders to read, 60 to 130 ms.
+
+**With the tip layer joined.** The same questions on index A, opened by
+a follower with a tip layer of 100 blocks (`answers --follow`), on 4 cores
+and 8 GB, at a load average of 2.6 to 2.9, against the index alone just
+before:
+
+| Question | Tip layer joined | Index alone |
+|---|---|---|
+| Transactions of each of the 6 newest blocks | 21 to 34 ms, and 0.1 ms for one | 28 to 43 ms |
+| One raw transaction: median, and the slowest of 100 | 0.02 ms, 0.18 ms | 0.17 ms, 0.51 ms |
+| 100 full transactions at once | 28 ms | 19 ms |
+| A wallet of 5,000 addresses: the balances, by 100 | 36 ms | 34 ms |
+| The newest 100 transactions of each paid address, 100 at once | 42 ms | 43 ms |
+| 1,000 of these transactions in full, by 100 | 299 ms | 307 ms |
+| Their unspent outputs, by 100 addresses | 28 ms | 26 ms |
+
+With the tip layer, the 6 newest blocks are blocks of the tip layer, and
+the random transactions are drawn from both layers. A first measure gave
+150 ms for some blocks of the tip layer: the spenders of their outputs
+were found one by one in a list, which one walk of both lists replaced.
+The start of the follower leaves the program at 1.8 GB resident, and the
+index alone at 0.56 GB.
 
 **Reads at a place against a file mapped in memory.** 20,000 reads of
 4 kB at random places of the address file, 49 GB, with nothing cached,
@@ -864,15 +1071,23 @@ src/Haskoin/Indexer/
     Blocks, Txs, Spenders, Txids, Manifest
     Sorted       the blocks of a sorted file and the table of first keys
     Vlq          numbers of variable length
-    Address/     the record of an address: Record, Build, Pack, Lookup, Join
+    Address/     the record of an address: Record, Build, Pack, Lookup, Join, Fold
   Settled/     the answers of the settled files: what the tip and the mempool join
     Index        input/output: the open index, its checks, its reads at a place, its failures
+    Confirmed    the facts of the chain that the readers take, from one layer or two
     Txs          a transaction by number or by id, the outputs it spends, its spenders
     Blocks       a block as haskoin-store gives it, and its transactions
     Addresses    the record of an address, its history, its unspent outputs
   Answers      the questions of the wallet, as values of haskoin-store-data
-  Layers/      pure: tip layer, mempool layer, the join of the three layers
-  Follow       new blocks, reorganisations, folds
+  Layers       the layers of an answer joined, and the summaries of new blocks
+  Layers/      pure: the tip layer, and the sorted records it keeps
+    Tip          the summaries of the blocks above the last settled block
+    Packed       records of one size, sorted, in one string of bytes
+  Follow       input/output: the layers kept up to date with the node's files
+  Follow/
+    Watch        input/output: the blocks and undo records that the files hold beside the settled ones
+    Chain        pure: the chain above the last settled block, a reorganisation too deep
+    Fold         input/output: the lowest blocks of the tip layer written into the settled files
   Web/         the 11 routes
 cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
@@ -979,8 +1194,22 @@ shows that it limits the build.
   it for every block it reads. A record that is paired with a block of
   another parent cannot pass. The checksum does not tell two blocks with the
   same parent apart: edge case 4.
-- **Build against fold**: an index built at once over N blocks answers the
-  same as an index built over fewer blocks and then folded up to N.
+- **Build against fold** (build-order step 4): an index built at once
+  over N blocks answers the same as an index built over fewer blocks and
+  then followed up to N, through the tip layer and its folds. On the
+  regtest chain, an index built at height 200 and followed to 240, with
+  folds of 12 blocks, gives every answer of an index built at 240, and
+  its flat files are those of an index built at the height of its last
+  fold, byte for byte. Reorganisations from copies of the node's files cut
+  at earlier points, the refusals, and a fold stopped after each of its
+  steps are checked the same way. On mainnet, an index built at 977,940
+  and one built at 977,076 were followed to 978,184, with one fold and
+  with 7 folds of 144 blocks, and compared with the index built at
+  978,084: `txs.dat`, `spenders.dat` and `blocks.dat` are the same byte
+  for byte, and 4,138 questions get the same answers, with the tip layer
+  and from the settled files alone. The questions sample the blocks, the
+  transactions of 12 blocks, the transactions that they spend and 3,000
+  of their addresses; not every address is asked.
 - **Answers against haskoin-store**: on a regtest chain with
   reorganisations and unconfirmed transactions, both servers get the same
   requests and must give the same JSON. The regtest of haskoin-wallet then
@@ -1086,7 +1315,23 @@ shows that it limits the build.
     When a check fails, the indexer reads again after a short wait. The
     scan gives a second proof: the merkle root that it computes from the
     ids must be the one of the header in the map. It proves every byte of
-    the block but the witnesses, which no id covers.
+    the block but the witnesses, which no id covers. The follower of the
+    chain walks only records that end inside their file, and stops at
+    bytes that are not yet a record, where its next walk starts. A block
+    whose scan fails ends the call with `BlockRefused`, the layers stay
+    as they were, and the next call reads the block again.
+15. Two rival blocks with one parent and one count of transactions in one
+    block file can have undo records of the same bytes; the regtest chain
+    of the tests has such a pair. Either record is then correct, but the
+    first build names the record that the order of the file gives, and the
+    follower names the same one ("Following the chain"), so that the
+    flat files are the same byte for byte. When the records differ and
+    the scan accepts both, the follower refuses the block, where the first
+    build asks the chain (edge case 4).
+16. Two blocks with the same work: without a best block that the node
+    names, the follower takes the first in the files, as the map of the
+    first build does. The node names its best block in step 5, which
+    settles the tie as the node did.
 14. Bitcoin Core before version 0.15 wrote undo records that give no height
     for most spent outputs, and the node never writes its undo files again.
     Step 3 of the first build needs the height. So the indexer refuses a
@@ -1107,11 +1352,13 @@ shows that it limits the build.
 3. **Answers from the settled files** and the HTTP routes, compared with
    haskoin-store. The answers from the settled files are written,
    checked on regtest against the node and on mainnet against the bytes
-   of the blocks, and measured ("The cost of each question"). An index
-   with recent files is refused until they exist. The routes wait for
-   decisions 1, 6 and 8.
+   of the blocks, and measured ("The cost of each question"). The routes
+   wait for decisions 1, 6 and 8.
 4. **The tip layer**: new blocks, reorganisations, folds, starts and
-   crashes.
+   crashes, as a library: `Follow` and `Layers`. It is written, checked
+   on regtest against indexes built at once, and measured on mainnet
+   ("Following the chain"). Step 5 calls it from the channels to the
+   node.
 5. **The mempool, publishing and health.** After this step `hw` can use the
    indexer.
 6. **Join of base and recent**, then Bitcoin Cash.
@@ -1166,12 +1413,12 @@ shows that it limits the build.
      earlier block give the later transaction there. The indexer gives
      each in its own block. `hw` asks the transactions of its own
      addresses, and these four pay to a public key, which has no address.
-   - Until the tip layer exists, the best block is the last settled block,
-     100 blocks below the node.
 5. **A reorganisation deeper than 100 blocks rebuilds the index.** The
    alternative is code that takes blocks out of the settled files. I would
    not write it for a case that costs 30 minutes and has never happened on
-   mainnet.
+   mainnet. The follower refuses such a chain with `DeepReorganisation`,
+   and keeps answering from the layers it has; step 5 decides when to
+   build again.
 6. **The command and its options.** The indexer needs the directory of the
    node, a directory for its own files, an optional directory for temporary
    files, and the address it listens on. The names are yours to choose.

@@ -93,6 +93,7 @@ module Haskoin.Indexer.Node.BlockFiles
     -- * Block files
     BlockRecord (..),
     blockRecords,
+    blockRecordsFrom,
     headerSize,
 
     -- * Shared with the undo files
@@ -260,8 +261,11 @@ data FileError
 frameSize :: Int
 frameSize = 8
 
--- | Walks a file of the node from record to record, and reads only the
--- start of each.
+-- | Walks a file of the node from record to record, from the first
+-- record at an offset, and reads only the start of each. A walk from the
+-- start of the file starts at offset 0; the follower of the chain walks
+-- again from where its last walk of the file ended, and reads only the
+-- records that the node wrote since.
 --
 -- A record is its frame of 8 bytes, its content, and a tail of fixed size
 -- that the length does not count. The decoder gets the place of the
@@ -290,9 +294,11 @@ walkRecords ::
   XorKey ->
   -- | the number in the name of the file
   Int ->
+  -- | the offset of the first record to read
+  Int ->
   File m ->
   m (Either FileError (Walk records))
-walkRecords pack startSize tailSize decode net key number file = go (Found [] [] 0) 0 0
+walkRecords pack startSize tailSize decode net key number from file = go (Found [] [] 0) from from
   where
     -- found: the records so far, evaluated at each step. before: where
     -- the last one starts. start: where the next one should.
@@ -377,7 +383,21 @@ blockRecords ::
   Int ->
   File m ->
   m (Either FileError (Walk records))
-blockRecords pack = walkRecords pack (headerSize + maxCompactSize) 0 blockStart
+blockRecords pack net key number = blockRecordsFrom pack net key number 0
+
+-- | 'blockRecords' from the first record at an offset of the file.
+blockRecordsFrom ::
+  (Monad m, Monoid records) =>
+  ([BlockRecord] -> records) ->
+  Network ->
+  XorKey ->
+  -- | the number in the name of the file
+  Int ->
+  -- | the offset of the first record to read
+  Int ->
+  File m ->
+  m (Either FileError (Walk records))
+blockRecordsFrom pack = walkRecords pack (headerSize + maxCompactSize) 0 blockStart
 
 -- | A block from its first bytes. A block has at least its coinbase.
 --

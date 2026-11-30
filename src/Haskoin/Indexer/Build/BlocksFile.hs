@@ -62,7 +62,7 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Headers (headerWork)
 import Haskoin.Indexer.Build.ScanFiles (SettledUndo (..))
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Files.Blocks (BlockEntry, blockEntry)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlocks, chainLength)
 import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..))
@@ -116,17 +116,4 @@ blockEntries chain settled totals = do
       Just record -> Just (Place b.block.place.file record.offset record.size)
       Nothing -> b.undo
     entry b result height work =
-      BlockEntry
-        { header = b.block.header,
-          block = b.block.place,
-          undo = undoOf b height,
-          firstTx = fromIntegral (firstTxs VU.! height),
-          txCount = fromIntegral result.txCount,
-          outputCount = fromIntegral result.outputCount,
-          inputCount = fromIntegral result.inputCount,
-          firstOutput = fromIntegral (firstOutputs VU.! height),
-          fees = result.fees,
-          outputValue = result.amount,
-          weight = fromIntegral (3 * result.baseSize + b.block.place.size),
-          work
-        }
+      blockEntry b.block.header b.block.place (undoOf b height) (fromIntegral (firstTxs VU.! height)) (fromIntegral (firstOutputs VU.! height)) work result

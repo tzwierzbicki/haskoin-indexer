@@ -127,6 +127,9 @@ Read a file before any work on what its line names.
   `first-build`.
 - `claude-notes/answers.md`: before work on the answers, the modules of
   `Haskoin.Indexer.Settled`, or the benchmark `answers`.
+- `claude-notes/tip.md`: before work on the tip layer, a fold, the modules
+  of `Haskoin.Indexer.Layers` and `Haskoin.Indexer.Follow`, or the
+  benchmark `follow`.
 
 ## Working notes
 
@@ -181,6 +184,9 @@ Read a file before any work on what its line names.
   is not generalised under GHC2024: give it a signature.
 - `stack path --dist-dir` prints a path relative to the package.
 - `+RTS -hT` gives a census of the heap by type without a profiling build.
+- A strict `Map` whose values look up the map loops: use `Data.Map.Lazy`.
+  Under `-threaded` the spec then hangs with an idle processor, silently.
+- `pkill -f WORD` also matches the shell that runs it: kill by pid.
 - An output that pays to a public key has no address: `outputAddress` of
   haskoin-core answers `Nothing` for it. It has no place in the address file.
 - `crypton` 1.1.5, which haskoin-core hashes with, has no code for the SHA

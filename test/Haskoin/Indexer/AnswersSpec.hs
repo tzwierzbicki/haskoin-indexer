@@ -18,18 +18,17 @@ import Data.List (sortOn)
 import Data.Serialize (encode, runGet, runPut)
 import Data.Serialize.Get (getWord32le)
 import Data.Serialize.Put (putWord32le)
-import Data.Text qualified as T
 import Data.Word (Word32, Word64)
-import Haskoin.Address (Address, textToAddr)
+import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHeight, headerHash)
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Build.Runs (overwriteAt)
+import Haskoin.Indexer.Layers (settledLayers)
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
-import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), nodeAddresses)
+import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), addressOf, named, nodeAddresses)
 import Haskoin.Indexer.RegtestData (NodeBlock (..), NodeInput (..), NodeOutput (..), NodePrevout (..), NodeTx (..), changeByte, stale40)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..))
-import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..), TxHash)
 import Haskoin.Transaction.Common qualified as Core
@@ -52,82 +51,82 @@ spec = aroundAll withRegtestIndex $ do
 blockSpec :: SpecWith Regtest
 blockSpec = describe "blocks" $ do
   it "gives block 240, the last settled block, as the best block, with the id of its coinbase only" $ \regtest -> do
-    best <- bestBlock regtest.index CoinbaseOnly
+    best <- bestBlock regtest.layers CoinbaseOnly
     (\block -> (block.height, headerHash block.header, block.txs)) <$> best
       `shouldBe` Right (240, blockHash "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", [txHash "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0"])
   it "gives block 240 the work of the 241 blocks of the chain, 2 each on regtest: 482" $ \regtest ->
-    fmap (.work) <$> bestBlock regtest.index CoinbaseOnly `shouldReturn` Right 482
+    fmap (.work) <$> bestBlock regtest.layers CoinbaseOnly `shouldReturn` Right 482
   it "gives block 240 a subsidy of 25 coins, past the halving at height 150" $ \regtest ->
-    fmap (.subsidy) <$> bestBlock regtest.index CoinbaseOnly `shouldReturn` Right 2500000000
+    fmap (.subsidy) <$> bestBlock regtest.layers CoinbaseOnly `shouldReturn` Right 2500000000
   it "gives block 240 the size and the weight that the node gives: 252 bytes and 900" $ \regtest ->
-    fmap (\block -> (block.size, block.weight)) <$> bestBlock regtest.index CoinbaseOnly `shouldReturn` Right (252, 900)
+    fmap (\block -> (block.size, block.weight)) <$> bestBlock regtest.layers CoinbaseOnly `shouldReturn` Right (252, 900)
   it "gives the blocks at heights in the order of the heights, each once, and none above block 240" $ \regtest -> do
-    blocks <- blocksAtHeights regtest.index CoinbaseOnly [129, 1, 129, 241]
+    blocks <- blocksAtHeights regtest.layers CoinbaseOnly [129, 1, 129, 241]
     map (\block -> headerHash block.header) <$> blocks
       `shouldBe` Right [blockHash "77cecbb66ace601489c444475e2373b25bf7b9b1d4f5dfc7459b58fe63f0772b", blockHash "2dba52008200fd5f30ad31a6ec597d0bb73ee541efab11d58ccfe543b4cc2a9d"]
   it "gives block 0, which has no undo data, with the id of its coinbase" $ \regtest ->
-    fmap (map (.txs)) <$> blocksAtHeights regtest.index CoinbaseOnly [0]
+    fmap (map (.txs)) <$> blocksAtHeights regtest.layers CoinbaseOnly [0]
       `shouldReturn` Right [[txHash "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"]]
   it "gives block 132 the fees of its transactions: 117,345 satoshis, which its coinbase claims" $ \regtest ->
-    fmap (map (.fee)) <$> blocksAtHeights regtest.index CoinbaseOnly [132] `shouldReturn` Right [117345]
+    fmap (map (.fee)) <$> blocksAtHeights regtest.layers CoinbaseOnly [132] `shouldReturn` Right [117345]
   it "leaves the outputs of the coinbase out of the sum of the outputs of block 132, as haskoin-store does" $ \regtest ->
     -- 11,199,990,000 of all its outputs, less the 5,000,117,345 of its coinbase
-    fmap (map (.outputs)) <$> blocksAtHeights regtest.index CoinbaseOnly [132] `shouldReturn` Right [6199872655]
+    fmap (map (.outputs)) <$> blocksAtHeights regtest.layers CoinbaseOnly [132] `shouldReturn` Right [6199872655]
   it "lists the ids of the 256 transactions of block 131, in their order, when it is asked for every transaction" $ \regtest ->
-    fmap (map (.txs)) <$> blocksAtHeights regtest.index EveryTx [131]
+    fmap (map (.txs)) <$> blocksAtHeights regtest.layers EveryTx [131]
       `shouldReturn` Right [[txHash tx.txid | tx <- (regtest.chain !! 131).transactions]]
   it "gives a block with every transaction as it gives it with its coinbase only, but for the list of ids" $ \regtest -> do
-    every <- blocksAtHeights regtest.index EveryTx [130]
-    coinbase <- blocksAtHeights regtest.index CoinbaseOnly [130]
+    every <- blocksAtHeights regtest.layers EveryTx [130]
+    coinbase <- blocksAtHeights regtest.layers CoinbaseOnly [130]
     map withoutTxs <$> every `shouldBe` map withoutTxs <$> coinbase
   it "gives the 100 latest blocks, newest first: 240 down to 141" $ \regtest ->
-    fmap (map (.height)) <$> latestBlocks regtest.index CoinbaseOnly `shouldReturn` Right [240, 239 .. 141]
+    fmap (map (.height)) <$> latestBlocks regtest.layers CoinbaseOnly `shouldReturn` Right [240, 239 .. 141]
   where
     withoutTxs (block :: BlockData) = (block.height, block.header, block.work, block.size, block.weight, block.outputs, block.fee, block.subsidy)
 
 blockTxsSpec :: SpecWith Regtest
 blockTxsSpec = describe "blockTransactions" $ do
   it "gives the transactions of block 127 in their order in it" $ \regtest ->
-    fmap (fmap (map (.txid))) <$> blockTransactions regtest.index (blockHash "649d7a86f77a1b73a21e530901d1d8efe9ec64bc65bab28a5263069222f7cda1")
+    fmap (fmap (map (.txid))) <$> blockTransactions regtest.layers (blockHash "649d7a86f77a1b73a21e530901d1d8efe9ec64bc65bab28a5263069222f7cda1")
       `shouldReturn` Right (Just (map txHash ["ca3438ab31b696e3218ccf005d8e9f3dfc64c514cadf9725431c7fbcbee22588", "d0e92b447b46592cb13618e4087e8441ad1254a31e166ea2b2d5057cc9ac97f6", "70bb11d65fec669cc21aa0a1e78a2723055035787c4276e66bae411c15048fee", "5b3b270bed0ae35a0b88e50e2c309eba48bd9326f4b0bc0998d71be1ef6dd4eb"]))
   it "gives an output the input of the same block that spends it: input 1 of tx 3 of block 127 spends output 1 of tx 1" $ \regtest -> do
-    txs <- blockTransactions regtest.index (blockHash "649d7a86f77a1b73a21e530901d1d8efe9ec64bc65bab28a5263069222f7cda1")
+    txs <- blockTransactions regtest.layers (blockHash "649d7a86f77a1b73a21e530901d1d8efe9ec64bc65bab28a5263069222f7cda1")
     fmap (fmap (\block -> ((block !! 1).outputs !! 1).spender)) txs
       `shouldBe` Right (Just (Just Spender {txid = txHash "5b3b270bed0ae35a0b88e50e2c309eba48bd9326f4b0bc0998d71be1ef6dd4eb", index = 1}))
   it "gives nothing for a block that is not in the main chain" $ \regtest ->
-    fmap (fmap length) <$> blockTransactions regtest.index (blockHash stale40) `shouldReturn` Right Nothing
+    fmap (fmap length) <$> blockTransactions regtest.layers (blockHash stale40) `shouldReturn` Right Nothing
   it "gives each transaction of blocks 127, 130 and 131 as the question of the transaction by its id gives it" $ \regtest -> do
     let heights = [127, 130, 131]
-    byBlock <- mapM (\height -> blockTransactions regtest.index (blockHash (regtest.chain !! height).hash)) heights
-    byId <- transactions regtest.index [txHash tx.txid | height <- heights, tx <- (regtest.chain !! height).transactions]
+    byBlock <- mapM (\height -> blockTransactions regtest.layers (blockHash (regtest.chain !! height).hash)) heights
+    byId <- transactions regtest.layers [txHash tx.txid | height <- heights, tx <- (regtest.chain !! height).transactions]
     fmap (fmap concat . sequence) (sequence byBlock) `shouldBe` fmap Just byId
 
 txSpec :: SpecWith Regtest
 txSpec = describe "transactions" $ do
   it "gives every transaction of the chain its block, its place, its size, its weight and its fee, as the node gives them" $ \regtest -> do
-    found <- transactions regtest.index [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
+    found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
     map (\tx -> (tx.txid, tx.block, tx.size, tx.weight, tx.fee)) <$> found
       `shouldBe` Right [(txHash tx.txid, BlockRef height position, fromIntegral tx.size, fromIntegral tx.weight, fromMaybe 0 tx.fee) | (height, position, tx) <- placed regtest.chain]
   it "gives each input of every transaction the script and the amount of the output that it spends, as the undo data of the node does" $ \regtest -> do
-    found <- transactions regtest.index [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
+    found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
     map (map spentOutput . (.inputs)) <$> found
       `shouldBe` Right [[(\prevout -> (hex prevout.script, prevout.amount)) <$> input.prevout | input <- tx.inputs] | (_, _, tx) <- placed regtest.chain]
   it "gives each output of every transaction the input that spends it, as the inputs of the chain do" $ \regtest -> do
-    found <- transactions regtest.index [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
+    found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
     let spenders = Map.fromList [((spentTx, vout), (txHash tx.txid, index)) | (_, _, tx) <- placed regtest.chain, (index, NodeInput {txid = Just spentTx, vout = Just vout}) <- zip [0 ..] tx.inputs]
     map (map (fmap (\spender -> (spender.txid, spender.index)) . (.spender)) . (.outputs)) <$> found
       `shouldBe` Right [[Map.lookup (tx.txid, vout) spenders | vout <- [0 .. length tx.outputs - 1]] | (_, _, tx) <- placed regtest.chain]
   it "gives every transaction the time of its block" $ \regtest -> do
-    found <- transactions regtest.index [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
+    found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
     map (.timestamp) <$> found `shouldBe` Right [blockTime block | block <- regtest.chain, _ <- block.transactions]
   it "leaves out an id that no transaction has, and gives a repeated id once" $ \regtest -> do
     let tx = txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"
-    fmap (map (.txid)) <$> transactions regtest.index [tx, unknownTx, tx] `shouldReturn` Right [tx]
+    fmap (map (.txid)) <$> transactions regtest.layers [tx, unknownTx, tx] `shouldReturn` Right [tx]
   it "gives the raw form of every transaction of the chain: its id is its hash, and its size the node's" $ \regtest -> do
-    raw <- rawTransactions regtest.index [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
+    raw <- rawTransactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
     map (\tx -> (Core.txHash tx, BS.length (encode tx))) <$> raw `shouldBe` Right [(txHash tx.txid, tx.size) | (_, _, tx) <- placed regtest.chain]
   it "leaves out of the raw transactions an id that no transaction has" $ \regtest ->
-    fmap length <$> rawTransactions regtest.index [unknownTx] `shouldReturn` Right 0
+    fmap length <$> rawTransactions regtest.layers [unknownTx] `shouldReturn` Right 0
   where
     spentOutput = \case
       StoreCoinbase {} -> Nothing
@@ -137,7 +136,7 @@ balanceSpec :: SpecWith Regtest
 balanceSpec = describe "balances" $ do
   it "gives each address of the chain the balance, the counts and the amount received that the node's blocks give it" $ \regtest -> do
     let addresses = nodeAddresses regtest.chain
-    found <- balances regtest.index (map addressOf addresses)
+    found <- balances regtest.layers (map addressOf addresses)
     found
       `shouldBe` Right
         [ Balance
@@ -151,75 +150,75 @@ balanceSpec = describe "balances" $ do
         | node <- addresses
         ]
   it "gives zero to an address that no block pays" $ \regtest ->
-    balances regtest.index [unpaid] `shouldReturn` Right [Balance {address = unpaid, confirmed = 0, unconfirmed = 0, utxo = 0, txs = 0, received = 0}]
+    balances regtest.layers [unpaid] `shouldReturn` Right [Balance {address = unpaid, confirmed = 0, unconfirmed = 0, utxo = 0, txs = 0, received = 0}]
   it "gives the balances in the order of the addresses, and an address asked twice twice" $ \regtest ->
-    fmap (map (.address)) <$> balances regtest.index [mqxi, unpaid, mqxi] `shouldReturn` Right [mqxi, unpaid, mqxi]
+    fmap (map (.address)) <$> balances regtest.layers [mqxi, unpaid, mqxi] `shouldReturn` Right [mqxi, unpaid, mqxi]
 
 historySpec :: SpecWith Regtest
 historySpec = describe "addressTxs" $ do
   it "lists the transactions of each address of the chain, newest first, as the node's blocks give them" $ \regtest -> do
     let addresses = nodeAddresses regtest.chain
         refs = Map.fromList (zip [0 ..] [TxRef (BlockRef height position) (txHash tx.txid) | (height, position, tx) <- placed regtest.chain])
-    found <- mapM (\node -> addressTxs regtest.index (addressOf node) allOf) addresses
+    found <- mapM (\node -> addressTxs regtest.layers (addressOf node) allOf) addresses
     sequence found `shouldBe` Right [map (refs Map.!) node.history | node <- addresses]
   it "gives the newest transactions of an address up to the limit" $ \regtest ->
-    fmap (map (.txid)) <$> addressTxs regtest.index mqxi allOf {limit = 2}
+    fmap (map (.txid)) <$> addressTxs regtest.layers mqxi allOf {limit = 2}
       `shouldReturn` Right (map txHash ["d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1", "831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b"])
   it "leaves out as many of the newest transactions as the offset" $ \regtest ->
-    fmap (map (.txid)) <$> addressTxs regtest.index mqxi allOf {limit = 1, offset = 2}
+    fmap (map (.txid)) <$> addressTxs regtest.layers mqxi allOf {limit = 1, offset = 2}
       `shouldReturn` Right [txHash "cf0bc833731f55bed3c96939758c44022297f88820fb2e7db45bfd3d16a5c004"]
   it "starts at a transaction of the address, which it lists first" $ \regtest ->
-    fmap (map (.block)) <$> addressTxs regtest.index mqxi allOf {limit = 2, start = Just (AtTx (txHash "cf0bc833731f55bed3c96939758c44022297f88820fb2e7db45bfd3d16a5c004"))}
+    fmap (map (.block)) <$> addressTxs regtest.layers mqxi allOf {limit = 2, start = Just (AtTx (txHash "cf0bc833731f55bed3c96939758c44022297f88820fb2e7db45bfd3d16a5c004"))}
       `shouldReturn` Right [BlockRef 133 1, BlockRef 131 255]
   it "starts at a block: the newest transaction at its height or below" $ \regtest ->
-    fmap (map (.block)) <$> addressTxs regtest.index mqxi allOf {limit = 1, start = Just (AtBlock 200)} `shouldReturn` Right [BlockRef 133 1]
+    fmap (map (.block)) <$> addressTxs regtest.layers mqxi allOf {limit = 1, start = Just (AtBlock 200)} `shouldReturn` Right [BlockRef 133 1]
   it "starts at the newest transaction for a block above the chain" $ \regtest ->
-    fmap (map (.block)) <$> addressTxs regtest.index mqxi allOf {limit = 1, start = Just (AtBlock 1000)} `shouldReturn` Right [BlockRef 209 1]
+    fmap (map (.block)) <$> addressTxs regtest.layers mqxi allOf {limit = 1, start = Just (AtBlock 1000)} `shouldReturn` Right [BlockRef 209 1]
   it "gives nothing for a start at a transaction that the chain does not have" $ \regtest ->
-    addressTxs regtest.index mqxi allOf {start = Just (AtTx unknownTx)} `shouldReturn` Right []
+    addressTxs regtest.layers mqxi allOf {start = Just (AtTx unknownTx)} `shouldReturn` Right []
   it "gives nothing for an address that no block pays" $ \regtest ->
-    addressTxs regtest.index unpaid allOf `shouldReturn` Right []
+    addressTxs regtest.layers unpaid allOf `shouldReturn` Right []
 
 unspentSpec :: SpecWith Regtest
 unspentSpec = describe "unspents" $ do
   it "gives each address of the chain its unspent outputs, with their scripts and their addresses, as the node's blocks give them" $ \regtest -> do
     let addresses = nodeAddresses regtest.chain
-    found <- mapM (\node -> unspents regtest.index [addressOf node] allOf) addresses
+    found <- mapM (\node -> unspents regtest.layers [addressOf node] allOf) addresses
     sequence found `shouldBe` Right [inOrder (expectedUnspent regtest.chain node) | node <- addresses]
   it "gives the outputs of an address newest first: four of them for mqxi" $ \regtest ->
-    fmap (map (\unspent -> (unspent.block, unspent.outpoint.index, unspent.value))) <$> unspents regtest.index [mqxi] allOf
+    fmap (map (\unspent -> (unspent.block, unspent.outpoint.index, unspent.value))) <$> unspents regtest.layers [mqxi] allOf
       `shouldReturn` Right [(BlockRef 206 1, 1, 2499990000), (BlockRef 133 1, 0, 499999223), (BlockRef 124 1, 0, 2000000000), (BlockRef 121 1, 0, 1000000000)]
   it "joins the outputs of two addresses newest first, leaves out the offset and keeps the limit" $ \regtest ->
-    fmap (map (.block)) <$> unspents regtest.index [mnG2, bcrt1qf8my, mnG2] allOf {limit = 3, offset = 1}
+    fmap (map (.block)) <$> unspents regtest.layers [mnG2, bcrt1qf8my, mnG2] allOf {limit = 3, offset = 1}
       `shouldReturn` Right [BlockRef 235 0, BlockRef 234 0, BlockRef 229 0]
   it "starts at a block: the outputs at its height or below" $ \regtest ->
-    fmap (map (.block)) <$> unspents regtest.index [mqxi] allOf {start = Just (AtBlock 133)} `shouldReturn` Right [BlockRef 133 1, BlockRef 124 1, BlockRef 121 1]
+    fmap (map (.block)) <$> unspents regtest.layers [mqxi] allOf {start = Just (AtBlock 133)} `shouldReturn` Right [BlockRef 133 1, BlockRef 124 1, BlockRef 121 1]
   it "gives nothing for an address that no block pays" $ \regtest ->
-    unspents regtest.index [unpaid] allOf `shouldReturn` Right []
+    unspents regtest.layers [unpaid] allOf `shouldReturn` Right []
 
 readsSpec :: SpecWith Regtest
 readsSpec = describe "the reads of a question" $ do
   it "reads the address file once for a balance, and nothing else" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
-    _ <- balances index [mqxi]
+    _ <- balances (settledLayers index) [mqxi]
     shape <$> readsSoFar `shouldReturn` (0, 0, 0, 1, 0, 0)
   it "reads a block without its transactions with one read of two records of the file of transactions and one of its block file" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
-    _ <- blocksAtHeights index CoinbaseOnly [132]
+    _ <- blocksAtHeights (settledLayers index) CoinbaseOnly [132]
     -- Two records of 8 bytes: the coinbase and the transaction after it
     (\noted -> (map snd noted.txs, shape noted)) <$> readsSoFar `shouldReturn` ([16], (1, 0, 0, 0, 1, 0))
   it "reads a raw transaction with one read of the file of ids, one of the file of transactions and one of a block file" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
-    _ <- rawTransactions index [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
+    _ <- rawTransactions (settledLayers index) [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
     shape <$> readsSoFar `shouldReturn` (1, 0, 1, 0, 1, 0)
   it "reads a transaction whose outputs are unspent with five reads: its id, its record, its bytes, the undo data of its block and its spenders" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
-    _ <- transactions index [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
+    _ <- transactions (settledLayers index) [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
     shape <$> readsSoFar `shouldReturn` (1, 1, 1, 0, 1, 1)
   it "reads a spent coinbase with its id, its record, its bytes, its spenders, then the record and the bytes of the spender, and no undo data, as a coinbase spends nothing" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     -- The coinbase of block 1, which tx 1 of block 121 spends
-    _ <- transactions index [txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9"]
+    _ <- transactions (settledLayers index) [txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9"]
     shape <$> readsSoFar `shouldReturn` (2, 1, 1, 0, 2, 0)
   where
     -- The count of the reads of each file: transactions, spenders, ids,
@@ -230,12 +229,12 @@ defectSpec :: SpecWith Regtest
 defectSpec = describe "a damaged file" $ do
   it "ends with a defect of the node's files, and gives no answer, when the record of a transaction is one byte off" $ \regtest -> do
     -- The record of tx 1 of block 121, transaction 122, at byte 8 × 122
-    answer <- damaged regtest (\index -> plusOne (index </> "txs.dat") 976) noChange (\index -> transactions index [tx97f6])
+    answer <- damaged regtest (\index -> plusOne (index </> "txs.dat") 976) noChange (\index -> transactions (settledLayers index) [tx97f6])
     answer `shouldSatisfy` \case
       Right (Left (NodeDefect _ _)) -> True
       _ -> False
   it "ends with a defect of the file of ids when it gives a transaction whose id starts with other bytes" $ \regtest -> do
-    answer <- damaged regtest (\index -> pointToGenesis (index </> "txids") tx97f6) noChange (\index -> transactions index [tx97f6])
+    answer <- damaged regtest (\index -> pointToGenesis (index </> "txids") tx97f6) noChange (\index -> transactions (settledLayers index) [tx97f6])
     answer `shouldSatisfy` \case
       Right (Left (IndexDefect TxidsFile _)) -> True
       _ -> False
@@ -244,21 +243,21 @@ defectSpec = describe "a damaged file" $ do
     -- spender is at byte 4. Transaction 0, the coinbase of block 0, spends
     -- nothing.
     answer <- damaged regtest (\index -> overwriteAt (index </> "spenders.dat") 4 (BS.pack [0, 0, 0, 0])) noChange $ \index ->
-      transactions index [txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9"]
+      transactions (settledLayers index) [txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9"]
     answer `shouldSatisfy` \case
       Right (Left (IndexDefect SpendersFile _)) -> True
       _ -> False
   it "ends with a defect of the node's files when the undo record of a block has a wrong checksum" $ \regtest -> do
     -- The undo data of block 123 is at byte 5,192 of rev00000.dat
     answer <- damaged regtest noChange (\node -> changeByte (node </> "rev00000.dat") 5192) $ \index ->
-      transactions index [txHash "6526c3211ff679e93643f066f9d42acc7d661c2b3a0378773231cc5403881d1f"]
+      transactions (settledLayers index) [txHash "6526c3211ff679e93643f066f9d42acc7d661c2b3a0378773231cc5403881d1f"]
     answer `shouldSatisfy` \case
       Right (Left (NodeDefect _ _)) -> True
       _ -> False
   it "ends with a defect of the node's files when a block is not the one that the table of blocks names" $ \regtest -> do
     -- Block 129 is at byte 50,828 of blk00002.dat: files.json
     answer <- damaged regtest noChange (\node -> changeByte (node </> "blk00002.dat") 50828) $ \index ->
-      blocksAtHeights index CoinbaseOnly [129]
+      blocksAtHeights (settledLayers index) CoinbaseOnly [129]
     answer `shouldSatisfy` \case
       Right (Left (NodeDefect _ _)) -> True
       _ -> False
@@ -283,8 +282,8 @@ atOnceSpec :: SpecWith Regtest
 atOnceSpec = describe "questions at once" $
   it "answers 530 questions asked at once as it answers each alone" $ \regtest -> do
     let ids = [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
-    together <- mapConcurrently (\txid -> transactions regtest.index [txid]) ids
-    alone <- mapM (\txid -> transactions regtest.index [txid]) ids
+    together <- mapConcurrently (\txid -> transactions regtest.layers [txid]) ids
+    alone <- mapM (\txid -> transactions regtest.layers [txid]) ids
     together `shouldBe` alone
 
 orderSpec :: SpecWith Regtest
@@ -309,14 +308,6 @@ placed chain = [(fromIntegral block.height, position, tx) | block <- chain, (pos
 -- | The time of a block, from bytes 68 to 71 of its header.
 blockTime :: NodeBlock -> Word64
 blockTime block = either error fromIntegral (runGet getWord32le (BS.drop 68 (hex block.header)))
-
--- | An address of the chain, from the name that the node gives it.
-addressOf :: NodeAddress -> Address
-addressOf node = named (read node.name)
-
--- | An address of regtest from its name.
-named :: String -> Address
-named name = fromMaybe (error ("not an address of regtest: " <> name)) (textToAddr btcRegTest (T.pack name))
 
 -- | Addresses of the chain: one paid by 260 transactions, which holds
 -- four unspent outputs, and two that hold 44 each.

@@ -12,6 +12,7 @@ import Haskoin.Indexer.Hex (txHash)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Scan.RecordCases (keyOf)
 import Haskoin.Indexer.Settled.Addresses
+import Haskoin.Indexer.Settled.Confirmed (settledOnly)
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), runLookup)
 import Test.Hspec
 
@@ -42,19 +43,19 @@ unspentSpec = aroundAll withRegtestIndex . describe "unspentTxs" $ do
   -- Tx 1 of block 121 is transaction 122. Its first output, output 1 of
   -- the block, pays 10 coins to mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx.
   it "gives an output of a record with its transaction, its index in it and its output" $ \regtest -> do
-    found <- runLookup (unspentTxs regtest.index mqxi [Output {tx = 122, position = 1, amount = 1000000000}])
+    found <- runLookup (unspentTxs (settledOnly regtest.index) mqxi [Output {tx = 122, position = 1, amount = 1000000000}])
     map (\unspent -> (unspent.txid, unspent.index, unspent.value)) <$> found
       `shouldBe` Right [(txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81", 0, 1000000000)]
   it "refuses an output whose amount is not the one that its transaction pays" $ \regtest -> do
-    found <- runLookup (unspentTxs regtest.index mqxi [Output {tx = 122, position = 1, amount = 999999999}])
+    found <- runLookup (unspentTxs (settledOnly regtest.index) mqxi [Output {tx = 122, position = 1, amount = 999999999}])
     addressDefect found `shouldBe` True
   it "refuses an output that its transaction pays to another address" $ \regtest -> do
     -- Output 6 of the block pays mnG2dfiJg7X23GFk2fLuwY6DN9wpijnB3X
-    found <- runLookup (unspentTxs regtest.index mqxi [Output {tx = 122, position = 6, amount = 3549990000}])
+    found <- runLookup (unspentTxs (settledOnly regtest.index) mqxi [Output {tx = 122, position = 6, amount = 3549990000}])
     addressDefect found `shouldBe` True
   it "refuses a position of the block before the outputs of the transaction" $ \regtest -> do
     -- Output 0 of the block is the output of its coinbase
-    found <- runLookup (unspentTxs regtest.index mqxi [Output {tx = 122, position = 0, amount = 5000000000}])
+    found <- runLookup (unspentTxs (settledOnly regtest.index) mqxi [Output {tx = 122, position = 0, amount = 5000000000}])
     addressDefect found `shouldBe` True
   where
     -- The key of the script of mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx

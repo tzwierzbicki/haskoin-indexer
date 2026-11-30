@@ -85,9 +85,11 @@ module Haskoin.Indexer.Settled.Index
     settingsFor,
     Index (..),
     Sorted (..),
+    SortedPair (..),
     NodeReads (..),
     OpenFailure (..),
     openIndex,
+    reopenIndex,
     withIndex,
     describeOpenFailure,
 
@@ -113,14 +115,13 @@ where
 
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (IOException, bracket, try)
-import Control.Monad (unless, when)
+import Control.Monad (unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (createAndTrim)
-import Data.Maybe (isJust)
 import Data.Serialize (encode)
 import Data.Word (Word8)
 import Foreign.C.Error (throwErrnoIfMinus1Retry)
@@ -172,10 +173,10 @@ data Index = Index
     txs :: !(File IO),
     -- | the file of spenders
     spenders :: !(File IO),
-    -- | the file of transaction ids
-    txids :: !Sorted,
-    -- | the address file
-    addresses :: !Sorted,
+    -- | the files of transaction ids
+    txids :: !SortedPair,
+    -- | the address files
+    addresses :: !SortedPair,
     -- | the reads of the node's files
     node :: !NodeReads,
     -- | as in t'Settings'
@@ -187,6 +188,16 @@ data Index = Index
 data Sorted = Sorted
   { keys :: !FirstKeys,
     file :: !(File IO)
+  }
+
+-- | The sorted files of one kind: the base file, which the first build
+-- writes, and the recent file, which each fold writes again with the
+-- blocks of the folds since the first build. A lookup reads both, the
+-- recent file first: its blocks are the newer ones.
+data SortedPair = SortedPair
+  { base :: !Sorted,
+    -- | 'Nothing' before the first fold
+    recent :: !(Maybe Sorted)
   }
 
 -- | The reads of the node's files. A test can count them.
@@ -206,9 +217,6 @@ data OpenFailure
     NoManifest !String
   | -- | the manifest is not one that this version reads, with the reason
     ManifestRefused !String
-  | -- | The manifest names recent files. Only a fold writes them, and the
-    -- version of the indexer that writes them will read them.
-    RecentFiles
   | -- | a file of the index is not what the manifest says, with the reason
     IndexDiffers !FilePath !String
   | -- | the node's files do not hold the last settled block, or its undo
@@ -221,7 +229,6 @@ describeOpenFailure :: OpenFailure -> String
 describeOpenFailure = \case
   NoManifest why -> "The manifest of the index cannot be read: " <> why
   ManifestRefused why -> "The manifest of the index is refused: " <> why
-  RecentFiles -> "The manifest names recent files, which this version of the indexer does not read."
   IndexDiffers path why -> path <> " is not the file that the manifest describes: " <> why
   NodeDiffers place why -> "The node's files do not hold the last settled block at its place, in file " <> show place.file <> " at byte " <> show place.offset <> ": " <> why
 
@@ -229,8 +236,7 @@ describeOpenFailure = \case
 -- with it, and closes its files. The action must not let a lookup of
 -- the index run after it ends.
 --
--- Refused, beside a manifest that cannot be read: a manifest with recent
--- files; a file that is missing, a flat file shorter than the counts of
+-- Refused, beside a manifest that cannot be read: a file that is missing, a flat file shorter than the counts of
 -- the manifest, a sorted file of another size than the manifest gives,
 -- and a table that does not load; a table of blocks whose last block is
 -- not the block of the manifest, or whose counts are not those of the
@@ -240,8 +246,8 @@ describeOpenFailure = \case
 -- The last check reads two places of the node's files. It finds a node
 -- that was reindexed when the reindex moved the last settled block. It
 -- cannot find every such node: that needs the places of the whole chain,
--- which the follower of the chain has when it starts (build-order step
--- 4 of @architecture.md@).
+-- which the follower of the chain checks when it starts
+-- ("Haskoin.Indexer.Follow.Watch").
 withIndex :: Settings -> BlocksFolder -> (Index -> IO a) -> IO (Either OpenFailure a)
 withIndex settings node action =
   bracket (openIndex settings node) (either (const (pure ())) snd) $ \case
@@ -251,24 +257,37 @@ withIndex settings node action =
 -- | Opens the index of a folder, with the action that closes its files:
 -- see 'withIndex'.
 openIndex :: Settings -> BlocksFolder -> IO (Either OpenFailure (Index, IO ()))
-openIndex settings node = runExceptT $ do
+openIndex settings node = openWith settings node Nothing
+
+-- | Opens the index of a folder again after a fold has replaced its
+-- manifest, with the action that closes the files of the new value. The
+-- tables of first keys of the base files are those of the index before,
+-- when the manifest names the same base files: they are most of the
+-- memory of an open index, 274 MB on mainnet, and only the first build
+-- and a merge change them. The index before stays open, and its readers
+-- keep reading it: see "Haskoin.Indexer.Follow".
+reopenIndex :: Settings -> BlocksFolder -> Index -> IO (Either OpenFailure (Index, IO ()))
+reopenIndex settings node before = openWith settings node (Just before)
+
+-- | Opens the index of a folder, with the tables of the base files of an
+-- index opened before, if any, when the manifest names the same files.
+openWith :: Settings -> BlocksFolder -> Maybe Index -> IO (Either OpenFailure (Index, IO ()))
+openWith settings node before = runExceptT $ do
   manifest <- withExceptT ManifestRefused . except . decodeManifest =<< readWhole NoManifest (manifestPath settings.folder)
-  when (isJust manifest.txids.recent || isJust manifest.addresses.recent) (throwE RecentFiles)
   blocks <- loadBlocks (path manifest.blocks) manifest
-  txidKeys <- loadTable txidKeySize manifest.txids.base
-  addressKeys <- loadTable addressKeySize manifest.addresses.base
+  txidKeys <- tables txidKeySize manifest.txids (\index -> (index.manifest.txids, index.txids))
+  addressKeys <- tables addressKeySize manifest.addresses (\index -> (index.manifest.addresses, index.addresses))
   let fromNode = NodeReads {block = readBlock node, undo = readUndo node}
   checkNode fromNode blocks
   -- Opened last, so that a failure before leaves no file open
   opened <-
     ExceptT . openParts $
       [ (path manifest.txs, AtLeast (txPlaceSize * fromIntegral manifest.txCount)),
-        (path manifest.spenders, AtLeast (spenderSize * fromIntegral manifest.outputCount)),
-        (path manifest.txids.base.records, Exactly manifest.txids.base.size),
-        (path manifest.addresses.base.records, Exactly manifest.addresses.base.size)
+        (path manifest.spenders, AtLeast (spenderSize * fromIntegral manifest.outputCount))
       ]
-  case opened of
-    [(txsFd, txs), (spendersFd, spenders), (txidsFd, txidFile), (addressesFd, addressFile)] ->
+        <> concatMap sortedParts [manifest.txids, manifest.addresses]
+  case (opened, pair txidKeys (drop 2 opened)) of
+    ((txsFd, txs) : (spendersFd, spenders) : _, Just (txids, rest)) | Just (addresses, []) <- pair addressKeys rest ->
       pure
         ( Index
             { network = node.network,
@@ -276,12 +295,12 @@ openIndex settings node = runExceptT $ do
               blocks,
               txs,
               spenders,
-              txids = Sorted txidKeys txidFile,
-              addresses = Sorted addressKeys addressFile,
+              txids,
+              addresses,
               node = fromNode,
               readsAtOnce
             },
-          mapM_ closeFd [txsFd, spendersFd, txidsFd, addressesFd]
+          mapM_ closeFd (txsFd : spendersFd : map fst (drop 2 opened))
         )
     -- Never: 'openParts' opens each file that it is given, or none
     _ -> lift (mapM_ (closeFd . fst) opened) >> throwE (IndexDiffers settings.folder "the files of the index were not all opened")
@@ -289,9 +308,23 @@ openIndex settings node = runExceptT $ do
     readsAtOnce = max 1 settings.readsAtOnce
     path :: FileName -> FilePath
     path name = settings.folder </> fileNameText name
+    sortedParts files = [(path file.records, Exactly file.size) | file <- files.base : maybe [] pure files.recent]
+    -- The tables of the base file and of the recent file of a kind
+    tables keySize files ofIndex = do
+      base <- case ofIndex <$> before of
+        Just (named, open) | named.base == files.base -> pure open.base.keys
+        _ -> loadTable keySize files.base
+      recent <- traverse (loadTable keySize) files.recent
+      pure (base, recent)
     loadTable keySize sorted = do
       bytes <- readWhole (IndexDiffers (path sorted.keys)) (path sorted.keys)
       withExceptT (IndexDiffers (path sorted.keys)) (except (loadKeys keySize sorted.size bytes))
+    -- The files of a kind, from its tables and the files opened for it,
+    -- with the files that are left
+    pair (base, recent) files = case (files, recent) of
+      ((_, baseFile) : rest, Nothing) -> Just (SortedPair (Sorted base baseFile) Nothing, rest)
+      ((_, baseFile) : (_, recentFile) : rest, Just keys) -> Just (SortedPair (Sorted base baseFile) (Just (Sorted keys recentFile)), rest)
+      _ -> Nothing
 
 -- | An action, or the error of the system that it threw.
 tryIO :: IO a -> IO (Either IOException a)

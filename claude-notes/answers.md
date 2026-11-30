@@ -2,7 +2,8 @@
 
 What to know before work on `Haskoin.Indexer.Answers`, the modules of
 `Haskoin.Indexer.Settled`, or the benchmark `answers`. The design and the
-measures are in `architecture.md`, "The cost of each question".
+measures are in `architecture.md`, "The cost of each question". The tip
+layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 
 ## What haskoin-store answers
 
@@ -15,7 +16,7 @@ measures are in `architecture.md`, "The cost of each question".
   block; `toTransactionWithId` builds the `Transaction`.
 - Unspent outputs are ordered by `(block, Down (encode outpoint))`,
   newest first: in one transaction by the bytes of the index, 256 before
-  1. The address file has them by index, so `newestUnspent` takes whole
+  1. The address file has them by index, so `settledUnspent` takes whole
   transactions and `unspentOrder` sorts.
 - `Limits`: limit 0 is all; `AtTx` starts at that transaction, and an
   unknown one gives nothing; `AtBlock h` starts at height h.

@@ -9,8 +9,11 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The settled blocks as haskoin-store describes them, each a
--- t'BlockData', and the transactions of a settled block.
+-- The blocks of the confirmed chain as haskoin-store describes them,
+-- each a t'BlockData', and the transactions of a block: the settled
+-- blocks, and the blocks of the tip layer when the t'Confirmed' joins it.
+-- A block of the tip layer is read as a settled one is, with its entry
+-- and its places from memory.
 --
 -- == The problem
 --
@@ -50,7 +53,6 @@ module Haskoin.Indexer.Settled.Blocks
 where
 
 import Control.Monad (unless, when)
-import Control.Monad.Trans.Class (lift)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IntMap.Strict qualified as IntMap
@@ -61,12 +63,11 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
 import Haskoin.Block.Headers (computeSubsidy)
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt)
-import Haskoin.Indexer.Files.Manifest (Manifest (..))
-import Haskoin.Indexer.Files.Spenders (readSpenders)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanBlock)
 import Haskoin.Indexer.Node.BlockFiles (Place (..), headerSize)
 import Haskoin.Indexer.Scan.Record (BlockScan (..), TxRecord (..))
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs
 import Haskoin.Network.Data (Network (..))
@@ -85,20 +86,20 @@ data TxList
 
 -- | The settled block at a height, or 'Nothing' when the index settles
 -- no block there. See the head of the module for its reads.
-blockData :: Index -> TxList -> BlockHeight -> Lookup (Maybe BlockData)
-blockData index list height = case blockAt index.blocks height of
+blockData :: Confirmed -> TxList -> BlockHeight -> Lookup (Maybe BlockData)
+blockData confirmed list height = case confirmed.entryAt height of
   Nothing -> pure Nothing
   Just entry -> do
     (coinbase, ids) <- case list of
-      CoinbaseOnly -> (\found -> (found.tx, [found.txid])) <$> readCoinbase index entry
+      CoinbaseOnly -> (\found -> (found.tx, [found.txid])) <$> readCoinbase confirmed entry
       EveryTx -> do
-        (bytes, records) <- scannedBlock index entry
+        (bytes, records) <- scannedBlock confirmed.index entry
         coinbase <- case records of
           record : _ -> orNodeDefect entry.block (decodeCounted record.outputCount (slice record bytes))
           -- Never: the scan gives the count of the table, 1 at least
           [] -> nodeDefect entry.block "the block has no transaction"
         pure (coinbase, map (\record -> record.txid) records)
-    Just <$> orDefect TableOfBlocks (settledBlockData index.network height entry coinbase ids)
+    Just <$> orDefect TableOfBlocks (settledBlockData confirmed.index.network height entry coinbase ids)
 
 -- | A block as haskoin-store describes it, from its entry of the table
 -- of blocks, its coinbase and the ids that it lists. Refused: a coinbase
@@ -129,12 +130,12 @@ settledBlockData network height entry coinbase txs = do
 -- | The coinbase of a block, with the header of the block checked: the
 -- block file is read from the first byte of the block to the end of the
 -- coinbase.
-readCoinbase :: Index -> BlockEntry -> Lookup SettledTx
-readCoinbase index entry = do
-  located <- locateTx index TableOfBlocks entry.firstTx
+readCoinbase :: Confirmed -> BlockEntry -> Lookup SettledTx
+readCoinbase confirmed entry = do
+  located <- locateTx confirmed TableOfBlocks entry.firstTx
   let before = located.place.offset - entry.block.offset
       fromStart = Place {file = entry.block.file, offset = entry.block.offset, size = before + located.place.size}
-  bytes <- nodeBlock index fromStart
+  bytes <- nodeBlock confirmed.index fromStart
   checkHeader fromStart entry bytes
   settledTx located (BS.drop before bytes)
 
@@ -183,13 +184,13 @@ wholeBlock index height entry = do
 -- its id, the output that each input spends and the input that spends
 -- each output.
 -- 'Nothing' when the index settles no block at the height.
-blockTxs :: Index -> BlockHeight -> Lookup (Maybe [(TxHash, TxData)])
-blockTxs index height = case blockAt index.blocks height of
+blockTxs :: Confirmed -> BlockHeight -> Lookup (Maybe [(TxHash, TxData)])
+blockTxs confirmed height = case confirmed.entryAt height of
   Nothing -> pure Nothing
   Just entry -> do
     (txs, (undo, numbers)) <-
-      together (wholeBlock index height entry) . together (blockUndo index entry) $
-        orDefect SpendersFile =<< lift (readSpenders index.spenders index.manifest.txCount entry.firstOutput (fromIntegral entry.outputCount))
+      together (wholeBlock confirmed.index height entry) . together (blockUndo confirmed.index entry) $
+        confirmed.spenders entry.firstOutput (fromIntegral entry.outputCount)
     prevs <- sequence (zipWith restore txs (Nothing : map Just undo))
     let byNumber = IntMap.fromList [(fromIntegral found.number, found) | found <- txs]
         -- An array, as each transaction takes its outputs at its own place:
@@ -201,7 +202,7 @@ blockTxs index height = case blockAt index.blocks height of
           | found <- txs,
             (at, Just spender) <- zip [0 ..] (V.toList (V.take (length found.tx.outputs) (V.drop (fromIntegral found.firstOutput) spenderOf)))
           ]
-    spenders <- spendersFrom index (\number -> IntMap.lookup (fromIntegral number) byNumber) (map snd spent)
+    spenders <- spendersFrom confirmed (\number -> IntMap.lookup (fromIntegral number) byNumber) (map snd spent)
     let spendersOfTx = IntMap.fromListWith IntMap.union [(fromIntegral position, IntMap.singleton (fromIntegral at) spender) | ((position, at), spender) <- zip (map fst spent) spenders]
     pure (Just [(found.txid, settledTxData found prevsOfTx (IntMap.findWithDefault IntMap.empty (fromIntegral found.position) spendersOfTx)) | (found, prevsOfTx) <- zip txs prevs])
   where

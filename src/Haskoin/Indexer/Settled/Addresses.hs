@@ -10,8 +10,8 @@
 -- Portability : POSIX
 --
 -- What the settled blocks say of an address: its totals, its
--- transactions and its unspent outputs, from its record in the address
--- file and the transactions that the record names.
+-- transactions and its unspent outputs, from its records in the address
+-- files and the transactions that the records name.
 --
 -- == The problem
 --
@@ -22,10 +22,14 @@
 --
 -- == The design
 --
--- The totals are the start of the record, one read
--- ("Haskoin.Indexer.Files.Address.Lookup"). A list reads the record, then
--- each transaction that it names, several at once
--- ("Haskoin.Indexer.Settled.Txs"). Each unspent output is checked against
+-- An address has a record in the base file, in the recent file, or in
+-- both: the recent file holds what the blocks of the folds since the
+-- first build changed, and the outputs of the base record that they
+-- spent ("Haskoin.Indexer.Files.Address.Join"). The totals are the start
+-- of each record, one read for each file
+-- ("Haskoin.Indexer.Files.Address.Lookup"). A list reads the records,
+-- the recent one first, then each transaction that they name, several
+-- at once ("Haskoin.Indexer.Settled.Txs"). Each unspent output is checked against
 -- its transaction: the transaction has the output, the script of the
 -- output has the key of the address, and the amount is the one of the
 -- record. A record that fails is a defect of the address file.
@@ -40,10 +44,13 @@
 -- pushes that are not the shortest, and haskoin-store answers with the
 -- script as it is.
 module Haskoin.Indexer.Settled.Addresses
-  ( findRecord,
+  ( Records (..),
+    findRecords,
     settledTotals,
-    historyTxs,
-    newestUnspent,
+    settledHistory,
+    txRefs,
+    settledUnspent,
+    newestOutputs,
     wholeGroups,
     UnspentOutput (..),
     unspentTxs,
@@ -59,11 +66,14 @@ import Data.ByteString.Short qualified as BSS
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
-import Haskoin.Indexer.Files.Address.Join (Totals (..), joinTotals)
-import Haskoin.Indexer.Files.Address.Lookup (Found (..), Page (..), findAddress, historyNumbers, newest, unspentOutputs)
+import Haskoin.Indexer.Files.Address.Join (Totals (..), joinTotals, newestOfBoth)
+import Haskoin.Indexer.Files.Address.Lookup (Found (..), Page (..), findAddress, historyNumbers, newest, spentOutputs, unspentOutputs)
 import Haskoin.Indexer.Files.Address.Record (Kind (..), Output (..), Start (..))
+import Haskoin.Indexer.Node.BlockFiles (File)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKey)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (SettledTx (..), readTx)
 import Haskoin.Block.Common (BlockHeight)
@@ -71,32 +81,104 @@ import Haskoin.Store.Data (BlockRef (..), TxRef (..))
 import Haskoin.Transaction.Common (Tx (..), TxHash, TxOut (..))
 import Text.Printf (printf)
 
--- | The record of an address in the address file, with one read, or
--- 'Nothing' for an address that no settled block pays.
-findRecord :: Index -> AddressKey -> Lookup (Maybe Found)
-findRecord index key = orDefect AddressFile =<< lift (findAddress Base index.addresses.keys index.addresses.file key)
+-- | The records of an address in the two address files, each with one
+-- read: 'Nothing' for a file that has none.
+data Records = Records
+  { base :: !(Maybe Found),
+    recent :: !(Maybe Found)
+  }
+
+-- | The records of an address in the address files: none for an address
+-- that no settled block pays.
+findRecords :: Index -> AddressKey -> Lookup Records
+findRecords index key = do
+  base <- findIn Base index.addresses.base
+  recent <- maybe (pure Nothing) (findIn Recent) index.addresses.recent
+  pure Records {base, recent}
+  where
+    findIn kind sorted = orDefect AddressFile =<< lift (findAddress kind sorted.keys sorted.file key)
 
 -- | The totals of an address in the settled blocks: all zero for an
 -- address that none pays.
-settledTotals :: Maybe Found -> Either String Totals
-settledTotals found = fromMaybe zero <$> joinTotals ((\record -> record.start) <$> found) Nothing
+settledTotals :: Records -> Either String Totals
+settledTotals records = fromMaybe zero <$> joinTotals (startOf records.base) (startOf records.recent)
   where
+    startOf = fmap (\found -> found.start)
     zero = Totals {txCount = 0, unspentCount = 0, balance = 0, received = 0}
 
--- | The transactions of the history of an address that a page wants,
--- newest first, each by its id and its place in the chain.
-historyTxs :: Index -> Found -> Page -> Lookup [TxRef]
-historyTxs index found page = do
-  numbers <- orDefect AddressFile =<< lift (historyNumbers index.addresses.file found page)
-  inParallel index refOf numbers
+-- | The numbers of the transactions of the history of an address that a
+-- page wants, newest first: those of the recent record, then those of the
+-- base record.
+settledHistory :: Index -> Records -> Page -> Lookup [Word32]
+settledHistory index records = newestOfBoth (pageIn index.addresses.recent records.recent) (pageIn (Just index.addresses.base) records.base)
+  where
+    pageIn file found page = case (,) <$> file <*> found of
+      Nothing -> pure []
+      Just (sorted, record) -> orDefect AddressFile =<< lift (historyNumbers sorted.file record page)
+
+-- | Transactions by their numbers, each by its id and its place in the
+-- chain, in the order of the numbers.
+txRefs :: Confirmed -> [Word32] -> Lookup [TxRef]
+txRefs confirmed = inParallel confirmed.index refOf
   where
     refOf number = do
-      tx <- readTx index AddressFile number
+      tx <- readTx confirmed AddressFile number
       lift (evaluate (force TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}))
 
--- | The newest unspent outputs of an address, at or below a transaction
--- number when one is given: so many at least, or all of them, and with
--- them every other output of the transaction of the last one.
+-- | The newest unspent outputs of an address in the settled blocks, at or
+-- below a transaction number when one is given: so many at least, or all
+-- of them, and with them every other output of the transaction of the
+-- last one. Those of the recent record come first, all of them, then
+-- those of the base record that the recent record does not spend: see
+-- 'newestOutputs'.
+settledUnspent :: Index -> Records -> Maybe Word32 -> Int -> Lookup [Output]
+settledUnspent index records from atLeast = do
+  (newer, spent) <- case (,) <$> index.addresses.recent <*> records.recent of
+    Nothing -> pure ([], [])
+    Just (sorted, found) -> do
+      newer <- newestIn sorted.file found from found.start.unspentCount
+      spent <- orDefect AddressFile =<< lift (spentOutputs sorted.file found)
+      pure (newer, spent)
+  newestOutputs newer spent older atLeast
+  where
+    older = case records.base of
+      Nothing -> \_ -> pure []
+      Just found -> newestIn index.addresses.base.file found from
+
+-- | The newest outputs of two lists of an address, the newer list first:
+-- so many at least, or all of them, with every other output of the
+-- transaction of the last one, as 'wholeGroups' cuts them.
+--
+-- The newer list is whole, and its blocks are above those of the older
+-- list. The older list is asked for as many more outputs as the newer
+-- list spends of it, so that what is left after the spent ones are taken
+-- out is still enough.
+newestOutputs ::
+  (Monad m) =>
+  -- | the outputs of the newer list, all of them, newest first
+  [Output] ->
+  -- | the outputs of the older list that the newer one spends
+  [Output] ->
+  -- | the newest outputs of the older list, so many at least, with
+  -- every other output of the transaction of the last one
+  (Int -> m [Output]) ->
+  -- | how many outputs at least
+  Int ->
+  m [Output]
+newestOutputs newer spent older atLeast = do
+  rest <- older (atLeast `plus` length spent)
+  let gone = Set.fromList [(output.tx, output.position) | output <- spent]
+      both = newer <> filter (\output -> (output.tx, output.position) `Set.notMember` gone) rest
+  -- Every transaction of both lists is whole: the cut keeps it so
+  pure (fromMaybe both (wholeGroups atLeast True both))
+  where
+    -- A sum that stops at the largest number, for a list asked whole
+    plus a b = if a > maxBound - b then maxBound else a + b
+
+-- | The newest unspent outputs of one record of an address, at or below
+-- a transaction number when one is given: so many at least, or all of
+-- them, and with them every other output of the transaction of the last
+-- one.
 --
 -- haskoin-store orders the outputs of one transaction by the bytes of
 -- their index, which puts output 256 before output 1, and the address
@@ -106,8 +188,8 @@ historyTxs index found page = do
 -- the outputs as haskoin-store does. When the outputs read end inside a
 -- transaction, twice as many are read again: a transaction rarely pays
 -- one address hundreds of times.
-newestUnspent :: Index -> Found -> Maybe Word32 -> Int -> Lookup [Output]
-newestUnspent index found from atLeast = case from of
+newestIn :: File IO -> Found -> Maybe Word32 -> Int -> Lookup [Output]
+newestIn file found from atLeast = case from of
   -- From a transaction, the whole list is read in all cases
   Just _ -> wanted True =<< outputs Page {from, skip = 0, limit = count}
   -- One more than asked, which shows whether the last one ends its
@@ -115,12 +197,12 @@ newestUnspent index found from atLeast = case from of
   Nothing -> grow (if atLeast >= count then count else atLeast + 1)
   where
     count = found.start.unspentCount
-    outputs page = orDefect AddressFile =<< lift (unspentOutputs index.addresses.file found page)
+    outputs page = orDefect AddressFile =<< lift (unspentOutputs file found page)
     wanted whole got = maybe (grow (min count (2 * length got))) pure (wholeGroups atLeast whole got)
     grow size = wanted (size >= count) =<< outputs (newest size)
 
 -- | The first outputs of a list, so many of them, with every other output
--- of the transaction of the last one: see 'newestUnspent'. 'Nothing'
+-- of the transaction of the last one: see 'settledUnspent'. 'Nothing'
 -- when the outputs given end before that transaction does, and are not
 -- the whole list.
 wholeGroups ::
@@ -163,22 +245,22 @@ data UnspentOutput = UnspentOutput
 -- | The transactions of unspent outputs of an address, each read once,
 -- several at once, and each output checked against its transaction: see
 -- the head of the module. The outputs keep their order.
-unspentTxs :: Index -> AddressKey -> [Output] -> Lookup [UnspentOutput]
-unspentTxs index key outputs = do
+unspentTxs :: Confirmed -> AddressKey -> [Output] -> Lookup [UnspentOutput]
+unspentTxs confirmed key outputs = do
   let byTx = IntMap.fromListWith (flip (<>)) [(fromIntegral output.tx, [output]) | output <- outputs]
-  checked <- Map.fromList . concat <$> inParallel index checkTx (IntMap.toList byTx)
+  checked <- Map.fromList . concat <$> inParallel confirmed.index checkTx (IntMap.toList byTx)
   forM outputs $ \output ->
     -- Never Nothing: every output was checked
     maybe (defect AddressFile (printf "output %d of transaction %d was not read" output.position output.tx)) pure (Map.lookup (output.tx, output.position) checked)
   where
     checkTx (number, wanted) = do
-      found <- readTx index AddressFile (fromIntegral number)
+      found <- readTx confirmed AddressFile (fromIntegral number)
       forM wanted $ \output -> do
         let at = output.position - found.firstOutput
         txOut <- case drop (fromIntegral at) found.tx.outputs of
           txOut : _ | output.position >= found.firstOutput -> pure txOut
           _ -> defect AddressFile (printf "it gives output %d of the block to transaction %d, which does not have it" output.position output.tx)
-        unless (addressKey index.network txOut.script == Just key && txOut.value == output.amount) $
+        unless (addressKey confirmed.index.network txOut.script == Just key && txOut.value == output.amount) $
           defect AddressFile (printf "output %d of transaction %d does not pay the address the amount that the record gives" at output.tx)
         -- Every field evaluated: the bytes of the transaction are not kept
         let !script = BSS.toShort txOut.script

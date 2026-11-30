@@ -1,0 +1,51 @@
+# The tip layer and the follower
+
+What to know before work on `Haskoin.Indexer.Layers`, `Haskoin.Indexer.Follow`
+and their modules, or the benchmark `follow`. The design and the measures
+are in `architecture.md`, "The three layers of an answer" and "Following
+the chain"; each module header says why it is built as it is.
+
+## The regtest chain
+
+- Blocks 207, 210 and 212 have stale rivals. Stale 210 and block 210 have
+  undo records of the same bytes: the undo place that `blocks.dat` names
+  must follow the order rule of `Follow.Chain` (`inTurn`), or the flat
+  files differ from those of the first build.
+- `RegtestData.grownTo` makes a copy of the node's files as they were
+  just after a record: a node that has not seen the later blocks yet.
+
+## Tests
+
+- `FollowSpec` compares a follower with indexes that the first build made
+  at other heights (`unsettledBlocks`), through `RegtestAnswers`
+  (`everyAnswer`, `differences`): every answer of the chain, as text.
+- A fold stopped after a step: `onFoldStep` throws `Runs.Stopped` at that
+  `FoldStep` (`stopping`). A follower writes: give it
+  `RegtestIndex.withIndexCopy`.
+- The whole spec takes about 20 s; `haskell-dev test Follow`.
+
+## Measures on mainnet
+
+- Never on the index of the cache folder itself: a follower folds. Make a
+  copy with real copies of `manifest`, `blocks.dat`, `txs.dat` and
+  `spenders.dat`, and symbolic links to the base `txids`, `addresses` and
+  their `.keys`: a fold writes only the first four and new recent files.
+- An index at another height: `first-build ... --best HASH --unsettled N`,
+  about 9 minutes on 24 cores. `follow ... --hash-at HEIGHT` prints the
+  hash of a height.
+- The node may run and add blocks: name the best block (`--best`,
+  `--then`), or the follower follows the newest block and may fold.
+- A part of the follower alone (the walk, `chainAbove`, `summarise`): a
+  throwaway program, as the working notes say for a timing.
+
+## Traps that cost a measure
+
+- A loop over the heights of the table of blocks with `blockAt` decodes
+  each header: 15 s for 978,000 heights. Decode each entry once.
+- A spend of a block of the same batch searched all the ids of the block:
+  16 blocks took 11 s. `Layers.ranksOf` gives the ranks by id prefix.
+- What the follower keeps across a fold (the watch in its `IORef`) must be
+  evaluated: a lazy `settleWatch` held the table of blocks of each index
+  before it, 1.4 GB of live data after the 7 folds of a start.
+- `follow` prints the live data after the start and after each `--then`:
+  look at it after a start with several folds, not only one.

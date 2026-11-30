@@ -152,7 +152,8 @@ candidates keys file (IdPrefix prefix) = case blockOf keys key of
     pure $
       if BS.length bytes < block.size
         then Left "the file of transaction ids ends inside a block"
-        else reverse . map snd . filter ((== IdPrefix prefix) . fst) <$> mapM decodeTxid (records bytes)
+        else reverse . map snd <$> mapM decodeTxid (filter ((== key) . BS.take (BS.length key)) (records bytes))
   where
     key = fromShort prefix
+    -- Only the records of the prefix are decoded: a block holds hundreds
     records bytes = [BS.take txidSize (BS.drop at bytes) | at <- [0, txidSize .. BS.length bytes - txidSize]]

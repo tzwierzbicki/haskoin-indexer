@@ -49,3 +49,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   in full or raw, balances, the history and the unspent outputs of
   addresses. The index is checked when it opens, and a damaged file gives
   a typed failure, never a wrong answer.
+- The tip layer: the blocks above the last settled block, summarised in
+  memory from the node's files and joined into every answer, so the best
+  block is the node's. A follower of the chain, as a library, adds new
+  blocks, follows a reorganisation up to the depth of the tip layer,
+  refuses a deeper one with a typed result, and folds the oldest 144
+  blocks into the settled files once the tip layer holds 244: the flat
+  files grow, the spenders of older outputs are written in place, and new
+  recent files of ids and addresses are written. The manifest is the one
+  commit point: a fold stopped at any point is undone at the next start
+  from a small journal, and questions keep a consistent view during a
+  fold.

@@ -46,6 +46,7 @@ module Haskoin.Indexer.Build.Runs
     wholeBuild,
     builtIndex,
     stoppedAt,
+    Stopped (..),
     startOf,
     firstPartOf,
     endOf,
