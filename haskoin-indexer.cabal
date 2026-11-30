@@ -50,7 +50,9 @@ library
       Haskoin.Indexer.Kernel.Sha256
       Haskoin.Indexer.Node.BlockFiles
       Haskoin.Indexer.Node.BlocksFolder
+      Haskoin.Indexer.Node.BlockTable
       Haskoin.Indexer.Node.ChainMap
+      Haskoin.Indexer.Node.HashIndex
       Haskoin.Indexer.Node.UndoFiles
       Haskoin.Indexer.Scan.Chain
       Haskoin.Indexer.Scan.Plan
@@ -81,6 +83,7 @@ library
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
     , transformers >=0.6.3.0 && <0.7
+    , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
   default-language: GHC2024
 
@@ -105,6 +108,7 @@ executable haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
     , transformers >=0.6.3.0 && <0.7
+    , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
   default-language: GHC2024
 
@@ -116,7 +120,9 @@ test-suite spec
       Haskoin.Indexer.Kernel.Sha256Spec
       Haskoin.Indexer.Node.BlockFilesSpec
       Haskoin.Indexer.Node.BlocksFolderSpec
+      Haskoin.Indexer.Node.BlockTableSpec
       Haskoin.Indexer.Node.ChainMapSpec
+      Haskoin.Indexer.Node.HashIndexSpec
       Haskoin.Indexer.Node.UndoFilesSpec
       Haskoin.Indexer.RegtestData
       Haskoin.Indexer.Scan.ChainSpec
@@ -174,5 +180,6 @@ benchmark scan-chain
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
     , transformers >=0.6.3.0 && <0.7
+    , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
   default-language: GHC2024

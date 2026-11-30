@@ -10,12 +10,14 @@ module Haskoin.Indexer.Node.BlockFilesSpec (spec) where
 import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Functor.Identity (Identity (..))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Data.Serialize.Get (runGet)
 import Data.Text (Text)
+import Foreign.Ptr (plusPtr)
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.RegtestData
 import Haskoin.Network.Constants (btc, btcRegTest)
@@ -99,7 +101,7 @@ spec = do
     it "finds no block in the file of another network" $ do
       masked <- loadBlockFile 1
       regtestKey <- loadKey
-      runIdentity (blockRecords btc regtestKey 1 (bytesFile masked)) `shouldBe` Right (Walk [] (NotARecord 0))
+      runIdentity (blockRecords id btc regtestKey 1 (bytesFile masked)) `shouldBe` Right (Walk [] (NotARecord 0))
     it "finds no block in an empty file" $
       walkBytes noXorKey 7 "" `shouldBe` Right (Walk [] FileEnd)
     it "refuses a file that ends one byte before the end of its last block" $ do
@@ -112,12 +114,27 @@ spec = do
       masked <- loadBlockFile 0
       regtestKey <- loadKey
       walkBytes regtestKey 0 (BS.take (54515 + 40) masked) `shouldBe` Left (TruncatedRecord 0 54515)
+    it "gives each block a header in memory of its own, outside the bytes of the file, so that a kept block keeps no file" $ do
+      -- With the key of zeros, nothing copies the bytes on their way
+      unmasked <- loadUnmaskedBlockFile 2
+      Right walk <- pure (walkBytes noXorKey 2 unmasked)
+      inFile <- unsafeUseAsCStringLen unmasked $ \(start, size) ->
+        forM walk.records $ \record ->
+          unsafeUseAsCStringLen record.header $ \(header, _) -> pure (header >= start && header < start `plusPtr` size)
+      inFile `shouldBe` replicate 21 False
+    it "gives every record of a file in its order, whether they are fewer, as many or more than the 1,024 that it packs at a time" $ do
+      -- The first block of regtest, 2,500 times: 8 bytes of frame and 285
+      -- of block, so record k is at offset 8 + 293 × k
+      record <- BS.take 293 <$> loadUnmaskedBlockFile 0
+      forM_ [1023, 1024, 1025, 2500] $ \count -> do
+        Right walk <- pure (walkBytes noXorKey 0 (BS.concat (replicate count record)))
+        (map (.place) walk.records, walk.end) `shouldBe` ([Place 0 (8 + 293 * k) 285 | k <- [0 .. count - 1]], FileEnd)
     it "reads at most 97 bytes for each block, and not the file" $ do
       masked <- loadBlockFile 2
       regtestKey <- loadKey
       asked <- newIORef (0 :: Int)
       let counted = (bytesFile masked) {range = \offset count -> modifyIORef' asked (+ count) >> pure (BS.take count (BS.drop offset masked))}
-      Right walk <- blockRecords btcRegTest regtestKey 2 counted
+      Right walk <- blockRecords id btcRegTest regtestKey 2 counted
       length walk.records `shouldBe` 21
       -- 21 blocks and the look after the last one: 22 × 97 = 2134, of the
       -- 65,451 bytes of the file
@@ -151,9 +168,9 @@ loadKey :: IO XorKey
 loadKey = either fail pure . xorKey =<< loadXorKey
 
 -- | The blocks of masked bytes, as a regtest block file with this number.
-walkBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk BlockRecord)
-walkBytes fileKey number = runIdentity . blockRecords btcRegTest fileKey number . bytesFile
+walkBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk [BlockRecord])
+walkBytes fileKey number = runIdentity . blockRecords id btcRegTest fileKey number . bytesFile
 
 -- | The blocks of the regtest block file with this number.
-walkBlockFile :: Int -> IO (Either FileError (Walk BlockRecord))
+walkBlockFile :: Int -> IO (Either FileError (Walk [BlockRecord]))
 walkBlockFile number = walkBytes <$> loadKey <*> pure number <*> loadBlockFile number

@@ -1,6 +1,9 @@
+{-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE TypeFamilies #-}
 
 -- |
 -- Module      : Haskoin.Indexer.Node.UndoFiles
@@ -97,6 +100,14 @@ module Haskoin.Indexer.Node.UndoFiles
     -- * The encodings of Bitcoin Core
     varInt,
     decompressAmount,
+
+    -- * Undo records in an unboxed vector
+    -- $unboxed
+
+    -- "pattern" exports a constructor without its type, which is the
+    -- vector type of the library
+    pattern MV_UndoRecord,
+    pattern V_UndoRecord,
   )
 where
 
@@ -106,12 +117,20 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Serialize (encode)
 import Data.Serialize.Get (Get, getByteString, getWord8, remaining, runGet)
+import Data.Vector.Generic qualified as VG
+import Data.Vector.Generic.Mutable qualified as VGM
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Crypto.Secp256k1 (exportPubKey, importPubKey)
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256Pieces)
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Network.Data (Network)
+
+-- $unboxed
+-- An t'UndoRecord' can be an element of a vector of "Data.Vector.Unboxed".
+-- The two constructors that this needs are exported because the instances
+-- name them, and serve nobody else.
 
 -- | An undo record of an undo file, as far as a walk reads it.
 data UndoRecord = UndoRecord
@@ -123,11 +142,42 @@ data UndoRecord = UndoRecord
   }
   deriving (Eq, Show)
 
+-- | An undo record in an unboxed vector is its four numbers: the survey
+-- of a node keeps a million of them until the blocks are linked. The five
+-- declarations that follow are what "Data.Vector.Unboxed" asks for that.
+instance VU.IsoUnbox UndoRecord (Place, Int) where
+  toURepr record = (record.place, record.txCount)
+  fromURepr (place, txCount) = UndoRecord {place, txCount}
+
+-- | Undo records in an unboxed vector that can change: four arrays of
+-- numbers.
+newtype instance VU.MVector s UndoRecord = MV_UndoRecord (VU.MVector s (Place, Int))
+
+-- | Undo records in an unboxed vector: four arrays of numbers.
+newtype instance VU.Vector UndoRecord = V_UndoRecord (VU.Vector (Place, Int))
+
+deriving via (UndoRecord `VU.As` (Place, Int)) instance VGM.MVector VU.MVector UndoRecord
+
+deriving via (UndoRecord `VU.As` (Place, Int)) instance VG.Vector VU.Vector UndoRecord
+
+instance VU.Unbox UndoRecord
+
 -- | The undo records of an undo file, in the order of the file, which is
 -- the order in which the node first connected their blocks. At most 17
 -- bytes are read for each: the frame and the count of entries.
-undoRecords :: (Monad m) => Network -> XorKey -> Int -> File m -> m (Either FileError (Walk UndoRecord))
-undoRecords = walkRecords maxCompactSize checksumSize undoStart
+--
+-- The first argument packs the records: 'id' for the list of them, and
+-- 'Data.Vector.Unboxed.fromList' for one array of numbers, which is what
+-- the map of a whole node needs.
+undoRecords ::
+  (Monad m, Monoid records) =>
+  ([UndoRecord] -> records) ->
+  Network ->
+  XorKey ->
+  Int ->
+  File m ->
+  m (Either FileError (Walk records))
+undoRecords pack = walkRecords pack maxCompactSize checksumSize undoStart
   where
     undoStart place = either (const Nothing) (Just . UndoRecord place) . runGet compactSize
 
@@ -175,8 +225,10 @@ data SpentOutput = SpentOutput
     amount :: !Word64,
     -- | The whole output script. The undo data holds the three oldest
     -- kinds of script in a short form, and the script is built again from
-    -- it. Any other script is in the undo data as it is, and is then a
-    -- slice of it that shares its memory.
+    -- it. Any other script is in the undo data as it is. In both cases the
+    -- script has memory of its own, and keeps the undo data alive no
+    -- longer than its reader does: the decoder copies what it takes
+    -- ('getByteString').
     script :: !ByteString
   }
   deriving (Eq, Show)

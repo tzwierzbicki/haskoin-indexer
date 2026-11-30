@@ -23,12 +23,12 @@ spec = do
       -- to 127, block 131, blocks 128 to 130 and 132 to 149, blocks 150 to
       -- 227, blocks 228 to 240
       files <- regtestFiles
-      [(f.file, length f.blocks) | f <- files] `shouldBe` [(0, 128), (1, 1), (2, 21), (3, 78), (4, 13)]
+      [(f.file, length (fileBlocks f)) | f <- files] `shouldBe` [(0, 128), (1, 1), (2, 21), (3, 78), (4, 13)]
     it "lists the blocks of each file in the order of files.json, which is not the order of the chain" $ do
       files <- regtestFiles
       placed <- loadFiles
       chain <- Set.fromList . map (.hash) <$> loadChain
-      [map (blockHashToHex . (.hash)) f.blocks | f <- files]
+      [map (blockHashToHex . (.hash)) (fileBlocks f) | f <- files]
         `shouldBe` [[b.hash | b <- file.blocks, Set.member b.hash chain] | file <- placed.blockFiles]
 
   describe "recordsEnd" $
@@ -63,4 +63,4 @@ spec = do
 regtestFiles :: IO [FileBlocks]
 regtestFiles = do
   survey <- either (fail . show) pure =<< surveyFolder 4 =<< openBlocksFolder btcRegTest blocksFolder
-  pure (filesOfChain (bestChain survey.tree survey.pairing).chain)
+  pure (filesOfChain (bestChain survey.tree survey.pairing))

@@ -170,7 +170,7 @@ regtestFiles = "xor.dat" : [fileName kind n | kind <- [BlockFile, UndoFile], n <
 filesOf :: FilePath -> IO [FileBlocks]
 filesOf path = do
   survey <- either (fail . show) pure =<< surveyFolder 4 =<< openBlocksFolder btcRegTest path
-  pure (filesOfChain (bestChain survey.tree survey.pairing).chain)
+  pure (filesOfChain (bestChain survey.tree survey.pairing))
 
 -- | The scan of these files of a folder of the regtest network.
 scanFolder :: Int -> FilePath -> [FileBlocks] -> IO FileScan

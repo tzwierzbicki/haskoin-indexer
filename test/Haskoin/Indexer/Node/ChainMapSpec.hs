@@ -7,6 +7,8 @@
 -- left in @stale.json@, and the places of @files.json@.
 module Haskoin.Indexer.Node.ChainMapSpec (spec) where
 
+import Control.DeepSeq (force)
+import Control.Exception (evaluate)
 import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -17,13 +19,16 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Data.Serialize (encode)
 import Data.Text (Text)
-import Haskoin.Block.Common (BlockHash, BlockHeader (..), blockHashToHex, hexToBlockHash)
+import Haskoin.Block.Common (BlockHash, BlockHeader (..), blockHashToHex, headerHash, hexToBlockHash)
 import Haskoin.Indexer.Node.BlockFiles
+import Haskoin.Indexer.Node.BlockTable (blockTable)
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Indexer.RegtestData
 import Haskoin.Network.Constants (btc, btcRegTest)
+import Haskoin.Network.Data (Network (..))
 import Haskoin.Util (encodeHex)
+import System.Timeout (timeout)
 import Test.Hspec
 
 spec :: Spec
@@ -31,39 +36,40 @@ spec = do
   describe "linkBlocks" $ do
     it "links the 250 blocks of the five block files: 241 of the main chain and 9 stale" $ do
       tree <- loadTree
-      (Map.size tree.blocks, length tree.unlinked, length tree.duplicates) `shouldBe` (250, 0, 0)
+      (linkedCount tree, length (unlinked tree), length (duplicates tree)) `shouldBe` (250, 0, 0)
     it "gives each block the height that the node gives" $ do
       tree <- loadTree
       described <- (<>) <$> loadChain <*> loadStale
-      Map.fromList [(blockHashToHex b.hash, fromIntegral b.height) | b <- Map.elems tree.blocks]
+      Map.fromList [(blockHashToHex b.hash, fromIntegral b.height) | b <- linkedBlocks tree]
         `shouldBe` Map.fromList [(b.hash, b.height) | b <- described]
     it "starts at the first block of regtest, at height 0" $ do
       tree <- loadTree
-      (blockHashToHex tree.first.hash, tree.first.height, tree.first.place)
+      let first = firstBlock tree
+      (blockHashToHex first.hash, first.height, first.place)
         `shouldBe` ("0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206", 0, Place 0 8 285)
     it "refuses files without the first block of the network" $ do
       records <- loadBlockRecords
-      fmap (const ()) (linkBlocks btcRegTest (drop 1 records)) `shouldBe` Left NoFirstBlock
+      fmap (const ()) (linkBlocks btcRegTest (blockTable (drop 1 records))) `shouldBe` Left NoFirstBlock
     it "refuses the files of another network" $ do
       records <- loadBlockRecords
-      fmap (const ()) (linkBlocks btc records) `shouldBe` Left NoFirstBlock
+      fmap (const ()) (linkBlocks btc (blockTable records)) `shouldBe` Left NoFirstBlock
     it "gives no height to a block whose parent is missing, nor to the blocks after it" $ do
       records <- loadBlockRecords
       chain <- loadChain
       let block100 = (chain !! 100).header
-      Right tree <- pure (linkBlocks btcRegTest [r | r <- records, encodeHex r.header /= block100])
+      Right tree <- pure (linkBlocks btcRegTest (blockTable [r | r <- records, encodeHex r.header /= block100]))
       -- Linked: heights 0 to 99 and the 4 stale blocks of heights 40 to
       -- 51. Not linked: heights 101 to 240 and the 5 stale blocks of
       -- heights 205 to 212.
-      (Map.size tree.blocks, length tree.unlinked) `shouldBe` (104, 145)
+      (linkedCount tree, length (unlinked tree)) `shouldBe` (104, 145)
     it "keeps the first place of a block that is in the files twice" $ do
       records <- loadBlockRecords
       -- Block 240, the last of blk00004.dat, once more in a later file
       let original = last records
           copy = BlockRecord (Place 5 8 252) original.header original.txCount
-      Right tree <- pure (linkBlocks btcRegTest (copy : records))
-      tree.duplicates `shouldBe` [copy]
-      (tree.blocks Map.! blockHash "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0").place
+      Right tree <- pure (linkBlocks btcRegTest (blockTable (copy : records)))
+      duplicates tree `shouldBe` [copy]
+      (blockOf tree "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0").place
         `shouldBe` Place 4 3174 252
 
   describe "pairByOrder" $ do
@@ -71,12 +77,12 @@ spec = do
       tree <- loadTree
       undo <- loadUndoRecords
       placed <- loadPlacedUndo
-      fmap (.undo) (pairByOrder tree (blocksOfFile tree Map.! 2) (map fst (undo !! 2)))
+      fmap (undoByHash tree) (pairByOrder tree (blocksOfFile tree 2) (map fst (undo !! 2)))
         `shouldBe` Just (Map.filter ((== 2) . (.file)) placed)
     it "pairs the record of rev00001.dat with block 131, which came before blocks 128 to 130" $ do
       tree <- loadTree
       undo <- loadUndoRecords
-      fmap (.undo) (pairByOrder tree (blocksOfFile tree Map.! 1) (map fst (undo !! 1)))
+      fmap (undoByHash tree) (pairByOrder tree (blocksOfFile tree 1) (map fst (undo !! 1)))
         `shouldBe` Just (Map.singleton (blockHash "2ebc434c515e8ca944f1366fc3d2380724f63d2a396bfaaf96a7668a36ecd9c2") (Place 1 8 7649))
     it "pairs the lowest blocks when the node has not connected the others yet" $ do
       tree <- loadTree
@@ -84,51 +90,51 @@ spec = do
       chain <- loadChain
       -- The first 5 records of rev00002.dat, and blocks 128, 129, 130, 132
       -- and 133: block 131 is in another file
-      Just pairing <- pure (pairByOrder tree (blocksOfFile tree Map.! 2) (take 5 (map fst (undo !! 2))))
-      sort (map blockHashToHex (Map.keys pairing.undo))
+      Just pairing <- pure (pairByOrder tree (blocksOfFile tree 2) (take 5 (map fst (undo !! 2))))
+      sort (map blockHashToHex (Map.keys (undoByHash tree pairing)))
         `shouldBe` sort [(chain !! height).hash | height <- [128, 129, 130, 132, 133]]
     it "does not decide for blk00000.dat and blk00003.dat, which hold blocks of two branches" $ do
       tree <- loadTree
       undo <- loadUndoRecords
       forM_ [0, 3] $ \number ->
-        pairByOrder tree (blocksOfFile tree Map.! number) (map fst (undo !! number)) `shouldBe` Nothing
+        pairByOrder tree (blocksOfFile tree number) (map fst (undo !! number)) `shouldBe` Nothing
     it "does not decide when a record has not the count of entries of its block" $ do
       tree <- loadTree
       undo <- loadUndoRecords
       -- Without the record of block 128, which has one entry, the first
       -- record is the one of block 129, which has none
-      pairByOrder tree (blocksOfFile tree Map.! 2) (drop 1 (map fst (undo !! 2))) `shouldBe` Nothing
+      pairByOrder tree (blocksOfFile tree 2) (drop 1 (map fst (undo !! 2))) `shouldBe` Nothing
     it "does not decide when the undo file has more records than the block file has blocks" $ do
       tree <- loadTree
       undo <- loadUndoRecords
       -- blk00004.dat has 13 blocks and rev00002.dat has 21 records, which
       -- start with the one of a block with a coinbase only
-      pairByOrder tree (blocksOfFile tree Map.! 4) (drop 1 (map fst (undo !! 2))) `shouldBe` Nothing
+      pairByOrder tree (blocksOfFile tree 4) (drop 1 (map fst (undo !! 2))) `shouldBe` Nothing
     it "pairs nothing when the undo file has no record" $ do
       tree <- loadTree
-      pairByOrder tree (blocksOfFile tree Map.! 0) [] `shouldBe` Just mempty
+      pairByOrder tree (blocksOfFile tree 0) [] `shouldBe` Just mempty
 
   describe "pairByChecksum" $ do
     it "gives each of the 246 records of the five files to the block that files.json gives it to" $ do
-      pairing <- loadPairing
+      undo <- loadPairedUndo
       placed <- loadPlacedUndo
       Map.size placed `shouldBe` 246
-      Map.intersectionWith (,) pairing.undo placed `shouldBe` Map.map (\place -> (place, place)) placed
+      Map.intersectionWith (,) undo placed `shouldBe` Map.map (\place -> (place, place)) placed
     it "gives block 40 and stale block 40 one each of their two records, which are the same bytes" $ do
-      pairing <- loadPairing
-      map (pairing.undo Map.!?) [blockHash block40, blockHash stale40]
+      undo <- loadPairedUndo
+      map (undo Map.!?) [blockHash block40, blockHash stale40]
         `shouldBe` [Just (Place 0 1607 1), Just (Place 0 1648 1)]
     it "gives stale block 210 and block 210 one each of their two records, which are the same bytes" $ do
-      pairing <- loadPairing
-      map (pairing.undo Map.!?) [blockHash stale210, blockHash block210]
+      undo <- loadPairedUndo
+      map (undo Map.!?) [blockHash stale210, blockHash block210]
         `shouldBe` [Just (Place 3 10049 27), Just (Place 3 10116 27)]
     it "gives no record to stale blocks 51 and 212, which the node never connected" $ do
-      pairing <- loadPairing
-      map (pairing.undo Map.!?) [blockHash stale51, blockHash stale212] `shouldBe` [Nothing, Nothing]
+      undo <- loadPairedUndo
+      map (undo Map.!?) [blockHash stale51, blockHash stale212] `shouldBe` [Nothing, Nothing]
     it "gives stale block 50, never connected, the record of block 50: same parent, a coinbase only, so the same undo data" $ do
-      pairing <- loadPairing
+      undo <- loadPairedUndo
       chain <- loadChain
-      map (pairing.undo Map.!?) [blockHash (chain !! 50).hash, blockHash stale50]
+      map (undo Map.!?) [blockHash (chain !! 50).hash, blockHash stale50]
         `shouldBe` [Just (Place 0 2099 1), Just (Place 0 2099 1)]
     it "leaves no doubt and no record without a block in the regtest files" $ do
       pairing <- loadPairing
@@ -138,70 +144,97 @@ spec = do
       -- Stale block 210 and block 210 have 2 transactions each and the
       -- same parent. Two made-up records of 26 bytes that differ, each
       -- with the checksum of that parent.
-      let rivals = [tree.blocks Map.! blockHash stale210, tree.blocks Map.! blockHash block210]
-          parent = (tree.blocks Map.! blockHash block210).header.prev
+      let rivals = [blockOf tree stale210, blockOf tree block210]
+          parent = (blockOf tree block210).header.prev
           record offset undo = (UndoRecord (Place 3 offset (BS.length undo)) 1, undo <> undoChecksum parent undo)
-      pairByChecksum rivals [record 100 (BS.replicate 26 0xaa), record 200 (BS.replicate 26 0xbb)]
-        `shouldBe` Pairing
-          { undo = Map.fromList [(blockHash stale210, Place 3 100 26), (blockHash block210, Place 3 200 26)],
-            doubts = [Doubt [blockHash stale210, blockHash block210] [Place 3 100 26, Place 3 200 26]],
-            unmatched = []
-          }
+      paired tree (pairByChecksum rivals [record 100 (BS.replicate 26 0xaa), record 200 (BS.replicate 26 0xbb)])
+        `shouldBe` ( Map.fromList [(blockHash stale210, Place 3 100 26), (blockHash block210, Place 3 200 26)],
+                     [Doubt [blockHash stale210, blockHash block210] [Place 3 100 26, Place 3 200 26]],
+                     []
+                   )
     it "reports a record that fits no block of the file" $ do
       tree <- loadTree
       undo <- loadUndoRecords
       -- The one block of blk00001.dat, and the first record of
       -- rev00002.dat with the record of that block
-      pairByChecksum (blocksOfFile tree Map.! 1) (take 1 (undo !! 2) <> (undo !! 1))
-        `shouldBe` Pairing
-          { undo = Map.singleton (blockHash "2ebc434c515e8ca944f1366fc3d2380724f63d2a396bfaaf96a7668a36ecd9c2") (Place 1 8 7649),
-            doubts = [],
-            unmatched = [Place 2 8 26]
-          }
+      paired tree (pairByChecksum (blocksOfFile tree 1) (take 1 (undo !! 2) <> (undo !! 1)))
+        `shouldBe` ( Map.singleton (blockHash "2ebc434c515e8ca944f1366fc3d2380724f63d2a396bfaaf96a7668a36ecd9c2") (Place 1 8 7649),
+                     [],
+                     [Place 2 8 26]
+                   )
     it "reports a record with one changed bit, and leaves its block without a record" $ do
       tree <- loadTree
       undo <- loadUndoRecords
       [(record, stored)] <- pure (undo !! 1)
-      pairByChecksum (blocksOfFile tree Map.! 1) [(record, BS.cons (BS.head stored + 1) (BS.drop 1 stored))]
-        `shouldBe` Pairing {undo = Map.empty, doubts = [], unmatched = [Place 1 8 7649]}
+      paired tree (pairByChecksum (blocksOfFile tree 1) [(record, BS.cons (BS.head stored + 1) (BS.drop 1 stored))])
+        `shouldBe` (Map.empty, [], [Place 1 8 7649])
+    it "reports the record of a block with a coinbase only whose parent is no block of the file, and gives it to no block" $ do
+      let (blocks, records) = madeUpFile 3 []
+          -- The byte 00 with the checksum of a parent that the file has not
+          stray = (UndoRecord (Place 0 500 1) 0, "\NUL" <> undoChecksum (blockHash stale212) "\NUL")
+      Right tree <- pure (linkBlocks btcRegTest (blockTable blocks))
+      let pairing = pairByChecksum (blocksOfFile tree 0) (stray : records)
+      -- Records 1 to 3 of the file are at offsets 8, 8 + 41 = 49 and
+      -- 8 + 2 × 41 = 90
+      [(b.height, place) | b <- linkedBlocks tree, Just place <- [undoPlace pairing.undo b]]
+        `shouldBe` [(1, Place 0 8 1), (2, Place 0 49 1), (3, Place 0 90 1)]
+      (pairing.doubts, pairing.unmatched) `shouldBe` ([], [Place 0 500 1])
+
+    it "gives each of 100,000 made-up blocks with a coinbase only its record, and the record of its sibling to each of 3 rivals that the node never connected, within a minute" $ do
+      let (blocks, records) = madeUpFile 100000 [25000, 50000, 75000]
+      Right tree <- pure (linkBlocks btcRegTest (blockTable blocks))
+      -- A step that grows with the square of the count of blocks took two
+      -- minutes here, with optimisation. The right one takes seconds.
+      Just pairing <- timeout 60000000 (evaluate (force (pairByChecksum (blocksOfFile tree 0) records)))
+      (pairing.doubts, pairing.unmatched) `shouldBe` ([], [])
+      let given = [(b.height, place) | b <- linkedBlocks tree, Just place <- [undoPlace pairing.undo b]]
+      -- 100,000 blocks and 3 rivals. The record of the block of height k
+      -- is record k of the file, at offset 8 + 41 × (k − 1), and a rival
+      -- has the height of its sibling.
+      length given `shouldBe` 100003
+      [(height, place) | (height, place) <- given, place /= Place 0 (8 + 41 * (fromIntegral height - 1)) 1] `shouldBe` []
+      -- 8 + 41 × 49,999 = 2,049,967 and 8 + 41 × 99,999 = 4,099,967
+      [(height, place) | (height, place) <- given, height `elem` [1, 50000, 100000]]
+        `shouldBe` [(1, Place 0 8 1), (50000, Place 0 2049967 1), (50000, Place 0 2049967 1), (100000, Place 0 4099967 1)]
 
   describe "replacePairing" $
     it "puts the new pairing of a file in the place of the old one, and keeps the other files" $ do
+      tree <- loadTree
       let a = blockHash block40
           b = blockHash stale40
           c = blockHash block210
-          old = Pairing (Map.fromList [(a, Place 0 10 1), (b, Place 1 20 1)]) [Doubt [b] [Place 1 20 1]] [Place 0 30 1, Place 1 40 1]
-          new = Pairing (Map.fromList [(c, Place 1 50 1)]) [] [Place 1 60 1]
-      replacePairing 1 new old
-        `shouldBe` Pairing (Map.fromList [(a, Place 0 10 1), (c, Place 1 50 1)]) [] [Place 1 60 1, Place 0 30 1]
+          old = Pairing (undoPlaces [(blockOf tree block40, Place 0 10 1), (blockOf tree stale40, Place 1 20 1)]) [Doubt [b] [Place 1 20 1]] [Place 0 30 1, Place 1 40 1]
+          new = Pairing (undoPlaces [(blockOf tree block210, Place 1 50 1)]) [] [Place 1 60 1]
+      paired tree (replacePairing 1 new old)
+        `shouldBe` (Map.fromList [(a, Place 0 10 1), (c, Place 1 50 1)], [], [Place 1 60 1, Place 0 30 1])
 
   describe "bestChain" $ do
     it "gives the 241 blocks of chain.json, in height order, with their hash, header and count of transactions" $ do
       chainMap <- loadChainMap
       chain <- loadChain
-      [(fromIntegral b.block.height, blockHashToHex b.block.hash, encodeHex (encode b.block.header), b.block.txCount) | b <- chainMap.chain]
+      [(fromIntegral b.block.height, blockHashToHex b.block.hash, encodeHex (encode b.block.header), b.block.txCount) | b <- chainBlocks chainMap]
         `shouldBe` [(b.height, b.hash, b.header, b.txCount) | b <- chain]
     it "gives each block of the main chain the place that files.json has for it" $ do
       chainMap <- loadChainMap
       placed <- loadPlacedBlocks
-      [b.block.place | b <- chainMap.chain] `shouldBe` [placed Map.! b.block.hash | b <- chainMap.chain]
+      [b.block.place | b <- chainBlocks chainMap] `shouldBe` [placed Map.! b.block.hash | b <- chainBlocks chainMap]
     it "gives each block of the main chain but the first the undo record that files.json has for it" $ do
       chainMap <- loadChainMap
       placed <- loadPlacedUndo
-      [b.undo | b <- chainMap.chain] `shouldBe` Nothing : [Just (placed Map.! b.block.hash) | b <- drop 1 chainMap.chain]
+      [b.undo | b <- chainBlocks chainMap] `shouldBe` Nothing : [Just (placed Map.! b.block.hash) | b <- drop 1 (chainBlocks chainMap)]
     it "ends at block 240" $ do
       chainMap <- loadChainMap
-      [(b.block.height, blockHashToHex b.block.hash) | b <- drop 240 chainMap.chain]
+      [(b.block.height, blockHashToHex b.block.hash) | b <- drop 240 (chainBlocks chainMap)]
         `shouldBe` [(240, "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0")]
     it "gives the 9 blocks of stale.json as stale, and no block ahead of the best block" $ do
       chainMap <- loadChainMap
       stale <- loadStale
       length stale `shouldBe` 9
-      sort [(fromIntegral b.height, blockHashToHex b.hash) | b <- chainMap.stale] `shouldBe` sort [(b.height, b.hash) | b <- stale]
-      chainMap.ahead `shouldBe` []
+      sort [(fromIntegral b.height, blockHashToHex b.hash) | b <- staleBlocks chainMap] `shouldBe` sort [(b.height, b.hash) | b <- stale]
+      aheadBlocks chainMap `shouldBe` []
     it "puts block 131 in blk00001.dat and blocks 128 to 130 after it in blk00002.dat, as they came" $ do
       chainMap <- loadChainMap
-      [(b.block.place, b.undo) | b <- take 4 (drop 128 chainMap.chain)]
+      [(b.block.place, b.undo) | b <- take 4 (drop 128 (chainBlocks chainMap))]
         `shouldBe` [ (Place 2 51097 8740, Just (Place 2 8 26)),
                      (Place 2 50828 261, Just (Place 2 74 1)),
                      (Place 2 8 50812, Just (Place 2 115 13003)),
@@ -225,25 +258,25 @@ spec = do
     it "ends at block 127 when the node has connected the blocks of the first file only, though the others are downloaded" $ do
       tree <- loadTree
       undo <- loadUndoRecords
-      let chainMap = bestChain tree (pairByChecksum (blocksOfFile tree Map.! 0) (undo !! 0))
-      [(b.block.height, blockHashToHex b.block.hash) | b <- drop 127 chainMap.chain]
+      let chainMap = bestChain tree (pairByChecksum (blocksOfFile tree 0) (undo !! 0))
+      [(b.block.height, blockHashToHex b.block.hash) | b <- drop 127 (chainBlocks chainMap)]
         `shouldBe` [(127, "649d7a86f77a1b73a21e530901d1d8efe9ec64bc65bab28a5263069222f7cda1")]
       -- Ahead: blocks 128 to 240 and the 5 stale blocks above 127. Stale:
       -- the 4 stale blocks of heights 40 to 51.
-      (length chainMap.ahead, length chainMap.stale) `shouldBe` (118, 4)
+      (length (aheadBlocks chainMap), length (staleBlocks chainMap)) `shouldBe` (118, 4)
     it "ends at the first block when the node has connected nothing" $ do
       tree <- loadTree
       let chainMap = bestChain tree mempty
-      [(b.block.height, b.undo) | b <- chainMap.chain] `shouldBe` [(0, Nothing)]
-      (length chainMap.ahead, length chainMap.stale) `shouldBe` (249, 0)
+      [(b.block.height, b.undo) | b <- chainBlocks chainMap] `shouldBe` [(0, Nothing)]
+      (length (aheadBlocks chainMap), length (staleBlocks chainMap)) `shouldBe` (249, 0)
     it "takes, of two chains with the same work, the one whose last block is first in the files" $ do
       tree <- loadTree
       undo <- loadUndoRecords
       -- The first 41 records of rev00000.dat: blocks 1 to 40, then stale
       -- block 40. Both blocks 40 have 40 blocks before them, and block 40
       -- is before its rival in blk00000.dat.
-      let chainMap = bestChain tree (pairByChecksum (blocksOfFile tree Map.! 0) (take 41 (undo !! 0)))
-      [(b.block.height, blockHashToHex b.block.hash) | b <- drop 40 chainMap.chain] `shouldBe` [(40, block40)]
+      let chainMap = bestChain tree (pairByChecksum (blocksOfFile tree 0) (take 41 (undo !! 0)))
+      [(b.block.height, blockHashToHex b.block.hash) | b <- drop 40 (chainBlocks chainMap)] `shouldBe` [(40, block40)]
 
   describe "chainTo" $ do
     it "gives for the hash of block 240 the map that bestChain gives" $ do
@@ -255,12 +288,12 @@ spec = do
       tree <- loadTree
       pairing <- loadPairing
       Right chainMap <- pure (chainTo (blockHash stale41) tree pairing)
-      length chainMap.chain `shouldBe` 42
-      [(b.block.height, blockHashToHex b.block.hash, b.undo) | b <- drop 40 chainMap.chain]
+      chainLength chainMap `shouldBe` 42
+      [(b.block.height, blockHashToHex b.block.hash, b.undo) | b <- drop 40 (chainBlocks chainMap)]
         `shouldBe` [(40, stale40, Just (Place 0 1648 1)), (41, stale41, Just (Place 0 1689 1))]
       -- Ahead of it, nothing. Stale: the 241 − 40 blocks of the main
       -- chain from height 40, and the 7 other stale blocks.
-      (length chainMap.ahead, length chainMap.stale) `shouldBe` (0, 208)
+      (length (aheadBlocks chainMap), length (staleBlocks chainMap)) `shouldBe` (0, 208)
     it "refuses a best block that is not in the files" $ do
       tree <- loadTree
       pairing <- loadPairing
@@ -275,7 +308,7 @@ spec = do
       tree <- loadTree
       undo <- loadUndoRecords
       chain <- loadChain
-      chainTo (blockHash (chain !! 240).hash) tree (pairByChecksum (blocksOfFile tree Map.! 0) (undo !! 0))
+      chainTo (blockHash (chain !! 240).hash) tree (pairByChecksum (blocksOfFile tree 0) (undo !! 0))
         `shouldBe` Left (NoUndoRecord (blockHash (chain !! 128).hash))
 
 block40, stale40, stale41, stale50, stale51, block210, stale210, stale212 :: Text
@@ -287,6 +320,27 @@ stale51 = "31d65a0809d3d52919ed3bf7de7db36076b75b9570e33c3f6775e7890b585923"
 block210 = "19d8e4857c950efbddb7e9cd95f09baf53fcbcda2983f73547798d315817b6a7"
 stale210 = "3ae79920d50f053cf17d50f470c19766566c2c727a8e5387c90b5a575693add1"
 stale212 = "764f4ff621139d46e848709e36aa5b57330904d2cdc659ebf3f29f36cc3b96ef"
+
+-- | A made-up block file and its undo file, as their walks give them: the
+-- first block of regtest, then a chain of this count of blocks with a
+-- coinbase only, with a rival of the block at each of these heights. The
+-- node connected the chain and never the rivals: record k of the undo
+-- file is the one of the block of height k. A block is 200 bytes, and an
+-- undo record is the byte 00 and its checksum.
+madeUpFile :: Int -> [Int] -> ([BlockRecord], [(UndoRecord, ByteString)])
+madeUpFile count rivals = (zipWith block [0 ..] (btcRegTest.genesisHeader : concat headers), zipWith record [0 ..] parents)
+  where
+    (headers, parents) = unzip (chainFrom (headerHash btcRegTest.genesisHeader) 1)
+    -- The blocks of each height from this one, with their parent
+    chainFrom parent height
+      | height > count = []
+      | otherwise =
+          let header = BlockHeader 1 parent "0000000000000000000000000000000000000000000000000000000000000000" (fromIntegral height) 0x207fffff
+           in (header 0 : [header 1 | height `elem` rivals], parent) : chainFrom (headerHash (header 0)) (height + 1)
+    block :: Int -> BlockHeader -> BlockRecord
+    block k header = BlockRecord (Place 0 (8 + 208 * k) 200) (encode header) 1
+    record :: Int -> BlockHash -> (UndoRecord, ByteString)
+    record k parent = (UndoRecord (Place 0 (8 + 41 * k) 1) 0, "\NUL" <> undoChecksum parent "\NUL")
 
 -- | A block hash from its hex, as the node prints it.
 blockHash :: Text -> BlockHash
@@ -301,7 +355,7 @@ loadBlockRecords :: IO [BlockRecord]
 loadBlockRecords = do
   regtestKey <- loadKey
   fmap concat . forM [0 .. 4] $ \number -> do
-    Right walk <- runIdentity . blockRecords btcRegTest regtestKey number . bytesFile <$> loadBlockFile number
+    Right walk <- runIdentity . blockRecords id btcRegTest regtestKey number . bytesFile <$> loadBlockFile number
     pure walk.records
 
 -- | The records of each of the five undo files, as their walks give them,
@@ -311,20 +365,39 @@ loadUndoRecords = do
   regtestKey <- loadKey
   forM [0 .. 4] $ \number -> do
     masked <- loadUndoFile number
-    Right walk <- pure (runIdentity (undoRecords btcRegTest regtestKey number (bytesFile masked)))
+    Right walk <- pure (runIdentity (undoRecords id btcRegTest regtestKey number (bytesFile masked)))
     let stored record = BS.take (record.place.size + checksumSize) (BS.drop record.place.offset (unmask regtestKey 0 masked))
     pure [(record, stored record) | record <- walk.records]
 
 -- | The tree of the blocks of the five block files.
 loadTree :: IO BlockTree
-loadTree = either (fail . show) pure . linkBlocks btcRegTest =<< loadBlockRecords
+loadTree = either (fail . show) pure . linkBlocks btcRegTest . blockTable =<< loadBlockRecords
 
 -- | The pairing of each of the five files by the checksums, as one.
 loadPairing :: IO Pairing
 loadPairing = do
   tree <- loadTree
   undo <- loadUndoRecords
-  pure (mconcat [pairByChecksum (Map.findWithDefault [] number (blocksOfFile tree)) records | (number, records) <- zip [0 ..] undo])
+  pure (mconcat [pairByChecksum (blocksOfFile tree number) records | (number, records) <- zip [0 ..] undo])
+
+-- | The block of a tree with this hash, from its hex.
+blockOf :: BlockTree -> Text -> LinkedBlock
+blockOf tree hash = fromJust (findBlock (blockHash hash) tree)
+
+-- | The place that a pairing gives for the undo record of each block of a
+-- tree, by the hash of the block.
+undoByHash :: BlockTree -> Pairing -> Map BlockHash Place
+undoByHash tree pairing = Map.fromList [(b.hash, place) | b <- linkedBlocks tree, Just place <- [undoPlace pairing.undo b]]
+
+-- | A pairing as three values to compare: the places of the undo records
+-- by the hash of the block, the doubts and the records without a block.
+paired :: BlockTree -> Pairing -> (Map BlockHash Place, [Doubt], [Place])
+paired tree pairing = (undoByHash tree pairing, pairing.doubts, pairing.unmatched)
+
+-- | What the pairing of the five files by the checksums gives each block,
+-- by the hash of the block.
+loadPairedUndo :: IO (Map BlockHash Place)
+loadPairedUndo = undoByHash <$> loadTree <*> loadPairing
 
 -- | The map of the regtest chain, with every file paired by the
 -- checksums.
@@ -335,7 +408,7 @@ loadChainMap = bestChain <$> loadTree <*> loadPairing
 hashesAt :: [Int] -> IO [Text]
 hashesAt heights = do
   chainMap <- loadChainMap
-  pure [blockHashToHex (chainMap.chain !! height).block.hash | height <- heights]
+  pure [blockHashToHex (chainBlocks chainMap !! height).block.hash | height <- heights]
 
 -- | The place of each block, by its hash, from files.json.
 loadPlacedBlocks :: IO (Map BlockHash Place)

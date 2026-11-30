@@ -28,7 +28,6 @@ import Data.Char (isDigit)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe)
-import Data.Map.Strict qualified as Map
 import GHC.Clock (getMonotonicTime)
 import GHC.Stats (RTSStats (..), getRTSStats)
 import Haskoin.Block.Common (blockHashToHex)
@@ -63,15 +62,14 @@ main = do
   ((survey, chain), mapTime) <- timed $ do
     survey <- either (die . show) pure =<< surveyFolder processors folder
     -- Evaluated here, so that the time of the map counts it
-    chain <- evaluate (bestChain survey.tree survey.pairing).chain
-    _ <- evaluate (length chain)
+    chain <- evaluate (bestChain survey.tree survey.pairing)
     pure (survey, chain)
   blockFiles <- length <$> fileNumbers folder BlockFile
-  let tip = (last chain).block
+  let tip = (chainTip chain).block
       toScan = filter (maybe (const True) inside options.fileRange . (.file)) (filesOfChain chain)
   line "map: block files" blockFiles
-  line "map: blocks linked to the first block" (Map.size survey.tree.blocks)
-  line "map: main-chain blocks" (length chain)
+  line "map: blocks linked to the first block" (linkedCount survey.tree)
+  line "map: main-chain blocks" (chainLength chain)
   line "map: tip height" tip.height
   printf "map: tip hash: %s\n" (blockHashToHex tip.hash)
   seconds "map: seconds" mapTime

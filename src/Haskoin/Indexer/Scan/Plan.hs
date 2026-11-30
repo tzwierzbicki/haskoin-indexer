@@ -30,6 +30,7 @@ module Haskoin.Indexer.Scan.Plan
   ( -- * The blocks of each file
     FileBlocks (..),
     filesOfChain,
+    fileBlocks,
     recordsEnd,
     blockPlace,
 
@@ -39,36 +40,45 @@ module Haskoin.Indexer.Scan.Plan
   )
 where
 
-import Data.List (sortOn)
-import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
+import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (sizeOf)
+import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Kernel.Scan (BlockPlace (..), recordCount)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
-import Haskoin.Indexer.Node.ChainMap (ChainBlock (..), LinkedBlock (..))
+import Haskoin.Indexer.Node.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock, chainByFile)
 import Haskoin.Indexer.Scan.Record (TxRecord)
 
 -- | The blocks of the main chain that one block file holds.
+--
+-- It holds the map of the chain and one height for each block, and no
+-- value for a block: the plan of a mainnet chain has a million blocks.
+-- 'fileBlocks' gives the blocks.
 data FileBlocks = FileBlocks
   { -- | the number in the name of the file: 12 for @blk00012.dat@
     file :: !Int,
-    -- | in the order of the file, which is not the order of the chain
-    blocks :: [LinkedBlock]
+    -- | the map that the blocks are taken from
+    chain :: !ChainMap,
+    -- | The heights of the blocks, in the order of the file, which is not
+    -- the order of the chain.
+    heights :: !(VU.Vector BlockHeight)
   }
-  deriving (Eq, Show)
 
 -- | The blocks of a main chain, by block file, in the order of the file
 -- numbers. A file that holds no block of the chain is not listed.
-filesOfChain :: [ChainBlock] -> [FileBlocks]
-filesOfChain chain =
-  [ FileBlocks file (sortOn (.place.offset) blocks)
-  | (file, blocks) <- Map.toAscList (Map.fromListWith (<>) [(b.block.place.file, [b.block]) | b <- chain])
-  ]
+filesOfChain :: ChainMap -> [FileBlocks]
+filesOfChain chain = [FileBlocks file chain heights | (file, heights) <- chainByFile chain]
+
+-- | The blocks of the chain in a file, in the order of the file. The list
+-- is built when it is read: read it once, and do not keep it.
+fileBlocks :: FileBlocks -> [LinkedBlock]
+fileBlocks blocks = map (.block) (mapMaybe (chainBlock blocks.chain) (VU.toList blocks.heights))
 
 -- | Where the last block of the chain in a file ends: the bytes of the
 -- file to read for its scan. Stale blocks and the space that the node
 -- reserved after them are not read.
 recordsEnd :: FileBlocks -> Int
-recordsEnd blocks = maximum (0 : [b.place.offset + b.place.size | b <- blocks.blocks])
+recordsEnd blocks = maximum (0 : [b.place.offset + b.place.size | b <- fileBlocks blocks])
 
 -- | The place of a block in its file, as the kernel takes it.
 blockPlace :: LinkedBlock -> BlockPlace
@@ -97,8 +107,8 @@ blockPlace b = BlockPlace b.place.offset b.place.size b.txCount
 filePeak :: FileBlocks -> Int
 filePeak blocks =
   recordsEnd blocks
-    + sizeOf (undefined :: TxRecord) * sum (map (recordCount . blockPlace) blocks.blocks)
-    + 512 * length blocks.blocks
+    + sizeOf (undefined :: TxRecord) * sum (map (recordCount . blockPlace) (fileBlocks blocks))
+    + 512 * VU.length blocks.heights
 
 -- | How many files to scan at once: one for each processor, and fewer
 -- when that many would not fit in the memory budget, but never none.

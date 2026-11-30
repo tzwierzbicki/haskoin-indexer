@@ -55,7 +55,11 @@ dependencies:
   # The square root that gives a public key of the undo files back its y
   - secp256k1-haskell ^>= 3.0.0
   - transformers ^>= 0.6.3.0
-  # The records that the scanner kernel fills, read where they are
+  # The reads of the node's files at a place, without the buffers of a
+  # Handle. In the tests, a temporary folder.
+  - unix ^>= 2.8.8.0
+  # The records that the scanner kernel fills, read where they are, and
+  # the columns of the map of the chain
   - vector ^>= 0.13.2.0
 library:
   source-dirs: src
@@ -113,5 +117,3 @@ tests:
       - QuickCheck ^>= 2.17.1.0
       # The hex of a digest, as haskoin-core writes it
       - text ^>= 2.1.4
-      # A temporary folder for a copy of the files of the regtest node
-      - unix ^>= 2.8.8.0

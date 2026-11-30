@@ -1,6 +1,9 @@
+{-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE TypeFamilies #-}
 
 -- |
 -- Module      : Haskoin.Indexer.Node.BlockFiles
@@ -63,6 +66,13 @@
 -- A walk gives every record up to the first thing that is not one. It
 -- relies on one fact about the node: the records of a file have no gap
 -- between them, from the first byte of the file.
+--
+-- == What a walk keeps in memory
+--
+-- A record of a walk shares no memory with the bytes that were read: a
+-- walk evaluates each record as it finds it, and the header of a block is
+-- a copy of its 80 bytes. So a record can be kept for as long as needed,
+-- and it keeps nothing else alive, also when the file is in memory whole.
 module Haskoin.Indexer.Node.BlockFiles
   ( -- * The key of @xor.dat@
     XorKey,
@@ -88,6 +98,14 @@ module Haskoin.Indexer.Node.BlockFiles
     -- * Shared with the undo files
     compactSize,
     maxCompactSize,
+
+    -- * Places in an unboxed vector
+    -- $unboxed
+
+    -- "pattern" exports a constructor without its type, which is the
+    -- vector type of the library
+    pattern MV_Place,
+    pattern V_Place,
   )
 where
 
@@ -98,8 +116,16 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Semigroup (stimes)
 import Data.Serialize.Get (Get, getByteString, getWord16le, getWord32be, getWord32le, getWord64le, getWord8, runGet)
+import Data.Vector.Generic qualified as VG
+import Data.Vector.Generic.Mutable qualified as VGM
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Haskoin.Network.Data (Network (..))
+
+-- $unboxed
+-- A t'Place' can be an element of a vector of "Data.Vector.Unboxed". The
+-- two constructors that this needs are exported because the instances
+-- name them, and serve nobody else.
 
 -- | The 8 bytes that mask the block and undo files of a node.
 newtype XorKey = XorKey ByteString
@@ -180,10 +206,30 @@ data Place = Place
 instance NFData Place where
   rnf = rwhnf
 
+-- | A place in an unboxed vector is its three numbers, so that a million
+-- places take three arrays of numbers and no value each. The five
+-- declarations that follow are what "Data.Vector.Unboxed" asks for that.
+instance VU.IsoUnbox Place (Int, Int, Int) where
+  toURepr place = (place.file, place.offset, place.size)
+  fromURepr (file, offset, size) = Place {file, offset, size}
+
+-- | Places in an unboxed vector that can change: three arrays of numbers.
+newtype instance VU.MVector s Place = MV_Place (VU.MVector s (Int, Int, Int))
+
+-- | Places in an unboxed vector: three arrays of numbers.
+newtype instance VU.Vector Place = V_Place (VU.Vector (Int, Int, Int))
+
+deriving via (Place `VU.As` (Int, Int, Int)) instance VGM.MVector VU.MVector Place
+
+deriving via (Place `VU.As` (Int, Int, Int)) instance VG.Vector VU.Vector Place
+
+instance VU.Unbox Place
+
 -- | What a walk found in a file.
-data Walk a = Walk
-  { -- | the records, in the order of the file
-    records :: [a],
+data Walk records = Walk
+  { -- | The records, in the order of the file, as the walk was asked to
+    -- pack them: a list of them, or something more compact.
+    records :: !records,
     -- | why the walk ended
     end :: !End
   }
@@ -220,9 +266,20 @@ frameSize = 8
 -- A record is its frame of 8 bytes, its content, and a tail of fixed size
 -- that the length does not count. The decoder gets the place of the
 -- content and its first bytes, and answers 'Nothing' when they cannot be
--- the content of a record.
+-- the content of a record. Each record is evaluated as it is found, so
+-- that the walk keeps none of the bytes that it read: a record must not
+-- hold a slice of them, which is for its decoder to see to.
+--
+-- The walk packs the records with the function that it is given, 1,024
+-- at a time, and joins the packs at the end: 'id' gives the list of the
+-- records, and a function to arrays gives arrays. The first block file of
+-- mainnet has 120,000 blocks. As a list, they are 26 MB of small values
+-- that the garbage collector moves several times before the walk ends,
+-- and a survey walks many files at once.
 walkRecords ::
-  (Monad m) =>
+  (Monad m, Monoid records) =>
+  -- | how the records are packed: it gets a list of them, in their order
+  ([a] -> records) ->
   -- | how many bytes of the content the decoder needs, at most
   Int ->
   -- | the size of the tail
@@ -234,12 +291,12 @@ walkRecords ::
   -- | the number in the name of the file
   Int ->
   File m ->
-  m (Either FileError (Walk a))
-walkRecords startSize tailSize decode net key number file = go [] 0 0
+  m (Either FileError (Walk records))
+walkRecords pack startSize tailSize decode net key number file = go (Found [] [] 0) 0 0
   where
-    -- found: the records so far, last first. before: where the last one
-    -- starts. start: where the next one should.
-    go found before start = do
+    -- found: the records so far, evaluated at each step. before: where
+    -- the last one starts. start: where the next one should.
+    go !found before start = do
       masked <- file.range start (frameSize + startSize)
       let (frame, content) = BS.splitAt frameSize (unmask key start masked)
       case runGet getFrame frame of
@@ -250,7 +307,7 @@ walkRecords startSize tailSize decode net key number file = go [] 0 0
                in if BS.length content < min startSize (size + tailSize)
                     then pure (Left (TruncatedRecord number start))
                     else case decode place content of
-                      Just record -> go (record : found) start next
+                      Just !record -> go (found `with` record) start next
                       Nothing -> done found (NotARecord start)
         _
           | BS.null masked -> atEndOfFile found before start
@@ -263,7 +320,23 @@ walkRecords startSize tailSize decode net key number file = go [] 0 0
       if start > size
         then pure (Left (TruncatedRecord number before))
         else done found FileEnd
-    done found end = pure (Right (Walk (reverse found) end))
+    -- The walk is evaluated before it is returned, so that whoever runs
+    -- the walk packs the last records, and not whoever reads them first
+    done (Found packs loose _) end = pure . Right $! Walk (mconcat (reverse (pack (reverse loose) : packs))) end
+    -- One more record, and one more pack when enough records are loose.
+    -- The pack is evaluated now: left for later, it would keep its list.
+    Found packs loose count `with` record
+      | count + 1 < packSize = Found packs (record : loose) (count + 1)
+      | otherwise = let !full = pack (reverse (record : loose)) in Found (full : packs) [] 0
+
+-- | The records of a walk so far: the packs, last first, then the records
+-- found since the last pack, last first, and their count.
+data Found a records = Found [records] [a] !Int
+
+-- | How many records a walk packs at a time: few enough that the list of
+-- them is short-lived, and enough that a pack is not small.
+packSize :: Int
+packSize = 1024
 
 -- | The magic bytes, as the number that haskoin-core keeps for a network,
 -- and the length of the content.
@@ -274,7 +347,7 @@ getFrame = (,) <$> getWord32be <*> (fromIntegral <$> getWord32le)
 data BlockRecord = BlockRecord
   { -- | where the block is
     place :: !Place,
-    -- | the 80 bytes of its header
+    -- | the 80 bytes of its header, in memory of their own
     header :: !ByteString,
     -- | the count of its transactions, the coinbase included
     txCount :: !Int
@@ -292,10 +365,27 @@ headerSize = 80
 -- | The blocks of a block file, in the order of the file. At most 97 bytes
 -- are read for each: the frame, the header, and the count of transactions.
 -- See the head of the module for what ends a walk and what is refused.
-blockRecords :: (Monad m) => Network -> XorKey -> Int -> File m -> m (Either FileError (Walk BlockRecord))
-blockRecords = walkRecords (headerSize + maxCompactSize) 0 blockStart
+--
+-- The first argument packs the records: 'id' for the list of them, and
+-- 'Haskoin.Indexer.Node.BlockTable.blockTable' for a table, which is what
+-- the map of a whole node needs.
+blockRecords ::
+  (Monad m, Monoid records) =>
+  ([BlockRecord] -> records) ->
+  Network ->
+  XorKey ->
+  Int ->
+  File m ->
+  m (Either FileError (Walk records))
+blockRecords pack = walkRecords pack (headerSize + maxCompactSize) 0 blockStart
 
 -- | A block from its first bytes. A block has at least its coinbase.
+--
+-- The header is a copy of its 80 bytes: 'getByteString' makes one, where
+-- 'Data.Serialize.Get.getBytes' gives a slice. A slice would keep all the
+-- bytes that the walk read at once alive for as long as the record: about
+-- 100 bytes of a file on disk, and the whole file when it is in memory
+-- ('bytesFile').
 blockStart :: Place -> ByteString -> Maybe BlockRecord
 blockStart place = either (const Nothing) Just . runGet block
   where

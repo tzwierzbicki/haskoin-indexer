@@ -18,7 +18,7 @@
 -- "Haskoin.Indexer.Node.BlockFiles", "Haskoin.Indexer.Node.UndoFiles" and
 -- "Haskoin.Indexer.Node.ChainMap", which read through the two actions of a
 -- t'File'. Here these actions are a seek and a read of a file that is open
--- for reading.
+-- for reading only.
 --
 -- == The node is never disturbed
 --
@@ -38,13 +38,19 @@
 -- earlier. The block files are listed after the walk of the undo files,
 -- so that a block file that the node started in between is walked too.
 --
--- == Speed
+-- == Speed and memory
 --
 -- A walk reads about 100 bytes for each block and 17 for each undo
 -- record, at places that are megabytes apart: it waits for the disk, not
 -- for the processor. So the files are walked several at once, and the
 -- caller says how many, as the right count depends on the drive and not
 -- on the count of cores.
+--
+-- A mainnet node has a million blocks, so the survey keeps no value for
+-- each: a walk packs its records in arrays as it goes, and the tree and
+-- the pairing hold arrays too ("Haskoin.Indexer.Node.ChainMap"). The
+-- survey of a mainnet node of 913,000 blocks took 3.3 GB when it kept
+-- lists and maps.
 --
 -- == What is refused
 --
@@ -74,29 +80,35 @@ module Haskoin.Indexer.Node.BlocksFolder
   )
 where
 
-import Control.Concurrent.Async (forConcurrently)
-import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
+import Control.Concurrent.Async (replicateConcurrently)
 import Control.DeepSeq (force)
-import Control.Exception (bracket_, evaluate)
+import Control.Exception (bracket, evaluate)
 import Control.Monad (guard, unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Internal (createAndTrim)
 import Data.Char (isDigit)
+import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
+import Data.Vector.Unboxed qualified as VU
+import Foreign.Ptr (plusPtr)
 import Haskoin.Indexer.Kernel.Scan (unmask)
 import Haskoin.Indexer.Node.BlockFiles hiding (unmask)
+import Haskoin.Indexer.Node.BlockTable (blockTable)
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Network.Data (Network)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
-import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hFileSize, hSeek, hSetBuffering, withBinaryFile)
-import System.IO qualified as IO
+import System.IO (SeekMode (AbsoluteSeek))
+import System.Posix.Files (fileSize, getFdStatus)
+import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, openFd)
+import System.Posix.Types (Fd)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
 
@@ -158,17 +170,34 @@ fileNumbers folder kind = sort . mapMaybe number <$> listDirectory folder.path
 
 -- | Opens a file of the folder for reading and runs an action on it. The
 -- bytes that the action reads are those of the disk, still masked.
+--
+-- The file is read through its descriptor, and not through a
+-- 'System.IO.Handle': a walk reads about 100 bytes at each of a million
+-- places, and a handle makes a new buffer of 2 kB or more at each place.
 withNodeFile :: BlocksFolder -> Kind -> Int -> (File IO -> IO a) -> IO a
 withNodeFile folder kind number action =
-  withBinaryFile (folder.path </> fileName kind number) ReadMode $ \handle -> do
-    -- Each read is at another place of the file: a buffer would only be
-    -- filled and thrown away
-    hSetBuffering handle IO.NoBuffering
+  bracket (openFd (folder.path </> fileName kind number) ReadOnly defaultFileFlags) closeFd $ \descriptor ->
     action
       File
-        { size = fromIntegral <$> hFileSize handle,
-          range = \offset count -> hSeek handle AbsoluteSeek (fromIntegral offset) >> BS.hGet handle count
+        { size = fromIntegral . fileSize <$> getFdStatus descriptor,
+          range = readRange descriptor
         }
+
+-- | At most this count of bytes of an open file from this offset: fewer
+-- at the end of the file, and none past it.
+readRange :: Fd -> Int -> Int -> IO ByteString
+readRange descriptor offset count = do
+  _ <- fdSeek descriptor AbsoluteSeek (fromIntegral offset)
+  createAndTrim count (fill 0)
+  where
+    -- A read may give fewer bytes than it was asked for before the end of
+    -- the file: only a read that gives none says that the file ends
+    fill got buffer
+      | got == count = pure got
+      | otherwise =
+          fdReadBuf descriptor (buffer `plusPtr` got) (fromIntegral (count - got)) >>= \case
+            0 -> pure got
+            more -> fill (got + fromIntegral more) buffer
 
 -- | The bytes of the block at this place, unmasked. Nothing checks them:
 -- the node can still be writing the last block of a file, so the reader
@@ -229,43 +258,50 @@ surveyFolder ::
   BlocksFolder ->
   IO (Either SurveyError Survey)
 surveyFolder readers folder = runExceptT $ do
-  undoWalks <- walkAll readers folder UndoFile undoRecords
-  blockWalks <- walkAll readers folder BlockFile blockRecords
-  -- Evaluated now: the survey must not keep the walks of the block files,
-  -- which hold the bytes read for each block
+  undoWalks <- walkAll readers folder UndoFile (undoRecords VU.fromList)
+  blockWalks <- walkAll readers folder BlockFile (blockRecords blockTable)
+  -- Evaluated now, and the tables of the files joined now: the survey
+  -- must not keep the walks of the block files beside the tree
   strangeEnds <- lift . evaluate . force $ strange UndoFile undoWalks <> strange BlockFile blockWalks
-  tree <- withExceptT Unmapped . ExceptT . pure $ linkBlocks folder.network (concatMap (.records) blockWalks)
-  let byFile = blocksOfFile tree
-      blocksOf number = Map.findWithDefault [] number byFile
+  blocks <- lift . evaluate $ mconcat (map (.records) (Map.elems blockWalks))
+  tree <- withExceptT Unmapped . ExceptT . pure $ linkBlocks folder.network blocks
   pairings <-
     lift . pooled readers (Map.toList undoWalks) $ \(number, walk) ->
-      maybe ((,[number]) <$> pairWhole folder (blocksOf number) number walk.records) (pure . (,[])) $
-        pairByOrder tree (blocksOf number) walk.records
+      let inFile = blocksOfFile tree number
+          records = VU.toList walk.records
+       in case pairByOrder tree inFile records of
+            -- Evaluated now: a pairing left for later would keep the
+            -- blocks of its file as values
+            Just byOrder -> (,[]) <$> evaluate (force byOrder)
+            Nothing -> (,[number]) <$> pairWhole folder inFile number records
+  -- Evaluated now: the survey must not keep the pairing of each file
+  (pairing, readWhole) <- lift . evaluate . force $ (foldMap fst pairings, concatMap snd pairings)
   pure
     Survey
       { tree,
-        pairing = foldMap fst pairings,
-        undoCount = sum (fmap (length . (.records)) undoWalks),
-        readWhole = concatMap snd pairings,
+        pairing,
+        undoCount = sum (fmap (VU.length . (.records)) undoWalks),
+        readWhole,
         strangeEnds
       }
   where
     strange kind walks =
       [(fileName kind number, offset) | (number, Walk {end = NotARecord offset}) <- Map.toList walks]
 
--- | A walk of a file, as the pure modules give it.
-type FileWalk a = Network -> XorKey -> Int -> File IO -> IO (Either FileError (Walk a))
+-- | A walk of a file, as the pure modules give it, with its records
+-- packed.
+type FileWalk records = Network -> XorKey -> Int -> File IO -> IO (Either FileError (Walk records))
 
 -- | The records of every file of one kind, by the number of the file,
 -- several files at once.
-walkAll :: Int -> BlocksFolder -> Kind -> FileWalk a -> ExceptT SurveyError IO (Map Int (Walk a))
+walkAll :: Int -> BlocksFolder -> Kind -> FileWalk records -> ExceptT SurveyError IO (Map Int (Walk records))
 walkAll readers folder kind walk = do
   numbers <- lift (fileNumbers folder kind)
   walks <- withExceptT Damaged . ExceptT $ sequence <$> pooled readers numbers (walkFile folder kind walk)
   pure (Map.fromList (zip numbers walks))
 
 -- | The records of one file of the folder.
-walkFile :: BlocksFolder -> Kind -> FileWalk a -> Int -> IO (Either FileError (Walk a))
+walkFile :: BlocksFolder -> Kind -> FileWalk records -> Int -> IO (Either FileError (Walk records))
 walkFile folder kind walk number = withNodeFile folder kind number (walk folder.network folder.key number)
 
 -- | Pairs the blocks of a block file with these records of its undo file
@@ -290,9 +326,8 @@ pairAgain ::
   Survey ->
   IO (Either SurveyError Survey)
 pairAgain number folder survey = runExceptT $ do
-  walk <- withExceptT Damaged . ExceptT $ walkFile folder UndoFile undoRecords number
-  let blocks = Map.findWithDefault [] number (blocksOfFile survey.tree)
-  new <- lift (pairWhole folder blocks number walk.records)
+  walk <- withExceptT Damaged . ExceptT $ walkFile folder UndoFile (undoRecords id) number
+  new <- lift (pairWhole folder (blocksOfFile survey.tree number) number walk.records)
   pure
     Survey
       { tree = survey.tree,
@@ -304,7 +339,19 @@ pairAgain number folder survey = runExceptT $ do
 
 -- | Runs an action on each item, at most so many at once, and gives the
 -- results in the order of the items.
+--
+-- So many workers each take the next item until none is left. One thread
+-- for each item, all waiting for their turn, would take 32 kB of stack
+-- each: 190 MB for the 5,700 files of a mainnet node.
 pooled :: Int -> [a] -> (a -> IO b) -> IO [b]
 pooled atOnce items action = do
-  free <- newQSem (max 1 atOnce)
-  forConcurrently items (bracket_ (waitQSem free) (signalQSem free) . action)
+  waiting <- newIORef (zip [0 :: Int ..] items)
+  let next = atomicModifyIORef' waiting (\case [] -> ([], Nothing); item : rest -> (rest, Just item))
+      -- The results of one worker, each with the rank of its item
+      worker done =
+        next >>= \case
+          Nothing -> pure done
+          Just (rank, item) -> do
+            result <- action item
+            worker ((rank, result) : done)
+  Map.elems . Map.fromList . concat <$> replicateConcurrently (max 1 atOnce) (worker [])

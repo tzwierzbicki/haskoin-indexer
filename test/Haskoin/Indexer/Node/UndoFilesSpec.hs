@@ -11,6 +11,7 @@ module Haskoin.Indexer.Node.UndoFilesSpec (spec) where
 import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Either (isLeft)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
@@ -19,6 +20,7 @@ import Data.Maybe (fromJust)
 import Data.Serialize.Get (runGet)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
+import Foreign.Ptr (plusPtr)
 import Haskoin.Block.Common (BlockHash, hexToBlockHash)
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.Node.UndoFiles
@@ -183,6 +185,15 @@ spec = do
       -- One transaction, one input, height 1, one coin, form 4, x = 0:
       -- no point of the curve has it, as 7 is not a square
       decodeUndo (hex "010102000904" <> BS.replicate 32 0) `shouldSatisfy` isLeft
+    it "gives each script memory of its own, outside the undo data, so that a kept output keeps no undo record" $ do
+      -- Block 131 spends 255 outputs: 127 scripts that the undo data has
+      -- in a short form, and 128 that it has as they are
+      Right undo <- storedUndoOfHeight 131
+      Right spent <- pure (decodeUndo undo)
+      inUndo <- unsafeUseAsCStringLen undo $ \(start, size) ->
+        forM (concat spent) $ \output ->
+          unsafeUseAsCStringLen output.script $ \(script, _) -> pure (script >= start && script < start `plusPtr` size)
+      inUndo `shouldBe` replicate 255 False
 
   describe "varInt" $ do
     -- The examples of serialize.h of Bitcoin Core
@@ -312,11 +323,11 @@ loadKey = either fail pure . xorKey =<< loadXorKey
 
 -- | The undo records of masked bytes, as a regtest undo file with this
 -- number.
-walkBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk UndoRecord)
-walkBytes fileKey number = runIdentity . undoRecords btcRegTest fileKey number . bytesFile
+walkBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk [UndoRecord])
+walkBytes fileKey number = runIdentity . undoRecords id btcRegTest fileKey number . bytesFile
 
 -- | The undo records of the regtest undo file with this number.
-walkUndoFile :: Int -> IO (Either FileError (Walk UndoRecord))
+walkUndoFile :: Int -> IO (Either FileError (Walk [UndoRecord]))
 walkUndoFile number = walkBytes <$> loadKey <*> pure number <*> loadUndoFile number
 
 -- | The blocks of the main chain and the stale blocks, by hash.

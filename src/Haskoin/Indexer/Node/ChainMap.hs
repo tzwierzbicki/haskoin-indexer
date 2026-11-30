@@ -30,6 +30,40 @@
 --    one undo file at a time: a t'Pairing'.
 -- 3. 'bestChain' and 'chainTo' choose the main chain: a t'ChainMap'.
 --
+-- == A million blocks in a few arrays
+--
+-- A mainnet node has a million blocks, and the map is the first thing
+-- that the indexer builds, on a machine that may have 8 GB of memory. A
+-- value on the heap for each block, in maps by hash, took 3.3 GB and 19
+-- seconds of linking for 913,000 blocks: the garbage collector copies
+-- such values at each major collection, and needs their size twice.
+--
+-- So a tree has no value for a block. A block is a /row/: its rank among
+-- the blocks of the files, by place, from 0. What the tree knows of the
+-- blocks is in columns, arrays with one cell for each row, which the
+-- collector does not copy:
+--
+-- * the records of the walks ("Haskoin.Indexer.Node.BlockTable"): header,
+--   place, count of transactions;
+-- * the hashes, with an index that finds a row by its hash
+--   ("Haskoin.Indexer.Node.HashIndex");
+-- * the row of the parent, and the height;
+-- * the rows by height, and the rows by block file, each as t'Groups' of
+--   "Haskoin.Indexer.Node.BlockTable".
+--
+-- This is about 200 bytes for each block, and a mainnet tree is linked in
+-- a second. The rows are by place, so "first in the files" is "the lower
+-- row" everywhere below. A t'Pairing' and a t'ChainMap' are compact in
+-- the same way: the place of an undo record by row, and the row of each
+-- height.
+--
+-- A t'LinkedBlock' is what the callers see: a small value that
+-- 'findBlock', 'linkedBlocks', 'chainBlocks' and the others build from
+-- the columns when it is asked for. These functions give lazy lists, which
+-- cost nothing as long as they are read once and not kept: a kept list of
+-- a million blocks is the heap that this design avoids. A caller that
+-- needs the chain more than once keeps the t'ChainMap' and asks again.
+--
 -- == Which chain
 --
 -- The node's best block names the main chain, and 'chainTo' takes its
@@ -49,11 +83,20 @@
 -- in the files, since the node keeps the block that came first.
 --
 -- 'bestChain' is not the node's answer in three cases, and 'chainTo' is
--- right in all three: while the node moves from one branch to another, as
--- the files do not say which blocks it has disconnected; after an
--- @invalidateblock@ of the user; and when two blocks of the same work
--- spend nothing or the same outputs, since their undo records are then
--- the same bytes and both blocks have one.
+-- right in all three:
+--
+-- * while the node moves from one branch to another, as the files do not
+--   say which blocks it has disconnected;
+-- * after an @invalidateblock@ of the user;
+-- * when the chain with the most work ends with a block that has a rival
+--   in the same file, with the same parent and the same count of
+--   transactions. The pairing gives a record to both, also when the node
+--   connected one of them only: with a coinbase only, the one record is
+--   right for both, and in the other cases the files do not tell whose it
+--   is (a t'Doubt'). Both chains then have the same work, and 'bestChain'
+--   takes the block that is first in the files, which the node may never
+--   have connected. As soon as the node connects a block on top of one of
+--   the two, that chain has more work and 'bestChain' is right again.
 --
 -- == Pairing blocks with undo records
 --
@@ -87,8 +130,8 @@
 -- "On one chain" is tested against the /trunk/: the chain with the most
 -- work among all the linked blocks, connected or not. A file whose blocks
 -- are all on the trunk is paired by order. This is a few files short of
--- every file whose blocks are on one chain, and costs one lookup for each
--- block.
+-- every file whose blocks are on one chain, and costs one read of an
+-- array for each block.
 --
 -- For any other file, the undo file is read whole and
 -- __the checksums decide__ ('pairByChecksum'). The checksum of a record
@@ -139,84 +182,121 @@
 -- A block whose parent is not in the files has no height: it is
 -- 'unlinked', and is in no chain. A block that is in the files twice
 -- keeps its first place, as the node does when it reads its files again
--- (@-reindex@).
+-- (@-reindex@), and its other places are 'duplicates'.
 module Haskoin.Indexer.Node.ChainMap
   ( -- * The tree of blocks
+    BlockTree,
     LinkedBlock (..),
-    BlockTree (..),
     linkBlocks,
+    firstBlock,
+    findBlock,
+    linkedBlocks,
+    linkedCount,
     blocksOfFile,
+    unlinked,
+    duplicates,
 
     -- * Blocks and their undo records
     Pairing (..),
+    UndoPlaces,
+    undoPlaces,
+    undoPlace,
     Doubt (..),
     pairByOrder,
     pairByChecksum,
     replacePairing,
 
     -- * The main chain
-    ChainMap (..),
+    ChainMap,
     ChainBlock (..),
     bestChain,
     chainTo,
     MapError (..),
+    chainLength,
+    chainBlock,
+    chainBlocks,
+    chainTip,
+    chainByFile,
+    staleBlocks,
+    aheadBlocks,
   )
 where
 
-import Control.DeepSeq (NFData (..), force)
+import Control.Applicative ((<|>))
+import Control.DeepSeq (NFData (..))
+import Control.Monad (guard)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder (byteString, toLazyByteString)
+import Data.ByteString.Lazy qualified as BL
 import Data.Either (isRight)
+import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (groupBy, sortOn)
+import Data.IntSet qualified as IntSet
+import Data.List (find, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Ord (Down (..))
-import Data.Serialize (decode)
-import Data.Set (Set)
+import Data.Serialize (Serialize, decode, encode)
 import Data.Set qualified as Set
+import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerHash)
 import Haskoin.Block.Headers (headerWork)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Node.BlockFiles (BlockRecord (..), Place (..))
-import Haskoin.Indexer.Node.UndoFiles (UndoRecord (..), checkUndo, checksumSize)
+import Haskoin.Indexer.Node.BlockTable
+import Haskoin.Indexer.Node.HashIndex
+import Haskoin.Indexer.Node.UndoFiles (UndoRecord (..), checkUndo, checksumSize, undoChecksum)
 import Haskoin.Network.Data (Network (..))
 
--- | A block of the files that links to the first block of the network.
+-- | A block of the files that links to the first block of the network, as
+-- a tree gives it. It is built when it is asked for: see the head of the
+-- module.
 data LinkedBlock = LinkedBlock
-  { -- | its height: 0 for the first block
+  { -- | Its row in its tree: its rank among the blocks of the files, by
+    -- place. It names the block for that tree and for the pairings of that
+    -- tree, and means nothing for another tree.
+    number :: !Int,
+    -- | its height: 0 for the first block
     height :: !BlockHeight,
     hash :: !BlockHash,
-    header :: !BlockHeader,
+    -- | Decoded when it is first read: most readers of a block want its
+    -- place only.
+    header :: BlockHeader,
     -- | where the block is in the block files
     place :: !Place,
     -- | the count of its transactions, the coinbase included
-    txCount :: !Int,
-    -- | the work of the chain that ends with this block
-    work :: !Integer
+    txCount :: !Int
   }
   deriving (Eq, Show)
 
 -- | The blocks of the block files, linked by the hash of the block
--- before.
+-- before. See the head of the module for how it holds them.
 data BlockTree = BlockTree
-  { -- | the first block of the network
-    first :: !LinkedBlock,
-    -- | every block that links to the first block, the first included
-    blocks :: !(Map BlockHash LinkedBlock),
-    -- | the same blocks by height, then by place
-    byHeight :: [LinkedBlock],
-    -- | The blocks of the chain with the most work among the linked blocks,
-    -- whether the node connected them or not. 'pairByOrder' uses it.
-    trunk :: !(Set BlockHash),
-    -- | The blocks whose parent, or a block before it, is not in the
-    -- files. A node that is syncing downloads blocks ahead, so it has
-    -- some. They have no height and no undo record.
-    unlinked :: ![BlockRecord],
-    -- | The later copies of blocks that are in the files more than once.
-    -- A node that was stopped by a crash can have some for a time.
-    duplicates :: ![BlockRecord]
+  { -- | every block of the files, by place: the row of a block is its row
+    -- here
+    table :: !BlockTable,
+    -- | the hash of each row, and the first row of a hash
+    hashes :: !HashIndex,
+    -- | The row of the block before each row, or 'none': for the first
+    -- block of the network, for a block whose parent is not in the files,
+    -- and for a later copy of a block.
+    parents :: !(VU.Vector Int),
+    -- | The height of each row, or 'none' for a row that does not link to
+    -- the first block.
+    heights :: !(VU.Vector Int),
+    -- | the linked rows of each height
+    levels :: !Groups,
+    -- | the rows of each block file, by the number of the file
+    files :: !Groups,
+    -- | the row of the first block of the network
+    first :: !Int,
+    -- | Whether each row is on the trunk: the chain with the most work
+    -- among the linked blocks, whether the node connected them or not.
+    -- 'pairByOrder' uses it. This one field is not strict: it is found by
+    -- a climb of the tree itself, and 'linkBlocks' evaluates it.
+    trunk :: VU.Vector Bool
   }
   deriving (Eq, Show)
 
@@ -232,102 +312,236 @@ data MapError
     NoUndoRecord !BlockHash
   deriving (Eq, Show)
 
--- | A block of the files before it is linked.
-data Candidate = Candidate
-  { hash :: !BlockHash,
-    header :: !BlockHeader,
-    record :: !BlockRecord
-  }
+-- | What a cell holds for "no row" or "no height".
+none :: Int
+none = -1
 
 -- | The tree of the blocks of all the block files of a node. The order of
--- the records does not matter.
-linkBlocks :: Network -> [BlockRecord] -> Either MapError BlockTree
-linkBlocks net records = case Map.lookup firstHash byHash of
+-- the records does not matter: the tree puts them by place.
+--
+-- Join the tables of the files with 'mconcat', in the order of the files:
+-- the table is then by place already, and is not copied again.
+linkBlocks :: Network -> BlockTable -> Either MapError BlockTree
+linkBlocks net records = case firstRow hashes (encode (headerHash net.genesisHeader)) of
   Nothing -> Left NoFirstBlock
-  Just firstCandidate ->
-    let first = linked Nothing firstCandidate
-        blocks = grow (Map.singleton first.hash first) [first]
-     in Right
+  Just first ->
+    let heights = heightsFrom first
+        tree =
           BlockTree
-            { first,
-              blocks,
-              byHeight = sortOn (\b -> (b.height, b.place)) (Map.elems blocks),
-              trunk = Set.fromList (map (.hash) (lineage blocks (heaviest first (Map.elems blocks)))),
-              -- Both lists are built now: left for later, they would keep
-              -- every record of the files in memory
-              unlinked = force [c.record | c <- Map.elems byHash, Map.notMember c.hash blocks],
-              duplicates = force duplicates
+            { table,
+              hashes,
+              parents,
+              heights,
+              levels = groupRows heights,
+              files = groupRows (VU.generate (rowCount table) ((.file) . placeAt table)),
+              first,
+              trunk = trunkOf tree
             }
+     in tree.trunk `seq` Right tree
   where
-    firstHash = headerHash net.genesisHeader
-    (byHash, duplicates) = firstCopies (mapMaybe candidate records)
-    -- The children of each block, in the order of the files
-    byParent = Map.fromListWith (flip (<>)) [(c.header.prev, [c]) | c <- sortOn (.record.place) (Map.elems byHash)]
-    -- Adds the children of each block of the list, then theirs. A loop
-    -- and not a recursion from parent to child: a chain has a million
-    -- blocks.
-    grow blocks [] = blocks
-    grow blocks (parent : rest) =
-      let children = map (linked (Just parent)) (Map.findWithDefault [] parent.hash byParent)
-       in grow (foldl' (\known child -> Map.insert child.hash child known) blocks children) (children <> rest)
+    table = inFileOrder records
+    hashes = indexHashes (headerHashes table)
+    parents = VU.generate (rowCount table) parentOf
+    -- A later copy of a block has no parent, so that it is in no chain
+    parentOf row
+      | firstRow hashes (hashAt hashes row) /= Just row = none
+      | otherwise = fromMaybe none (firstRow hashes (previousHash table row))
+    children = groupRows parents
+    -- The rows of each height, from the first block: the children of the
+    -- rows of the height below. A list of small lists, read once, and not
+    -- a recursion from parent to child: a chain has a million blocks.
+    generations first = takeWhile (not . null) (iterate (concatMap (VU.toList . rowsOf children)) [first])
+    heightsFrom first =
+      VU.replicate (rowCount table) none
+        VU.// [(row, height) | (height, rows) <- zip [0 ..] (generations first), row <- rows]
 
--- | A block from its record. The hash comes from the SHA-256 kernel, as a
--- map hashes a million headers. A record always holds 80 bytes, which
--- always decode.
-candidate :: BlockRecord -> Maybe Candidate
-candidate record = do
-  header <- rightToMaybe (decode record.header)
-  hash <- rightToMaybe (decode (doubleSha256 record.header))
-  pure Candidate {hash, header, record}
+-- | The hash of each header of a table, one after the other. The hashes
+-- come from the SHA-256 kernel, as a map hashes a million headers.
+headerHashes :: BlockTable -> ByteString
+headerHashes table =
+  BL.toStrict . toLazyByteString $
+    foldMap (byteString . doubleSha256 . headerAt table) [0 .. rowCount table - 1]
+
+-- | The hash of the block before the block of a row: bytes 4 to 35 of its
+-- header.
+previousHash :: BlockTable -> Int -> ByteString
+previousHash table = BS.take hashSize . BS.drop 4 . headerAt table
+
+-- | Whether each row is on the chain with the most work among all the
+-- linked blocks.
+trunkOf :: BlockTree -> VU.Vector Bool
+trunkOf tree =
+  VU.replicate (rowCount tree.table) False
+    VU.// [(row, True) | row <- VU.toList (lineage tree (heaviest (const True) tree tree.first))]
+
+-- | The rows of the chain that ends with a linked row, from the first
+-- block: as many as its height and one more, each the parent of the next.
+lineage :: BlockTree -> Int -> VU.Vector Int
+lineage tree row = VU.reverse (VU.unfoldrExactN (tree.heights VU.! row + 1) (\at -> (at, tree.parents VU.! at)) row)
+
+-- | A linked row, then the rows that have it before them through rows
+-- that pass the test only, by height, then by place. Each comes with the
+-- work of its chain above the first row of the list.
+--
+-- The rows are taken one height at a time: a row of a height needs only
+-- the rows kept at the height below, which are a few. So a chain of a
+-- million blocks costs a million small steps, and no set of a million
+-- rows.
+climb :: (Int -> Bool) -> BlockTree -> Int -> [(Int, Integer)]
+climb passes tree from = level [(from, 0)] (tree.heights VU.! from + 1)
   where
-    rightToMaybe = either (const Nothing) Just
+    level [] _ = []
+    level below height = below <> level (mapMaybe (above below) (VU.toList (rowsOf tree.levels height))) (height + 1)
+    above below row = do
+      guard (passes row)
+      work <- lookup (tree.parents VU.! row) below
+      -- Added now: a sum left for later would hold every sum before it
+      let !total = work + headerWork (rowHeader tree row)
+      pure (row, total)
 
--- | Each block once, at the first of its places, and the other copies.
-firstCopies :: [Candidate] -> (Map BlockHash Candidate, [BlockRecord])
-firstCopies = foldl' add (Map.empty, []) . sortOn (.record.place)
+-- | The row whose chain has the most work, among a row and the rows above
+-- it through rows that pass the test. Of two with the same work, the one
+-- that is first in the files.
+heaviest :: (Int -> Bool) -> BlockTree -> Int -> Int
+heaviest passes tree from = fst (foldl' (\best row -> if rank row > rank best then row else best) (from, 0) (climb passes tree from))
   where
-    add (byHash, copies) c
-      | Map.member c.hash byHash = (byHash, c.record : copies)
-      | otherwise = (Map.insert c.hash c byHash, copies)
+    rank (row, work) = (work, Down row)
 
--- | A block that links to the first block, from its parent, which the
--- first block does not have.
-linked :: Maybe LinkedBlock -> Candidate -> LinkedBlock
-linked parent c =
+-- | Whether a row links to the first block.
+isLinked :: BlockTree -> Int -> Bool
+isLinked tree row = tree.heights VU.! row /= none
+
+-- | The header of a row, decoded.
+rowHeader :: BlockTree -> Int -> BlockHeader
+rowHeader tree = decoded "block header" . headerAt tree.table
+
+-- | A value from bytes that always decode: the 80 bytes of a header of
+-- the table, and the 32 bytes of a hash.
+decoded :: (Serialize a) => String -> ByteString -> a
+decoded what = either (\problem -> error ("ChainMap: a " <> what <> " does not decode: " <> problem)) id . decode
+
+-- | The block of a linked row.
+blockAt :: BlockTree -> Int -> LinkedBlock
+blockAt tree row =
   LinkedBlock
-    { height = maybe 0 ((+ 1) . (.height)) parent,
-      hash = c.hash,
-      header = c.header,
-      place = c.record.place,
-      txCount = c.record.txCount,
-      work = maybe 0 (.work) parent + headerWork c.header
+    { number = row,
+      height = fromIntegral (tree.heights VU.! row),
+      hash = decoded "block hash" (hashAt tree.hashes row),
+      header = rowHeader tree row,
+      place = placeAt tree.table row,
+      txCount = txCountAt tree.table row
     }
 
--- | The block whose chain has the most work, among a block and others. Of
--- two with the same work, the one that is first in the files.
-heaviest :: LinkedBlock -> [LinkedBlock] -> LinkedBlock
-heaviest = foldl' (\best b -> if rank b > rank best then b else best)
-  where
-    rank b = (b.work, Down b.place)
+-- | The first block of the network.
+firstBlock :: BlockTree -> LinkedBlock
+firstBlock tree = blockAt tree tree.first
 
--- | The chain that ends with a block, from the first block. A linked block
--- has its parent among the linked blocks, and the first block has none.
-lineage :: Map BlockHash LinkedBlock -> LinkedBlock -> [LinkedBlock]
-lineage blocks = go []
-  where
-    go after b = maybe (b : after) (go (b : after)) (Map.lookup b.header.prev blocks)
+-- | The block with this hash, if it is in the files and links to the
+-- first block.
+findBlock :: BlockHash -> BlockTree -> Maybe LinkedBlock
+findBlock hash tree = do
+  row <- firstRow tree.hashes (encode hash)
+  guard (isLinked tree row)
+  pure (blockAt tree row)
 
--- | The linked blocks of each block file but the first block of the
--- network, which has no undo record: the blocks that the undo file with
--- the same number can hold a record for.
-blocksOfFile :: BlockTree -> Map Int [LinkedBlock]
-blocksOfFile tree =
-  Map.fromListWith (<>) [(b.place.file, [b]) | b <- Map.elems tree.blocks, b.hash /= tree.first.hash]
+-- | Every block that links to the first block, the first included, by
+-- height, then by place.
+linkedBlocks :: BlockTree -> [LinkedBlock]
+linkedBlocks tree = map (blockAt tree) (VU.toList (groupedRows tree.levels))
+
+-- | The count of the blocks that link to the first block, the first
+-- included.
+linkedCount :: BlockTree -> Int
+linkedCount tree = VU.length (groupedRows tree.levels)
+
+-- | The linked blocks of the block file with this number, by place,
+-- without the first block of the network, which has no undo record: the
+-- blocks that the undo file with the same number can hold a record for.
+blocksOfFile :: BlockTree -> Int -> [LinkedBlock]
+blocksOfFile tree file =
+  [blockAt tree row | row <- VU.toList (rowsOf tree.files file), isLinked tree row, row /= tree.first]
+
+-- | The blocks whose parent, or a block before it, is not in the files,
+-- by place. A node that is syncing downloads blocks ahead, so it has
+-- some. They have no height and no undo record.
+unlinked :: BlockTree -> [BlockRecord]
+unlinked tree = [recordAt tree.table row | row <- unlinkedRows tree, not (isCopy tree row)]
+
+-- | The later copies of blocks that are in the files more than once, by
+-- place. A node that was stopped by a crash can have some for a time.
+duplicates :: BlockTree -> [BlockRecord]
+duplicates tree = [recordAt tree.table row | row <- unlinkedRows tree, isCopy tree row]
+
+-- | The rows that do not link to the first block: the blocks without
+-- their parent, and the later copies.
+unlinkedRows :: BlockTree -> [Int]
+unlinkedRows tree = filter (not . isLinked tree) [0 .. rowCount tree.table - 1]
+
+-- | Whether a row holds a block that an earlier row holds too.
+isCopy :: BlockTree -> Int -> Bool
+isCopy tree row = firstRow tree.hashes (hashAt tree.hashes row) /= Just row
+
+-- | The place of the undo record of blocks, for the blocks that have one.
+--
+-- It holds a million places on a mainnet node, so it is compact: for each
+-- block file, one array of the rows of its blocks that have a record,
+-- rising, each with the place of its record.
+newtype UndoPlaces = UndoPlaces (IntMap (VU.Vector (Int, Place)))
+  deriving (Eq, Show)
+
+-- | The places of both. For a block that both have, the place of the
+-- first.
+instance Semigroup UndoPlaces where
+  UndoPlaces a <> UndoPlaces b = UndoPlaces (IntMap.unionWith both a b)
+    where
+      -- Both have blocks of one file. A survey never comes here: it pairs
+      -- each file once.
+      both x y = VU.fromList (IntMap.toAscList (IntMap.union (byRow x) (byRow y)))
+      byRow = IntMap.fromDistinctAscList . VU.toList
+
+instance Monoid UndoPlaces where
+  mempty = UndoPlaces IntMap.empty
+
+instance NFData UndoPlaces where
+  rnf (UndoPlaces byFile) = rnf byFile
+
+-- | The places of the undo records of these blocks of one tree. For a
+-- block that is listed twice, the last place.
+undoPlaces :: [(LinkedBlock, Place)] -> UndoPlaces
+undoPlaces pairs = UndoPlaces (IntMap.map (VU.fromList . IntMap.toAscList) byFile)
+  where
+    byFile = IntMap.fromListWith IntMap.union [(block.place.file, IntMap.singleton block.number place) | (block, place) <- pairs]
+
+-- | Where the undo record of a block is, if these places have it.
+undoPlace :: UndoPlaces -> LinkedBlock -> Maybe Place
+undoPlace places block = rowUndo places block.place.file block.number
+
+-- | Where the undo record of a row is, from the file of its block.
+rowUndo :: UndoPlaces -> Int -> Int -> Maybe Place
+rowUndo (UndoPlaces byFile) file row = do
+  placed <- IntMap.lookup file byFile
+  search placed 0 (VU.length placed)
+  where
+    -- The rows of a file rise: a search by halves, from one index to
+    -- before another
+    search placed low high
+      | low >= high = Nothing
+      | otherwise =
+          let middle = (low + high) `div` 2
+              (found, place) = placed VU.! middle
+           in case compare row found of
+                LT -> search placed low middle
+                GT -> search placed (middle + 1) high
+                EQ -> Just place
+
+-- | The same places, without those that fail a test.
+keepPlaces :: (Place -> Bool) -> UndoPlaces -> UndoPlaces
+keepPlaces keep (UndoPlaces byFile) = UndoPlaces (IntMap.filter (not . VU.null) (IntMap.map (VU.filter (keep . snd)) byFile))
 
 -- | The undo records of blocks.
 data Pairing = Pairing
   { -- | the place of the undo record of each block that has one
-    undo :: !(Map BlockHash Place),
+    undo :: !UndoPlaces,
     -- | the blocks whose record the files cannot settle
     doubts :: [Doubt],
     -- | The records that belong to no block of their file. A node that
@@ -344,7 +558,7 @@ instance Semigroup Pairing where
   a <> b = Pairing (a.undo <> b.undo) (a.doubts <> b.doubts) (a.unmatched <> b.unmatched)
 
 instance Monoid Pairing where
-  mempty = Pairing Map.empty [] []
+  mempty = Pairing mempty [] []
 
 -- | Blocks of one file with the same parent and the same count of
 -- transactions, and the records of their undo file whose checksum is
@@ -371,7 +585,7 @@ instance NFData Doubt where
 -- of its block. 'pairByChecksum' then decides.
 pairByOrder ::
   BlockTree ->
-  -- | the blocks of one block file, from 'blocksOfFile'
+  -- | the blocks of one block file, from 'blocksOfFile' of this tree
   [LinkedBlock] ->
   -- | the records of the undo file with the same number, in its order
   [UndoRecord] ->
@@ -379,10 +593,10 @@ pairByOrder ::
 pairByOrder tree blocks records
   | null records = Just mempty
   | all onTrunk blocks && length records <= length blocks && and (zipWith fits lowest records) =
-      Just (Pairing (Map.fromList (zip (map (.hash) lowest) (map (.place) records))) [] [])
+      Just (Pairing (undoPlaces (zip lowest (map (.place) records))) [] [])
   | otherwise = Nothing
   where
-    onTrunk b = Set.member b.hash tree.trunk
+    onTrunk b = fromMaybe False (tree.trunk VU.!? b.number)
     lowest = sortOn (.height) blocks
     fits b record = record.txCount == entries b
 
@@ -402,6 +616,51 @@ data Family = Family
     found :: [(Place, ByteString)]
   }
 
+-- | What names a family among those of its file: the count of entries of
+-- the undo data of each of its blocks, their height, which is the same
+-- for all, and their parent, which no other family of that count has.
+--
+-- The keys are in the order in which a record is tried on the families:
+-- by count of entries, since a record is tried on the families of its
+-- count only, then the lowest first, since the node connects a block
+-- after the block before it.
+type FamilyKey = (Int, BlockHeight, BlockHash)
+
+-- | The count of entries of the blocks of a family.
+entryCount :: FamilyKey -> Int
+entryCount (count, _, _) = count
+
+-- | The families of the blocks of one file.
+families :: [LinkedBlock] -> Map FamilyKey Family
+families blocks =
+  Map.fromList
+    [ ((entries first, first.height, first.header.prev), Family first.header.prev members [])
+    | members@(first : _) <- Map.elems byKin
+    ]
+  where
+    -- The blocks with the same parent and the same count of entries, in
+    -- the order in which they came. The last block goes in first, so that
+    -- each other one is put in front of its list in one step: a list that
+    -- grows at its end is walked again for each block that is taken from
+    -- its front.
+    byKin = Map.fromListWith (<>) [((b.header.prev, entries b), [b]) | b <- sortOn (Down . (.number)) blocks]
+
+-- | Where the search of a family for each record of an undo file stands.
+-- A family that has fewer records than blocks waits for one, and is
+-- either ready or blocked.
+data Search = Search
+  { -- | The families that a record is tried on first: the node can have
+    -- connected their blocks, because the block before them is in another
+    -- file, or is in a family that has a record.
+    ready :: !(Map FamilyKey Family),
+    -- | the families on top of a family of this file that has no record
+    blocked :: !(Map FamilyKey Family),
+    -- | the families that have a record for each block, last first
+    complete :: [Family],
+    -- | the records that no family took, last first
+    lost :: [Place]
+  }
+
 -- | Pairs the blocks of one block file with the records of its undo file
 -- by the checksums, which needs the bytes of each record.
 --
@@ -410,6 +669,31 @@ data Family = Family
 -- head of the module for the blocks that this cannot tell apart, which
 -- are listed as 'doubts'. A record that fits no block, or that is one
 -- more than the blocks it fits, is 'unmatched'.
+--
+-- == The cost
+--
+-- At most one family can take a record: the one with the parent that
+-- makes its checksum right, among those of its count of entries. So the
+-- order in which the families are tried changes the cost, and never the
+-- result. A file of N blocks that the node wrote by its rules is paired
+-- in about N steps and N checksums:
+--
+-- * A family of blocks with a coinbase only is not tried: the undo data
+--   of each of its blocks is the one byte @00@, so its whole record is
+--   known before any record is read, and a record is looked up. The first
+--   block file of mainnet has 120,000 such blocks.
+-- * A record of another count is tried on the ready families of its
+--   count, the lowest first. The node connects a block only on top of a
+--   block that it has connected, so the family of a record is ready, and
+--   the ready families of one count are a few: the next block of each
+--   branch. A block that the node never connects stays ready for good,
+--   and costs one checksum to each later record of its count. Such blocks
+--   are a few in a file: each one took the work of a block to make.
+--
+-- A record that no ready family takes is tried on the blocked families of
+-- its count, so the result does not rest on that rule of the node. This
+-- costs a checksum for each of them, and happens only for a record that
+-- is 'unmatched', or in a file that the node did not write so.
 pairByChecksum ::
   -- | the blocks of one block file, from 'blocksOfFile'
   [LinkedBlock] ->
@@ -418,55 +702,77 @@ pairByChecksum ::
   [(UndoRecord, ByteString)] ->
   Pairing
 pairByChecksum blocks records =
-  foldMap settle (concat (Map.elems waiting) <> complete) <> Pairing Map.empty [] (reverse unmatched)
+  Pairing
+    { undo = undoPlaces (concatMap fst settled),
+      doubts = concatMap snd settled,
+      unmatched = reverse end.lost
+    }
   where
-    (waiting, complete, unmatched) = foldl' assign (families blocks, [], []) records
-    -- Gives a record to the first family that accepts it. A family that
-    -- has a record for each block waits for no other.
-    assign (waitingNow, done, lost) (record, bytes) =
-      case break (accepts bytes) (Map.findWithDefault [] record.txCount waitingNow) of
-        (before, family : after) ->
-          let grown = family {found = (record.place, BS.takeEnd checksumSize bytes) : family.found}
-              rest = Map.insert record.txCount (before <> after) waitingNow
-           in if length grown.found == length grown.members
-                then (rest, grown : done, lost)
-                else (Map.insert record.txCount (before <> (grown : after)) waitingNow, done, lost)
-        _ -> (waitingNow, done, record.place : lost)
+    settled = map settle (Map.elems (Map.union end.ready end.blocked) <> end.complete)
+    end = foldl' assign Search {ready = fromOutside, blocked = fromInside, complete = [], lost = []} records
+    every = families blocks
+    -- Ready from the start: the families whose parent is no block of the
+    -- file
+    (fromInside, fromOutside) = Map.partition (\family -> Set.member family.parent inFile) every
+    inFile = Set.fromList (map (.hash) blocks)
+    -- The families on top of each block
+    onTopOf = Map.fromListWith (<>) [(family.parent, [key]) | (key, family) <- Map.toList every]
+    -- The whole record of each family of blocks with a coinbase only
+    coinbaseOnly =
+      Map.fromList
+        [(emptyUndo <> undoChecksum family.parent emptyUndo, key) | (key, family) <- Map.toList every, entryCount key == 0]
+
+    assign search (record, bytes) = case familyOf search record bytes of
+      Nothing -> search {lost = record.place : search.lost}
+      Just (key, family) -> give key family {found = (record.place, BS.takeEnd checksumSize bytes) : family.found} search
+
+    -- The waiting family that a record belongs to
+    familyOf search record bytes
+      -- A record of the one byte @00@ and its checksum is the key of its
+      -- family or belongs to none: no family is tried for it, so a record
+      -- that is left over costs one lookup too
+      | record.txCount == 0, BS.length bytes == BS.length emptyUndo + checksumSize = do
+          key <- Map.lookup bytes coinbaseOnly
+          (key,) <$> (Map.lookup key search.ready <|> Map.lookup key search.blocked)
+      | otherwise =
+          find (accepts bytes . snd) (concatMap (Map.toAscList . withEntries record.txCount) [search.ready, search.blocked])
     accepts bytes family = isRight (checkUndo family.parent bytes)
 
--- | The families of the blocks of one file, by their count of entries.
--- The families of one count are in the order of their lowest block, which
--- is about the order of the records: the search of a record then ends at
--- the first family or near it, also in a file of a hundred thousand
--- blocks that all have a coinbase only.
-families :: [LinkedBlock] -> Map Int [Family]
-families blocks =
-  Map.fromListWith
-    (flip (<>))
-    [(entries first, [Family first.header.prev members []]) | members@(first : _) <- sortOn lowest (Map.elems byKin)]
-  where
-    -- The blocks with the same parent and the same count of entries, in
-    -- the order in which they came
-    byKin = Map.fromListWith (flip (<>)) [((b.header.prev, entries b), [b]) | b <- sortOn (.place) blocks]
-    lowest members = minimum (map (.height) members)
+    -- Puts back a family that has one more record. Its first record makes
+    -- the families on top of its blocks ready.
+    give key family search
+      | length family.found == length family.members = risen {complete = family : risen.complete}
+      | otherwise = risen {ready = Map.insert key family risen.ready}
+      where
+        taken = search {ready = Map.delete key search.ready, blocked = Map.delete key search.blocked}
+        risen = case family.found of
+          [_] -> taken {ready = Map.union taken.ready (Map.restrictKeys taken.blocked above), blocked = Map.withoutKeys taken.blocked above}
+          _ -> taken
+        above = Set.fromList (concatMap (\member -> Map.findWithDefault [] member.hash onTopOf) family.members)
+
+-- | The undo data of a block with a coinbase only: no entry.
+emptyUndo :: ByteString
+emptyUndo = BS.singleton 0
+
+-- | The families with this count of entries, which are next to each
+-- other in the order of their keys.
+withEntries :: Int -> Map FamilyKey a -> Map FamilyKey a
+withEntries count = Map.takeWhileAntitone ((== count) . entryCount) . Map.dropWhileAntitone ((< count) . entryCount)
 
 -- | The pairing of a family, once every record of the file has found its
--- family. The blocks take the records in the order in which both came,
--- and a block without one shares the last.
-settle :: Family -> Pairing
+-- family: the record of each of its blocks, and the family as a doubt
+-- when the files do not settle it. The blocks take the records in the
+-- order in which both came, and a block without one shares the last.
+settle :: Family -> ([(LinkedBlock, Place)], [Doubt])
 settle family = case reverse family.found of
-  [] -> mempty
+  [] -> ([], [])
   records@(firstRecord : _) ->
     let places = map fst records
         shared = places <> repeat (last places)
         coinbaseOnly = all ((== 0) . entries) family.members
         sameBytes = all ((== snd firstRecord) . snd) records
         settled = coinbaseOnly || (length records == length family.members && sameBytes)
-     in Pairing
-          { undo = Map.fromList (zip (map (.hash) family.members) shared),
-            doubts = [Doubt (map (.hash) family.members) places | not settled],
-            unmatched = []
-          }
+     in (zip family.members shared, [Doubt (map (.hash) family.members) places | not settled])
 
 -- | Puts the pairing of one undo file in the place of what a pairing has
 -- for the file with this number. This is the correction of a pairing by
@@ -481,31 +787,30 @@ replacePairing ::
 replacePairing number new old =
   new
     <> Pairing
-      { undo = Map.filter elsewhere old.undo,
+      { undo = keepPlaces elsewhere old.undo,
         doubts = [d | d <- old.doubts, all elsewhere d.records],
         unmatched = filter elsewhere old.unmatched
       }
   where
     elsewhere place = place.file /= number
 
--- | The main chain, and the blocks that are not in it.
+-- | The main chain of a tree, and through it the blocks that are not in
+-- it. It holds the tree, the places of the undo records and one number
+-- for each block of the chain: ask it for the blocks, and do not keep the
+-- lists it gives.
 data ChainMap = ChainMap
-  { -- | the main chain, from the first block to the best block
-    chain :: [ChainBlock],
-    -- | The blocks that left the main chain or never were in it, by
-    -- height, then by place.
-    stale :: [LinkedBlock],
-    -- | The blocks that build on the best block, by height, then by
-    -- place. On a node that is syncing, they are downloaded and not yet
-    -- connected.
-    ahead :: [LinkedBlock]
+  { tree :: !BlockTree,
+    undo :: !UndoPlaces,
+    -- | the row of the block of each height, from the first block to the
+    -- best block
+    chain :: !(VU.Vector Int)
   }
   deriving (Eq, Show)
 
 -- | A block of the main chain.
 data ChainBlock = ChainBlock
-  { -- | the block: its height, hash, header, place, count of transactions
-    -- and work
+  { -- | the block: its height, hash, header, place and count of
+    -- transactions
     block :: !LinkedBlock,
     -- | Where its undo data is in the undo file that has the number of
     -- its block file. 'Nothing' for the first block only, which has none.
@@ -514,52 +819,98 @@ data ChainBlock = ChainBlock
   deriving (Eq, Show)
 
 -- | The chain with the most work among the chains whose every block but
--- the first has an undo record. See the head of the module for when this
--- is not the main chain of the node.
+-- the first has an undo record.
+--
+-- This is not always the main chain of the node: see "Which chain" at
+-- the head of the module. In particular, it can end with a block that
+-- the node never connected, when that block shares the undo record of a
+-- rival with the same parent and the same count of transactions, and is
+-- before it in the files. 'chainTo', with the best block of the node, is
+-- always right.
 bestChain :: BlockTree -> Pairing -> ChainMap
-bestChain tree pairing = chainMap tree pairing (heaviest tree.first (descendants hasUndo tree tree.first))
+bestChain tree pairing = chainUpTo tree pairing (heaviest hasUndo tree tree.first)
   where
-    hasUndo b = Map.member b.hash pairing.undo
+    hasUndo = isJust . undoOfRow tree pairing.undo
 
 -- | The chain that ends with this block: the node's best block, which
 -- names its main chain.
 chainTo :: BlockHash -> BlockTree -> Pairing -> Either MapError ChainMap
-chainTo tipHash tree pairing = case Map.lookup tipHash tree.blocks of
+chainTo tipHash tree pairing = case findBlock tipHash tree of
   Nothing -> Left (UnknownTip tipHash)
-  Just tip -> case filter (\b -> Map.notMember b.hash pairing.undo) (drop 1 (lineage tree.blocks tip)) of
-    [] -> Right (chainMap tree pairing tip)
-    b : _ -> Left (NoUndoRecord b.hash)
+  Just tip -> case VU.find (isNothing . undoOfRow tree pairing.undo) (VU.drop 1 (lineage tree tip.number)) of
+    Nothing -> Right (chainUpTo tree pairing tip.number)
+    Just row -> Left (NoUndoRecord (blockAt tree row).hash)
 
--- | The map of the chain that ends with a block.
-chainMap :: BlockTree -> Pairing -> LinkedBlock -> ChainMap
-chainMap tree pairing tip =
-  ChainMap
-    { chain = [ChainBlock b (Map.lookup b.hash pairing.undo) | b <- blocks],
-      stale = filter (\b -> not (onChain b) && Set.notMember b.hash aheadHashes) tree.byHeight,
-      ahead
-    }
+-- | Where the undo record of a row of a tree is, if these places have it.
+undoOfRow :: BlockTree -> UndoPlaces -> Int -> Maybe Place
+undoOfRow tree places row = rowUndo places (placeAt tree.table row).file row
+
+-- | The map of the chain that ends with a linked row.
+chainUpTo :: BlockTree -> Pairing -> Int -> ChainMap
+chainUpTo tree pairing tip = ChainMap {tree, undo = pairing.undo, chain = lineage tree tip}
+
+-- | The count of blocks of the main chain: the height of the best block,
+-- and one more.
+chainLength :: ChainMap -> Int
+chainLength chainMap = VU.length chainMap.chain
+
+-- | The block of the main chain at a height, if the chain is that high.
+chainBlock :: ChainMap -> BlockHeight -> Maybe ChainBlock
+chainBlock chainMap height = chainRow chainMap <$> chainMap.chain VU.!? fromIntegral height
+
+-- | The main chain, from the first block to the best block.
+chainBlocks :: ChainMap -> [ChainBlock]
+chainBlocks chainMap = map (chainRow chainMap) (VU.toList chainMap.chain)
+
+-- | The best block: the last of the main chain.
+chainTip :: ChainMap -> ChainBlock
+chainTip chainMap = chainRow chainMap (VU.last chainMap.chain)
+
+-- | A row of the main chain, as a block with its undo record.
+chainRow :: ChainMap -> Int -> ChainBlock
+chainRow chainMap row = ChainBlock {block, undo = undoPlace chainMap.undo block}
   where
-    blocks = lineage tree.blocks tip
-    -- The chain has one block at each height, so a block is found in it
-    -- by its height, without a search by hash
-    byHeight = IntMap.fromDistinctAscList (zip [0 ..] (map (.hash) blocks))
-    onChain b = IntMap.lookup (fromIntegral b.height) byHeight == Just b.hash
-    ahead = drop 1 (descendants (const True) tree tip)
-    aheadHashes = Set.fromList (map (.hash) ahead)
+    block = blockAt chainMap.tree row
 
--- | A block, then the blocks that have it before them through blocks that
--- pass the test only, by height, then by place.
+-- | The heights of the blocks of the main chain that each block file
+-- holds, by the number of the file. The heights of a file are in the
+-- order of its blocks in the file, which is not the order of the chain. A
+-- file that holds no block of the chain is not listed.
 --
--- The blocks are taken one height at a time: a block of a height needs
--- only the blocks kept at the height below, which are a few. So a chain of
--- a million blocks costs a million small steps, and no set of a million
--- hashes.
-descendants :: (LinkedBlock -> Bool) -> BlockTree -> LinkedBlock -> [LinkedBlock]
-descendants passes tree from = from : climb [from.hash] (groupBy sameHeight above)
+-- This is the chain as a scan reads it, one file at a time, in one small
+-- array for each file: 'chainBlock' gives the block of a height.
+chainByFile :: ChainMap -> [(Int, VU.Vector BlockHeight)]
+chainByFile chainMap =
+  [ (fileOf (VU.head rows), VU.map (fromIntegral . (heights VU.!)) rows)
+  | rows <- VU.groupBy (\a b -> fileOf a == fileOf b) (VU.filter (onChain chainMap) (VU.enumFromN 0 (VU.length heights)))
+  ]
   where
-    above = dropWhile ((<= from.height) . (.height)) tree.byHeight
-    sameHeight a b = a.height == b.height
-    climb parents (level : higher)
-      | kept@(_ : _) <- filter (\b -> b.header.prev `elem` parents && passes b) level =
-          kept <> climb (map (.hash) kept) higher
-    climb _ _ = []
+    heights = chainMap.tree.heights
+    fileOf row = (placeAt chainMap.tree.table row).file
+
+-- | Whether a row is a block of the main chain. The chain has one block
+-- at each height, so a row is found in it by its height, without a
+-- search.
+onChain :: ChainMap -> Int -> Bool
+onChain chainMap row = chainMap.chain VU.!? (chainMap.tree.heights VU.! row) == Just row
+
+-- | The blocks that left the main chain or never were in it, by height,
+-- then by place.
+staleBlocks :: ChainMap -> [LinkedBlock]
+staleBlocks chainMap =
+  [ blockAt chainMap.tree row
+  | row <- VU.toList (groupedRows chainMap.tree.levels),
+    not (onChain chainMap row),
+    IntSet.notMember row ahead
+  ]
+  where
+    ahead = IntSet.fromList (aheadRows chainMap)
+
+-- | The blocks that build on the best block, by height, then by place. On
+-- a node that is syncing, they are downloaded and not yet connected.
+aheadBlocks :: ChainMap -> [LinkedBlock]
+aheadBlocks chainMap = map (blockAt chainMap.tree) (aheadRows chainMap)
+
+-- | The rows of the blocks that build on the best block.
+aheadRows :: ChainMap -> [Int]
+aheadRows chainMap = drop 1 (map fst (climb (const True) chainMap.tree (VU.last chainMap.chain)))

@@ -9,8 +9,14 @@ formats themselves are in the module headers and in
 
 - The map of a folder: `openBlocksFolder net path`, `surveyFolder n folder`,
   then `chainTo tip tree pairing` with the node's best block, or `bestChain
-  tree pairing` without it. A block of the chain is `b.block.*`, and
-  `b.undo` is the place of its undo record.
+  tree pairing` without it. Read the `ChainMap` with `chainBlock`,
+  `chainBlocks`, `chainTip`, `chainByFile`: `b.block.*`, and `b.undo` is the
+  place of the undo record.
+- A block is a row of arrays (`BlockTable`, `HashIndex`). `chainBlocks`,
+  `linkedBlocks` and `fileBlocks` build lazy lists of a million values: read
+  one once and do not keep it, keep the `ChainMap` and ask again.
+- A walk takes how to pack its records first: `blockRecords id` and
+  `undoRecords id` give lists, `blockTable` and `VU.fromList` give arrays.
 - One block: `readBlock`, then check that its first 80 bytes hash to
   `b.block.hash`. Nothing else guards a block that the node is still
   writing. Its undo data: `readUndo`, `checkUndo b.block.header.prev`, then
@@ -28,19 +34,25 @@ formats themselves are in the module headers and in
   the record of a rival with the same parent when both have a coinbase
   only, because the undo data is the same byte `00`. Stale block 50 of the
   regtest data is one.
-- `SpentOutput.script` of a script that is stored as it is shares the
-  memory of the undo record, and keeps the whole record alive. Copy it
-  before it is kept for long.
-- The walks are lazy where they can be: a result that is kept must be
-  forced (`deepseq`), or it keeps every range read from the file alive.
+- A walk is evaluated when it returns, but a `Pairing` of `pairByChecksum`
+  is lazy: force it (`deepseq`) before it is kept, or it keeps the blocks
+  of its file as values and the bytes of the undo file.
+- cereal: `getByteString` copies and `getBytes` gives a slice of its input.
+  A header of a record and a script of `decodeUndo` are copies. A small
+  `ByteString` is pinned: a million of them kept alive hold 4 kB each.
+- To see whether a value keeps bytes alive in a throwaway program, do not
+  name those bytes after the collection: the check then shows them live.
+- `foldMap` over `BlockTable` copies at each step: join with `mconcat`.
+- Read a node's file through `withNodeFile` (a descriptor): a `Handle`
+  allocates 2 kB at each `hSeek` and `hGet`.
 - A test that writes bytes as a Haskell string: `"\x00f"` is one
   character, not two. Write hex and decode it.
 
 ## Not checked
 
-- The map was run on a mainnet node during its first sync: no stale block,
-  no file paired by checksum, no key of zeros, no undo data of before
-  version 0.15. These paths are tested on the regtest data or on made-up
-  bytes only.
+- The map was run on a mainnet node during and after its first sync
+  (height 978,160): no stale block, no file paired by checksum, no key of
+  zeros, no undo data of before version 0.15. These paths are tested on
+  the regtest data or on made-up bytes only.
 - A node with a snapshot of the unspent outputs (assumeutxo), a node
   during a `-reindex`, and the files left by a crash were never read.

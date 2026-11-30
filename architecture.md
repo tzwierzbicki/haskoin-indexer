@@ -212,11 +212,14 @@ work among the chains whose every block but the first has an undo record:
 on a node that is syncing, it ends at the last block that the node
 connected. Number the blocks, then number the transactions with the counts.
 
-On a mainnet node at height 894,890, with about 4,800 block files, the map
-took 31 seconds and 3.6 GB of memory, while the node was syncing. Both
-numbers are to be measured again on an idle machine, and the memory is to
-be lowered: the map keeps more for each block than it needs, and it is the
-largest share of a machine with 8 GB.
+On a mainnet node at height 978,160, with 5,894 block files, the map takes
+1.9 seconds and 0.63 GB of memory with 24 cores, and 1.3 seconds and 0.53
+GB with 4 cores. The node had completed its sync and the files were in the
+page cache of the system: when they are not, the drive decides the time.
+The map holds no value for a block. A block is a row of a few arrays, 260
+bytes for each block, which the garbage collector does not copy. The first
+version kept a value for each block in maps by hash, and took 25 seconds
+and 3.5 GB on the same node.
 
 **Step 2: scan (the long step).** One task for each file number N reads
 `blk N` and `rev N` whole, on all cores. For each block of the main chain in
@@ -280,6 +283,9 @@ was syncing, so both speeds are lower bounds:
 | Files scanned at once | 24 | 4 |
 | Speed | 3.6 GB a second | 2.2 GB a second |
 | Most memory, the map included | 6.6 GB | 3.9 GB |
+
+The map of the chain took 3.6 GB of that memory in both runs. It now takes
+0.6 GB.
 
 One task held 148 MB at its peak: the file, and 52 bytes for each
 transaction. With 24 cores the drive limits the scan: the tasks spent three
@@ -403,6 +409,8 @@ src/Haskoin/Indexer/
   Node/        the node's files and the node itself
     BlockFiles   pure: records of blk files, the XOR key
     UndoFiles    pure: records of rev files, their checksum, the spent outputs
+    BlockTable   pure: the block records of all the files in three arrays
+    HashIndex    pure: hashes in one string of bytes, a row found by its hash
     ChainMap     pure: headers to main chain, block to undo record
     BlocksFolder input/output: the files of the folder, the walk of all of them
     Rpc, Zmq     the two channels to the node

@@ -85,26 +85,26 @@ spec = do
   describe "surveyFolder" $ do
     it "finds the 250 blocks and the 246 undo records of the regtest node" $ do
       survey <- surveyRegtest
-      (Map.size survey.tree.blocks, survey.undoCount) `shouldBe` (250, 246)
+      (linkedCount survey.tree, survey.undoCount) `shouldBe` (250, 246)
     it "gives a map with the 241 blocks of chain.json, in height order" $ do
       survey <- surveyRegtest
       chain <- loadChain
       length chain `shouldBe` 241
-      [(fromIntegral b.block.height, blockHashToHex b.block.hash) | b <- (bestChain survey.tree survey.pairing).chain]
+      [(fromIntegral b.block.height, blockHashToHex b.block.hash) | b <- chainBlocks (bestChain survey.tree survey.pairing)]
         `shouldBe` [(b.height, b.hash) | b <- chain]
     it "gives a map with the 9 blocks of stale.json as stale" $ do
       survey <- surveyRegtest
       stale <- loadStale
       length stale `shouldBe` 9
-      sort [(fromIntegral b.height, blockHashToHex b.hash) | b <- (bestChain survey.tree survey.pairing).stale]
+      sort [(fromIntegral b.height, blockHashToHex b.hash) | b <- staleBlocks (bestChain survey.tree survey.pairing)]
         `shouldBe` sort [(b.height, b.hash) | b <- stale]
     it "gives each block of the main chain the place of its block and of its undo record that files.json has" $ do
       survey <- surveyRegtest
       files <- loadFiles
       let blocks = Map.fromList [(b.hash, Place number b.offset b.size) | (number, file) <- zip [0 ..] files.blockFiles, b <- file.blocks]
           undo = Map.fromList [(r.block, Place number r.offset r.size) | (number, file) <- zip [0 ..] files.undoFiles, r <- file.records]
-      [(b.block.place, b.undo) | b <- (bestChain survey.tree survey.pairing).chain]
-        `shouldBe` [(blocks Map.! hash, undo Map.!? hash) | b <- (bestChain survey.tree survey.pairing).chain, let hash = blockHashToHex b.block.hash]
+      [(b.block.place, b.undo) | b <- chainBlocks (bestChain survey.tree survey.pairing)]
+        `shouldBe` [(blocks Map.! hash, undo Map.!? hash) | b <- chainBlocks (bestChain survey.tree survey.pairing), let hash = blockHashToHex b.block.hash]
     it "reads whole only the undo files 0 and 3, whose block files hold blocks of two branches" $ do
       survey <- surveyRegtest
       survey.readWhole `shouldBe` [0, 3]
@@ -115,7 +115,7 @@ spec = do
       folder <- openBlocksFolder btcRegTest blocksFolder
       survey <- surveyRegtest
       chain <- loadChain
-      counts <- forM (zip (drop 1 (bestChain survey.tree survey.pairing).chain) (drop 1 chain)) $ \(block, described) -> do
+      counts <- forM (zip (drop 1 (chainBlocks (bestChain survey.tree survey.pairing))) (drop 1 chain)) $ \(block, described) -> do
         record <- readUndo folder (fromJust block.undo)
         Right spent <- pure (checkUndo block.block.header.prev record >>= decodeUndo)
         [[(fromIntegral o.height, o.coinbase, o.amount, encodeHex o.script) | o <- outputs] | outputs <- spent]
@@ -135,7 +135,7 @@ spec = do
       withFolderOf ["xor.dat", "blk00000.dat", "blk00001.dat", "blk00002.dat", "blk00003.dat", "blk00004.dat"] $ \path -> do
         Right survey <- surveyFolder 2 =<< openBlocksFolder btcRegTest path
         let chainMap = bestChain survey.tree survey.pairing
-        (length chainMap.chain, length chainMap.ahead, survey.undoCount) `shouldBe` (1, 249, 0)
+        (chainLength chainMap, length (aheadBlocks chainMap), survey.undoCount) `shouldBe` (1, 249, 0)
     it "refuses a folder whose last block file ends inside a block" $
       withFolderOf ["xor.dat", "blk00000.dat"] $ \path -> do
         whole <- loadBlockFile 1
@@ -155,7 +155,7 @@ spec = do
         Right survey <- surveyFolder 2 =<< openBlocksFolder btcRegTest path
         -- blk00000.dat has 55,567 bytes and blocks 0 to 127
         survey.strangeEnds `shouldBe` [("blk00000.dat", 55567)]
-        length (bestChain survey.tree survey.pairing).chain `shouldBe` 128
+        chainLength (bestChain survey.tree survey.pairing) `shouldBe` 128
 
   describe "pairAgain" $ do
     it "gives by the checksums the pairing that the order gave for file 2" $ do
@@ -168,10 +168,10 @@ spec = do
       folder <- openBlocksFolder btcRegTest blocksFolder
       survey <- surveyRegtest
       -- A pairing that gives block 149 the undo record of block 148
-      let chain = (bestChain survey.tree survey.pairing).chain
+      let chain = chainBlocks (bestChain survey.tree survey.pairing)
           (b148, b149) = (chain !! 148, chain !! 149)
-          wrong = Pairing (Map.insert b149.block.hash (fromJust b148.undo) survey.pairing.undo) [] []
-      record <- readUndo folder (wrong.undo Map.! b149.block.hash)
+          wrong = Pairing (undoPlaces [(b149.block, fromJust b148.undo)] <> survey.pairing.undo) [] []
+      record <- readUndo folder (fromJust (undoPlace wrong.undo b149.block))
       checkUndo b149.block.header.prev record `shouldBe` Left "the checksum of the undo record is wrong"
       Right corrected <- pairAgain 2 folder Survey {tree = survey.tree, pairing = wrong, undoCount = 246, readWhole = [], strangeEnds = []}
       corrected.pairing.undo `shouldBe` survey.pairing.undo

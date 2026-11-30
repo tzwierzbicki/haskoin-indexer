@@ -157,8 +157,11 @@ Read a file before any work on what its line names.
   compile a C file again for new flags.
 - `cbits/check/run.sh` runs the kernels under the address and
   undefined-behaviour sanitizers. A new kernel adds a `*_check.c` there.
-- `OverloadedStrings` is not part of GHC2024: a module with string literals
-  of another type than `String` needs the pragma.
+- `OverloadedStrings`, `DerivingVia`, `TypeFamilies` and `PatternSynonyms`
+  are not part of GHC2024: a module that needs one names it in a pragma.
+- `haskell-dev docs` refuses an instance that names a constructor which its
+  module does not export. Export the constructor with `pattern`.
+- `+RTS -hT` gives a census of the heap by type without a profiling build.
 - An output that pays to a public key has no address: `outputAddress` of
   haskoin-core answers `Nothing` for it. It has no place in the address file.
 - `crypton` 1.1.5, which haskoin-core hashes with, has no code for the SHA

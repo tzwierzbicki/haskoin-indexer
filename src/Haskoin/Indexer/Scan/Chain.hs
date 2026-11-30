@@ -126,8 +126,8 @@ scanFile folder blocks =
       -- No copy: the bytes stay in the buffer, which outlives the scan
       bytes <- unsafePackCStringLen (castPtr buffer, got)
       (totals, scanning) <-
-        timed . withBlockScans bytes (map blockPlace blocks.blocks) $
-          evaluate . force . fileTotals blocks.blocks
+        timed . withBlockScans bytes (map blockPlace (fileBlocks blocks)) $
+          evaluate . force . fileTotals (fileBlocks blocks)
       pure (FileScan totals (Cost got reading unmasking scanning))
 
 -- | Scans the blocks of the chain in each of these files, with this count
