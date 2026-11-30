@@ -1,0 +1,286 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Node.UndoFiles
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The undo files of a Bitcoin Core node, @rev*.dat@: where each undo
+-- record is, its checksum, and the outputs that a block spends, decoded
+-- from its undo data.
+--
+-- == The problem
+--
+-- An input names the output it spends by the id of a transaction, and has
+-- neither the amount nor the script of that output. To find them, an
+-- indexer usually keeps every unspent output, and so reads the chain one
+-- block after the other. The node has already done that work: when it
+-- connects a block, it writes the outputs that the block spends to an undo
+-- file, to be able to disconnect the block. With the undo data, each block
+-- is complete by itself, and the blocks can be read in any order, on all
+-- cores.
+--
+-- == The format, as Bitcoin Core 32.1 writes it
+--
+-- An undo file is a sequence of records, masked like a block file. A
+-- record is the 4 magic bytes of the network, the length of the undo data
+-- in 4 bytes (little-endian), the undo data, and a checksum of 32 bytes
+-- that the length does not count. The checksum is the double SHA-256 of
+-- the hash of the block before, followed by the undo data.
+--
+-- The undo data of a block is a list, with one entry for each transaction
+-- but the coinbase. An entry is the list of the outputs that the inputs of
+-- the transaction spend, in the order of the inputs. The length of a list
+-- is a compact size. A spent output is:
+--
+-- 1. @height × 2 + coinbase flag@, as a @VARINT@ of Bitcoin Core;
+-- 2. when the height is not 0, one more @VARINT@, which is always 0 and
+--    means nothing (see below);
+-- 3. the amount, compressed, as a @VARINT@;
+-- 4. the script: a @VARINT@ that is its form, then its bytes. Forms 0 to 5
+--    are short forms of the three oldest kinds of script, and any other
+--    value is the length of the script plus 6. See t'SpentOutput'.
+--
+-- == What the format does not promise
+--
+-- This format is internal to Bitcoin Core. It is checked here against
+-- files that version 32.1 wrote (@test\/data\/regtest\/README.md@), and
+-- three facts come from the source of Bitcoin Core and not from that data:
+--
+-- * __Undo data of before version 0.15.__ Until 2017, the field of point 2
+--   held the version of the transaction that made the output, and the
+--   height and the flag were only written for the last output of a
+--   transaction that a block spent: the others have a height of 0, a flag
+--   of 0 and no field 2. The node never writes its undo files again, so a
+--   data directory that was synced before 0.15 and not reindexed still
+--   holds such records. 'decodeUndo' reads them, as the node does, and
+--   then gives a height of 0. No output of height 0 can be spent, so a
+--   height of 0 always means that the height is not known. A caller that
+--   needs the height must refuse such a node.
+-- * __A script above 10,000 bytes.__ The node reads one back as a single
+--   byte, @OP_RETURN@. It cannot occur: such an output can never be spent.
+--   'decodeUndo' gives the bytes that are in the file.
+-- * __A point that is not on the curve__, in forms 4 and 5. The node only
+--   uses these forms for a valid public key. 'decodeUndo' refuses one that
+--   is not.
+--
+-- == What this module refuses
+--
+-- 'checkUndo' refuses undo data whose checksum is wrong: a damaged record,
+-- a record that the node is still writing, or the record of another block.
+-- It cannot refuse the record of a block with the same parent, since the
+-- checksum does not hold the block itself: see
+-- "Haskoin.Indexer.Node.ChainMap". 'decodeUndo' refuses undo data that
+-- ends early, that has bytes left over, or that holds a number too large
+-- for its field. It never gives a part of a record.
+--
+-- The walk of an undo file is the one of a block file, and tolerates and
+-- refuses the same things: see "Haskoin.Indexer.Node.BlockFiles".
+module Haskoin.Indexer.Node.UndoFiles
+  ( -- * Undo files
+    UndoRecord (..),
+    undoRecords,
+
+    -- * The checksum
+    checksumSize,
+    undoChecksum,
+    checkUndo,
+
+    -- * The undo data of a block
+    SpentOutput (..),
+    decodeUndo,
+
+    -- * The encodings of Bitcoin Core
+    varInt,
+    decompressAmount,
+  )
+where
+
+import Control.Monad (replicateM, unless, void, when)
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.Serialize (encode)
+import Data.Serialize.Get (Get, getByteString, getWord8, remaining, runGet)
+import Data.Word (Word32, Word64)
+import Crypto.Secp256k1 (exportPubKey, importPubKey)
+import Haskoin.Block.Common (BlockHash)
+import Haskoin.Indexer.Kernel.Sha256 (doubleSha256Pieces)
+import Haskoin.Indexer.Node.BlockFiles
+import Haskoin.Network.Data (Network)
+
+-- | An undo record of an undo file, as far as a walk reads it.
+data UndoRecord = UndoRecord
+  { -- | where the undo data is. The checksum follows it.
+    place :: !Place,
+    -- | the count of entries: the transactions of the block, without the
+    -- coinbase
+    txCount :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The undo records of an undo file, in the order of the file, which is
+-- the order in which the node first connected their blocks. At most 17
+-- bytes are read for each: the frame and the count of entries.
+undoRecords :: (Monad m) => Network -> XorKey -> Int -> File m -> m (Either FileError (Walk UndoRecord))
+undoRecords = walkRecords maxCompactSize checksumSize undoStart
+  where
+    undoStart place = either (const Nothing) (Just . UndoRecord place) . runGet compactSize
+
+-- | Bytes of the checksum that follows the undo data.
+checksumSize :: Int
+checksumSize = 32
+
+-- | The checksum of undo data: the double SHA-256 of the hash of the block
+-- before, in the byte order of a block header, followed by the undo data.
+undoChecksum ::
+  -- | the hash of the block before the one that the undo data belongs to
+  BlockHash ->
+  -- | the undo data
+  ByteString ->
+  ByteString
+undoChecksum previous undo = doubleSha256Pieces [encode previous, undo]
+
+-- | The undo data of a record, when its checksum is right for the block
+-- before. The record is given as it is read at its t'Place': the undo data,
+-- then the 32 bytes of the checksum.
+--
+-- Every reader of an undo record must go through this: it is what finds a
+-- record that was paired with the wrong block.
+checkUndo ::
+  -- | the hash of the block before the one that the record should belong to
+  BlockHash ->
+  -- | the undo data and its checksum
+  ByteString ->
+  Either String ByteString
+checkUndo previous record
+  | BS.length record <= checksumSize = Left "the undo record is shorter than its checksum"
+  | undoChecksum previous undo == checksum = Right undo
+  | otherwise = Left "the checksum of the undo record is wrong"
+  where
+    (undo, checksum) = BS.splitAt (BS.length record - checksumSize) record
+
+-- | An output that an input spends, as the undo data gives it.
+data SpentOutput = SpentOutput
+  { -- | The height of the block that made the output. 0 when the undo data
+    -- does not have it: see the head of the module.
+    height :: !Word32,
+    -- | whether the output is one of a coinbase
+    coinbase :: !Bool,
+    -- | the amount, in satoshis
+    amount :: !Word64,
+    -- | The whole output script. The undo data holds the three oldest
+    -- kinds of script in a short form, and the script is built again from
+    -- it. Any other script is in the undo data as it is, and is then a
+    -- slice of it that shares its memory.
+    script :: !ByteString
+  }
+  deriving (Eq, Show)
+
+-- | The outputs that a block spends, from its undo data without the
+-- checksum: one list for each transaction but the coinbase, in the order
+-- of the block, with one output for each input, in the order of the
+-- inputs.
+decodeUndo :: ByteString -> Either String [[SpentOutput]]
+decodeUndo = runGet (listOf (listOf spentOutput) <* end)
+  where
+    end = do
+      left <- remaining
+      unless (left == 0) (fail (show left <> " bytes follow the undo data"))
+
+-- | A list that starts with its length as a compact size.
+listOf :: Get a -> Get [a]
+listOf item = compactSize >>= (`replicateM` item)
+
+-- | One spent output: @TxInUndoFormatter@ of Bitcoin Core.
+spentOutput :: Get SpentOutput
+spentOutput = do
+  code <- varInt32
+  let height = code `shiftR` 1
+  -- Always 0 since Bitcoin Core 0.15, and the version of a transaction
+  -- before. The node reads a VARINT here, and so does this.
+  when (height > 0) (void varInt32)
+  amount <- decompressAmount <$> varInt
+  script <- outputScript
+  pure SpentOutput {height, coinbase = odd code, amount, script}
+
+-- | A number in the @VARINT@ of Bitcoin Core, which is not the compact
+-- size of the network protocol. The bytes are in base 128, the most
+-- significant first, and each byte but the last has its high bit set. One
+-- is added after each byte but the last, so that a number has only one
+-- encoding. A number that does not fit in 64 bits is refused.
+varInt :: Get Word64
+varInt = go 0
+  where
+    go n = do
+      byte <- getWord8
+      when (n > maxBound `shiftR` 7) tooLarge
+      let n' = n `shiftL` 7 .|. fromIntegral (byte .&. 0x7f)
+      if byte .&. 0x80 == 0
+        then pure n'
+        else when (n' == maxBound) tooLarge >> go (n' + 1)
+    tooLarge = fail "a VARINT does not fit in 64 bits"
+
+-- | A 'varInt' in a field of 32 bits. The node refuses a number that does
+-- not fit in the field, and so does this.
+varInt32 :: Get Word32
+varInt32 = do
+  n <- varInt
+  when (n > 0xffffffff) (fail "a VARINT does not fit in 32 bits")
+  pure (fromIntegral n)
+
+-- | The amount in satoshis, from its compressed form in the undo data:
+-- @DecompressAmount@ of Bitcoin Core. The compressed form takes out the
+-- zeros at the end of an amount, so that a round amount is a small number.
+decompressAmount :: Word64 -> Word64
+decompressAmount 0 = 0
+decompressAmount compressed
+  | zeros < 9 = (rest `div` 9 * 10 + rest `mod` 9 + 1) * 10 ^ zeros
+  | otherwise = (rest + 1) * 10 ^ zeros
+  where
+    -- The count of zeros at the end of the amount, up to 9, then the
+    -- digits before them
+    (rest, zeros) = (compressed - 1) `divMod` 10
+
+-- | The output script, from its form in the undo data:
+-- @ScriptCompression@ of Bitcoin Core.
+outputScript :: Get ByteString
+outputScript =
+  varInt32 >>= \case
+    0 -> payToPublicKeyHash <$> getByteString 20
+    1 -> payToScriptHash <$> getByteString 20
+    2 -> payToPublicKey . BS.cons 0x02 <$> getByteString 32
+    3 -> payToPublicKey . BS.cons 0x03 <$> getByteString 32
+    4 -> payToPublicKey <$> (uncompressed . BS.cons 0x02 =<< getByteString 32)
+    5 -> payToPublicKey <$> (uncompressed . BS.cons 0x03 =<< getByteString 32)
+    form -> getByteString (fromIntegral form - specialForms)
+  where
+    specialForms = 6
+
+-- | @OP_DUP OP_HASH160@, the 20 bytes, @OP_EQUALVERIFY OP_CHECKSIG@.
+payToPublicKeyHash :: ByteString -> ByteString
+payToPublicKeyHash hash = BS.pack [0x76, 0xa9, 20] <> hash <> BS.pack [0x88, 0xac]
+
+-- | @OP_HASH160@, the 20 bytes, @OP_EQUAL@.
+payToScriptHash :: ByteString -> ByteString
+payToScriptHash hash = BS.pack [0xa9, 20] <> hash <> BS.pack [0x87]
+
+-- | The public key, of 33 or of 65 bytes, then @OP_CHECKSIG@.
+payToPublicKey :: ByteString -> ByteString
+payToPublicKey key = BS.cons (fromIntegral (BS.length key)) key <> BS.pack [0xac]
+
+-- | The 65 bytes of a public key, from its 33 bytes: its x, and @02@ or
+-- @03@ for a y that is even or odd. The y is a square root modulo the
+-- prime of the curve, which libsecp256k1 computes, as it does for the
+-- node.
+--
+-- The 33 bytes of forms 2 and 3 never come here: the node keeps them
+-- without a check that they are a point of the curve.
+uncompressed :: ByteString -> Get ByteString
+uncompressed compressed = case importPubKey compressed of
+  Just key -> pure (exportPubKey False key)
+  Nothing -> fail "a public key of the undo data is not a point of the curve"

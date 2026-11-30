@@ -14,7 +14,9 @@
 -- files that say where things are, for the blocks that are 100 or more
 -- below the best block, and keeps the last blocks and the mempool in memory.
 --
--- This module is the root of the library and exports nothing yet. The
--- design, with the modules to come, is in @architecture.md@ at the root of
--- the package.
+-- This module is the root of the library and exports nothing yet. What is
+-- written so far is in the modules below it: the readers of the node's
+-- files under @Haskoin.Indexer.Node@, and the bindings of the kernels in C
+-- under @Haskoin.Indexer.Kernel@. The design, with the modules to come, is
+-- in @architecture.md@ at the root of the package.
 module Haskoin.Indexer () where

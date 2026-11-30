@@ -12,8 +12,10 @@ files that say where things are.
 
 ## Status
 
-This package is a skeleton. It builds, and its program prints its name and
-its version. It does not index or serve anything yet.
+The indexer is being built, and it does not index or serve anything yet.
+Its program prints its name and its version. The library can read the block
+files and the undo files of a Bitcoin Core node, and find the main chain in
+them.
 
 The design is in [architecture.md](architecture.md): the files, the first
 build, how the indexer follows the chain, the tests and the build order.

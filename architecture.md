@@ -200,11 +200,23 @@ and the counts of transactions and of unspent outputs include the mempool.
 The first build has five steps. Steps 3 and 5 can run at the same time.
 
 **Step 1: map the chain (seconds).** Read the key of `blocks/xor.dat`. Walk
-each `blk` file from record to record and read only the 80-byte header and
-the count of transactions of each block. Link the headers by their previous
-hash. The node's best block, asked by RPC, names the main chain. Number the
-blocks, then number the transactions with the counts. Walk each `rev` file
-the same way and give each block its undo record.
+each `rev` file from record to record and read only the count of entries of
+each undo record, 17 bytes. Then walk each `blk` file the same way and read
+only the 80-byte header and the count of transactions of each block, 97
+bytes. The undo files come first because the node can write during the
+walk: every undo record that was seen then belongs to a block that is seen
+after it. Link the headers by their previous hash, and give each block its
+undo record (edge case 4). The node's best block, asked by RPC, names the
+main chain. Without that answer, the main chain is the chain with the most
+work among the chains whose every block but the first has an undo record:
+on a node that is syncing, it ends at the last block that the node
+connected. Number the blocks, then number the transactions with the counts.
+
+On a mainnet node at height 759,561, with 3,243 block files and 774 million
+transactions, the map took about 20 seconds and 2.7 GB of memory, while the
+node was syncing. Both numbers are to be measured again on an idle machine,
+and the memory is to be lowered: the map keeps more for each block than it
+needs.
 
 **Step 2: scan (the long step).** One task for each file number N reads
 `blk N` and `rev N` whole, on all cores. For each block of the main chain in
@@ -372,10 +384,12 @@ those of haskoin-store.
 ```
 src/Haskoin/Indexer/
   Node/        the node's files and the node itself
-    BlockFiles   records of blk files, the XOR key
-    UndoFiles    records of rev files, their checksum, the spent outputs
+    BlockFiles   pure: records of blk files, the XOR key
+    UndoFiles    pure: records of rev files, their checksum, the spent outputs
     ChainMap     pure: headers to main chain, block to undo record
+    BlocksFolder input/output: the files of the folder, the walk of all of them
     Rpc, Zmq     the two channels to the node
+  Kernel/      the bindings of the kernels in C
   Scan/        the fast scanner of a block
     Tx           limits of a transaction, its id
     Summary      pure: what one block changes
@@ -439,8 +453,9 @@ limits the build.
   with thousands of outputs).
 - **Undo records**: each undo record of Bitcoin Core ends with a checksum
   of the record and of the hash of the previous block. The indexer checks
-  it for every block it reads. A wrong pairing of a block and an undo record
-  cannot pass.
+  it for every block it reads. A record that is paired with a block of
+  another parent cannot pass. The checksum does not tell two blocks with the
+  same parent apart: edge case 4.
 - **Build against fold**: an index built at once over N blocks answers the
   same as an index built over fewer blocks and then folded up to N.
 - **Answers against haskoin-store**: on a regtest chain with
@@ -463,16 +478,30 @@ limits the build.
    as the key repeated, not as zeros. The reader stops at the first record
    that does not start with the network's magic bytes or does not fit in the
    file. A file that the node has left for the next one ends exactly at its
-   last record.
+   last record. A record that passes the end of its file is refused, and
+   bytes that are neither a record nor reserved space are reported.
 4. An undo file holds its records in the order in which the node first
    connected the blocks. This is not the order of the block file. It holds
    the records of blocks that left the main chain, and no record for a block
-   that was never connected. The blocks of the main chain in one block file
-   were connected in height order, so the pairing takes them by height and
-   goes forward through the records. A record belongs to a block when its
-   checksum is right for the hash of the block before. Two blocks with the
-   same parent that spend the same outputs have identical records, checksum
-   included: either record is correct for both.
+   that was never connected. A record does not name its block. The pairing
+   has two rules, and neither needs to know the main chain:
+   - When all the blocks of a block file are on one chain, the records of
+     its undo file belong to its lowest blocks, in height order, because the
+     node connects a block only after the block before it. No undo data is
+     read. Every file of a mainnet node that was synced once is paired this
+     way.
+   - Any other undo file is read whole. A record belongs to the block whose
+     parent makes its checksum right and whose count of transactions fits.
+
+   Whoever reads an undo record checks its checksum. If it fails in a file
+   that was paired by order, the file is paired again by the second rule.
+   The checksum cannot tell apart two blocks of one file with the same
+   parent and the same count of transactions. When their records are the
+   same bytes, either record is correct for both. When they are not, the
+   map lists the blocks as a doubt with each record they can have, and the
+   scanner settles it with the content of the blocks: the undo data must
+   have one output for each input. Such a doubt needs two rival blocks with
+   the same count of transactions in one file, so it is rare.
 5. The first block has no undo record. A coinbase has no entry in the undo
    record of its block.
 6. Two coinbase transactions of 2010 have the same id as two earlier ones.
@@ -496,7 +525,15 @@ limits the build.
     its blocks at other places: the check at the start sees it, and the
     indexer builds everything again.
 13. A block that the node announced can be incomplete in the files for a
-    moment. The indexer reads it again after a short wait.
+    moment. The walk of a file reads only the start of a record, so it
+    cannot see that. Whoever reads a block checks that its header has the
+    hash that the map gives, and checks the checksum of its undo record.
+    When a check fails, the indexer reads again after a short wait.
+14. Bitcoin Core before version 0.15 wrote undo records that give no height
+    for most spent outputs, and the node never writes its undo files again.
+    Step 3 of the first build needs the height. So the indexer refuses a
+    node whose undo files still hold such records, and asks for a
+    `-reindex` of the node.
 
 ## Build order
 

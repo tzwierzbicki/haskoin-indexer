@@ -116,7 +116,8 @@ reason.
 
 Read a file before any work on what its line names.
 
-No file yet.
+- `claude-notes/node-files.md`: before work that reads the node's block or
+  undo files, or that uses or changes the modules of `Haskoin.Indexer.Node`.
 
 ## Working notes
 
@@ -135,6 +136,13 @@ No file yet.
   `../haskoin-store/src/Haskoin/Store`.
 
 ### Traps
+
+- haskoin-core records have no field selectors: a module that reads
+  `header.prev` needs `OverloadedRecordDot` and the import `BlockHeader (..)`.
+- A record update of a field name that several types share is ambiguous:
+  build the value with its constructor.
+- For a timing, compile a throwaway program apart: `stack exec -- ghc -O2
+  -threaded -XGHC2024 -isrc -Icbits -outputdir DIR prog.hs cbits/*.c`.
 
 - After a change to `cc-options`, touch the `.c` files: Stack does not
   compile a C file again for new flags.

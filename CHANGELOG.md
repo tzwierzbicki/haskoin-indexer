@@ -5,3 +5,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
+
+### Added
+- Readers of the block files, the undo files and `xor.dat` of a Bitcoin Core
+  node, and the map of the chain that they give: the main chain, the place
+  of each block and of its undo record.
+- SHA-256 with the SHA instructions of x86-64 processors, and in plain C on
+  the others.

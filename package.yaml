@@ -37,12 +37,24 @@ ghc-options:
   - -Wpartial-fields
   - -Wredundant-constraints
 dependencies:
+  # The walks of several files of the node at once
+  - async ^>= 2.2.6
   - base ^>= 4.21.2.0
   - bytestring ^>= 0.12.2.0
+  # The decoder of the records of the node's files
+  - cereal ^>= 0.5.8.3
+  - containers ^>= 0.7
+  # Results evaluated whole, so that they do not keep the bytes of a file
+  - deepseq ^>= 1.5.1.0
+  - directory ^>= 1.3.10.1
+  - filepath ^>= 1.5.5.0
   # The types of the chain: blocks, transactions, scripts, addresses
   - haskoin-core ^>= 3.0.0
   # The JSON of the answers, which is the one of Haskoin Store
   - haskoin-store-data ^>= 4.0.0
+  # The square root that gives a public key of the undo files back its y
+  - secp256k1-haskell ^>= 3.0.0
+  - transformers ^>= 0.6.3.0
 library:
   source-dirs: src
   # The kernels in C. -O2 so that the C is always optimised, also when the
@@ -78,6 +90,10 @@ tests:
       - hspec ^>= 2.11.18
       # The SHA-256 of haskoin-core, to compare the kernel with
       - crypton ^>= 1.1.5
+      # The node's description of the regtest chain, in JSON
+      - aeson ^>= 2.2.5.1
       - QuickCheck ^>= 2.17.1.0
       # The hex of a digest, as haskoin-core writes it
       - text ^>= 2.1.4
+      # A temporary folder for a copy of the files of the regtest node
+      - unix ^>= 2.8.8.0
