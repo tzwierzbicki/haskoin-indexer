@@ -16,9 +16,9 @@ This document proposes the design of an indexer that answers every question
   never writes at a random place. I expect 15 to 30 minutes on the machine
   it is developed on (24 cores, 60 GB of memory, NVMe). This is an estimate.
   The part that exists is measured: that machine reads every block of the
-  chain and computes every transaction id in 3.3 minutes, and in 5.7
+  chain and computes every transaction id in 3.3 minutes, and in 4 to 6
   minutes when it may use 4 cores and 8 GB only. The indexer is not made
-  for that machine: principle 7.
+  for that machine (principle 7).
 - A **question of the wallet** costs a fixed, small number of disk reads:
   2 for the balance of an address, about 10 for a full transaction.
 - The indexer serves **the same HTTP routes and the same JSON as
@@ -33,7 +33,7 @@ in November 2026, as the scan of step 1 of the build order measured them:
 978,161 blocks, 1.49 billion transactions, 3.58 billion inputs, 4.04 billion
 outputs, 787 GB of block files and 110 GB of undo files. Witness data is 285
 GB of the block files, and 63% of the transactions have some. The sizes of
-the files of the indexer follow from these counts, but for the address
+the files of the indexer follow from these counts, except the address
 file, whose size is still my estimate.
 
 The formats of Bitcoin Core's block files, undo files and `xor.dat` are
@@ -129,6 +129,15 @@ blockchain.info routes of haskoin-store. They are not part of this design.
   in memory.
 - **Fold**: to write blocks of the tip layer into the settled files, once
   they are settled.
+- **Mempool layer**: the unconfirmed transactions of the node, kept in
+  memory.
+- **Table of blocks**: the file `blocks.dat`, which the indexer holds in
+  memory whole.
+- **Map of the chain**: the list of the blocks of the main chain, with the
+  place of each block and of its undo data in the node's files. The indexer
+  makes it from the node's files, as step 1 of the first build.
+- **Kernel**: one of the three small parts of the indexer that are written
+  in C, because they do almost all the processor work of the first build.
 
 ## The settled files
 
@@ -250,14 +259,14 @@ the others.
 
 **Step 3: spenders.** An input names the transaction it spends by id, and
 `spenders.dat` needs its number. A lookup for each of 3.58 billion inputs is
-the usual bottleneck of an indexer, and the undo data removes it here too:
-the undo record of an input gives the height of the block that made the
-spent output. So the spend records are grouped by range of height, about 500
-ranges. For one range, the ids of its transactions (24 MB) and its part of
-`spenders.dat` (32 MB) fit in memory. The task loads the ids, goes through
-the spend records of the range, and writes its part of `spenders.dat` in one
-piece. This step also sets one bit for each unspent output, in memory (0.5
-GB).
+the usual bottleneck of an indexer. The undo data removes this lookup, as it
+removed the lookup of the spent outputs in step 2: the undo record of an
+input gives the height of the block that made the spent output. So the spend
+records are grouped by range of height, about 500 ranges. For one range, the
+ids of its transactions (24 MB) and its part of `spenders.dat` (32 MB) fit
+in memory. The task loads the ids, goes through the spend records of the
+range, and writes its part of `spenders.dat` in one piece. This step also
+sets one bit for each unspent output, in memory (0.5 GB).
 
 **Step 4: addresses.** For each bucket of address keys: load it (about 170
 MB), sort it by key and transaction number, and write one record for each
@@ -274,7 +283,8 @@ has processors, unless an option says otherwise, and it chooses the count of
 ranges and of buckets so that the tasks that run at once fit in the memory
 it may use. More buckets make each of them smaller, at no other cost than
 more open files. A task of step 2 needs one block file and its undo file
-(about 150 MB together) and its buffers. The parts that do not shrink are
+(about 150 MB together) and its buffers, which hold the records that it
+writes. The parts that do not shrink are
 small: the table of blocks (0.2 GB) and one bit for each output (0.5 GB).
 The smallest machine the indexer supports has 4 cores and 8 GB of memory:
 the build must complete there, only slower.
@@ -292,12 +302,12 @@ No block failed in any run.
 | Transactions a second | 7.5 million | 4.4 million | 6.2 million |
 | Most memory, the map included | 4.4 GB | 1.4 GB | 2.0 GB |
 
-A task holds its file and 52 bytes for each transaction: 218 MB for the
-largest file. With 24 cores the drive limits the scan: the tasks spent four
-fifths of their time in the reads. With 4 cores, a task reads, then scans,
-so a core waits while its task reads: 8 tasks on 4 cores were 42% faster
-than 4. The first build must therefore read ahead of its scans, or run more
-tasks than cores.
+A task of this scan reads no undo file. It holds its block file and 52 bytes
+for each transaction: 218 MB at most. With 24 cores the drive limits the
+scan: the tasks spent four fifths of their time in the reads. With 4 cores,
+a task reads, then scans, so a core waits while its task reads: 8 tasks on 4
+cores were 42% faster than 4. The first build must therefore read ahead of
+its scans, or run more tasks than cores.
 
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
@@ -317,13 +327,14 @@ equal width hold equal amounts, and no merge is needed.
 
 The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
 to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
-busy. A slower drive or fewer cores make the build longer in proportion,
-and an encrypted drive can lower the rate. On the development machine,
-whose drive is encrypted, the scan of step 1 of the build order read the
-787 GB of the block files at 4.0 GB a second, with 24 tasks. The folder
-of the temporary files is an option: on a machine with a second drive, they
-can go there, which removes most of the writes from the drive that holds the
-blocks.
+busy. No build does that all the time, hence my estimate of 15 to 30 minutes
+for the whole build. A slower drive or fewer cores make the build longer in
+proportion, and an encrypted drive can lower the rate. The rate of the reads
+is measured: on the development machine, whose drive is encrypted, the scan
+of ids read the 787 GB of the block files at 4.0 GB a second, with 24 tasks.
+The rate of the writes is not measured yet. The folder of the temporary
+files is an option: on a machine with a second drive, they can go there,
+which removes most of the writes from the drive that holds the blocks.
 
 The node's files, the index and the temporary files need about 1.25 TB
 together during the build, and about 1 TB after it.
@@ -456,7 +467,7 @@ haskoin-store does for its own.
   kernel asks the processor once, at run time, whether it has them, and
   uses plain C when it has not.
 - **The scanner of step 2.** It takes one block file and its undo file in
-  memory, and fills buffers with the records of step 2. What is written so
+  memory, and fills buffers with the records of step 2. The code written so
   far finds each transaction, its sizes, its counts of inputs and outputs
   and its id, and computes the merkle root of each block. It reads the
   format as Bitcoin Core does, and refuses what Bitcoin Core refuses. On
@@ -629,9 +640,9 @@ limits the build.
    in `hw`.
 2. **The dependency on the node's undo files.** They make the first build
    parallel. Their format is internal to Bitcoin Core and can change with a
-   release. The checksum and the tests of step 1 would catch a change. The
-   alternative, all unspent outputs in memory, works with any node but reads
-   the blocks one after the other: hours, not minutes.
+   release. The checksum and the tests of the readers would catch a change.
+   The alternative, all unspent outputs in memory, works with any node but
+   reads the blocks one after the other: hours, not minutes.
 3. **Bitcoin first.** Bitcoin Cash Node descends from an old Bitcoin Core,
    so I expect the same file formats without the XOR mask, but I have not
    checked. It has no `sequence` channel, so its mempool would be read by
