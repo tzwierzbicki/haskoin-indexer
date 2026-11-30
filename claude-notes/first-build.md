@@ -36,6 +36,14 @@ build". The formats of the settled files have their own note.
   200: the regtest chain of 128 blocks has an empty range past its end.
 - A new kernel needs its line under `c-sources` in `package.yaml`.
 
+## Using step 5
+
+- `Build.Txids.buildTxids settings`, or `buildTxidsWithPlan` with a plan of
+  the caller. It needs the marker of step 2 and `txids.dat` only, and
+  writes `INDEX/txids`, `INDEX/txids.keys` and `BUILD/txids/complete`.
+- `deleteStarts` deletes `txids.dat` of step 2. Step 3 reads that file too:
+  set it only when step 3 is complete.
+
 ## Traps
 
 - `unix` 2.8.8.0 has no `pwrite`: each scan has a descriptor of its own for
@@ -52,9 +60,13 @@ build". The formats of the settled files have their own note.
 - Benchmark `first-build BLOCKS INDEX [--step N] [--build F] [--memory S]
   [--delete-spends] [--files A-B] [--scanners N] [--readers N]
   [--in-memory N] [--buffer S] [--key-buckets N] [--ranges N]`. `--step 3`
-  runs step 3 alone and cannot reach step 2: to run it again, delete
-  `BUILD/spenders/complete` only. It shares `bench/Measure.hs` with
+  or `--step 5` runs that step alone and cannot reach step 2. To run it
+  again, delete only its marker, `complete` in `BUILD/spenders` or
+  `BUILD/txids`. It shares `bench/Measure.hs` with
   `scan-chain`. Build it as `claude-notes/scanner.md` says, "Measuring".
+- A run inside a memory limit reads a file from the pages that an earlier
+  run outside the limit left: drop them first with `dd if=FILE
+  iflag=nocache count=0`, which changes nothing in the file.
 - `/tmp` of the development machine is memory. The output of a run goes to
   a folder on a drive, and is deleted after the run.
 

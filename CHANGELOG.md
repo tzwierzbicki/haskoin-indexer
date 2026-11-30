@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Step 3 of the first build writes the table of blocks, the file of
   spenders and one bit for each unspent output, with every spend checked
   against the chain, through a join kernel in C.
+- Step 5 of the first build writes the sorted file of transaction ids and
+  its table of first keys, with no temporary file.
 - Formats of the files of the index, with their writers and readers: the
   table of blocks, the flat arrays of transactions and spenders, the
   sorted file of transaction ids, the address file and the manifest.

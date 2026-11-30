@@ -3,7 +3,8 @@
 
 -- | The steps of the first build that exist, on a node's blocks folder,
 -- with what they cost: a tool of the developers. It maps the chain,
--- runs step 2, the scan, then step 3, the spenders, for the processors
+-- runs step 2, the scan, step 3, the spenders, and step 5, the file of
+-- transaction ids, for the processors
 -- of the runtime (@+RTS -N@) and a budget of memory, and prints the plan
 -- of each step, the files that it wrote and its cost, one fact a line,
 -- as @name: value@. It exits with a failure when a step stopped.
@@ -11,8 +12,9 @@
 -- > first-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--delete-spends] [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]
 --
 -- @--step@ runs one step alone, on what the steps before it left in the
--- two folders: 2 or 3. With @--step 3@ the program has no way to the
--- code of step 2, and writes nothing that step 2 wrote.
+-- two folders: 2, 3 or 5. With @--step 3@ or @--step 5@ the program has
+-- no way to the code of step 2, and writes nothing that step 2 wrote.
+-- Step 5 leaves @txids.dat@ of step 2 where it is.
 --
 -- The chain is the one of the marker of step 2, when the folders have
 -- one whose tip is in the node's files, and the best chain of the map
@@ -32,7 +34,7 @@
 --
 -- @--files@ scans some block files only, for a measure of step 2: the
 -- step then writes no marker, the flat files still have the size of the
--- whole chain, and step 3 does not run. The six options after it
+-- whole chain, and the later steps do not run. The six options after it
 -- replace a number of the plan of step 2, to compare plans.
 --
 -- The program deletes nothing else when it is done: the files of the
@@ -60,6 +62,8 @@ import Haskoin.Indexer.Build.ScanPlan
 import Haskoin.Indexer.Build.Spenders qualified as Spenders
 import Haskoin.Indexer.Build.SpendersFiles (SpendersMarker (..))
 import Haskoin.Indexer.Build.Tip (buildChain)
+import Haskoin.Indexer.Build.Txids qualified as Txids
+import Haskoin.Indexer.Build.TxidsFiles (TxidsMarker (..))
 import Haskoin.Indexer.Node.BlocksFolder
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Scan.Plan (FileBlocks (..), filesOfChain, firstTxNumbers)
@@ -127,6 +131,7 @@ main = do
   writeFile "/proc/self/clear_refs" "5"
   when (runs 2) (scanStep bench marker)
   when (runs 3 && isNothing options.fileRange) (spendersStep bench)
+  when (runs 5 && isNothing options.fileRange) (txidsStep bench)
   peak <- statusBytes "VmHWM"
   line "memory: peak resident bytes" peak
   line "memory: peak resident bytes, less those after the map" (peak - afterMap)
@@ -253,6 +258,42 @@ printSpendersCost marker cost time = do
   where
     threads = cost.reading + cost.indexing + cost.joining + cost.packing + cost.writing
 
+-- | Step 5, on what step 2 left: runs it, and prints its counts and its
+-- cost. Nothing here calls step 2.
+txidsStep :: Bench -> IO ()
+txidsStep bench = do
+  let settings = Txids.Settings {folders = bench.folders, machine = bench.machine, deleteStarts = False}
+  (result, time) <- timed (Txids.buildTxids settings)
+  case result of
+    Left failure -> putStrLn ("failed: " <> Txids.describeTxidsFailure failure) >> exitFailure
+    Right done -> do
+      line "txids: tip height" done.marker.tipHeight
+      line "txids: transactions" done.marker.transactions
+      line "txids: buckets" done.marker.buckets
+      case done.cost of
+        Nothing -> putStrLn "txids: nothing to do, the marker of this chain is there"
+        Just cost -> printTxidsCost cost time
+
+-- | What step 5 cost: its time, its passes, and the share of each kind
+-- of work in the time that the threads spent, summed.
+printTxidsCost :: Txids.TxidsCost -> Double -> IO ()
+printTxidsCost cost time = do
+  seconds "txids: seconds" time
+  seconds "txids: the pass that counts" cost.countPass
+  seconds "txids: the passes that make the records" cost.spreadPasses
+  seconds "txids: the sorts and the writes" cost.sortPasses
+  seconds "txids: the end of the step, the table and the writes to the drive" cost.finishing
+  line "txids: groups of buckets" cost.groups
+  line "txids: records of the smallest bucket" cost.smallestBucket
+  line "txids: records of the largest bucket" cost.largestBucket
+  line "txids: bytes read from the file of step 2" cost.bytesRead
+  line "txids: bytes written" cost.bytesWritten
+  forM_ [("reading", cost.reading), ("counting", cost.counting), ("spreading", cost.spreading), ("sorting", cost.sorting), ("tabling", cost.tabling), ("writing", cost.writing)] $ \(name, part) -> do
+    seconds (printf "txids: %s, seconds summed over the threads" name) part
+    printf "txids: share of %s, of the time of the threads: %.1f%%\n" (name :: String) (100 * part / max 1e-9 threads)
+  where
+    threads = cost.reading + cost.counting + cost.spreading + cost.sorting + cost.tabling + cost.writing
+
 -- | The files that the process has open.
 openFiles :: IO Int
 openFiles = length <$> listDirectory "/proc/self/fd"
@@ -307,7 +348,7 @@ parseOptions = \case
       "--build" : path : rest -> go options {buildPath = Just path} rest
       "--network" : name : rest -> maybe (Left ("no network " <> name)) (\net -> go options {chosenNetwork = net} rest) (netByName name)
       "--memory" : size : rest | Just bytes <- sizeBytes size -> go options {memoryLimit = Just bytes} rest
-      "--step" : n : rest | Just step <- readMaybe n, step `elem` [2, 3 :: Int] -> go options {onlyStep = Just step} rest
+      "--step" : n : rest | Just step <- readMaybe n, step `elem` [2, 3, 5 :: Int] -> go options {onlyStep = Just step} rest
       "--delete-spends" : rest -> go options {deleteSpends = True} rest
       "--files" : range : rest
         | (first, '-' : final) <- span isDigit range,
@@ -330,7 +371,7 @@ usage :: String
 usage =
   "\n\nfirst-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--delete-spends]\n\
   \            [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]\n\
-  \  --step           the one step to run, on what the steps before it left: 2, the scan, or 3, the spenders\n\
+  \  --step           the one step to run, on what the steps before it left: 2, the scan, 3, the spenders, or 5, the transaction ids\n\
   \  --build          the folder of the temporary files, instead of the index folder\n\
   \  --network        btc (the default), btctest, btctest4, btcreg, bch, ...\n\
   \  --memory         the memory that the whole program may use: bytes, or with M or G for MiB or GiB\n\

@@ -136,7 +136,7 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 - **Map of the chain**: the list of the blocks of the main chain, with the
   place of each block and of its undo data in the node's files. The indexer
   makes it from the node's files, as step 1 of the first build.
-- **Kernel**: one of the five small parts of the indexer that are written
+- **Kernel**: one of the six small parts of the indexer that are written
   in C, because they do almost all the processor work of the first build.
 
 ## The settled files
@@ -349,8 +349,26 @@ than the memory of a task: the records of one address need an order by
 transaction number only, so such a bucket can be cut by ranges of
 transaction number.
 
-**Step 5: transaction ids.** Group the id prefixes by their first bits, sort
-each group in memory, and write the base file.
+**Step 5: transaction ids.** The step reads `txids.dat` of step 2, which
+holds the first 8 bytes of the id of each transaction, and writes the
+`txids` file and its table of first keys. The records go to buckets by the
+first bits of the id, and a bucket holds about 64 MB: 267 buckets for
+mainnet. The ids are hashes, so the buckets are equal within 0.3%.
+
+The step writes no temporary file. A first pass over `txids.dat` counts the
+records of each bucket, so the place of every bucket in the file is known
+before it is sorted. Then, for each group of buckets that fits in the
+memory of the step, a pass reads `txids.dat` again and writes each record
+of the group at its place in one array. The threads sort the buckets of
+the group and write each at its place in the file. A machine with much
+memory has one group and reads `txids.dat` twice (24 GB). A machine with 8
+GB has three groups and reads it four times (48 GB). Bucket files would
+cost 18 GB of writes and as many reads, and writes are the slower of the
+two. Two small loops in C count the records and make them.
+
+The count of buckets depends on the count of transactions only, and each
+bucket starts a block of the file. So the file and its table are the same
+bytes on every machine, whatever its processors and its memory.
 
 **What the build takes from the machine.** The sizes above (about 500 ranges
 of height, buckets of about 170 MB) are examples for a machine with much
@@ -433,7 +451,7 @@ equal width hold equal amounts, and no merge is needed.
 | | Amount |
 |---|---|
 | Read from the node's files | 897 GB |
-| Temporary files, written then read | 245 GB from step 2, measured, and 18 GB in step 5 |
+| Temporary files, written then read | 257.4 GB from step 2 and 0.5 GB from step 3, measured |
 | Final files written | 96 GB |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
@@ -550,6 +568,7 @@ src/Haskoin/Indexer/
     Sort         the sort of an array of fixed-size records by a key
     Route        the copy of each record of an array to the buffer of its bucket
     Spend        the index of the transactions of a range and the join of step 3
+    Ids          the count of the ids of each bucket and the records of step 5
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -574,6 +593,9 @@ src/Haskoin/Indexer/
     BlocksFile   pure: the records of blocks.dat from the map and the totals
     Twins        which of two transactions with the same start of id is meant
     Spenders     input/output: step 3, from the files of step 2 to its own
+    TxidsPlan    pure: the buckets and the groups of step 5 from the machine
+    TxidsFiles   the files of step 5 and the marker
+    Txids        input/output: step 5, from txids.dat to the file of ids
   Files/       pure: one module for each settled file, its format, read and write
     Blocks, Txs, Spenders, Txids, Manifest
     Sorted       the blocks of a sorted file and the table of first keys
@@ -582,7 +604,7 @@ src/Haskoin/Indexer/
   Layers/      pure: tip layer, mempool layer, the join of the three layers
   Follow       new blocks, reorganisations, folds
   Web/         the 11 routes
-cbits/         the kernels in C: SHA-256, the scanner, the router, the sort, the join
+cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids
 bench/         tools of the developers: the scans and the steps of the build, measured
 ```
 
@@ -593,7 +615,7 @@ start to end, listen to the node.
 
 ### The kernels in C
 
-Haskell is the language of the indexer. Five small parts of the first build
+Haskell is the language of the indexer. Six small parts of the first build
 do almost all of its processor work, and they are written in C. I call them
 kernels. Cabal and Stack compile C files of a package with no other tool, as
 haskoin-store does for its own.
@@ -640,6 +662,12 @@ haskoin-store does for its own.
   measured on mainnet: the join took three quarters of the time of the
   threads, and step 3 took 99 seconds inside 4 cores, against 59 with the
   kernel.
+
+- **The ids of step 5.** Two loops: one counts the starts of ids of each
+  bucket, the other writes the record of each start, with its transaction
+  number, at its place in the array of its bucket. On one core the first
+  counts 1.5 to 2.1 billion starts a second, and the second makes 360 to
+  660 million records a second.
 
 Four rules keep the C small and safe:
 

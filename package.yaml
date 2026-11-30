@@ -68,6 +68,7 @@ library:
   # The kernels in C. -O2 so that the C is always optimised, also when the
   # Haskell is built without optimisation, as haskell-dev does.
   c-sources:
+    - cbits/haskoin_indexer_ids.c
     - cbits/haskoin_indexer_route.c
     - cbits/haskoin_indexer_scan.c
     - cbits/haskoin_indexer_sha256.c

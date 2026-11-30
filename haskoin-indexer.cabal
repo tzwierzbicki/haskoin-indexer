@@ -20,6 +20,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
+    cbits/haskoin_indexer_ids.h
     cbits/haskoin_indexer_route.h
     cbits/haskoin_indexer_scan.h
     cbits/haskoin_indexer_sha256.h
@@ -62,6 +63,9 @@ library
       Haskoin.Indexer.Build.SpendJoin
       Haskoin.Indexer.Build.Tip
       Haskoin.Indexer.Build.Twins
+      Haskoin.Indexer.Build.Txids
+      Haskoin.Indexer.Build.TxidsFiles
+      Haskoin.Indexer.Build.TxidsPlan
       Haskoin.Indexer.Build.UnspentBits
       Haskoin.Indexer.Files.Address.Build
       Haskoin.Indexer.Files.Address.Join
@@ -74,6 +78,7 @@ library
       Haskoin.Indexer.Files.Txids
       Haskoin.Indexer.Files.Txs
       Haskoin.Indexer.Files.Vlq
+      Haskoin.Indexer.Kernel.Ids
       Haskoin.Indexer.Kernel.Route
       Haskoin.Indexer.Kernel.Scan
       Haskoin.Indexer.Kernel.ScanRecords
@@ -102,6 +107,7 @@ library
   include-dirs:
       cbits
   c-sources:
+      cbits/haskoin_indexer_ids.c
       cbits/haskoin_indexer_route.c
       cbits/haskoin_indexer_scan.c
       cbits/haskoin_indexer_sha256.c
@@ -169,6 +175,9 @@ test-suite spec
       Haskoin.Indexer.Build.SpendJoinSpec
       Haskoin.Indexer.Build.TipSpec
       Haskoin.Indexer.Build.TwinsSpec
+      Haskoin.Indexer.Build.TxidsFilesSpec
+      Haskoin.Indexer.Build.TxidsPlanSpec
+      Haskoin.Indexer.Build.TxidsSpec
       Haskoin.Indexer.Build.UnspentBitsSpec
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.Files.Address.BuildSpec
@@ -184,6 +193,7 @@ test-suite spec
       Haskoin.Indexer.Files.TxsSpec
       Haskoin.Indexer.Files.VlqSpec
       Haskoin.Indexer.Hex
+      Haskoin.Indexer.Kernel.IdsSpec
       Haskoin.Indexer.Kernel.RouteSpec
       Haskoin.Indexer.Kernel.ScanRecordsSpec
       Haskoin.Indexer.Kernel.ScanSpec

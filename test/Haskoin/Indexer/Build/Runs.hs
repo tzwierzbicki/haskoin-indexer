@@ -22,6 +22,7 @@ module Haskoin.Indexer.Build.Runs
     plain,
     inOrder,
     scanInto,
+    scanRegtest,
     scanned,
 
     -- * Step 3
@@ -114,6 +115,13 @@ scanned :: Plan -> FilePath -> (ScanFolders -> Scanned -> IO a) -> IO a
 scanned plan path action =
   withFolderOf [] $ \out ->
     scanInto out plan path >>= either (fail . describeFailure) (action (foldersIn out))
+
+-- | Step 2 on the main chain of the regtest folder, into the folders of
+-- a test: its marker. One bucket of each kind and one range of heights,
+-- which is the least that a later step reads. A step that fails stops
+-- the test.
+scanRegtest :: FilePath -> IO Marker
+scanRegtest out = scanInto out inOrder blocksFolder >>= either (fail . describeFailure) (pure . (.marker))
 
 -- | Step 3 on what step 2 left in the folders of a test, with the
 -- survey of a folder of the regtest network, for this count of
