@@ -16,8 +16,8 @@
 --
 -- This module is the root of the library and exports nothing yet. What is
 -- written so far is in the modules below it: the readers of the node's
--- files under @Haskoin.Indexer.Node@, the scan of a block under
--- @Haskoin.Indexer.Scan@, and the bindings of the kernels in C under
+-- files under @Haskoin.Indexer.Node@, the scan of a block and of the
+-- whole chain under @Haskoin.Indexer.Scan@, and the bindings of the kernels in C under
 -- @Haskoin.Indexer.Kernel@. The design, with the modules to come, is
 -- in @architecture.md@ at the root of the package.
 module Haskoin.Indexer () where

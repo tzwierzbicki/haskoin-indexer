@@ -9,8 +9,10 @@
 -- This module only loads. It uses nothing of the code under test, and
 -- decodes nothing: a hash, a header or a script stays the hex text that
 -- the node gave. The one thing it does to the bytes of a file is to take
--- the mask off, with a few lines of its own. @test\/data\/regtest\/README.md@
--- says what each field holds and where each case is.
+-- the mask off, with a few lines of its own. It also copies files of the
+-- folder to a new folder, for a test that changes them.
+-- @test\/data\/regtest\/README.md@ says what each field holds and where
+-- each case is.
 module Haskoin.Indexer.RegtestData
   ( -- * The files of the node
     blocksFolder,
@@ -19,6 +21,7 @@ module Haskoin.Indexer.RegtestData
     loadUndoFile,
     loadUnmaskedBlockFile,
     loadBlocks,
+    withFolderOf,
 
     -- * The node's description of its chain
     NodeBlock (..),
@@ -39,6 +42,8 @@ module Haskoin.Indexer.RegtestData
   )
 where
 
+import Control.Exception (bracket)
+import Control.Monad (forM_)
 import Data.Aeson (FromJSON (..), Options (..), camelTo2, defaultOptions, eitherDecodeFileStrict, genericParseJSON)
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
@@ -48,6 +53,9 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Word (Word64)
 import GHC.Generics (Generic)
+import System.Directory (copyFile, getTemporaryDirectory, removeDirectoryRecursive)
+import System.FilePath ((</>))
+import System.Posix.Temp (mkdtemp)
 import Text.Printf (printf)
 
 -- | The folder of the regtest data, from the root of the package, where
@@ -94,6 +102,14 @@ loadBlocks = do
     blocksOf (number, file) = do
       bytes <- loadUnmaskedBlockFile number
       pure (Map.fromList [(b.hash, BS.take b.size (BS.drop b.offset bytes)) | b <- file.blocks])
+
+-- | Runs an action on a new folder that holds copies of these files of
+-- the regtest folder, such as @blk00000.dat@, then removes it.
+withFolderOf :: [FilePath] -> (FilePath -> IO a) -> IO a
+withFolderOf names action =
+  bracket (getTemporaryDirectory >>= \tmp -> mkdtemp (tmp </> "haskoin-indexer-blocks")) removeDirectoryRecursive $ \path -> do
+    forM_ names (\name -> copyFile (blocksFolder </> name) (path </> name))
+    action path
 
 -- | A block of @chain.json@ or of @stale.json@.
 data NodeBlock = NodeBlock

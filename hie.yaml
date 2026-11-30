@@ -6,3 +6,5 @@ cradle:
       component: "haskoin-indexer:exe:haskoin-indexer"
     - path: "./test"
       component: "haskoin-indexer:test:spec"
+    - path: "./bench"
+      component: "haskoin-indexer:bench:scan-chain"

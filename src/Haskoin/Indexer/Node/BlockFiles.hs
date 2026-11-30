@@ -68,6 +68,7 @@ module Haskoin.Indexer.Node.BlockFiles
     XorKey,
     xorKey,
     noXorKey,
+    xorKeyBytes,
     unmask,
 
     -- * A file and its records
@@ -115,6 +116,11 @@ xorKey bytes
 noXorKey :: XorKey
 noXorKey = XorKey (BS.replicate keySize 0)
 
+-- | The 8 bytes of a key, as @xor.dat@ holds them: for code that unmasks
+-- in other ways than 'unmask', such as the kernel in C.
+xorKeyBytes :: XorKey -> ByteString
+xorKeyBytes (XorKey key) = key
+
 -- | Bytes of a key.
 keySize :: Int
 keySize = 8
@@ -122,6 +128,11 @@ keySize = 8
 -- | The true bytes, from bytes as they are in a block or undo file. The
 -- offset is the place in the file of the first byte: the mask of a byte
 -- depends on its place. Masking again gives the bytes of the file back.
+--
+-- This plain function builds a mask as large as the bytes. It is the
+-- reference, and serves the walks, which unmask about 100 bytes at a
+-- time. For a block or a whole file,
+-- 'Haskoin.Indexer.Kernel.Scan.unmask' gives the same answer, in C.
 unmask :: XorKey -> Int -> ByteString -> ByteString
 unmask (XorKey key) offset bytes
   | BS.all (== 0) key = bytes

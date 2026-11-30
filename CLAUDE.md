@@ -142,7 +142,8 @@ Read a file before any work on what its line names.
 - haskoin-core records have no field selectors: a module that reads
   `header.prev` needs `OverloadedRecordDot` and the import `BlockHeader (..)`.
 - A record update of a field name that several types share is ambiguous:
-  build the value with its constructor.
+  build the value with its constructor. A module that reads `.field` of a
+  type of this library imports the type with `(..)`.
 - For a timing, compile a throwaway program apart: `stack exec -- ghc -O2
   -optc-O2 -threaded -XGHC2024 -isrc -Icbits -outputdir DIR prog.hs cbits/*.c`.
 - A haskoin-core hash has no exported constructor: `decode` its 32 bytes, or

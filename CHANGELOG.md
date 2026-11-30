@@ -13,5 +13,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Scanner of blocks in C: where each transaction is, its sizes, its counts
   of inputs and outputs and its id, with the merkle root of the block as
   the proof.
+- Scan of the whole main chain, several block files at once, with each
+  block checked against its merkle root.
 - SHA-256 with the SHA instructions of x86-64 processors, and in plain C on
   the others.

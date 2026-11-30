@@ -88,7 +88,8 @@ import Data.List (sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
-import Haskoin.Indexer.Node.BlockFiles
+import Haskoin.Indexer.Kernel.Scan (unmask)
+import Haskoin.Indexer.Node.BlockFiles hiding (unmask)
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Network.Data (Network)

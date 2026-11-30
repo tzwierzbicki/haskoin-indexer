@@ -181,6 +181,11 @@ spec = do
     it "scans nothing when it is given no place" $
       scanBlocks (block [plainTx "00000000"]) [] `shouldBe` []
 
+  describe "withBlockScans" $
+    it "gives the 132 blocks of blk00000.dat the scans of each block alone, as scanBlocks does" $ do
+      (bytes, places, alone) <- fileAndPlaces 0
+      withBlockScans bytes places (`shouldBe` alone)
+
   describe "unmask" $ do
     it "masks byte N of a file with byte N modulo 8 of the key" $
       -- Bytes 6, 7 and 8 of the file take bytes 6, 7 and 0 of the key

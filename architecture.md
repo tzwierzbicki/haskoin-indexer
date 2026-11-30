@@ -212,11 +212,11 @@ work among the chains whose every block but the first has an undo record:
 on a node that is syncing, it ends at the last block that the node
 connected. Number the blocks, then number the transactions with the counts.
 
-On a mainnet node at height 759,561, with 3,243 block files and 774 million
-transactions, the map took about 20 seconds and 2.7 GB of memory, while the
-node was syncing. Both numbers are to be measured again on an idle machine,
-and the memory is to be lowered: the map keeps more for each block than it
-needs.
+On a mainnet node at height 894,890, with about 4,800 block files, the map
+took 31 seconds and 3.6 GB of memory, while the node was syncing. Both
+numbers are to be measured again on an idle machine, and the memory is to
+be lowered: the map keeps more for each block than it needs, and it is the
+largest share of a machine with 8 GB.
 
 **Step 2: scan (the long step).** One task for each file number N reads
 `blk N` and `rev N` whole, on all cores. For each block of the main chain in
@@ -269,7 +269,24 @@ more open files. A task of step 2 needs one block file and its undo file
 (about 150 MB together) and its buffers. The parts that do not shrink are
 small: the table of blocks (0.2 GB) and one bit for each output (0.5 GB).
 The smallest machine the indexer supports has 4 cores and 8 GB of memory:
-the build must complete there, only slower. This is not measured yet.
+the build must complete there, only slower.
+
+The scan of ids, which is the part of step 2 that exists, was measured on
+300 block files of mainnet (40 GB, 70 million transactions), while the node
+was syncing, so both speeds are lower bounds:
+
+| | 24 cores | 4 cores, 8 GB allowed |
+|---|---|---|
+| Files scanned at once | 24 | 4 |
+| Speed | 3.6 GB a second | 2.2 GB a second |
+| Most memory, the map included | 6.6 GB | 3.9 GB |
+
+One task held 148 MB at its peak: the file, and 52 bytes for each
+transaction. With 24 cores the drive limits the scan: the tasks spent three
+quarters of their time in the reads. With 4 cores, a task reads, then
+scans, so a core waits while its task reads: 8 tasks on 4 cores were a
+third faster. The first build must therefore read ahead of its scans, or
+run more tasks than cores.
 
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
@@ -395,6 +412,9 @@ src/Haskoin/Indexer/
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     Reference    pure: the scan with the decoder of haskoin-core
+    Plan         pure: the chain by block file, the memory of a task, how many at once
+    Totals       pure: a block checked against the map, the totals of a scan
+    Chain        input/output: every file of the chain, several at once
     Summary      pure: what one block changes
   Build/       the first build, one module for each step
   Files/       one module for each settled file: its format, read and write
@@ -402,6 +422,7 @@ src/Haskoin/Indexer/
   Follow       new blocks, reorganisations, folds
   Web/         the 11 routes
 cbits/         the three kernels in C: SHA-256, the scanner, the sort
+bench/         tools of the developers: the scan of a whole chain, measured
 ```
 
 Pure code and input/output are apart. The formats, the block summary, the

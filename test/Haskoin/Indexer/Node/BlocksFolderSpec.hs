@@ -7,7 +7,6 @@
 -- @stale.json@ and @files.json@.
 module Haskoin.Indexer.Node.BlocksFolderSpec (spec) where
 
-import Control.Exception (bracket)
 import Control.Monad (forM, forM_)
 import Data.ByteString qualified as BS
 import Data.List (sort)
@@ -21,9 +20,7 @@ import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Indexer.RegtestData
 import Haskoin.Network.Constants (btc, btcRegTest)
 import Haskoin.Util (decodeHex, encodeHex)
-import System.Directory (copyFile, getTemporaryDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
-import System.Posix.Temp (mkdtemp)
 import Test.Hspec
 
 spec :: Spec
@@ -182,11 +179,3 @@ spec = do
 -- | The survey of the regtest folder, four files at a time.
 surveyRegtest :: IO Survey
 surveyRegtest = either (fail . show) pure =<< surveyFolder 4 =<< openBlocksFolder btcRegTest blocksFolder
-
--- | Runs an action on a new folder that holds copies of these files of
--- the regtest folder, then removes it.
-withFolderOf :: [FilePath] -> (FilePath -> IO a) -> IO a
-withFolderOf names action =
-  bracket (getTemporaryDirectory >>= \tmp -> mkdtemp (tmp </> "haskoin-indexer-blocks")) removeDirectoryRecursive $ \path -> do
-    forM_ names (\name -> copyFile (blocksFolder </> name) (path </> name))
-    action path

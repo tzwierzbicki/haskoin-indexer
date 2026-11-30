@@ -15,8 +15,9 @@ formats themselves are in the module headers and in
   `b.block.hash`. Nothing else guards a block that the node is still
   writing. Its undo data: `readUndo`, `checkUndo b.block.header.prev`, then
   `decodeUndo`.
-- A whole file in memory: `unmask key 0` on its bytes, then `bytesFile` for
-  the walks.
+- A whole file in memory: `Kernel.Scan.unmask key 0` on its bytes, or
+  `unmaskInPlace` on a buffer, then `bytesFile` for the walks.
+  `BlockFiles.unmask` is the slow reference that the tests compare with.
 - `decodeUndo` checks nothing against the block. The caller checks that the
   undo data has one output for each input. On a failed checksum in a file
   paired by order, `pairAgain`. On a `Doubt`, try its other records.

@@ -7,11 +7,14 @@ kernel does and what it refuses.
 
 ## Using the scanner
 
-- A whole file: read it into pinned memory, `unmaskInPlace`, then one call
-  of `scanBlocks` with the places of the chain map. Compare each
-  `merkleRoot` with `b.block.header.merkle` of the map: the kernel returns
-  the root and does not compare, because only the header of the map was
-  proven by its hash.
+- A whole chain: `Scan.Plan.filesOfChain`, `workerCount`, then
+  `Scan.Chain.scanChain`. One file: `scanFile`, which reads into memory of
+  the C heap, unmasks in place, scans in one call and checks each root.
+- The kernel returns the merkle root and does not compare it:
+  `Scan.Totals.checkBlock` compares it with `header.merkle` of the map,
+  because only the header of the map was proven by its hash.
+- `withBlockScans` frees the records when its action ends: the action must
+  force all that it keeps (`evaluate . force`).
 - The root proves the ids, not the witnesses: a changed witness byte gives
   the same ids and the same root.
 - `BlockScan.txs` of every block of one call shares one array: a scan that
@@ -33,6 +36,17 @@ kernel does and what it refuses.
   failed" or something else. The `Node` class of `generate.py` starts one.
 - The generators of haskoin-core make 1 to 5 inputs and outputs: counts of
   3 and 5 bytes are built by hand in `Kernel/ScanSpec.hs`.
+
+## Measuring
+
+- `bench/ScanChain.hs` is the benchmark `scan-chain`. `haskell-dev` does
+  not compile it. In a copy of the sources: `stack build --bench
+  --no-run-benchmarks`, then the binary of `stack path --dist-dir`, with
+  `BLOCKS_FOLDER [--network N] [--workers N] [--memory SIZE] [--files A-B]`.
+- The smallest machine, simulated: `systemd-run --user --scope -p
+  MemoryMax=8G -p MemorySwapMax=0 taskset -c 0-3 PROGRAM ... +RTS -N4`.
+- A read of many GB leaves the files in the page cache: a second run is not
+  a cold run.
 
 ## Not checked
 

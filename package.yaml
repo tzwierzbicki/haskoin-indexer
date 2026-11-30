@@ -77,6 +77,21 @@ executables:
       - -with-rtsopts=-N
     dependencies:
       - haskoin-indexer
+# Tools of the developers, which are not installed
+benchmarks:
+  # The scan of the main chain of a node's blocks folder, with its totals,
+  # its speed and its memory: bench/ScanChain.hs
+  scan-chain:
+    main: ScanChain.hs
+    source-dirs: bench
+    # All cores, as the first build. -T for the statistics of the
+    # collector, which the program prints.
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - '"-with-rtsopts=-N -T"'
+    dependencies:
+      - haskoin-indexer
 tests:
   spec:
     main: Spec.hs

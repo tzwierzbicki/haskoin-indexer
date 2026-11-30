@@ -30,7 +30,8 @@
 -- caller gives the bytes of the file, unmasked, and the place and the
 -- count of transactions of each block, which the map of the chain has.
 -- The records of all the blocks are one array, whose size is known before
--- the call from the counts. 'scanBlock' is the same call for one block.
+-- the call from the counts. 'scanBlock' is the same call for one block,
+-- and 'withBlockScans' the same call with an array that is freed at once.
 --
 -- The blocks of a call are independent. A block that the node is still
 -- writing is refused with a t'ScanError', and the others are scanned.
@@ -57,15 +58,19 @@
 --
 -- During a @safe@ call the collector can run, and it moves the memory
 -- that is not pinned. Every pointer given to the kernel is to pinned
--- memory: the bytes of a strict 'ByteString', and memory from
--- 'mallocForeignPtrArray', 'allocaArray' and 'withArrayLen'. Never give
+-- memory: the bytes of a strict 'ByteString', memory from
+-- 'mallocForeignPtrArray', 'allocaArray' and 'withArrayLen', and memory
+-- of the C heap from 'mallocArray', which the collector never moves.
+-- Never give
 -- these calls the bytes of an unpinned array, such as a
 -- 'Data.ByteString.Short.ShortByteString'.
 module Haskoin.Indexer.Kernel.Scan
   ( -- * Scanning blocks
     scanBlock,
     scanBlocks,
+    withBlockScans,
     BlockPlace (..),
+    recordCount,
     ScanError (..),
     Refusal (..),
 
@@ -78,13 +83,15 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BI
+import Control.Exception (bracket)
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.List (scanl')
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CSize (..))
-import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
-import Foreign.Marshal.Array (allocaArray, peekArray, withArrayLen)
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr_, withForeignPtr)
+import Foreign.Marshal.Alloc (free)
+import Foreign.Marshal.Array (allocaArray, mallocArray, peekArray, withArrayLen)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (Storable (..))
@@ -171,21 +178,61 @@ scanBlocks :: ByteString -> [BlockPlace] -> [Either ScanError BlockScan]
 scanBlocks bytes places = unsafePerformIO $ do
   -- Pinned, as the call is safe, and freed with the last scan that
   -- shares it
-  records <- mallocForeignPtrArray capacity
+  records <- mallocForeignPtrArray (capacity asked)
+  scanInto records bytes asked
+  where
+    asked = map kernelPlace places
+
+-- | 'scanBlocks' for the scan of a whole block file: the records are in
+-- memory that the garbage collector does not manage, which is freed as
+-- soon as the action ends. The action must keep nothing of the scans
+-- after it ends, not even a part of a t'BlockScan': evaluate what it
+-- keeps first.
+--
+-- Why: the records of a block file take up to 52 bytes for each 60
+-- bytes of the file, about 115 MB for a file of 134 MB. Memory of the
+-- collector that a scan held while a collection ran is freed only by a
+-- major collection, and a program that holds much, such as the map of
+-- the chain, runs one seldom: several scans at once can leave the
+-- records of many files behind them, and the memory of a scan then
+-- depends on when the collector runs.
+withBlockScans :: ByteString -> [BlockPlace] -> ([Either ScanError BlockScan] -> IO a) -> IO a
+withBlockScans bytes places action =
+  -- Not pinned memory of the collector but memory of the C heap, which
+  -- a safe call can use as well
+  bracket (mallocArray (capacity asked)) free $ \txs -> do
+    records <- newForeignPtr_ txs
+    action =<< scanInto records bytes asked
+  where
+    asked = map kernelPlace places
+
+-- | The count of records that the blocks at these places can have.
+capacity :: [KernelPlace] -> Int
+capacity asked = sum [fromIntegral place.txCount | place <- asked]
+
+-- | The count of records that a scan asks memory for, for the block at
+-- this place: its count of transactions, or none for a count that no
+-- block of its size can have, more than one for each 60 bytes, which the
+-- kernel refuses. A record takes 52 bytes.
+recordCount :: BlockPlace -> Int
+recordCount place = capacity [kernelPlace place]
+
+-- | Scans the blocks at these places with the records in this memory,
+-- which has room for 'capacity' records.
+scanInto :: ForeignPtr TxRecord -> ByteString -> [KernelPlace] -> IO [Either ScanError BlockScan]
+scanInto records bytes asked = do
   results <-
     withForeignPtr records $ \txs ->
       unsafeUseAsCStringLen bytes $ \(dat, size) ->
         withArrayLen asked $ \count kernelPlaces ->
           allocaArray count $ \blocks -> do
-            _ <- c_scanBlocks (castPtr dat) (fromIntegral size) kernelPlaces (fromIntegral count) txs (fromIntegral capacity) blocks
+            _ <- c_scanBlocks (castPtr dat) (fromIntegral size) kernelPlaces (fromIntegral count) txs (fromIntegral (capacity asked)) blocks
             peekArray count blocks
   pure (zipWith (blockScan records) firsts results)
   where
-    asked = map kernelPlace places
     -- Where the records of each block start: after those of the blocks
     -- before it, as the kernel puts them
     firsts = scanl' (+) 0 [fromIntegral place.txCount | place <- asked]
-    capacity = last firsts
 
 -- | The smallest size of a transaction in a block, in bytes: a version, one
 -- input with an empty script, one output with an empty script and a lock
@@ -305,14 +352,8 @@ unmask key offset bytes = unsafePerformIO $
 -- be pinned, and nothing else may read it before the call ends.
 unmaskInPlace :: XorKey -> Int -> Ptr Word8 -> Int -> IO ()
 unmaskInPlace key offset bytes size =
-  unsafeUseAsCStringLen (keyBytes key) $ \(keyPtr, _) ->
+  unsafeUseAsCStringLen (BlockFiles.xorKeyBytes key) $ \(keyPtr, _) ->
     c_unmask bytes (fromIntegral (max 0 size)) (castPtr keyPtr) (fromIntegral offset)
-
--- | The 8 bytes of a key. "Haskoin.Indexer.Node.BlockFiles" keeps them to
--- itself, and gives them as the mask of 8 zero bytes at the start of a
--- file.
-keyBytes :: XorKey -> ByteString
-keyBytes key = BlockFiles.unmask key 0 (BS.replicate 8 0)
 
 -- | @haskoin_indexer_scan_blocks@: scans the blocks at these places of a
 -- buffer, and gives the count of blocks that it refused.
