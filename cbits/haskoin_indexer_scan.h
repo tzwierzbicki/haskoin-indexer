@@ -291,11 +291,24 @@ size_t haskoin_indexer_scan_blocks(
  * pays to a bare public key, which has no address. So nothing here
  * computes on the curve, and a public key of these forms is not checked.
  *
- * A record is a plain structure in the byte order of the processor, with
- * no gap between its fields, and not a format of the index. Each kind has
- * the field that the next step sorts it by at a fixed place: one more
- * call can put the records of an array in buckets, the spend records by
- * height, the others by the first bits of their key.
+ * A record is a plain structure with no gap between its fields, and not a
+ * format of the index.
+ *
+ * The places of the transactions are the records of a flat file of the
+ * index, read back by their place: their numbers have the least
+ * significant byte first, as every number of the node's files has.
+ *
+ * The spend, funding and history records go to bucket files, and each
+ * bucket is sorted later by the sort kernel, which compares keys as
+ * unsigned bytes. So every number of these three records is bytes, with
+ * its most significant byte first, and each record starts with what it is
+ * sorted by: the first 12 bytes of a spend record, the first 16 of a
+ * history record and the first 20 of a funding record are a sort key as
+ * they are. The chain has 11 billion of these records: a later pass that
+ * only turned their bytes would be waste. The router kernel
+ * (haskoin_indexer_route.h) puts the records of an array in buckets by
+ * the number that their first 4 bytes are: the height of a spend record,
+ * and the start of the key of the two others.
  */
 
 /* Bytes of the start of an id that a record keeps. */
@@ -370,15 +383,17 @@ struct haskoin_indexer_scan_job {
 };
 
 /*
- * The place of a transaction: the two fields of the file of transactions
- * of the index. 8 bytes.
+ * The place of a transaction: the record of the file of transactions of
+ * the index, which the first build writes from this array as it is. 8
+ * bytes, with no gap between the fields, and each number with its least
+ * significant byte first, on any processor.
  */
 struct haskoin_indexer_scan_tx_place {
     /* the offset of the first byte of the transaction in its block */
-    uint32_t offset;
+    uint8_t offset[4];
     /* the position of its first output among the outputs of its block:
      * the count of the outputs of the transactions before it */
-    uint32_t first_output;
+    uint8_t first_output[4];
 };
 
 /* The first 8 bytes of the id of a transaction, in the byte order of the
@@ -387,51 +402,59 @@ struct haskoin_indexer_scan_tx_id {
     uint8_t prefix[HASKOIN_INDEXER_SCAN_ID_PREFIX];
 };
 
+/* Bytes of a number of 32 bits in a record of a bucket file. */
+#define HASKOIN_INDEXER_SCAN_NUMBER 4
+
 /*
  * An input that spends an output: which output, and who spends it. 20
- * bytes, with no gap between the fields. The next step finds the number
- * of the output from the height and the start of the id.
+ * bytes, with no gap between the fields, and each number with its most
+ * significant byte first. The next step finds the number of the output
+ * from the height and the start of the id: the first 12 bytes are its
+ * sort key.
  */
 struct haskoin_indexer_scan_spend {
+    /* The height of the block that made the output, from the undo data:
+     * above 0, and at most the height of the block of the input. */
+    uint8_t height[HASKOIN_INDEXER_SCAN_NUMBER];
     /* the first 8 bytes of the id of the transaction that made the
      * output, as the outpoint of the input has them */
     uint8_t id[HASKOIN_INDEXER_SCAN_ID_PREFIX];
-    /* The height of the block that made the output, from the undo data:
-     * above 0, and at most the height of the block of the input. */
-    uint32_t height;
     /* the index of the output in the transaction that made it */
-    uint32_t output;
+    uint8_t output[HASKOIN_INDEXER_SCAN_NUMBER];
     /* the number of the transaction of the input */
-    uint32_t spender;
+    uint8_t spender[HASKOIN_INDEXER_SCAN_NUMBER];
 };
 
 /*
  * An output that pays to an address. 28 bytes, with no gap between the
- * fields.
+ * fields, and each number with its most significant byte first. The first
+ * 20 bytes are its sort key: the outputs of an address in the order of
+ * the chain.
  */
 struct haskoin_indexer_scan_funding {
     uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY];
     /* the number of the transaction of the output */
-    uint32_t tx;
-    /* the index of the output in its transaction */
-    uint32_t output;
-    /* The amount in satoshis: a uint64_t in the byte order of the
-     * processor, to read and write with memcpy. It is bytes here because
-     * a field of 8 bytes would bring the record to 32 bytes, and the
-     * chain has 4 billion of them. */
+    uint8_t tx[HASKOIN_INDEXER_SCAN_NUMBER];
+    /* The position of the output among the outputs of its block: the
+     * count of the outputs of the transactions before, plus its index in
+     * its transaction. With the number of the first output of the block,
+     * it is the number of the output in the chain. */
+    uint8_t position[HASKOIN_INDEXER_SCAN_NUMBER];
+    /* the amount in satoshis, a number of 64 bits */
     uint8_t amount[8];
 };
 
 /*
  * A transaction that spends an output of an address. 16 bytes, with no
- * gap between the fields: the first 16 bytes of a funding record. An
- * address that a transaction spends from with several inputs has one
- * record for each input.
+ * gap between the fields: the first 16 bytes of a funding record, and a
+ * sort key as they are. An address that a transaction spends from with
+ * several inputs has one record for each input.
  */
 struct haskoin_indexer_scan_history {
     uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY];
-    /* the number of the transaction of the input */
-    uint32_t tx;
+    /* the number of the transaction of the input, with its most
+     * significant byte first */
+    uint8_t tx[HASKOIN_INDEXER_SCAN_NUMBER];
 };
 
 /* A count of records for each array of a scan with records. */

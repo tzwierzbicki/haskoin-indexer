@@ -70,13 +70,13 @@ _Static_assert(sizeof(struct haskoin_indexer_scan_tx_place) == 8 &&
 _Static_assert(sizeof(struct haskoin_indexer_scan_tx_id) == 8,
                "the start of an id is 8 bytes");
 _Static_assert(sizeof(struct haskoin_indexer_scan_spend) == 20 &&
-                   offsetof(struct haskoin_indexer_scan_spend, height) == 8 &&
+                   offsetof(struct haskoin_indexer_scan_spend, id) == 4 &&
                    offsetof(struct haskoin_indexer_scan_spend, output) == 12 &&
                    offsetof(struct haskoin_indexer_scan_spend, spender) == 16,
                "a spend record is 20 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_indexer_scan_funding) == 28 &&
                    offsetof(struct haskoin_indexer_scan_funding, tx) == 12 &&
-                   offsetof(struct haskoin_indexer_scan_funding, output) == 16 &&
+                   offsetof(struct haskoin_indexer_scan_funding, position) == 16 &&
                    offsetof(struct haskoin_indexer_scan_funding, amount) == 20,
                "a funding record is 28 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_indexer_scan_history) == 16 &&
@@ -184,6 +184,24 @@ static uint64_t little_endian(const uint8_t *bytes, unsigned width)
     for (unsigned i = 0; i < width; i++)
         number |= (uint64_t)bytes[i] << (8 * i);
     return number;
+}
+
+/* Writes a number in "width" bytes, 8 at most, with its least significant
+ * byte first: the order of the numbers of the node's files, and of the
+ * flat files of the index. */
+static void write_little_endian(uint8_t *bytes, uint64_t number, unsigned width)
+{
+    for (unsigned i = 0; i < width; i++)
+        bytes[i] = (uint8_t)(number >> (8 * i));
+}
+
+/* Writes a number in "width" bytes, 8 at most, with its most significant
+ * byte first: the order of the numbers of a record of a bucket file,
+ * which a sort by bytes then sorts as numbers. */
+static void write_big_endian(uint8_t *bytes, uint64_t number, unsigned width)
+{
+    for (unsigned i = 0; i < width; i++)
+        bytes[i] = (uint8_t)(number >> (8 * (width - 1 - i)));
 }
 
 /* The next "width" bytes as a little-endian number, or 0 after a refusal. */
@@ -401,6 +419,9 @@ struct emitter {
     uint32_t height;
     /* the number of the transaction at the cursor */
     uint32_t tx;
+    /* the count of the outputs of the block before the transaction at the
+     * cursor */
+    uint32_t first_output;
     /* The transaction at the cursor is the first of its block: its input
      * spends nothing, and the undo data has no entry for it. */
     int coinbase;
@@ -454,21 +475,24 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint)
     e->spent += amount;
 
     struct haskoin_indexer_scan_spend *spend = &out->spends[out->count.spends++];
+    write_big_endian(spend->height, height, sizeof spend->height);
     memcpy(spend->id, outpoint, ID_PREFIX);
-    spend->height = height;
-    spend->output = (uint32_t)little_endian(outpoint + HASH, 4);
-    spend->spender = e->tx;
+    write_big_endian(spend->output, little_endian(outpoint + HASH, 4),
+                     sizeof spend->output);
+    write_big_endian(spend->spender, e->tx, sizeof spend->spender);
 
     if (has_key && has_room(c, out->count.histories, out->capacity.histories)) {
         struct haskoin_indexer_scan_history *history =
             &out->histories[out->count.histories++];
         memcpy(history->key, key, ADDRESS_KEY);
-        history->tx = e->tx;
+        write_big_endian(history->tx, e->tx, sizeof history->tx);
     }
 }
 
 /* Writes the funding record of output "index" of the transaction at the
- * cursor, when its script has an address. */
+ * cursor, when its script has an address. The position of the output in
+ * its block fits in 32 bits, as the count of the outputs of a block
+ * does. */
 static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
                          uint64_t amount, const uint8_t *script, uint32_t size)
 {
@@ -480,9 +504,10 @@ static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
     struct haskoin_indexer_scan_funding *funding =
         &out->fundings[out->count.fundings++];
     memcpy(funding->key, key, ADDRESS_KEY);
-    funding->tx = e->tx;
-    funding->output = index;
-    memcpy(funding->amount, &amount, sizeof amount);
+    write_big_endian(funding->tx, e->tx, sizeof funding->tx);
+    write_big_endian(funding->position, e->first_output + index,
+                     sizeof funding->position);
+    write_big_endian(funding->amount, amount, sizeof funding->amount);
 }
 
 /* Writes the place and the start of the id of a transaction that was
@@ -495,8 +520,10 @@ static void emit_tx(struct cursor *c, struct emitter *e,
     struct haskoin_indexer_scan_records *out = e->out;
     if (!has_room(c, out->count.txs, out->capacity.txs))
         return;
-    out->tx_places[out->count.txs].offset = tx->offset;
-    out->tx_places[out->count.txs].first_output = first_output;
+    struct haskoin_indexer_scan_tx_place *place = &out->tx_places[out->count.txs];
+    write_little_endian(place->offset, tx->offset, sizeof place->offset);
+    write_little_endian(place->first_output, first_output,
+                        sizeof place->first_output);
     memcpy(out->tx_ids[out->count.txs].prefix, tx->id, ID_PREFIX);
     out->count.txs++;
 }
@@ -808,6 +835,7 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
         uint64_t before = amount;
         if (e != NULL) {
             e->tx = first_tx + i;
+            e->first_output = output_count;
             e->coinbase = i == 0;
             e->spent = 0;
         }

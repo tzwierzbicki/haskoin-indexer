@@ -1,0 +1,50 @@
+# The first build
+
+What to know before work on the modules of `Haskoin.Indexer.Build`, on the
+router kernel (`cbits/haskoin_indexer_route.*`, `Kernel/Route.hs`) or on
+the benchmark `first-build`. The design is in `architecture.md`, "The first
+build". The formats of the settled files have their own note.
+
+## Using step 2
+
+- `Build.Scan.scanToFiles settings folder chain doubts report`. The doubts
+  are `survey.pairing.doubts`: a `ChainMap` does not hold them.
+  `scanWithPlan` takes a plan of the caller, and `scanPart` scans some block
+  files and writes no marker: both are for tests and measures.
+- The plan is pure: `Build.ScanPlan.planScan` from a `Machine` (processors,
+  memory, open files) and the map. `planMemory` says what a plan holds.
+  `raiseOpenFiles` raises the soft limit of open files to the hard one.
+- The files and their records are in `Build/ScanFiles.hs`: `txs.dat` in the
+  index folder, and under `BUILD/scan` the flat files `txids.dat` and
+  `totals.dat`, the folders `spends`, `fundings`, `histories`, and the
+  marker `complete`, which holds the count of records of each bucket file.
+- A later step takes the size of a bucket from the marker, never from the
+  plan: all the records of one address are in one bucket, and some buckets
+  are 20 times the median.
+
+## Traps
+
+- `unix` 2.8.8.0 has no `pwrite`: each scan has a descriptor of its own for
+  a flat file, and does `fdSeek` then `fdWriteBuf`.
+- `fallocate` takes real space: a run of a part of the chain still holds
+  the whole of `txs.dat` and `txids.dat`, 24 GB on mainnet.
+- The messages of `describeFailure` are what the user reads when a build
+  stops. The tests pin them, and their wording is the maintainer's.
+- The marker names the chain by its tip only: a run with another plan and
+  the same tip does nothing.
+
+## Measuring
+
+- Benchmark `first-build BLOCKS INDEX [--build F] [--memory S] [--files
+  A-B] [--scanners N] [--readers N] [--in-memory N] [--buffer S]
+  [--key-buckets N] [--ranges N]`. It shares `bench/Measure.hs` with
+  `scan-chain`. Build it as `claude-notes/scanner.md` says, "Measuring".
+- `/tmp` of the development machine is memory. The output of a run goes to
+  a folder on a drive, and is deleted after the run.
+
+## Not checked
+
+- Step 2 was run on 300 block files of mainnet at a time, never on the
+  whole chain.
+- A hard limit of open files of 1,024, a budget too small for one scan,
+  and a full drive in the middle of the step were not run.

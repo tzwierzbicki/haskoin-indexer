@@ -41,7 +41,6 @@ import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe)
 import Data.Vector.Unboxed qualified as VU
-import GHC.Clock (getMonotonicTime)
 import GHC.Stats (RTSStats (..), getRTSStats)
 import Haskoin.Block.Common (BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Kernel.Scan (BlockPlace (..), unmask)
@@ -55,6 +54,7 @@ import Haskoin.Indexer.Scan.Reference (scanRecords)
 import Haskoin.Indexer.Scan.Totals
 import Haskoin.Network.Constants (btc, netByName)
 import Haskoin.Network.Data (Network)
+import Measure
 import System.Environment (getArgs)
 import System.Exit (die, exitFailure)
 import System.FilePath ((</>))
@@ -276,49 +276,6 @@ printTotals totals = do
         b.place.size
         (show b.failure)
 
--- | A line of a name and a number.
-line :: (Integral a) => String -> a -> IO ()
-line name value = printf "%s: %d\n" name (toInteger value)
-
--- | A line of a name and a time.
-seconds :: String -> Double -> IO ()
-seconds name = printf "%s: %.2f\n" name
-
--- | The result of an action and the time it took, in seconds.
-timed :: IO a -> IO (a, Double)
-timed action = do
-  start <- getMonotonicTime
-  result <- action
-  end <- getMonotonicTime
-  pure (result, end - start)
-
--- | A size of @\/proc\/self\/status@, such as @VmHWM@, in bytes.
-statusBytes :: String -> IO Int
-statusBytes = kibField "/proc/self/status"
-
--- | The bytes that the process read so far, from files and from anything
--- else: @rchar@ of @\/proc\/self\/io@. For the account of what a run
--- reads from the files of a node.
-bytesReadSoFar :: IO Int
-bytesReadSoFar = do
-  content <- readFile "/proc/self/io"
-  case [value | ["rchar:", value] <- map words (lines content)] of
-    value : _ | Just bytes <- readMaybe value -> pure bytes
-    _ -> die "/proc/self/io has no rchar"
-
--- | A size of @\/proc\/meminfo@, such as @MemAvailable@, in bytes.
-meminfoBytes :: String -> IO Int
-meminfoBytes = kibField "/proc/meminfo"
-
--- | The field of a file of @\/proc@ that gives a size in kB, which are
--- KiB: @VmHWM:   1234 kB@.
-kibField :: FilePath -> String -> IO Int
-kibField file name = do
-  content <- readFile file
-  case [value | field : value : _ <- map words (lines content), field == name <> ":"] of
-    value : _ | Just kib <- readMaybe value -> pure (kib * 1024)
-    _ -> die (file <> " has no " <> name)
-
 -- | The options from the arguments, or what is wrong with them.
 parseOptions :: [String] -> Either String Options
 parseOptions = \case
@@ -338,11 +295,6 @@ parseOptions = \case
       "--records" : rest -> go options {chosenScan = Records} rest
       "--agree" : n : rest | Just step <- readMaybe n, step > 0 -> go options {chosenScan = Agree step} rest
       argument : _ -> Left ("cannot read the argument " <> argument)
-
--- | A size in bytes, or in MiB or GiB with the suffix M or G.
-sizeBytes :: String -> Maybe Int
-sizeBytes size = case span isDigit size of
-  (digits, suffix) -> (*) <$> readMaybe digits <*> lookup suffix [("", 1), ("M", 2 ^ (20 :: Int)), ("G", 2 ^ (30 :: Int))]
 
 -- | How to call the program.
 usage :: String

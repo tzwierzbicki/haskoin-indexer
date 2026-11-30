@@ -29,6 +29,13 @@ module Haskoin.Indexer.RegtestData
     loadUndoRecords,
     withFolderOf,
 
+    -- * Copies that a test changes
+    regtestFiles,
+    changeByte,
+    cutFile,
+    zeroBytes,
+    putBytes,
+
     -- * The node's description of its chain
     NodeBlock (..),
     NodeTx (..),
@@ -156,6 +163,39 @@ withFolderOf names action =
   bracket (getTemporaryDirectory >>= \tmp -> mkdtemp (tmp </> "haskoin-indexer-blocks")) removeDirectoryRecursive $ \path -> do
     forM_ names (\name -> copyFile (blocksFolder </> name) (path </> name))
     action path
+
+-- | The files of the regtest folder that a scan reads: the key, the five
+-- block files and the five undo files.
+regtestFiles :: [FilePath]
+regtestFiles = "xor.dat" : [printf "%s%05d.dat" kind number | kind <- ["blk", "rev" :: String], number <- [0 .. 4 :: Int]]
+
+-- | Changes one bit of the byte at this offset of a file.
+changeByte :: FilePath -> Int -> IO ()
+changeByte path at = do
+  bytes <- BS.readFile path
+  BS.writeFile path (BS.take at bytes <> BS.singleton (BS.index bytes at `xor` 1) <> BS.drop (at + 1) bytes)
+
+-- | Cuts a file to this size.
+cutFile :: FilePath -> Int -> IO ()
+cutFile path size = BS.writeFile path . BS.take size =<< BS.readFile path
+
+-- | Sets the bytes of a file from an offset to the one before another to
+-- zero.
+zeroBytes :: FilePath -> Int -> Int -> IO ()
+zeroBytes path from to = do
+  bytes <- BS.readFile path
+  BS.writeFile path (BS.take from bytes <> BS.replicate (to - from) 0 <> BS.drop to bytes)
+
+-- | Puts these true bytes at an offset of a block or undo file of a copy
+-- of the folder, in the place of the bytes that are there: masked with
+-- the key of the @xor.dat@ of the copy, as the node writes them.
+putBytes :: FilePath -> FilePath -> Int -> ByteString -> IO ()
+putBytes folder name at bytes = do
+  key <- BS.readFile (folder </> "xor.dat")
+  file <- BS.readFile (folder </> name)
+  -- Byte N of the file has byte N modulo 8 of the key
+  let masked = BS.pack (zipWith xor (drop (at `mod` 8) (cycle (BS.unpack key))) (BS.unpack bytes))
+  BS.writeFile (folder </> name) (BS.take at file <> masked <> BS.drop (at + BS.length bytes) file)
 
 -- | A block of @chain.json@ or of @stale.json@.
 data NodeBlock = NodeBlock

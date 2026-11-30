@@ -79,12 +79,31 @@ spec = do
                 txIds = VS.fromList ["eb12242ee6d807b6", "9e6a0638b86a3635"],
                 -- The block is given transaction number 10 for its first
                 spends = VS.fromList [SpendRecord "1122334455667788" 3 2 11],
-                -- The SHA-256 of a914 bb...bb 87
-                fundings = VS.fromList [FundingRecord "bf6a7cd8fa4429337460836d" 11 0 3000000000],
+                -- The SHA-256 of a914 bb...bb 87. The first transaction
+                -- has the output at position 0 of the block, so this one
+                -- is at position 1.
+                fundings = VS.fromList [FundingRecord "bf6a7cd8fa4429337460836d" 11 1 3000000000],
                 -- The SHA-256 of 76a914 aa...aa 88ac, which the undo data
                 -- has as form 0 and 20 bytes
                 histories = VS.fromList [HistoryRecord "0ea5aa996d9cffea9ddd4202" 11]
               }
+      it "writes the place of each transaction as two numbers of 4 bytes, least significant byte first" $
+        -- Offsets 81 and 141 are 51 and 8d in hex, and the first outputs
+        -- are 0 and 1
+        fmap (bytesOf . (.txPlaces)) (kernelRecords btc (spending spentOutput))
+          `shouldBe` Right (hex ("51000000" <> "00000000" <> "8d000000" <> "01000000"))
+      it "writes a spend record as 20 bytes: the height, the start of the id, the index of the output and the spender, each number most significant byte first" $
+        -- Height 3, output 2, and transaction 11, which is 0b in hex
+        fmap (bytesOf . (.spends)) (kernelRecords btc (spending spentOutput))
+          `shouldBe` Right (hex ("00000003" <> "1122334455667788" <> "00000002" <> "0000000b"))
+      it "writes a funding record as 28 bytes: the address key, the transaction, the position in the block and the amount, each number most significant byte first" $
+        -- Transaction 11, position 1, and 3,000,000,000 satoshis, which
+        -- is b2d05e00 in hex
+        fmap (bytesOf . (.fundings)) (kernelRecords btc (spending spentOutput))
+          `shouldBe` Right (hex ("bf6a7cd8fa4429337460836d" <> "0000000b" <> "00000001" <> "00000000b2d05e00"))
+      it "writes a history record as 16 bytes: the address key, then the transaction, most significant byte first" $
+        fmap (bytesOf . (.histories)) (kernelRecords btc (spending spentOutput))
+          `shouldBe` Right (hex ("0ea5aa996d9cffea9ddd4202" <> "0000000b"))
       forM_ storedForms $ \(what, stored, keys) ->
         it ("gives " <> what) $
           fmap (map (.key) . VS.toList . (.histories)) (kernelRecords btc (spending ("06" <> "00" <> "32" <> stored)))
@@ -243,6 +262,10 @@ spec = do
           counterexample (show (BS.unpack script)) $
             BS.take 1 script == BS.singleton 0xef
               || addressKey (addressKinds bch) script == AddressKey.addressKey bch script
+
+-- | The bytes of an array of records, as the kernel wrote them.
+bytesOf :: (VS.Storable a) => VS.Vector a -> ByteString
+bytesOf records = BS.pack (VS.toList (VS.unsafeCast records))
 
 -- | The hash of the block before the block written by hand: any hash.
 parent :: BlockHash

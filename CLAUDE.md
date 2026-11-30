@@ -120,6 +120,9 @@ Read a file before any work on what its line names.
   undo files, or that uses or changes the modules of `Haskoin.Indexer.Node`.
 - `claude-notes/scanner.md`: before work that scans blocks, or that changes
   the scanner kernel in C, its record or its binding.
+- `claude-notes/first-build.md`: before work on the first build, the modules
+  of `Haskoin.Indexer.Build`, the router kernel, or the benchmark
+  `first-build`.
 
 ## Working notes
 
@@ -164,6 +167,12 @@ Read a file before any work on what its line names.
   are not part of GHC2024: a module that needs one names it in a pragma.
 - `haskell-dev docs` refuses an instance that names a constructor which its
   module does not export. Export the constructor with `pattern`.
+- `haskell-dev docs` also refuses `(t'Name')` right after a parenthesis, a
+  slash for emphasis, and a `t'Name'` link inside a grid table.
+- Two benchmarks in one `source-dirs` need explicit `other-modules` in
+  `package.yaml`, or hpack makes each main a module of the other.
+- Stack does not compile a file again after `touch`: prove "no warning" in
+  a scratch copy with `--ghc-options=-fforce-recomp`.
 - `+RTS -hT` gives a census of the heap by type without a profiling build.
 - An output that pays to a public key has no address: `outputAddress` of
   haskoin-core answers `Nothing` for it. It has no place in the address file.

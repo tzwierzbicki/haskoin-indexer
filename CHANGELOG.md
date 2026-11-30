@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Scanner writes the records of the first build: the places and ids of the
   transactions, the spends, and the fundings and histories by address key,
   with the fees of each block, from the block and undo files.
+- Step 2 of the first build writes its files: the records go to bucket
+  files through a router kernel in C, inside a memory budget, with a marker
+  when the step is complete.
 - Sort kernel in C for the first build: a radix sort in place of
   fixed-size records by a key of bytes.
 - SHA-256 with the SHA instructions of x86-64 processors, and in plain C on

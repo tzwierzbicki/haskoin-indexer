@@ -136,7 +136,7 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 - **Map of the chain**: the list of the blocks of the main chain, with the
   place of each block and of its undo data in the node's files. The indexer
   makes it from the node's files, as step 1 of the first build.
-- **Kernel**: one of the three small parts of the indexer that are written
+- **Kernel**: one of the four small parts of the indexer that are written
   in C, because they do almost all the processor work of the first build.
 
 ## The settled files
@@ -243,19 +243,40 @@ a value for it, and computes its id. It writes:
 - the two fields of each transaction, at their final place in `txs.dat`;
 - the first 8 bytes of each transaction id, in a temporary flat file by
   transaction number;
-- for each input, a spend record: the height of the block that made the
-  output it spends, the first 8 bytes of the id of the transaction that made
-  it, the output index, and the number of the spending transaction. Spend
-  records go to bucket files by range of height;
-- for each output with an address, a funding record: address key,
-  transaction number, output index, amount. For each input that spends an
-  output with an address, a history record: address key and transaction
-  number. Both go to bucket files by the first bits of the address key;
-- the totals of each block, for `blocks.dat`.
+- for each input, a spend record of 20 bytes: the height of the block that
+  made the output it spends, the first 8 bytes of the id of the transaction
+  that made it, the output index, and the number of the spending
+  transaction. Spend records go to bucket files by range of height;
+- for each output with an address, a funding record of 28 bytes: address
+  key, transaction number, position of the output among the outputs of its
+  block, amount. For each input that spends an output with an address, a
+  history record of 16 bytes: address key and transaction number. Both go
+  to bucket files by the first bits of the address key;
+- the totals of each block, for `blocks.dat`, in a temporary flat file by
+  height.
 
 The script and the amount of a spent output come from the undo record, in
 the order of the inputs. No lookup is needed, so each file is independent of
 the others.
+
+A funding record holds the position of its output in the block and not its
+index in the transaction. With the first output number of the block, which
+the table of blocks holds, the position gives the output number. So step 4
+finds the bit of an output with no read of `txs.dat`, which is 12 GB and
+does not fit in the memory of a small machine. The numbers of a record of a
+bucket file have their most significant byte first, so that the first bytes
+of a record are a sort key as they are.
+
+The scanner fills arrays, and a fourth small kernel in C, the router,
+copies each record of an array to the buffer of its bucket. A full buffer is
+appended to the file of its bucket with one write. Each bucket has one
+file, which every task appends to. Readers load block files ahead of the
+scans, so that no core waits for the drive.
+
+The step writes a marker last, after its files are on the drive: the tip of
+the chain, the counts, the ranges of height, and the count of records of
+each bucket file. A run that finds the marker of the same tip does nothing.
+Any other run deletes the files of step 2 and starts the step again.
 
 **Step 3: spenders.** An input names the transaction it spends by id, and
 `spenders.dat` needs its number. A lookup for each of 3.58 billion inputs is
@@ -272,6 +293,16 @@ sets one bit for each unspent output, in memory (0.5 GB).
 MB), sort it by key and transaction number, and write one record for each
 address. The bit of step 3 says which outputs are unspent. The buckets are
 in key order, so the base file is the buckets one after the other.
+
+The buckets are not of equal size, although the keys are hashes: all the
+records of one address are in one bucket, and some addresses have millions
+of records. On 300 block files of 2026, one address had 6.0 of the 192.5
+million funding records, and 6 of 449 buckets were 14 to 22 times the
+median. More buckets do not help. So step 4 takes the size of each bucket
+from the marker of step 2, and it has a path for a bucket that is larger
+than the memory of a task: the records of one address need an order by
+transaction number only, so such a bucket can be cut by ranges of
+transaction number.
 
 **Step 5: transaction ids.** Group the id prefixes by their first bits, sort
 each group in memory, and write the base file.
@@ -309,22 +340,37 @@ a task reads, then scans, so a core waits while its task reads: 8 tasks on 4
 cores were 42% faster than 4. The first build must therefore read ahead of
 its scans, or run more tasks than cores.
 
-The scan with records, which is the whole of step 2 but the writing of
-its files, was measured on ranges of 100 block files of the same node (13.3
-GB of blocks and 2.0 GB of undo data for each range), with the machine
-idle. No block failed.
+Step 2 as a whole, with its files written to the drive that holds the
+node, was measured on 300 block files of the same node (40 GB of blocks and
+6 GB of undo data), with the machine idle. No block failed.
 
-| | 24 cores | 4 cores, 8 GB allowed | 4 cores, 8 GB allowed |
-|---|---|---|---|
-| Files scanned at once | 24 | 4 | 8 |
-| Speed, blocks and undo data | 3.1 to 3.8 GB a second | 2.0 GB a second | 2.4 GB a second |
-| Most memory, the map included | 4.6 GB | 1.4 GB | 1.9 GB |
+| | 24 cores | 4 cores, 8 GB allowed |
+|---|---|---|
+| Scans at once, and readers ahead | 24 and 24 | 4 and 4 |
+| Time | 19 seconds | 24 seconds |
+| Speed, blocks read | 2.4 GB a second | 1.9 GB a second |
+| Bucket files written | 12.3 GB | 11.4 GB |
+| Most memory, above the map | 10.1 GB | 2.4 GB |
+| Buckets of address keys, ranges of height | 449, 293 | 335, 219 |
+| Most open files | 1,369 | 927 |
 
-A task of this scan holds 170 MB: its block file, its undo file and 13 MB
-of arrays for the records. The records of 100 block files take 4.4 to 4.9
-GB, a third of the bytes of their blocks: 16 bytes for each transaction, 20
-for a spend record, 28 for a funding record and 16 for a history record.
-For the whole chain this gives 254 GB of temporary files at most.
+With 24 cores the drive limits the step: the tasks spent 71% of their time
+in the reads, 16% in the scanner, 2% in the router and 7% in the writes.
+With 4 cores the reads took 49% and the scanner 39%. From these rates, step
+2 of the whole chain takes about 6 minutes with 24 cores and about 8
+minutes inside 4 cores and 8 GB. This is a projection: the whole chain has
+not been run yet.
+
+The plan of the step is computed from the processors, the memory budget
+and the open files that the system allows. A later task gets an equal share
+of the memory that is left after the bits of the outputs and the table of
+blocks. A bucket is planned at half of that share, so that the true counts
+can be twice the estimate without harm. The estimate comes from the bytes
+of the block files: 4,600 inputs and 5,200 outputs for each million bytes,
+where mainnet has 4,550 and 5,130. A scan with records holds 170 MB: its
+block file, its undo file and 13 MB of arrays. The bucket files of the
+whole chain take 224 to 243 GB, projected from the samples, and the two
+flat files 24 GB.
 
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
@@ -338,7 +384,7 @@ equal width hold equal amounts, and no merge is needed.
 | | Amount |
 |---|---|
 | Read from the node's files | 897 GB |
-| Temporary files, written then read | 254 GB at most |
+| Temporary files, written then read | about 255 GB |
 | Final files written | 96 GB |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
@@ -453,6 +499,7 @@ src/Haskoin/Indexer/
     Scan         the scan of many blocks of a file in one call, the unmasking
     ScanRecords  the scan that fills the arrays of the records of step 2
     Sort         the sort of an array of fixed-size records by a key
+    Route        the copy of each record of an array to the buffer of its bucket
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -462,13 +509,18 @@ src/Haskoin/Indexer/
     Totals       pure: a block checked against the map, the totals of a scan
     Chain        input/output: every file of the chain, several at once
     Summary      pure: what one block changes
-  Build/       the first build, one module for each step
+  Build/       the first build
+    ScanPlan     pure: tasks, buckets and ranges from the machine and the map
+    ScanFiles    the files of step 2, their records and the marker
+    BucketFiles  input/output: the open bucket files of one kind
+    Doubt        pure: which undo record of a doubt the chain holds
+    Scan         input/output: step 2, from the map to its files
   Files/       one module for each settled file: its format, read and write
   Layers/      pure: tip layer, mempool layer, the join of the three layers
   Follow       new blocks, reorganisations, folds
   Web/         the 11 routes
-cbits/         the three kernels in C: SHA-256, the scanner, the sort
-bench/         tools of the developers: the scan of a whole chain, measured
+cbits/         the four kernels in C: SHA-256, the scanner, the router, the sort
+bench/         tools of the developers: the scans and step 2, measured
 ```
 
 Pure code and input/output are apart. The formats, the block summary, the
@@ -478,7 +530,7 @@ start to end, listen to the node.
 
 ### The kernels in C
 
-Haskell is the language of the indexer. Three small parts of the first build
+Haskell is the language of the indexer. Four small parts of the first build
 do almost all of its processor work, and they are written in C. I call them
 kernels. Cabal and Stack compile C files of a package with no other tool, as
 haskoin-store does for its own.
@@ -502,6 +554,12 @@ haskoin-store does for its own.
   core in the kernel: 1.6 GB a second for one thread. The scan with records
   agrees with the Haskell reference on 147,981 blocks of 48 files of
   mainnet, from 2009 to 2026, and one thread scans about 1 GB a second.
+- **The router of step 2.** It copies each record of an array to the
+  buffer of its bucket: by the first bits of the address key, in ranges of
+  the same width, or by a table from the height to its range. It stops when
+  a buffer is full, and its caller writes that buffer and calls again. I
+  added it to the three kernels of the first design when the scan showed
+  11 billion records to route.
 - **The sort of steps 4 and 5.** It sorts an array of fixed-size records in
   place, by a key that is a range of bytes of each record, compared as
   unsigned bytes. So a number in a key is written with its most significant
@@ -587,10 +645,14 @@ limits the build.
    The checksum cannot tell apart two blocks of one file with the same
    parent and the same count of transactions. When their records are the
    same bytes, either record is correct for both. When they are not, the
-   map lists the blocks as a doubt with each record they can have, and the
-   scanner settles it with the content of the blocks: the undo data must
-   have one output for each input. Such a doubt needs two rival blocks with
-   the same count of transactions in one file, so it is rare.
+   map lists the blocks as a doubt with each record they can have. Step 2
+   of the first build settles it: it tries every record of the doubt on the
+   block, and the scanner refuses a record that has not one output for each
+   input. When the scanner accepts several records that differ, the chain
+   decides: the block at the height that the undo data names must hold that
+   output, with that amount and that script. A doubt that no record
+   settles stops the build. Such a doubt needs two rival blocks with the
+   same count of transactions in one file, so it is rare.
 5. The first block has no undo record. A coinbase has no entry in the undo
    record of its block.
 6. Two coinbase transactions of 2010 have the same id as two earlier ones.

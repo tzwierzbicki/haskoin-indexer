@@ -221,10 +221,11 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
   fees <- in64Bits "the fees" (sum (map (.fee) entries))
   let spends = concatMap (.spends) entries
       histories = concat [[HistoryRecord key number | Just key <- map (storedKey network) outputs] | ((number, _, _), outputs) <- zip spenders spent]
+      -- The position of an output is its rank among the outputs of the
+      -- block
       fundings =
-        [ FundingRecord key number index output.value
-        | (number, tx) <- zip numbers block.txs,
-          (index, output) <- zip [0 ..] tx.outputs,
+        [ FundingRecord key number position output.value
+        | (position, (number, output)) <- zip [0 ..] [(number, output) | (number, tx) <- zip numbers block.txs, output <- tx.outputs],
           Just key <- [addressKey network output.script]
         ]
   pure

@@ -426,6 +426,22 @@ static size_t scan_sample(const struct sample *s, struct damage d,
     return done;
 }
 
+/* A number of 32 bits of a record of a bucket file: its most significant
+ * byte is first. */
+static uint32_t number(const uint8_t bytes[HASKOIN_INDEXER_SCAN_NUMBER])
+{
+    return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 |
+           (uint32_t)bytes[2] << 8 | bytes[3];
+}
+
+/* A number of the place of a transaction: its least significant byte is
+ * first. */
+static uint32_t place_number(const uint8_t bytes[4])
+{
+    return (uint32_t)bytes[3] << 24 | (uint32_t)bytes[2] << 16 |
+           (uint32_t)bytes[1] << 8 | bytes[0];
+}
+
 /* The records of a block that was accepted are within the capacity of
  * their arrays, their counts are those of the result, and each names a
  * transaction of the block. */
@@ -446,18 +462,21 @@ static int records_hold(const records_t *r, const block_t *result,
         return 0;
     uint32_t end = FIRST_TX + result->tx_count;
     for (size_t i = 0; i < r->count.txs; i++)
-        if (r->tx_places[i].offset >= block_size ||
-            r->tx_places[i].first_output >= result->output_count)
+        if (place_number(r->tx_places[i].offset) >= block_size ||
+            place_number(r->tx_places[i].first_output) >= result->output_count)
             return 0;
     for (size_t i = 0; i < r->count.spends; i++)
-        if (r->spends[i].spender <= FIRST_TX || r->spends[i].spender >= end)
+        if (number(r->spends[i].spender) <= FIRST_TX ||
+            number(r->spends[i].spender) >= end)
             return 0;
     for (size_t i = 0; i < r->count.fundings; i++)
-        if (r->fundings[i].tx < FIRST_TX || r->fundings[i].tx >= end ||
-            r->fundings[i].output >= result->output_count)
+        if (number(r->fundings[i].tx) < FIRST_TX ||
+            number(r->fundings[i].tx) >= end ||
+            number(r->fundings[i].position) >= result->output_count)
             return 0;
     for (size_t i = 0; i < r->count.histories; i++)
-        if (r->histories[i].tx <= FIRST_TX || r->histories[i].tx >= end)
+        if (number(r->histories[i].tx) <= FIRST_TX ||
+            number(r->histories[i].tx) >= end)
             return 0;
     return 1;
 }

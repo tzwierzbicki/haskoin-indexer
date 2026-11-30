@@ -21,8 +21,12 @@ kernel does and what it refuses.
 - The scan with records asks for the worst-case room of a block before it
   scans it, and returns at a block that does not fit: `withRecordScans`
   empties the arrays and calls again. No block is scanned twice.
-- A block whose undo record is refused is a failed block: the scan does not
-  try the other records of a `Doubt` yet.
+- A funding, history or spend record is bytes with numbers most
+  significant first, read and written byte by byte (`Scan/BuildRecord.hs`).
+  A funding record holds the position of the output in its block, not its
+  index in the transaction.
+- `scanChainRecords` reports a refused undo record as a failed block. The
+  doubts are settled one level up, in `Build.Scan` (`Build/Doubt.hs`).
 - `withBlockScans` frees the records when its action ends: the action must
   force all that it keeps (`evaluate . force`).
 - The root proves the ids, not the witnesses: a changed witness byte gives

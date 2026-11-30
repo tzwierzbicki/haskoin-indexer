@@ -118,12 +118,11 @@ recordsAgainstTheNode scan = do
                      | (number, tx) <- numbered asked node,
                        NodeInput {txid = Just txid, vout = Just vout, prevout = Just spent} <- tx.inputs
                      ]
-    it "gives a funding record to each output that the node gives an address, and to no other" $
+    it "gives a funding record to each output that the node gives an address, and to no other, with its rank among the outputs of its block" $
       everyBlock scan $ \node asked scanned ->
         VS.toList scanned.fundings
-          `shouldBe` [ FundingRecord (keyOf output.script) number index output.amount
-                     | (number, tx) <- numbered asked node,
-                       (index, output) <- zip [0 ..] tx.outputs,
+          `shouldBe` [ FundingRecord (keyOf output.script) number position output.amount
+                     | (position, (number, output)) <- zip [0 ..] [(number, output) | (number, tx) <- numbered asked node, output <- tx.outputs],
                        Just _ <- [output.address]
                      ]
     it "gives a history record to each input that spends an output that the node gives an address, and to no other" $ do
@@ -188,13 +187,16 @@ recordsAgainstTheNode scan = do
               -- Output 0 of the coinbase of block 1
               spends = VS.fromList [SpendRecord "a91df09c9aacb4d6" 1 0 122],
               -- Outputs 1, 2 and 3 of transaction 122 pay to a public
-              -- key, to nobody and to a bare multisig script
+              -- key, to nobody and to a bare multisig script. The
+              -- coinbase has one output, at position 0 of the block, so
+              -- outputs 0, 4 and 5 of transaction 122 are at positions
+              -- 1, 5 and 6.
               fundings =
                 VS.fromList
                   [ FundingRecord "25789d94d149e1744e764691" 121 0 5000000000,
-                    FundingRecord "046351c919a81ecf8b96ffc8" 122 0 1000000000,
-                    FundingRecord "baf3e6018197507338ce2272" 122 4 200000000,
-                    FundingRecord "25789d94d149e1744e764691" 122 5 3549990000
+                    FundingRecord "046351c919a81ecf8b96ffc8" 122 1 1000000000,
+                    FundingRecord "baf3e6018197507338ce2272" 122 5 200000000,
+                    FundingRecord "25789d94d149e1744e764691" 122 6 3549990000
                   ],
               histories = VS.fromList [HistoryRecord "25789d94d149e1744e764691" 122]
             }
@@ -234,20 +236,22 @@ recordsAgainstTheNode scan = do
       -- Transaction 140 of the chain. Outputs 4 to 7 pay to a public key,
       -- 11 and 13 are bare multisig scripts, and 12 and 16 are not
       -- standard. Output 14 is a pay-to-anchor script and output 15 a
-      -- witness program of version 2: both have an address.
+      -- witness program of version 2: both have an address. The coinbase
+      -- of the block has two outputs, so output N is at position N + 2
+      -- of the block, and the first 19 outputs end before position 21.
       Just scanned <- scan <$> askedAt 126
-      [funding | funding <- VS.toList scanned.fundings, funding.tx == 140, funding.output < 19]
-        `shouldBe` [ FundingRecord "25789d94d149e1744e764691" 140 0 0,
-                     FundingRecord "7958612b3d0f7ce16857014c" 140 1 1,
-                     FundingRecord "baf3e6018197507338ce2272" 140 2 10,
-                     FundingRecord "208bacab984bfad4563a3242" 140 3 100,
-                     FundingRecord "81b2b2708d8abf16b0fb9ac7" 140 8 10000000,
-                     FundingRecord "d348adb1a5aab5aa8c20b815" 140 9 100000000,
-                     FundingRecord "5d323a2d04f7e73e5df2df98" 140 10 1000000000,
-                     FundingRecord "a6fe0f77b8f1ea889782e640" 140 14 546,
-                     FundingRecord "a1ef8cda689170360426a97d" 140 15 200000000,
-                     FundingRecord "4a2b680cbe48804e84277348" 140 17 2500000000,
-                     FundingRecord "eb0aa8f67bbe40a743e0ece8" 140 18 123456789
+      [funding | funding <- VS.toList scanned.fundings, funding.tx == 140, funding.position < 21]
+        `shouldBe` [ FundingRecord "25789d94d149e1744e764691" 140 2 0,
+                     FundingRecord "7958612b3d0f7ce16857014c" 140 3 1,
+                     FundingRecord "baf3e6018197507338ce2272" 140 4 10,
+                     FundingRecord "208bacab984bfad4563a3242" 140 5 100,
+                     FundingRecord "81b2b2708d8abf16b0fb9ac7" 140 10 10000000,
+                     FundingRecord "d348adb1a5aab5aa8c20b815" 140 11 100000000,
+                     FundingRecord "5d323a2d04f7e73e5df2df98" 140 12 1000000000,
+                     FundingRecord "a6fe0f77b8f1ea889782e640" 140 16 546,
+                     FundingRecord "a1ef8cda689170360426a97d" 140 17 200000000,
+                     FundingRecord "4a2b680cbe48804e84277348" 140 19 2500000000,
+                     FundingRecord "eb0aa8f67bbe40a743e0ece8" 140 20 123456789
                    ]
     it "gives 161 history records for the 280 inputs of tx 1 of block 130, and its fee of 54,321 satoshis" $ do
       Just scanned <- scan <$> askedAt 130

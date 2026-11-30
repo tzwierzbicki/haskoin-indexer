@@ -10,8 +10,6 @@
 -- transactions of all its blocks, each comment names the expression.
 module Haskoin.Indexer.Scan.ChainSpec (spec) where
 
-import Data.ByteString qualified as BS
-import Data.Bits (xor)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Vector.Storable qualified as VS
@@ -245,10 +243,6 @@ withoutBlock240 =
       failed = []
     }
 
--- | The files of the regtest folder that a scan reads.
-regtestFiles :: [FilePath]
-regtestFiles = "xor.dat" : [fileName kind n | kind <- [BlockFile, UndoFile], n <- [0 .. 4]]
-
 -- | The scan of these files of a folder of the regtest network.
 scanFolder :: Int -> FilePath -> [FileBlocks] -> IO (FileScan Totals)
 scanFolder workers path files = do
@@ -263,20 +257,3 @@ scanRecordsOf workers path sink files = do
   folder <- openBlocksFolder btcRegTest path
   numbers <- firstTxNumbers <$> chainOf blocksFolder
   scanChainRecords workers folder numbers files sink (\_ _ -> pure ())
-
--- | Changes one bit of the byte at this offset of a file.
-changeByte :: FilePath -> Int -> IO ()
-changeByte path at = do
-  bytes <- BS.readFile path
-  BS.writeFile path (BS.take at bytes <> BS.singleton (BS.index bytes at `xor` 1) <> BS.drop (at + 1) bytes)
-
--- | Cuts a file to this size.
-cutFile :: FilePath -> Int -> IO ()
-cutFile path size = BS.writeFile path . BS.take size =<< BS.readFile path
-
--- | Sets the bytes of a file from an offset to the one before another to
--- zero.
-zeroBytes :: FilePath -> Int -> Int -> IO ()
-zeroBytes path from to = do
-  bytes <- BS.readFile path
-  BS.writeFile path (BS.take from bytes <> BS.replicate (to - from) 0 <> BS.drop to bytes)
