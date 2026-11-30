@@ -5,12 +5,12 @@ server, in the place of haskoin-store, and has no database. It reads the
 block and undo files of a Bitcoin Core node on the same machine, which must
 not be pruned. It keeps flat arrays and sorted files of its own for the
 blocks that are 100 or more below the best block, and the last blocks and
-the mempool in memory. It is Haskell, with three kernels in C for the first
+the mempool in memory. It is Haskell, with kernels in C for the first
 build.
 
 `architecture.md` is the design: the files, the first build, how the indexer
 follows the chain, the tests, the build order and the decisions still open.
-The package is a skeleton: it builds, and none of the design is written yet.
+Its section "Build order" says which steps are written and which are not.
 
 ## How this file is kept
 
