@@ -21,7 +21,7 @@
 -- that it links to.
 --
 -- The best block is the one that the node names, when it names one
--- (build-order step 5 of @architecture.md@ asks the node). Without it,
+-- (its message or its RPC, "Haskoin.Indexer.Follow.Node"). Without it,
 -- the best block is the one with the most work among the blocks whose
 -- every block above the settled chain has an undo record, as in the map
 -- of the first build: the node writes an undo record when it connects a

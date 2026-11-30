@@ -4,7 +4,7 @@
 
 module Haskoin.Indexer.Follow.LoopSpec (spec) where
 
-import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (Async, cancel, race, wait, withAsync)
 import Control.Monad (when)
 import Data.Aeson (Value (..), decode)
@@ -104,25 +104,46 @@ routesSpec = describe "the routes of a follower" $ do
         _ <- wakeWith loop Nothing
         bestHeight <$> get app "/block/best?notx=true"
     best `shouldBe` Just 240
-  it "answer while a fold runs, from the layers before it" $ \builds -> do
-    entered <- newEmptyMVar
-    released <- newEmptyMVar
-    let held settings = (followerSettings settings) {onFoldStep = \step -> when (step == Journaled) (putMVar entered () >> takeMVar released)}
+  it "answer a block that joined the chain while a fold runs beside the calls" $ \builds -> do
+    (entered, released, held) <- firstFoldHeld
     -- The node stored block 214 after 217: its files hold every block
     -- up to 220 once they hold block 220
     best <- onFollower builds 220 held $ \grow follower -> do
       app <- serveFollower defaultLimits follower
       withLoop follower $ \loop -> do
-        -- Blocks 221 to 231 make a tip layer of 31 blocks, of which one
-        -- fold takes 12: the call holds it after its journal
+        -- Blocks 221 to 231 make a tip layer of 31 blocks, of which a
+        -- fold takes 12, held after its journal
         grow 231
-        putMVar loop.given Nothing
+        _ <- wakeWith loop Nothing
         takeMVar entered
+        grow 240
+        _ <- wakeWith loop Nothing
         during <- bestHeight <$> get app "/block/best?notx=true"
         putMVar released ()
-        takeMVar loop.waiting
         pure during
-    best `shouldBe` Just 220
+    best `shouldBe` Just 240
+  it "answer as the whole chain after the blocks that joined it during a fold, and the folds that they made due" $ \builds -> do
+    (entered, released, held) <- firstFoldHeld
+    (logged, answers) <- onFollower builds 220 held $ \grow follower ->
+      withLoop follower $ \loop -> do
+        grow 231
+        _ <- wakeWith loop Nothing
+        takeMVar entered
+        grow 240
+        _ <- wakeWith loop Nothing
+        putMVar released ()
+        -- Two lines of blocks, and one of each fold
+        logged <- linesLogged loop 4
+        (logged,) <$> withLayers follower everyAnswer
+    -- The tip layer of 201 to 240 holds 40 blocks: a fold settles 201 to
+    -- 212, and a second 213 to 224, which leaves 16, fewer than 10 + 12
+    logged
+      `shouldBe` [ "Blocks 221 to 231 joined the chain.",
+                   "Blocks 232 to 240 joined the chain.",
+                   "The blocks up to 212 are settled in the files of the index.",
+                   "The blocks up to 224 are settled in the files of the index."
+                 ]
+    differences answers builds.answers240 `shouldBe` []
 
 loopSpec :: SpecWith Builds
 loopSpec = describe "the loop of the follower" $ do
@@ -232,6 +253,27 @@ withLoop follower action = do
 -- failure that ended the loop, or the loop that waits for the next wake.
 wakeWith :: Loop -> Maybe BlockHash -> IO (Either FollowFailure ())
 wakeWith loop named = putMVar loop.given named >> race (wait loop.running) (takeMVar loop.waiting)
+
+-- | Settings of a follower whose first fold waits after its journal until
+-- it is released, with the variable that it fills when it waits and the
+-- one that releases it.
+firstFoldHeld :: IO (MVar (), MVar (), FilePath -> FollowSettings)
+firstFoldHeld = do
+  entered <- newEmptyMVar
+  released <- newEmptyMVar
+  folds <- newIORef (0 :: Int)
+  let hold = do
+        count <- atomicModifyIORef' folds (\seen -> (seen + 1, seen))
+        when (count == 0) (putMVar entered () >> takeMVar released)
+  pure (entered, released, \settings -> (followerSettings settings) {onFoldStep = \step -> when (step == Journaled) hold})
+
+-- | The lines that a loop logged, once it logged so many, within 20 s.
+linesLogged :: Loop -> Int -> IO [String]
+linesLogged loop count = go (2000 :: Int)
+  where
+    go tries = do
+      logged <- readIORef loop.logged
+      if length logged >= count || tries == 0 then pure logged else threadDelay 10000 >> go (tries - 1)
 
 -- | The height of the block of a reply of @\/block\/best@.
 bestHeight :: Reply -> Maybe Integer

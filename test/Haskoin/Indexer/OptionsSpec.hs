@@ -1,0 +1,74 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- | The command line of the program, read as the program reads it: the
+-- options of the node, of @\/health@ and of the cores, and where the
+-- files of the node are.
+module Haskoin.Indexer.OptionsSpec (spec) where
+
+import Haskoin.Indexer.Node.Rpc (RpcAddress (..))
+import Haskoin.Indexer.Options
+import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
+import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure, info, renderFailure)
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  coresSpec
+  nodeSpec
+  healthSpec
+  pathSpec
+
+coresSpec :: Spec
+coresSpec = describe "the cores" $ do
+  it "leave the first build every core by default" $
+    ((.buildCores) <$> readLine []) `shouldBe` Right Nothing
+  it "give the first build the cores of --build-cores" $
+    ((.buildCores) <$> readLine ["--build-cores", "2"]) `shouldBe` Right (Just 2)
+  it "refuse no core for the first build" $
+    either Just (const Nothing) (readLine ["--build-cores", "0"]) `shouldBe` Just "option --build-cores: The count of cores must be a whole number above 0."
+  it "give the first build every core of the machine by default" $
+    (buildCoresOn 24 <$> readLine []) `shouldBe` Right 24
+  it "give the first build no more cores than the machine has" $
+    (buildCoresOn 4 <$> readLine ["--build-cores", "16"]) `shouldBe` Right 4
+  it "give the server 4 cores by default, whatever the first build has" $
+    (serverCoresOn 24 <$> readLine ["--build-cores", "16"]) `shouldBe` Right 4
+  it "give the server no more cores than the machine has" $
+    (serverCoresOn 2 <$> readLine ["--cores", "8"]) `shouldBe` Right 2
+
+nodeSpec :: Spec
+nodeSpec = describe "the RPC of the node" $ do
+  it "is on this machine on the port of Bitcoin Core for mainnet by default" $
+    (readLine [] >>= rpcAddressOf) `shouldBe` Right RpcAddress {host = "127.0.0.1", port = 8332, user = Nothing}
+  it "is on the port of testnet4 for testnet4" $
+    ((.port) <$> (readLine ["--net", "btctest4"] >>= rpcAddressOf)) `shouldBe` Right 48332
+  it "is on the port of regtest for regtest" $
+    ((.port) <$> (readLine ["--net", "btcreg"] >>= rpcAddressOf)) `shouldBe` Right 18443
+  it "is where --node-rpc says, with its user" $
+    (readLine ["--node-rpc", "http://alice:secret@10.0.0.2:8332"] >>= rpcAddressOf) `shouldBe` Right RpcAddress {host = "10.0.0.2", port = 8332, user = Just ("alice", "secret")}
+  it "says which option is wrong" $
+    (readLine ["--node-rpc", "127.0.0.1:8332"] >>= rpcAddressOf) `shouldBe` Left "The option --node-rpc is wrong: the address of the RPC must start with http://: 127.0.0.1:8332."
+
+healthSpec :: Spec
+healthSpec = describe "the bounds of /health" $ do
+  it "are those of haskoin-store by default: 4 hours for a block, 30 minutes for a transaction" $
+    ((\options -> (options.blockTimeout, options.txTimeout)) <$> readLine []) `shouldBe` Right (14400, 1800)
+  it "are those of the options" $
+    ((\options -> (options.blockTimeout, options.txTimeout)) <$> readLine ["--block-timeout", "600", "--tx-timeout", "60"]) `shouldBe` Right (600, 60)
+
+pathSpec :: Spec
+pathSpec = describe "the files of the node" $ do
+  it "are in the data folder for mainnet" $
+    (blocksPath btc "/data", cookiePath btc "/data") `shouldBe` ("/data/blocks", "/data/.cookie")
+  it "are in the folder of testnet4 for testnet4" $
+    (blocksPath btcTest4 "/data", cookiePath btcTest4 "/data") `shouldBe` ("/data/testnet4/blocks", "/data/testnet4/.cookie")
+  it "are in the folder of regtest for regtest" $
+    (blocksPath btcRegTest "/data", cookiePath btcRegTest "/data") `shouldBe` ("/data/regtest/blocks", "/data/regtest/.cookie")
+
+-- | The options of a command line, or the first line of the error that
+-- the program would print.
+readLine :: [String] -> Either String Options
+readLine arguments = case execParserPure defaultPrefs (info parser mempty) arguments of
+  Success options -> Right options
+  Failure failure -> Left (takeWhile (/= '\n') (fst (renderFailure failure "haskoin-indexer")))
+  CompletionInvoked _ -> Left "completion"

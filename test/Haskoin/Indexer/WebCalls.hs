@@ -7,12 +7,14 @@
 -- answers and the bounds that it wants ('serve', 'serveLayers',
 -- 'serveFollower'), asks it a request ('call', 'get', 'post'), and reads
 -- the status, the headers and the bytes of the body ('Reply'). The
--- answers are those of regtest.
+-- answers are those of regtest, of an indexer with no node
+-- ('withoutNode') unless the test gives one.
 --
 -- The package @wai-extra@, whose @Network.Wai.Test@ does the same, is not
 -- among the packages that the build may use.
 module Haskoin.Indexer.WebCalls
   ( Reply (..),
+    withoutNode,
     serve,
     serveLayers,
     serveFollower,
@@ -32,8 +34,9 @@ import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeI
 import Data.CaseInsensitive qualified as CI
 import Haskoin.Indexer.Follow (Follower)
 import Haskoin.Indexer.Layers (Layers)
-import Haskoin.Indexer.Web.Answers (Answers, Source, fixedSource, followedSource, layerAnswers)
+import Haskoin.Indexer.Web.Answers (Answers, NodeAnswers, Source, fixedSource, followedSource, layerAnswers, noNode)
 import Haskoin.Indexer.Web.Application (application, newGate)
+import Haskoin.Indexer.Web.Health (defaultHealthLimits)
 import Haskoin.Indexer.Web.Limits (WebLimits)
 import Haskoin.Network.Constants (btcRegTest)
 import Network.HTTP.Types (Method, RequestHeaders, ResponseHeaders, decodePathSegments, parseQuery, statusCode)
@@ -52,15 +55,20 @@ data Reply = Reply
 serve :: WebLimits -> Answers -> IO Application
 serve limits answers = fst <$> serveLogged limits answers
 
--- | The routes of layers that do not change, with bounds, for the
--- version 0.1.0 of the indexer.
-serveLayers :: WebLimits -> Layers -> IO Application
-serveLayers limits layers = serve limits (layerAnswers "0.1.0" layers)
+-- | What the answers of the version 0.1.0 of an indexer of regtest ask of
+-- a node, when it has none, with the bounds of @\/health@ of
+-- haskoin-store.
+withoutNode :: NodeAnswers
+withoutNode = noNode defaultHealthLimits btcRegTest "0.1.0"
 
--- | The routes of the layers of a follower, with bounds, for the version
--- 0.1.0 of the indexer: each request takes the layers of now.
+-- | The routes of layers that do not change, with bounds, without a node.
+serveLayers :: WebLimits -> Layers -> IO Application
+serveLayers limits layers = serve limits (layerAnswers withoutNode layers)
+
+-- | The routes of the layers of a follower, with bounds, without a node:
+-- each request takes the layers of now.
 serveFollower :: WebLimits -> Follower -> IO Application
-serveFollower limits follower = fst <$> serveSource limits (followedSource btcRegTest "0.1.0" follower)
+serveFollower limits follower = fst <$> serveSource limits (followedSource btcRegTest withoutNode follower)
 
 -- | The routes, with bounds and answers, and what reads the lines of
 -- their log so far.

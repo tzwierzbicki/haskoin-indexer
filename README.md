@@ -21,21 +21,29 @@ files that say where things are.
 
 ## Status
 
-The indexer builds its index from the files of a Bitcoin Core node,
-follows the blocks that the node writes to its files, and answers the
-routes of haskoin-store that haskoin-wallet asks, up to the best block of
-the node.
-
-It has no connection to the node yet. So it has no mempool, and it cannot
-publish a transaction. Its `/health` says so, and haskoin-wallet does not
-sync with it yet: a sync needs the transactions that no block holds yet.
+The indexer builds its index from the files of a Bitcoin Core node, and
+answers the routes of haskoin-store that haskoin-wallet asks. It follows
+the node's best block and its mempool, as the node announces them on its
+ZeroMQ notifications, and publishes transactions through the node's RPC.
+haskoin-wallet syncs and publishes with it as with haskoin-store.
 
 The design is in [architecture.md](architecture.md): the files, the first
 build, how the indexer follows the chain, the tests and the build order.
 
 ## Requirements
 
-- A Bitcoin Core node on the same machine, not pruned.
+- A Bitcoin Core node on the same machine, not pruned, with this line in
+  its `bitcoin.conf`:
+
+  ```
+  zmqpubsequence=tcp://127.0.0.1:28332
+  ```
+
+  The node then announces each new block and each change of its mempool.
+  Its RPC must be on, as it is by default. The indexer reads the node's
+  cookie file, `.cookie` in the data folder of the node, so it must run as
+  a user who may read that file; `--node-rpc` gives a user and a password
+  instead.
 - The C library `libsecp256k1`, which haskoin-core needs.
 
 ## Build
@@ -54,29 +62,35 @@ and 8 GB of the same machine. The index holds the blocks up to 100 below
 the best block of the node. Each start then opens the index, and reads
 the blocks of the node's files above it into memory: on mainnet, 8 to 30
 seconds, and up to 40 when it writes blocks into its files at the same
-time. Then the program answers requests, and looks at the node's files
-every 5 seconds for new blocks, until it gets SIGINT (Ctrl-C) or SIGTERM.
+time. Then the program answers requests, and reads the node's whole
+mempool: on mainnet, 32,000 transactions in 2 seconds. It follows the node
+until it gets SIGINT (Ctrl-C) or SIGTERM. When the node cannot be reached,
+the program says so, looks at the node's files every 5 seconds for new
+blocks meanwhile, and connects again by itself.
 
-A first start on a regtest node whose data folder is `node`:
+A first start on a regtest node whose data folder is `node`, with the line
+above in its `bitcoin.conf`:
 
 ```console
 $ haskoin-indexer --net btcreg --node node --dir index
 Building the index in index from the block files in node/regtest/blocks.
 This takes a while. If the program stops, the next start goes on from the last step done.
 Read the list of the node's blocks in 0.0 s: the index takes blocks 0 to 140.
-The build may use 24 cores and 27.3 GiB of memory.
+The build may use 24 cores and 24.9 GiB of memory.
 Step 1 of 4: reading the blocks.
-Step 1 of 4 done in 0.1 s.
+Step 1 of 4 done in 0.5 s.
 Step 2 of 4: finding the input that spends each output.
-Step 2 of 4 done in 0.0 s.
+Step 2 of 4 done in 0.1 s.
 Step 3 of 4: sorting the ids of the transactions.
-Step 3 of 4 done in 0.0 s.
+Step 3 of 4 done in 0.1 s.
 Step 4 of 4: sorting the addresses.
-Step 4 of 4 done in 0.0 s.
-The index is complete: blocks 0 to 140, in 0.1 s.
+Step 4 of 4 done in 0.1 s.
+The index is complete: blocks 0 to 140, in 0.8 s.
 Opening the index and reading the node's newer blocks.
 Serving blocks 0 to 240 on 127.0.0.1:3000 with 4 cores.
-It follows the node's block files, but has no connection to the node yet: it has no mempool, and cannot publish a transaction.
+It follows the node through its RPC at http://127.0.0.1:18443 and its ZeroMQ notifications.
+The indexer hears the node at tcp://127.0.0.1:28332, and reads its whole mempool.
+The indexer has the node's mempool: 0 transactions.
 ```
 
 The times, the cores and the memory are those of the machine. A step of
@@ -124,7 +138,11 @@ of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
 | `--build-memory SIZE` | half of the memory available | The memory that the first build may use: bytes, or MiB and GiB with `M` and `G`, such as `8G` |
-| `--cores N` | `4` | The cores that answer requests and follow the chain, at most those of the machine. The first build and the start of the follower use all of them |
+| `--build-cores N` | all the cores of the machine | The cores that the first build computes on, and the start of the server, which reads the node's newer blocks; at most those of the machine. Up to N more threads read the node's files ahead of the scan of the blocks: they wait for the drive, or copy from the cache of the system. With 4, a build of the first 300 block files of mainnet used 4 cores at most, but 6.5 in the scan of the blocks |
+| `--cores N` | `4` | The cores that answer requests and follow the node once the server listens, at most those of the machine |
+| `--node-rpc URL` | `http://127.0.0.1:PORT`, with the cookie | The RPC of the node, `http://[USER:PASSWORD@]HOST[:PORT]`. PORT is 8332 for `btc`, 48332 for `btctest4` and 18443 for `btcreg`. Without a user, the indexer reads the cookie file of the node's data folder |
+| `--block-timeout SECONDS` | `14400` | `/health` fails when the best block is older: 4 hours, as in haskoin-store |
+| `--tx-timeout SECONDS` | `1800` | `/health` says that no transaction came for that long, but does not fail for it, as haskoin-store does |
 | `--version` | | Prints the version |
 | `--help` | | Prints the options |
 
@@ -155,17 +173,32 @@ list also takes it under `POST`, in a form
 | `GET /health` | |
 | `POST /transactions` | the transaction in hex, in the body |
 
-Until the indexer has a connection to its node, two routes answer what
-haskoin-store answers when it has no connection to the network:
+Every answer joins the node's mempool to the chain, as haskoin-store
+does: an unconfirmed transaction comes first in a list, the balance of an
+address counts what the mempool pays it as unconfirmed, and an output that
+the mempool spends is no longer unspent. A transaction that leaves the
+mempool without a block, replaced or in conflict with a block, is gone
+from the answers.
 
-- `GET /health` answers 503: no peer. The best block and its age are
-  those of the node's files, and a warning in the answer says that the
-  indexer has no mempool and cannot publish a transaction.
-  haskoin-wallet refuses a server whose health fails: a sync needs the
-  transactions that no block holds yet, and it would mark them dead.
-- `POST /transactions` answers 500, a server error, for a transaction
-  that no block holds, and the id of the transaction for one that a
-  block holds.
+Two routes depend on the node:
+
+- `POST /transactions` gives the transaction to the node
+  (`sendrawtransaction`). It answers 202 with
+  `{"txid":"…","message":"A full node took the transaction."}` when the
+  node takes it, 400 with `A node refused the transaction: REASON` and the
+  node's reason when it refuses it, and 500 when the node cannot be
+  reached. A transaction that a block holds already gets 200 and its id,
+  and does not go to the node.
+- `GET /health` makes the checks of haskoin-store, and answers 503 when
+  one fails: the best block at most 3 blocks below the node's best
+  header; the best block at most `--block-timeout` old; at least one
+  peer of the node. It also reports, as haskoin-store does, the age of
+  the last transaction against `--tx-timeout` and the transactions still
+  to read against 10,000, but these decide nothing. While the indexer
+  cannot reach the node's RPC or hear its notifications, or reads its
+  whole mempool, it counts no peer, and a warning in the answer says why.
+  haskoin-wallet refuses a server whose health fails, so it does not
+  sync with an indexer whose mempool may be stale.
 
 The other routes of haskoin-store answer 404. The answers differ from those
 of haskoin-store in a few cases, which `architecture.md` lists under
@@ -206,7 +239,7 @@ The program prints these lines on its standard output:
 | `The index is complete: blocks 0 to HEIGHT, in TIME.` | The build is done |
 | `Opening the index and reading the node's newer blocks.` | Each start, after the build |
 | `Serving blocks 0 to HEIGHT on ADDRESS:PORT with N cores.` | The server listens; HEIGHT is the best block of the node's files |
-| `It follows the node's block files, but has no connection to the node yet: it has no mempool, and cannot publish a transaction.` | The server listens |
+| `It follows the node through its RPC at URL and its ZeroMQ notifications.` | The server listens |
 | `Stopping.` | A signal stops the program |
 | `Stopped.` | The program ends after a signal |
 
@@ -215,6 +248,7 @@ It prints these on its standard error, and ends with the exit code 1:
 | Line | Why |
 |---|---|
 | `No block files in BLOCKS: give the data folder of a Bitcoin Core node of NET with --node.` | No `blk*.dat` in the folder of the block files |
+| `The option --node-rpc is wrong: WHY.` | The address of the RPC cannot be read |
 | `The build stopped: WHY.` | The first build failed; WHY says how |
 | `Cannot open the index: WHY.` | A file of the index is missing or does not match the manifest |
 | `The index in DIR is not one of the network NET: its first block is another.` | The index was built for another network |
@@ -238,10 +272,24 @@ While it serves, it writes these lines on its standard error:
 | `Blocks FIRST to LAST left the chain.` | The node reorganised: these blocks are no longer in the best chain |
 | `The blocks up to HEIGHT are settled in the files of the index.` | The indexer wrote 144 blocks from memory into its files, about once a day |
 | `The indexer cannot follow the chain now, and tries again later: WHY` | A failure that may pass, such as a read that the system refused; the indexer tries again a minute later, and answers from the blocks it has meanwhile |
+| `The indexer hears the node at ADDRESS, and reads its whole mempool.` | The indexer subscribed to the node's notifications: at the start, and when the connection comes back |
+| `The indexer has the node's mempool: N transactions.` | The whole mempool is read. `, and N that spend outputs that it does not have.` ends the line when some transactions spend an output that neither the index nor the mempool holds: they are left out |
+| `The indexer reads the node's whole mempool again: WHY.` | A message of the node was lost, or cannot be read, or the RPC did not give what a message announced |
+| `The transactions of the node's mempool could not be read, and are read again in 5 seconds: WHY` | The RPC failed while the indexer read the whole mempool |
+| `The outputs that transactions of the mempool spend could not be read: WHY` | A file of the index failed while the indexer read the whole mempool: those transactions are left out |
+| `The node publishes no ZeroMQ sequence notifications, …` | The node's `bitcoin.conf` lacks the line `zmqpubsequence=tcp://127.0.0.1:28332`. The line says to add it and to start the node again; meanwhile the indexer looks at the node's files every 5 seconds and has no mempool |
+| `The RPC of the node at URL cannot be reached: WHY. Until it answers, …` | The node is stopped, or its RPC is elsewhere: see `--node-rpc`. Another reason may replace the first sentence: the cookie file cannot be read, or the node refused the credentials |
+| `The sequence notifications of the node cannot be heard: WHY. …` | The node names an address of its notifications that the indexer cannot reach; it tries again every 5 seconds |
 | `METHOD TARGET: WHY` | A request failed on the side of the server |
 
 A request fails on the side of the server when a file of the index holds
 what cannot be right: the client gets a server error, which names no
 file. A transaction to publish is another case: `POST /transactions:
-cannot publish transaction TXID: the indexer has no connection to its
-node`.
+cannot publish transaction TXID: The RPC of the node at URL cannot be
+reached: Connection refused.`
+
+The lines on the node are the warnings of `/health` too, while the
+trouble lasts. Each is written once when the trouble begins, and the
+indexer mends it by itself: it connects again, reads the whole mempool,
+and writes the line `The indexer hears the node at ADDRESS, and reads its
+whole mempool.`

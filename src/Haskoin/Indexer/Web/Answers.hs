@@ -41,13 +41,18 @@
 --
 -- * where a list starts ('layerStart'), from the parameter @height@, as
 --   haskoin-store reads it;
--- * the report of @\/health@ ("Haskoin.Indexer.Web.Health");
--- * what @POST \/transactions@ can do with a transaction, which is
---   nothing yet, but to say that a block holds it.
+-- * the report of @\/health@ ("Haskoin.Indexer.Web.Health"), from what
+--   the indexer knows of its node;
+-- * what @POST \/transactions@ does with a transaction: the answer that a
+--   block holds it, or the node's answer when the indexer hands it over,
+--   both in a t'NodeAnswers'.
 module Haskoin.Indexer.Web.Answers
   ( -- * The answers
     Answers (..),
     Publication (..),
+    NodeAnswers (..),
+    nodeAnswers,
+    noNode,
     layerAnswers,
     layerStart,
     lastBlockAtOrBefore,
@@ -60,6 +65,7 @@ module Haskoin.Indexer.Web.Answers
   )
 where
 
+import Data.Text (Text)
 import Data.Word (Word64)
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..), BlockHeight)
@@ -67,11 +73,14 @@ import Haskoin.Indexer.Answers (Limits, Start (..), TxList)
 import Haskoin.Indexer.Answers qualified as Layered
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Follow (Follower, withLayers)
-import Haskoin.Indexer.Layers (Layers, confirmed)
+import Haskoin.Indexer.Follow.Node (Node, NodeState (..), Stage (..), nodeNetwork, nodeRpc, readNodeState)
+import Haskoin.Indexer.Layers (Layers (..), confirmed)
+import Haskoin.Indexer.Layers.Mempool (hasTx, newestTime)
+import Haskoin.Indexer.Node.Rpc (Sent (..), describeRpcFailure, rpcAddress, sendTransaction)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
-import Haskoin.Indexer.Settled.Index (Failure, Index (..), runLookup)
+import Haskoin.Indexer.Settled.Index (Failure, runLookup)
 import Haskoin.Indexer.Settled.Txs (findTx)
-import Haskoin.Indexer.Web.Health (healthOf)
+import Haskoin.Indexer.Web.Health (HealthLimits, Tips (..), healthOf)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (Balance, BlockData, HealthCheck, Transaction, TxRef, Unspent)
 import Haskoin.Store.WebCommon (StartParam (..))
@@ -118,18 +127,57 @@ data Publication
   = -- | A block holds it already. haskoin-store answers this with the id
     -- of the transaction, as a success.
     InBlock
-  | -- | The indexer has no connection to its node, so it could not hand
-    -- the transaction to anyone. haskoin-store answers a store with no
-    -- peer to hand a transaction to with a server error, which
-    -- haskoin-wallet words as "could not hand the transaction to a
-    -- node".
-    NoNode
+  | -- | The node took it, or had it already.
+    Published
+  | -- | The node refused it, with its reason.
+    Refused !Text
+  | -- | The indexer could not hand the transaction to its node, with why.
+    -- haskoin-store answers a store with no peer to hand a transaction
+    -- to with a server error, which haskoin-wallet words as "could not
+    -- hand the transaction to a node".
+    NoNode !String
   deriving (Eq, Show)
 
--- | The answers of one value of the layers, for a version of the
--- indexer, which @\/health@ names: see the head of the module.
-layerAnswers :: String -> Layers -> Answers
-layerAnswers version layers =
+-- | What the answers ask of the node, beside the layers.
+data NodeAnswers = NodeAnswers
+  { -- | the report of @\/health@, with the tips of the layers of the
+    -- question
+    report :: Tips -> IO HealthCheck,
+    -- | hands a transaction that no block holds to the node
+    send :: Tx -> IO Publication
+  }
+
+-- | What the answers ask of a node, with the bounds of @\/health@ and a
+-- version of the indexer.
+nodeAnswers :: HealthLimits -> String -> Node -> NodeAnswers
+nodeAnswers limits version node =
+  NodeAnswers
+    { report = \tips -> do
+        now <- epochTime
+        known <- readNodeState node
+        pure (healthOf limits (nodeNetwork node) version (fromIntegral (fromEnum now)) known tips),
+      send = \tx ->
+        sendTransaction (nodeRpc node) tx >>= \case
+          Right Taken -> pure Published
+          Right (Declined why) -> pure (Refused why)
+          Left failure -> pure (NoNode (describeRpcFailure (rpcAddress (nodeRpc node)) failure))
+    }
+
+-- | What the answers ask of a node, for an indexer of a network and a
+-- version that has none: in a test, or for layers that never change.
+-- @\/health@ says that it has not reached its node, and a transaction
+-- cannot be handed to anyone.
+noNode :: HealthLimits -> Network -> String -> NodeAnswers
+noNode limits network version =
+  NodeAnswers
+    { report = \tips -> (\now -> healthOf limits network version (fromIntegral (fromEnum now)) NodeState {stage = Starting, facts = Nothing, held = 0} tips) <$> epochTime,
+      send = \_ -> pure (NoNode "the indexer has no node")
+    }
+
+-- | The answers of one value of the layers, with what they ask of the
+-- node: see the head of the module.
+layerAnswers :: NodeAnswers -> Layers -> Answers
+layerAnswers node layers =
   Answers
     { bestBlock = Layered.bestBlock layers,
       blocksAtHeights = Layered.blocksAtHeights layers,
@@ -140,33 +188,41 @@ layerAnswers version layers =
       balances = Layered.balances layers,
       addressTxs = Layered.addressTxs layers,
       unspents = Layered.unspents layers,
-      startOf = layerStart chain,
-      health = (\now -> healthOf chain.index.network version (fromIntegral (fromEnum now)) chain.best timestamp) <$> epochTime,
-      publish = \tx -> runLookup (maybe NoNode (const InBlock) <$> findTx chain (txHash tx))
+      startOf = layerStart layers,
+      health = node.report Tips {height = chain.best, blockTime = timestamp, txTime = newestTime layers.mempool},
+      publish = \tx ->
+        runLookup (findTx chain (txHash tx)) >>= \case
+          Left failure -> pure (Left failure)
+          Right (Just _) -> pure (Right InBlock)
+          Right Nothing -> Right <$> node.send tx
     }
   where
     chain = confirmed layers
     timestamp = maybe 0 (\entry -> entry.header.timestamp) (chain.entryAt chain.best)
 
 -- | Where a list starts, as haskoin-store reads the parameter @height@
--- (@parseStart@ of @Haskoin.Store.Web@), on the chain of the layers:
+-- (@parseStart@ of @Haskoin.Store.Web@), on the layers:
 --
--- * a hash is the transaction of that id when there is one, else the
---   block of that hash, else no start at all: the list starts at its
---   newest entry;
+-- * a hash is the transaction of that id when the mempool or the chain
+--   has one, else the block of that hash, else no start at all: the list
+--   starts at its newest entry;
 -- * a height is the block at that height, even above the best block;
 -- * a time is the last block whose time is at or before it
 --   ('lastBlockAtOrBefore'), or no start when the first block is after
 --   it.
-layerStart :: Confirmed -> StartParam -> IO (Either Failure (Maybe Start))
-layerStart chain = \case
-  StartParamHash {hash} ->
-    runLookup $
-      findTx chain (TxHash hash) >>= \case
-        Just _ -> pure (Just (AtTx (TxHash hash)))
-        Nothing -> pure (AtBlock <$> chain.heightOfHash (BlockHash hash))
+layerStart :: Layers -> StartParam -> IO (Either Failure (Maybe Start))
+layerStart layers = \case
+  StartParamHash {hash}
+    | hasTx layers.mempool (TxHash hash) -> pure (Right (Just (AtTx (TxHash hash))))
+    | otherwise ->
+        runLookup $
+          findTx chain (TxHash hash) >>= \case
+            Just _ -> pure (Just (AtTx (TxHash hash)))
+            Nothing -> pure (AtBlock <$> chain.heightOfHash (BlockHash hash))
   StartParamHeight {height} -> pure (Right (Just (AtBlock (fromIntegral height))))
   StartParamTime {time} -> pure (Right (AtBlock <$> lastBlockAtOrBefore chain time))
+  where
+    chain = confirmed layers
 
 -- | The height of the last block of a chain whose time is at or before a
 -- time, in seconds since 1970, or 'Nothing' when the first block is
@@ -207,10 +263,10 @@ withAnswers :: Source -> (Answers -> IO a) -> IO a
 withAnswers Source {answering} = answering
 
 -- | The answers of the layers that a follower keeps up to date, for a
--- network and a version of the indexer: each question takes the layers
--- of now, and holds them until it ends.
-followedSource :: Network -> String -> Follower -> Source
-followedSource network version follower = Source {network, answering = \question -> withLayers follower (question . layerAnswers version)}
+-- network, with what they ask of the node: each question takes the
+-- layers of now, and holds them until it ends.
+followedSource :: Network -> NodeAnswers -> Follower -> Source
+followedSource network node follower = Source {network, answering = \question -> withLayers follower (question . layerAnswers node)}
 
 -- | The same answers for every question, of a network: for a test, or
 -- for layers that never change.

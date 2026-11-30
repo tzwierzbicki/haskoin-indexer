@@ -43,6 +43,12 @@ extra-source-files:
     test/data/regtest/blocks/rev00003.dat
     test/data/regtest/blocks/rev00004.dat
     test/data/regtest/blocks/xor.dat
+    test/data/sequence/README.md
+    test/data/sequence/record.py
+    test/data/sequence/zmtp_record.py
+    test/data/sequence/messages.jsonl
+    test/data/sequence/steps.jsonl
+    test/data/mempool/make_txs.py
 extra-doc-files:
     README.md
     CHANGELOG.md
@@ -96,6 +102,7 @@ library
       Haskoin.Indexer.Follow.Chain
       Haskoin.Indexer.Follow.Fold
       Haskoin.Indexer.Follow.Loop
+      Haskoin.Indexer.Follow.Node
       Haskoin.Indexer.Follow.Watch
       Haskoin.Indexer.Kernel.Ids
       Haskoin.Indexer.Kernel.Mark
@@ -106,6 +113,7 @@ library
       Haskoin.Indexer.Kernel.Sort
       Haskoin.Indexer.Kernel.Spend
       Haskoin.Indexer.Layers
+      Haskoin.Indexer.Layers.Mempool
       Haskoin.Indexer.Layers.Packed
       Haskoin.Indexer.Layers.Tip
       Haskoin.Indexer.Node.BlockFiles
@@ -113,7 +121,11 @@ library
       Haskoin.Indexer.Node.BlockTable
       Haskoin.Indexer.Node.ChainMap
       Haskoin.Indexer.Node.HashIndex
+      Haskoin.Indexer.Node.Rpc
+      Haskoin.Indexer.Node.Sequence
       Haskoin.Indexer.Node.UndoFiles
+      Haskoin.Indexer.Node.Zmq
+      Haskoin.Indexer.Options
       Haskoin.Indexer.Scan.AddressKey
       Haskoin.Indexer.Scan.BuildRecord
       Haskoin.Indexer.Scan.Chain
@@ -160,7 +172,9 @@ library
     , filepath >=1.5.5.0 && <1.6
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
+    , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
@@ -175,7 +189,6 @@ library
 executable haskoin-indexer
   main-is: Main.hs
   other-modules:
-      Options
       Progress
       Paths_haskoin_indexer
   hs-source-dirs:
@@ -194,7 +207,9 @@ executable haskoin-indexer
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
+    , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
@@ -255,6 +270,7 @@ test-suite spec
       Haskoin.Indexer.Files.TxsSpec
       Haskoin.Indexer.Files.VlqSpec
       Haskoin.Indexer.Follow.LoopSpec
+      Haskoin.Indexer.Follow.NodeSpec
       Haskoin.Indexer.FollowSpec
       Haskoin.Indexer.Hex
       Haskoin.Indexer.Kernel.IdsSpec
@@ -265,12 +281,18 @@ test-suite spec
       Haskoin.Indexer.Kernel.Sha256Spec
       Haskoin.Indexer.Kernel.SortSpec
       Haskoin.Indexer.Kernel.SpendSpec
+      Haskoin.Indexer.Layers.MempoolSpec
+      Haskoin.Indexer.MempoolTxs
       Haskoin.Indexer.Node.BlockFilesSpec
       Haskoin.Indexer.Node.BlocksFolderSpec
       Haskoin.Indexer.Node.BlockTableSpec
       Haskoin.Indexer.Node.ChainMapSpec
       Haskoin.Indexer.Node.HashIndexSpec
+      Haskoin.Indexer.Node.RpcSpec
+      Haskoin.Indexer.Node.SequenceSpec
       Haskoin.Indexer.Node.UndoFilesSpec
+      Haskoin.Indexer.Node.ZmqSpec
+      Haskoin.Indexer.OptionsSpec
       Haskoin.Indexer.RegtestAddresses
       Haskoin.Indexer.RegtestAnswers
       Haskoin.Indexer.RegtestData
@@ -285,6 +307,7 @@ test-suite spec
       Haskoin.Indexer.Scan.RecordCases
       Haskoin.Indexer.Scan.ReferenceSpec
       Haskoin.Indexer.Scan.TotalsSpec
+      Haskoin.Indexer.SequenceData
       Haskoin.Indexer.Settled.AddressesSpec
       Haskoin.Indexer.Settled.BlocksSpec
       Haskoin.Indexer.Settled.IndexSpec
@@ -311,7 +334,9 @@ test-suite spec
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , hspec >=2.11.18 && <2.12
+    , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
+    , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
@@ -345,7 +370,9 @@ benchmark answers
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
+    , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
@@ -378,7 +405,9 @@ benchmark first-build
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
+    , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
@@ -411,7 +440,9 @@ benchmark follow
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
+    , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
@@ -444,7 +475,9 @@ benchmark scan-chain
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
+    , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
+    , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6

@@ -5,7 +5,7 @@
 -- a node's blocks folder and an index: a tool of the developers. It
 -- prints one fact a line, as @name: value@.
 --
--- > follow BLOCKS INDEX [--best HASH] [--then HASH]... [--keep N] [--fold N] [--hash-at HEIGHT] [--compare OTHER]
+-- > follow BLOCKS INDEX [--best HASH] [--then HASH]... [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--compare OTHER]
 --
 -- It opens the index alone, then walks the node's files alone, then
 -- starts the follower, which repairs a fold that stopped, walks the
@@ -21,6 +21,13 @@
 -- that the tip layer keeps and the 144 of a fold. @--hash-at@ prints the
 -- hash of the block at a height after the start, for a later @--best@.
 --
+-- @--beside@ makes the calls of @--then@ as the program makes them while
+-- it serves: 'followTip', and the fold that the first call makes due in a
+-- thread of its own ('foldBeside'). The later calls start a second after
+-- the fold, while it writes. Each call and the fold print when they
+-- started and ended, after the first call: the calls that end before the
+-- fold did not wait for it.
+--
 -- The follower writes the index when it folds: give it a copy.
 --
 -- @--compare OTHER@ starts a second follower on the index of the folder
@@ -34,7 +41,8 @@
 -- differ, and the first ones.
 module Main (main) where
 
-import Control.Concurrent (getNumCapabilities)
+import Control.Concurrent (getNumCapabilities, threadDelay)
+import Control.Concurrent.Async (wait, withAsync)
 import Control.Monad (forM, forM_)
 import Data.Containers.ListUtils (nubOrd)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
@@ -112,7 +120,7 @@ main = do
     live <- liveBytes
     line "memory of the open index and the tip layer: live data (bytes)" live
     line "memory of the tip layer and the walk: live data (bytes)" (live - fst alone)
-    forM_ run.thens $ \hash -> do
+    if run.beside then besideCalls follower run.thens else forM_ run.thens $ \hash -> do
       called <- getMonotonicTime
       (followed, time) <- timed (followChain follower (Just hash))
       foldSteps called
@@ -125,8 +133,37 @@ main = do
     line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
   either (die . describeFollowFailure) pure result
   where
-    usage = "follow BLOCKS INDEX [--best HASH] [--then HASH]... [--keep N] [--fold N] [--hash-at HEIGHT] [--compare OTHER]"
+    usage = "follow BLOCKS INDEX [--best HASH] [--then HASH]... [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--compare OTHER]"
     orOpenFailure action = action >>= either (die . describeOpenFailure) pure
+
+-- | The calls of @--then@ with the fold beside them: see the head of the
+-- module.
+besideCalls :: Follower -> [BlockHash] -> IO ()
+besideCalls follower = \case
+  [] -> pure ()
+  first : later -> do
+    call first
+    origin <- getMonotonicTime
+    let since = subtract origin <$> getMonotonicTime
+    withAsync (timed (foldBeside follower)) $ \folding -> do
+      threadDelay 1000000
+      forM_ later $ \hash -> do
+        start <- since
+        call hash
+        end <- since
+        printf "  from %.2f s to %.2f s after the first call\n" start end
+      (folded, time) <- wait folding
+      end <- since
+      case folded of
+        Left failure -> printf "fold beside: %s\n" (describeFollowFailure failure)
+        Right height -> printf "fold beside to %s: %.2f s, ended %.2f s after the first call\n" (show height) time end
+    describeLayers follower
+  where
+    call hash = do
+      (followed, time) <- timed (followTip follower (Just hash))
+      case followed of
+        Left failure -> printf "follow to %s: %s\n" (show hash) (describeFollowFailure failure)
+        Right done -> printf "follow to %s: %d blocks in, %.3f s\n" (show hash) (length done.connected) time
 
 -- | Prints the heights of the layers, and the sizes of the recent files.
 describeLayers :: Follower -> IO ()
@@ -226,12 +263,13 @@ data Run = Run
     tipKeep :: Int,
     tipFold :: Int,
     hashAt :: Maybe BlockHeight,
-    compare :: Maybe FilePath
+    compare :: Maybe FilePath,
+    beside :: Bool
   }
 
 -- | The run of a command line.
 options :: [String] -> Maybe Run
-options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing} rest
+options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing, beside = False} rest
   where
     go run = \case
       [] -> Just run {thens = reverse run.thens}
@@ -240,6 +278,7 @@ options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens
       "--keep" : n : more -> go run {tipKeep = read n} more
       "--fold" : n : more -> go run {tipFold = read n} more
       "--compare" : other : more -> go run {compare = Just other} more
+      "--beside" : more -> go run {beside = True} more
       "--hash-at" : height : more -> go run {hashAt = Just (read height)} more
       _ -> Nothing
     hashOf = hexToBlockHash . T.pack

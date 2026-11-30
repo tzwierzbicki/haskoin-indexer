@@ -9,8 +9,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The answer of @GET \/health@ while the indexer follows the node's
--- files and has no connection to the node.
+-- The answer of @GET \/health@: whether haskoin-wallet can rely on the
+-- indexer now.
 --
 -- == The problem
 --
@@ -19,81 +19,121 @@
 -- haskoin-store says so when four checks pass: its blocks reach the best
 -- header, the best header is less than 4 hours old, it has a peer, and
 -- its database takes writes. The age of its last transaction and the
--- transactions that wait are reported, and decide nothing. The indexer
--- follows the blocks of the node's files, which build-order step 4 of
--- @architecture.md@ wrote. The mempool, publishing and what the node
--- says of its peers come from the node, by RPC and ZeroMQ, which step 5
--- writes.
+-- transactions that wait are reported, and decide nothing. A wallet needs
+-- more than the blocks: the unconfirmed transactions, its own included,
+-- and a way to publish one. The indexer has both from its node only.
 --
 -- == The answer
 --
--- The answer is the report of haskoin-store, with what the indexer knows
--- and nothing more:
+-- The answer is the report of haskoin-store, each check with what the
+-- indexer knows ('healthOf'):
 --
--- * The best header and the best block are the best block of the layers,
---   which the follower keeps up to date with the node's files. The
---   indexer knows no header that the files do not hold.
--- * The ages of the last block and of the last transaction are the age
---   of that block, as haskoin-store gives the age of its best header
---   when its mempool has nothing newer. A node that stops, or that stops
---   getting blocks, makes the last block old, and the check fails after
---   4 hours, as it does for haskoin-store.
--- * It has no peer. The node is its one source, and it has no connection
---   to the node: it cannot hand a transaction to anyone. 0 is the only
---   true count.
+-- * The best header is the one that the node gives by RPC, and the best
+--   block that of the layers: a node that still syncs, or an indexer that
+--   cannot follow its files, fails the check. The node's header is asked
+--   every 10 s, so a block may come after it: the best header is then
+--   that block, which the node has, and not a header below it.
+-- * The age of the last block is that of the best block of the layers:
+--   a node that stops getting blocks fails the check after 4 hours, as
+--   haskoin-store does.
+-- * The age of the last transaction is that of the newest transaction of
+--   the mempool, or of the best block when it is newer.
+-- * The transactions that wait are those of a read of the whole mempool
+--   that are not read yet.
+-- * The peers are those of the node, while the indexer follows its
+--   messages and has its whole mempool; else none, with a warning that
+--   says why and what to do. Without the messages, or while the mempool
+--   is read, the indexer lists fewer unconfirmed transactions than the
+--   node has, and haskoin-wallet would take one of its own that the
+--   indexer does not list yet as one that the network forgot.
 --
--- So the report is never well, and @\/health@ answers 503, as
--- haskoin-store does for a store with no peer. haskoin-wallet then
--- refuses to sync, and says why: no peer. A warning of the report says
--- what the indexer does and does not do yet.
---
--- The alternative, a peer for the node's files, would make the report
--- well, and haskoin-wallet would sync. Its blocks would be right, but a
--- sync needs the mempool too: haskoin-wallet marks dead each unconfirmed
--- transaction that the server does not give, a payment to the wallet or
--- one that it sent, and sends again each of its own that the server does
--- not list, which the indexer cannot hand to anyone. The check of peers
--- is the one that says this, since a peer is what gives haskoin-store
--- its mempool and takes the transactions that it publishes.
+-- The report of the mempool says the same: one source, the node, while
+-- the indexer follows it; @syncing@ while its mempool is read, @synced@
+-- once it is, and @unknown@ without the node; the transactions held,
+-- which spend an output found nowhere.
 --
 -- The bounds of the checks are the defaults of haskoin-store: 3 blocks
--- behind the headers, a last block of 4 hours, a last transaction of 30
--- minutes, 10,000 transactions that wait, 1 peer.
+-- behind the headers, a last block of 4 hours and a last transaction of
+-- 30 minutes, which the options of the program change as those of
+-- haskoin-store do, 10,000 transactions that wait, 1 peer.
 module Haskoin.Indexer.Web.Health
-  ( healthOf,
-    noNodeWarning,
+  ( HealthLimits (..),
+    defaultHealthLimits,
+    Tips (..),
+    healthOf,
   )
 where
 
-import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Int (Int64)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Follow.Node (NodeState (..), Stage (..), describeStage, pendingTxs)
+import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Store.Data (BlockHealth (..), CountHealth (..), HealthCheck (..), MaxHealth (..), TimeHealth (..))
+import Haskoin.Store.Data (BlockHealth (..), CountHealth (..), HealthCheck (..), MaxHealth (..), MempoolHealth (..), MempoolSync (..), TimeHealth (..))
+
+-- | The bounds of the checks that the options of the program set.
+data HealthLimits = HealthLimits
+  { -- | the most seconds since the best block (@--block-timeout@)
+    blockTimeout :: !Word64,
+    -- | the most seconds since the last transaction (@--tx-timeout@)
+    txTimeout :: !Word64
+  }
+  deriving (Eq, Show)
+
+-- | The bounds of haskoin-store: 4 hours for a block, 30 minutes for a
+-- transaction.
+defaultHealthLimits :: HealthLimits
+defaultHealthLimits = HealthLimits {blockTimeout = 4 * 3600, txTimeout = 30 * 60}
+
+-- | What the layers of a question say of the newest block and
+-- transaction.
+data Tips = Tips
+  { -- | the height of the best block
+    height :: !BlockHeight,
+    -- | its time, in seconds since 1970
+    blockTime :: !Word32,
+    -- | the second that the newest transaction of the mempool came, if
+    -- the mempool has one
+    txTime :: !(Maybe Word64)
+  }
+  deriving (Eq, Show)
 
 -- | The report of the indexer at a time, in seconds since 1970, for a
--- version of the indexer whose best block is at a height and has a
--- time: see the head of the module.
-healthOf :: Network -> String -> Word64 -> BlockHeight -> Word32 -> HealthCheck
-healthOf network version now height timestamp =
+-- version of the indexer, with bounds, what it knows of its node, and the
+-- tips of its layers: see the head of the module.
+healthOf :: HealthLimits -> Network -> String -> Word64 -> NodeState -> Tips -> HealthCheck
+healthOf limits network version now node tips =
   HealthCheck
-    { blocks = BlockHealth {headers = height, blocks = height, max = 3},
-      lastBlock = TimeHealth {age, max = 4 * 3600},
-      lastTx = TimeHealth {age, max = 30 * 60},
-      pendingTxs = MaxHealth {count = 0, max = 10000},
-      peers = CountHealth {count = 0, min = 1},
+    { blocks = BlockHealth {headers = maybe tips.height (max tips.height . (.headers)) node.facts, blocks = tips.height, max = 3},
+      lastBlock = TimeHealth {age = ageOf (fromIntegral tips.blockTime), max = fromIntegral limits.blockTimeout},
+      lastTx = TimeHealth {age = ageOf (maybe blockTime (max blockTime) tips.txTime), max = fromIntegral limits.txTimeout},
+      pendingTxs = MaxHealth {count = fromIntegral (pendingTxs node), max = 10000},
+      peers = CountHealth {count = if following then maybe 0 (\facts -> fromIntegral facts.connections) node.facts else 0, min = 1},
       network = network.name,
       version,
       time = now,
       redis = Nothing,
       database = Nothing,
-      mempool = Nothing,
-      warnings = [noNodeWarning]
+      mempool =
+        Just
+          MempoolHealth
+            { sources = if following then 1 else 0,
+              dirty = not following,
+              known = fromIntegral (pendingTxs node),
+              held = fromIntegral node.held,
+              sync = case node.stage of
+                Following -> MempoolSynced
+                Loading _ _ -> MempoolSyncing
+                _ -> MempoolUnknown
+            },
+      warnings =
+        [T.pack (describeStage node.stage) | not following]
+          <> ["The RPC of the node did not answer the last time that the indexer asked for its peers." | following, Nothing <- [node.facts]]
     }
   where
-    age = fromIntegral now - fromIntegral timestamp
-
--- | The warning of every report: what the indexer does and does not do
--- yet.
-noNodeWarning :: Text
-noNodeWarning = "The indexer has no connection to its node yet: it follows the blocks of the node's files, but has no mempool and cannot publish a transaction"
+    following = node.stage == Following
+    blockTime = fromIntegral tips.blockTime
+    ageOf :: Word64 -> Int64
+    ageOf time = fromIntegral now - fromIntegral time

@@ -24,12 +24,14 @@ import Data.Foldable (toList)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Layers (confirmed)
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..))
-import Haskoin.Indexer.Web.Answers (Answers (..), lastBlockAtOrBefore, layerAnswers)
-import Haskoin.Indexer.Web.Health (healthOf)
+import Haskoin.Indexer.Follow.Node (NodeState (..), Stage (..))
+import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
+import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (..), lastBlockAtOrBefore, layerAnswers)
+import Haskoin.Indexer.Web.Health (HealthLimits (..), Tips (..), defaultHealthLimits, healthOf)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), defaultLimits)
 import Haskoin.Indexer.WebCalls
 import Haskoin.Network.Constants (btcRegTest)
-import Haskoin.Store.Data (BlockHealth (..), CountHealth (..), HealthCheck (..), Healthy (..), MaxHealth (..), TimeHealth (..))
+import Haskoin.Store.Data (BlockHealth (..), CountHealth (..), HealthCheck (..), Healthy (..), MaxHealth (..), MempoolHealth (..), MempoolSync (..), TimeHealth (..))
 import Network.Wai (Application)
 import Test.Hspec
 
@@ -194,9 +196,19 @@ publishSpec = describe "POST /transactions" $ do
     post app "/transactions" "text/plain" (coinbase240 <> "00") `shouldReturn` refused "Failed to parse request body"
   it "answers a transaction that no block holds with a server error, as haskoin-store does when it has no peer" $ \regtest -> do
     app <- serveLayers defaultLimits regtest.layers
-    -- The coinbase of block 240 with its lock time 239 (ef000000) made 240
-    -- (f0000000): another transaction
-    post app "/transactions" "text/plain" (L.dropEnd 8 coinbase240 <> "f0000000") `shouldReturn` serverError
+    post app "/transactions" "text/plain" otherTx `shouldReturn` serverError
+  it "answers a transaction that the node took with 202, its id and the message of haskoin-store" $ \regtest -> do
+    app <- serve defaultLimits (layerAnswers withoutNode {send = \_ -> pure Published} regtest.layers)
+    -- The id of otherTx, by a double SHA-256 in Python of its bytes
+    -- without the witness
+    post app "/transactions" "text/plain" otherTx
+      `shouldReturn` Reply 202 [("Content-Type", "application/json")] "{\"txid\":\"f2a5509f8b553f8121a9c93dda4d8c30890dc0adfc275e793af30700823194e7\",\"message\":\"A full node took the transaction.\"}"
+  it "answers a transaction that the node refused with a user error that gives the node's reason, as haskoin-store does" $ \regtest -> do
+    app <- serve defaultLimits (layerAnswers withoutNode {send = \_ -> pure (Refused "bad-txns-inputs-missingorspent")} regtest.layers)
+    post app "/transactions" "text/plain" otherTx `shouldReturn` refused "A node refused the transaction: bad-txns-inputs-missingorspent"
+  it "does not hand the node a transaction that a block holds" $ \regtest -> do
+    app <- serve defaultLimits (layerAnswers withoutNode {send = \_ -> pure (Refused "handed over")} regtest.layers)
+    (.status) <$> post app "/transactions" "text/plain" coinbase240 `shouldReturn` 200
 
 serverSpec :: SpecWith Regtest
 serverSpec = describe "the server" $ do
@@ -208,7 +220,7 @@ serverSpec = describe "the server" $ do
     void (get app "/block/best?notx=true")
     logged `shouldReturn` ["GET /block/best?notx=true: The table of blocks of the index is damaged: /secret/folder/blocks.dat ends early"]
   it "answers with a server error an answer that fails while it is encoded" $ \regtest -> do
-    app <- serve defaultLimits (layerAnswers "0.1.0" regtest.layers) {balances = \_ -> pure (Right [error "a balance that cannot be encoded"])}
+    app <- serve defaultLimits (layerAnswers withoutNode regtest.layers) {balances = \_ -> pure (Right [error "a balance that cannot be encoded"])}
     get app "/address/balances?addresses=mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx" `shouldReturn` serverError
   it "refuses a question with 429 when every turn is taken and none frees within the wait" $ \regtest -> do
     (app, release) <- heldTurn regtest
@@ -224,25 +236,63 @@ healthSpec = describe "health" $ do
   it "answers /health with 503 and a time to come back, as haskoin-store does when it is not well" $ \regtest -> do
     app <- serveLayers defaultLimits regtest.layers
     (\reply -> (reply.status, header "Retry-After" reply)) <$> get app "/health" `shouldReturn` (503, Just "5")
-  it "reports the best block as the best header and the best block, with its age, and no peer" $ \_ ->
-    -- 1,750,150,000 - 1,750,149,400 = 600 seconds
-    healthOf btcRegTest "0.1.0" 1750150000 240 1750149400
+  it "reports the node's best header and peers, the best block, and the ages of the last block and transaction, while it follows the node" $ \_ ->
+    -- 1,750,150,000 - 1,750,149,400 = 600 seconds since the block, and
+    -- 1,750,150,000 - 1,750,149,900 = 100 since the transaction
+    healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips
       `shouldBe` HealthCheck
-        { blocks = BlockHealth {headers = 240, blocks = 240, max = 3},
+        { blocks = BlockHealth {headers = 241, blocks = 240, max = 3},
           lastBlock = TimeHealth {age = 600, max = 14400},
-          lastTx = TimeHealth {age = 600, max = 1800},
+          lastTx = TimeHealth {age = 100, max = 1800},
           pendingTxs = MaxHealth {count = 0, max = 10000},
-          peers = CountHealth {count = 0, min = 1},
+          peers = CountHealth {count = 8, min = 1},
           network = "btcreg",
           version = "0.1.0",
           time = 1750150000,
           redis = Nothing,
           database = Nothing,
-          mempool = Nothing,
-          warnings = ["The indexer has no connection to its node yet: it follows the blocks of the node's files, but has no mempool and cannot publish a transaction"]
+          mempool = Just MempoolHealth {sources = 1, dirty = False, known = 0, held = 0, sync = MempoolSynced},
+          warnings = []
         }
-  it "is never well, even with a block of now, since it has no peer" $ \_ ->
-    isOK (healthOf btcRegTest "0.1.0" 1750149400 240 1750149400) `shouldBe` False
+  it "is well while it follows a node with a peer, and its last block is new" $ \_ ->
+    isOK (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips) `shouldBe` True
+  it "takes the age of the best block for the last transaction when the mempool is empty" $ \_ ->
+    -- 1,750,150,000 - 1,750,149,400 = 600
+    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips {txTime = Nothing}).lastTx `shouldBe` TimeHealth {age = 600, max = 1800}
+  it "counts the transactions left to read as waiting, and no peer, while the mempool is read" $ \_ -> do
+    -- 5,000 - 1,200 = 3,800 left
+    let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Loading 1200 5000} tips
+    (health.pendingTxs, health.peers, health.mempool, health.warnings)
+      `shouldBe` ( MaxHealth {count = 3800, max = 10000},
+                   CountHealth {count = 0, min = 1},
+                   Just MempoolHealth {sources = 0, dirty = True, known = 3800, held = 0, sync = MempoolSyncing},
+                   ["The indexer is reading the node's mempool: 1200 of 5000 transactions."]
+                 )
+  it "is not well while the mempool is read" $ \_ ->
+    isOK (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Loading 1200 5000} tips) `shouldBe` False
+  it "says what the node lacks, with no peer, when the node publishes no sequence notifications" $ \_ -> do
+    let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoSequence} tips
+    (health.peers.count, (.sync) <$> health.mempool, health.warnings)
+      `shouldBe` ( 0,
+                   Just MempoolUnknown,
+                   ["The node publishes no ZeroMQ sequence notifications, which bring the indexer its mempool and its new blocks: add the line zmqpubsequence=tcp://127.0.0.1:28332 to the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and has no mempool."]
+                 )
+  it "takes the best block as the best header when the node did not answer" $ \_ ->
+    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Nothing} tips).blocks `shouldBe` BlockHealth {headers = 240, blocks = 240, max = 3}
+  it "takes the best block as the best header when the node gave a lower header before that block came" $ \_ ->
+    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Just NodeFacts {connections = 8, headers = 238}} tips).blocks
+      `shouldBe` BlockHealth {headers = 240, blocks = 240, max = 3}
+  it "warns when the node did not answer the last time that it was asked for its peers" $ \_ ->
+    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Nothing} tips).warnings
+      `shouldBe` ["The RPC of the node did not answer the last time that the indexer asked for its peers."]
+  it "is not well when the last block is older than the bound of the options" $ \_ ->
+    -- 600 seconds since block 240, above a bound of 599
+    isOK (healthOf defaultHealthLimits {blockTimeout = 599} btcRegTest "0.1.0" 1750150000 following tips) `shouldBe` False
+  it "counts the transactions held, which spend outputs found nowhere" $ \_ ->
+    ((.held) <$> (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241}, held = 2} tips).mempool) `shouldBe` Just 2
+  where
+    following = NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241}, held = 0}
+    tips = Tips {height = 240, blockTime = 1750149400, txTime = Just 1750149900}
 
 timeSpec :: SpecWith Regtest
 timeSpec = describe "lastBlockAtOrBefore" $ do
@@ -262,6 +312,11 @@ timeSpec = describe "lastBlockAtOrBefore" $ do
 coinbase240 :: L.ByteString
 coinbase240 = "020000000001010000000000000000000000000000000000000000000000000000000000000000ffffffff0302f000feffffff0200f90295000000001976a91449f6432bcd4b9ea228756810bd715be31273105688ac0000000000000000266a24aa21a9ede2f61c3f71d1defd3fa999dfa36953755c690689799962b48bebd836974e8cf901200000000000000000000000000000000000000000000000000000000000000000ef000000"
 
+-- | The coinbase of block 240 with its lock time 239 (ef000000) made 240
+-- (f0000000): a transaction that no block holds.
+otherTx :: L.ByteString
+otherTx = L.dropEnd 8 coinbase240 <> "f0000000"
+
 -- | The reply of haskoin-store to what it does not have.
 notFound :: Reply
 notFound = Reply 404 [("Content-Type", "application/json")] "{\"error\":\"not-found-or-invalid-arg\",\"message\":\"Item not found or argument invalid\"}"
@@ -277,7 +332,7 @@ serverError = Reply 500 [("Content-Type", "application/json")] "{\"error\":\"ser
 -- | The answers of the index, but a best block that a damaged table of
 -- blocks does not give.
 failing :: Regtest -> Answers
-failing regtest = (layerAnswers "0.1.0" regtest.layers) {bestBlock = \_ -> pure (Left (IndexDefect TableOfBlocks "/secret/folder/blocks.dat ends early"))}
+failing regtest = (layerAnswers withoutNode regtest.layers) {bestBlock = \_ -> pure (Left (IndexDefect TableOfBlocks "/secret/folder/blocks.dat ends early"))}
 
 -- | The routes with one turn, which a question for the best block holds
 -- until the action given back is run.
@@ -285,7 +340,7 @@ heldTurn :: Regtest -> IO (Application, IO ())
 heldTurn regtest = do
   entered <- newEmptyMVar
   released <- newEmptyMVar
-  let holding = (layerAnswers "0.1.0" regtest.layers) {bestBlock = \_ -> putMVar entered () >> takeMVar released >> pure (Left (Unreadable "released"))}
+  let holding = (layerAnswers withoutNode regtest.layers) {bestBlock = \_ -> putMVar entered () >> takeMVar released >> pure (Left (Unreadable "released"))}
   app <- serve defaultLimits {atOnce = 1, wait = 1000} holding
   void (forkIO (void (get app "/block/best?notx=true")))
   takeMVar entered

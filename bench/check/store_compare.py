@@ -1,9 +1,11 @@
 # The comparison of the routes of the indexer with those of a real
-# haskoin-store, on a regtest chain made for it: the same request to both
-# servers, and the same status, type and bytes from both.
+# haskoin-store, on a regtest chain made for it and on unconfirmed
+# transactions of every kind: the same request to both servers, and the
+# same status, type and bytes from both.
 #
 #   python3 -I bench/check/store_compare.py WORK --indexer BIN
 #       [--bitcoind DIR] [--image IMAGE] [--ports FIRST] [--reuse] [--keep]
+#       [--mempool-only]
 #
 # WORK is a new folder for everything that the run makes: the node, the
 # database of haskoin-store, the index, the logs and differences.txt.
@@ -16,27 +18,38 @@
 # The run:
 #
 # 1. starts a regtest node of its own in WORK/node, on the ports FIRST
-#    (RPC) and FIRST + 1 (peers), FIRST is 39201 by default, and Valkey
-#    on FIRST + 2 and haskoin-store on FIRST + 3, a peer of the node;
+#    (RPC), FIRST + 1 (peers) and FIRST + 5 (its ZeroMQ notifications
+#    sequence), FIRST is 39201 by default, and Valkey on FIRST + 2 and
+#    haskoin-store on FIRST + 3, a peer of the node that publishes over
+#    its RPC;
 # 2. makes a chain with every case that a wallet meets (`make_chain`).
 #    After its first 123 blocks, it starts the indexer on FIRST + 4,
 #    which builds its index of blocks 0 to 23 and keeps the 100 others
-#    in its tip layer, then follows the node's files as the chain grows:
-#    its tip layer passes 244 blocks, and the indexer folds 144 of them
-#    into its files during the run. The reorganisation at the end of the
-#    chain is one that both servers see;
+#    in its tip layer, then follows the node as the chain grows: its tip
+#    layer passes 244 blocks, and the indexer folds 144 of them into its
+#    files during the run. The reorganisation at the end of the chain is
+#    one that both servers see;
 # 3. waits until both servers have the best block of the node, and
 #    checks in the log of the indexer that it folded;
 # 4. asks both servers the same requests (`requests`), counts each
 #    difference whose cause architecture.md lists (`known`), and writes
 #    each other one to WORK/differences.txt, by kind;
-# 5. stops all it started, also on an error, unless --keep.
+# 5. then, in three stages (`mempool_stages`), makes unconfirmed
+#    transactions: a chain of three, a replacement by fee, one that a
+#    block confirms, one that a block's conflict removes, one that a
+#    reorganisation returns, and transactions to publish; at each stage,
+#    it waits until both servers agree with the node on each of them, and
+#    asks both the routes of their addresses and transactions, /health
+#    and POST /transactions;
+# 6. stops all it started, also on an error, unless --keep.
 #
 # With --reuse, a WORK that a run with --keep left is used again: the
 # chain is not made again, and the servers that still run are asked.
+# With --mempool-only, step 4 is left out: for a run again with --reuse
+# after a change to the stages of the mempool.
 #
 # Every server listens on 127.0.0.1 only.
-import base64, http.client, json, os, random, shutil, subprocess, sys, time, urllib.parse
+import base64, hmac, http.client, json, os, random, shutil, subprocess, sys, time, urllib.parse
 from collections import Counter, defaultdict
 
 args = sys.argv[1:]
@@ -53,8 +66,10 @@ INDEXER = option("--indexer")
 BITCOIN = option("--bitcoind")
 IMAGE = option("--image", "localhost/hw-regtest-services")
 FIRST = int(option("--ports", "39201"))
-RPC, P2P, VALKEY, STORE, INDEX = FIRST, FIRST + 1, FIRST + 2, FIRST + 3, FIRST + 4
-REUSE, KEEP = "--reuse" in args, "--keep" in args
+RPC, P2P, VALKEY, STORE, INDEX, ZMQ = FIRST, FIRST + 1, FIRST + 2, FIRST + 3, FIRST + 4, FIRST + 5
+# The user of the RPC that haskoin-store is given: it takes no cookie
+STORE_USER, STORE_PASSWORD = "compare", "compare-store"
+REUSE, KEEP, MEMPOOL_ONLY = "--reuse" in args, "--keep" in args, "--mempool-only" in args
 if not INDEXER:
     sys.exit("give --indexer BIN")
 NODE = f"{WORK}/node"
@@ -87,7 +102,7 @@ def start_node():
     command = [tool("bitcoind"), "-regtest", f"-datadir={NODE}", f"-rpcport={RPC}", f"-port={P2P}", "-bind=127.0.0.1",
                "-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1", "-listenonion=0", "-dnsseed=0", "-fixedseeds=0", "-connect=0",
                "-whitelist=download,noban,mempool,relay@127.0.0.1", "-txindex=1", "-fallbackfee=0.0002", "-server=1", "-daemon=0",
-               "-printtoconsole=0", "-maxtxfee=10"]
+               "-printtoconsole=0", "-maxtxfee=10", f"-zmqpubsequence=tcp://127.0.0.1:{ZMQ}", f"-rpcauth={rpc_auth()}"]
     started.append(("node", subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(f"{WORK}/node.err", "w"))))
     for _ in range(300):
         try:
@@ -95,6 +110,14 @@ def start_node():
         except Exception:
             time.sleep(0.1)
     sys.exit("the node did not start")
+
+
+def rpc_auth():
+    """The line -rpcauth of haskoin-store's user, as share/rpcauth of
+    Bitcoin Core makes it. The node still writes its cookie, which the
+    indexer reads."""
+    salt = "0123456789abcdef0123456789abcdef"
+    return f"{STORE_USER}:{salt}${hmac.new(salt.encode(), STORE_PASSWORD.encode(), 'sha256').hexdigest()}"
 
 
 class Chain:
@@ -227,6 +250,7 @@ def start_store():
            IMAGE, "--net", "btcreg", "--dir", "/data", "--host", "127.0.0.1", "--port", str(STORE), "--peer", f"127.0.0.1:{P2P}",
            "--peer-permission", "noban", "--peer-permission", "mempool", "--peer-permission", "relay",
            "--redis-url", f"redis://127.0.0.1:{VALKEY}", "--block-timeout", "3153600000", "--tx-timeout", "3153600000",
+           "--node-rpc", f"http://{STORE_USER}:{STORE_PASSWORD}@127.0.0.1:{RPC}",
            "+RTS", "-N2", "-A8m", "-RTS")
     started.append(("store", None))
 
@@ -256,7 +280,8 @@ def start_indexer():
     """Starts the indexer, which builds its index on its first start, and
     waits until it serves."""
     log = open(f"{WORK}/indexer.out", "a")
-    indexer = subprocess.Popen([INDEXER, "--net", "btcreg", "--node", NODE, "--dir", f"{WORK}/index", "--port", str(INDEX)],
+    indexer = subprocess.Popen([INDEXER, "--net", "btcreg", "--node", NODE, "--dir", f"{WORK}/index", "--port", str(INDEX),
+                                "--node-rpc", f"http://127.0.0.1:{RPC}", "--block-timeout", "3153600000", "--tx-timeout", "3153600000"],
                                stdout=log, stderr=open(f"{WORK}/indexer.err", "a"))
     started.append(("indexer", indexer))
     open(f"{WORK}/indexer.pid", "w").write(str(indexer.pid))
@@ -409,10 +434,18 @@ def requests(blocks, addresses, stale):
     return out
 
 
-def known(method, target, stale, store):
+def known(method, target, stale, store, index):
     """The cause of a difference that architecture.md lists (decision 4),
     or None for a new one."""
     params = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query)
+    if target == "/health" and store[0] == index[0] and health_view(store[2]) == health_view(index[2]):
+        return "the facts of /health that each server has of its own: version, time, ages, database, cache, mempool, warnings"
+    if store[0] == index[0] and store[0] == 200 and without_times(store[2]) is not None and without_times(store[2]) == without_times(index[2]):
+        return "the second that a transaction entered the mempool: the node's clock for the indexer, its own for haskoin-store"
+    if method == "GET" and deleted_left_out(target, store, index):
+        return "a transaction that left the mempool without a block, which haskoin-store keeps, marked deleted, and the indexer forgets"
+    if method == "POST" and target == "/transactions" and store[0] == index[0] == 400 and b"A node refused" in index[2] and b"A node refused" not in store[2]:
+        return "a transaction that the checks of haskoin-store refuse before the node does, with their own words"
     if any(name in ("offset", "heights") and value.isdecimal() and int(value) >= 2 ** 32 for name, value in params):
         return "a number of 2^32 or more, which haskoin-store cuts to 32 bits"
     if any(b["hash"] in target for b in stale) or b'"mainchain":false' in store[2]:
@@ -422,32 +455,292 @@ def known(method, target, stale, store):
     return None
 
 
-def compare(asked, stale):
+def deleted_left_out(target, store, index):
+    """Whether two answers to a request of transactions by their ids are
+    the same once the transactions that haskoin-store marks deleted are
+    left out of its answer."""
+    split = urllib.parse.urlsplit(target)
+    txids = dict(urllib.parse.parse_qsl(split.query)).get("txids")
+    if split.path not in ("/transactions", "/transactions/raw") or not txids or store[0] != 200 or index[0] != 200:
+        return False
+    # The answers of both routes follow the order of the ids, without those
+    # that the server does not have
+    status, _, body = ask(STORE, "GET", f"/transactions?txids={txids}")
+    marks = [tx.get("deleted", False) for tx in json.loads(body)] if status == 200 else []
+    stored = json.loads(store[2])
+    if len(marks) != len(stored) or not any(marks):
+        return False
+    kept = json.dumps([item for item, deleted in zip(stored, marks) if not deleted], separators=(",", ":")).encode()
+    return without_times(kept) == without_times(index[2])
+
+
+def compare(stage, asked, stale, first=True):
+    """Asks both servers each request, counts the differences by kind and
+    cause, and writes the new ones to WORK/differences.txt under the name
+    of the stage. A request of kind "publish" is asked of the indexer
+    first, which then hands the transaction to the node."""
     differences = defaultdict(list)
     counts = Counter()
     causes = Counter()
     for kind, method, target, body, headers in asked:
         counts[kind] += 1
-        store = ask(STORE, method, target, body and body.encode(), headers)
-        index = ask(INDEX, method, target, body and body.encode(), headers)
+        ports = [INDEX, STORE] if kind == "publish" else [STORE, INDEX]
+        replies = {port: ask(port, method, target, body and body.encode(), headers) for port in ports}
+        store, index = replies[STORE], replies[INDEX]
         if store != index:
-            cause = known(method, target, stale, store)
+            cause = known(method, target, stale, store, index)
             causes[cause or "new"] += 1
             if cause is None:
                 differences[kind].append((method, target, body, store, index))
-    with open(f"{WORK}/differences.txt", "w") as out:
+    with open(f"{WORK}/differences.txt", "w" if first else "a") as out:
         for kind, found in differences.items():
-            out.write(f"## {kind}: {len(found)} of {counts[kind]}\n\n")
+            out.write(f"## {stage}, {kind}: {len(found)} of {counts[kind]}\n\n")
             for method, target, body, store, index in found:
                 out.write(f"{method} {target}" + (f"\n  body: {body[:200]}" if body else "") + "\n")
                 out.write(f"  haskoin-store: {store[0]} {store[1]} {store[2][:600]!r}\n")
                 out.write(f"  indexer:       {index[0]} {index[1]} {index[2][:600]!r}\n\n")
-    print(f"{sum(counts.values())} requests, {sum(causes.values())} differences, {causes['new']} of them new", flush=True)
+    print(f"{stage}: {sum(counts.values())} requests, {sum(causes.values())} differences, {causes['new']} of them new", flush=True)
     for kind in counts:
         print(f"  {kind}: {counts[kind]} requests, {len(differences.get(kind, []))} new differences", flush=True)
     for cause, count in causes.items():
         if cause != "new":
             print(f"  known: {count} differences from {cause}", flush=True)
+
+
+# ---------------------------------------------------------------- the mempool
+
+
+def without_times(body):
+    """The JSON of a body with the second of each unconfirmed transaction
+    left out, and the unconfirmed items of each list in the order of their
+    ids; or None for a body that is not JSON."""
+    try:
+        value = json.loads(body, object_pairs_hook=lambda pairs: pairs)
+    except ValueError:
+        return None
+
+    def unconfirmed(item):
+        return isinstance(item, list) and any(key == "block" and isinstance(block, list) and any(k == "mempool" for k, _ in block)
+                                              for key, block in item if isinstance(key, str))
+
+    def walk(item):
+        if isinstance(item, list) and all(isinstance(pair, tuple) and len(pair) == 2 for pair in item) and item:
+            pool = unconfirmed(item)
+            return [(key, "time" if pool and key in ("time", "block") else walk(value)) for key, value in item]
+        if isinstance(item, list):
+            walked = [walk(part) for part in item]
+            pooled = sorted((part for part, raw in zip(walked, item) if unconfirmed(raw)), key=repr)
+            return [pooled.pop(0) if unconfirmed(raw) else part for part, raw in zip(walked, item)]
+        return item
+
+    return walk(value)
+
+
+def health_view(body):
+    """What /health says that both servers must agree on: the checks that
+    decide whether a server is well, but the ages, which are of the moment
+    of each request."""
+    health = json.loads(body)
+    return {"ok": health["ok"], "blocks": health["blocks"], "peers": health["peers"], "pending-txs": health["pending-txs"], "net": health["net"],
+            "last-block": (health["last-block"]["ok"], health["last-block"]["max"]), "last-tx": (health["last-tx"]["ok"], health["last-tx"]["max"])}
+
+
+def fate(txid):
+    """Where the node has a transaction: "mempool", the height of its block,
+    or "gone"."""
+    try:
+        rpc("getmempoolentry", txid)
+        return "mempool"
+    except RuntimeError:
+        pass
+    try:
+        info = rpc("getrawtransaction", txid, 1)
+    except RuntimeError:
+        return "gone"
+    return rpc("getblock", info["blockhash"])["height"] if info.get("confirmations", 0) > 0 else "gone"
+
+
+def server_fate(port, txid):
+    """Where a server has a transaction, as fate() says it."""
+    status, _, body = ask(port, "GET", f"/transactions?txids={txid}")
+    if status != 200:
+        return "gone"
+    txs = json.loads(body)
+    # haskoin-store keeps a transaction that left the mempool without a
+    # block, marked deleted; the indexer forgets it
+    if not txs or txs[0].get("deleted"):
+        return "gone"
+    tx = txs[0]
+    return "mempool" if "mempool" in tx["block"] else tx["block"]["height"]
+
+
+def wait_until_agreed(watched):
+    """Waits until both servers have the best block of the node, and each
+    transaction where the node has it."""
+    best = rpc("getbestblockhash")
+    for _ in range(600):
+        fates = {txid: fate(txid) for txid in watched}
+        if all(best_hash(port) == best and all(server_fate(port, t) == f for t, f in fates.items()) for port in (STORE, INDEX)):
+            return
+        time.sleep(0.2)
+    for port in (STORE, INDEX):
+        print(f"server {port}: best {best_hash(port)}, " + ", ".join(f"{t[:8]} {server_fate(port, t)} (node {fate(t)})" for t in watched), flush=True)
+    sys.exit("the servers do not agree with the node on the unconfirmed transactions")
+
+
+class Pool:
+    """Unconfirmed transactions, made one at a time some seconds apart, so
+    that the order of their times is the same on the node, whose clock
+    gives them to the indexer, and on haskoin-store, which takes its own;
+    with the addresses that each touches."""
+
+    def __init__(self):
+        self.addresses = {}
+        self.miner = rpc("getnewaddress", "", "bech32", wallet="miner")
+
+    def address(self, kind="bech32"):
+        return rpc("getnewaddress", "", kind, wallet="users")
+
+    def touched(self, txid):
+        tx = rpc("getrawtransaction", txid, 2)
+        found = {o["scriptPubKey"]["address"] for o in tx["vout"] if "address" in o["scriptPubKey"]}
+        found |= {i["prevout"]["scriptPubKey"]["address"] for i in tx["vin"] if "address" in i.get("prevout", {}).get("scriptPubKey", {})}
+        self.addresses[txid] = found
+        time.sleep(SPACING)
+        return txid
+
+    def pay(self, address, satoshis):
+        return self.touched(rpc("sendtoaddress", address, coins(satoshis), wallet="miner"))
+
+    def signed(self, inputs, outputs):
+        raw = rpc("createrawtransaction", inputs, outputs)
+        return rpc("signrawtransactionwithwallet", raw, wallet="users")["hex"]
+
+    def spend(self, txid, address, to, satoshis):
+        """A transaction of the users that spends the output of a
+        transaction to an address, and pays so much to another."""
+        vout = next(o["n"] for o in rpc("getrawtransaction", txid, 1)["vout"] if o["scriptPubKey"].get("address") == address)
+        return self.signed([{"txid": txid, "vout": vout}], [{to: coins(satoshis)}])
+
+    def send(self, hex):
+        return self.touched(rpc("sendrawtransaction", hex))
+
+    def coin(self):
+        """A confirmed output of the users, of 0.01 coin or more."""
+        return next(c for c in rpc("listunspent", 1, 9999999, wallet="users") if c["amount"] >= 0.01 and c["spendable"])
+
+    def requests(self, watched):
+        """The requests of a stage: the transactions, their addresses, the
+        lists of each with limits, offsets and starts, /health."""
+        txids = sorted(watched)
+        addresses = sorted(set().union(*(self.addresses[t] for t in txids)))
+        best = rpc("getblockcount")
+        best_time = rpc("getblock", rpc("getbestblockhash"))["time"]
+        out = []
+
+        def get(kind, target):
+            out.append((kind, "GET", target, None, None))
+
+        for notx in ["", "?notx=true"]:
+            get("best", "/block/best" + notx)
+            get("latest", "/block/latest" + notx)
+        get("block transactions", f"/transactions/block/{rpc('getbestblockhash')}")
+        for t in txids:
+            get("transactions", f"/transactions?txids={t}")
+            get("raw transactions", f"/transactions/raw?txids={t}")
+        get("transactions", "/transactions?txids=" + ",".join(txids))
+        get("raw transactions", "/transactions/raw?txids=" + ",".join(txids))
+        get("balances", "/address/balances?addresses=" + ",".join(addresses))
+        get("unspent of several", "/address/unspent?addresses=" + ",".join(addresses))
+        get("unspent of several", "/address/unspent?limit=3&offset=1&addresses=" + ",".join(reversed(addresses)))
+        for address in addresses:
+            own = [t for t in txids if address in self.addresses[t]]
+            starts = [None, str(best), str(best - 1), str(best_time), str(best_time + 1)] + own
+            for limit in [None, "1", "2", "5"]:
+                for offset in [None, "1", "2"]:
+                    for start in starts:
+                        params = [f"{k}={v}" for k, v in [("limit", limit), ("offset", offset), ("height", start)] if v is not None]
+                        query = "&".join(params)
+                        get("address transactions", f"/address/{address}/transactions" + ("?" + query if query else ""))
+                        get("unspent", f"/address/unspent?addresses={address}" + ("&" + query if query else ""))
+        get("health", "/health")
+        return out
+
+
+# The seconds between two unconfirmed transactions: more than haskoin-store
+# takes to hear of one, so that both servers give them in one order
+SPACING = 8
+
+
+def spent_in_block():
+    """An output that a transaction of the main chain spends: the first
+    input of the first block that has a transaction beside its coinbase."""
+    for height in range(rpc("getblockcount") + 1):
+        txs = rpc("getblock", rpc("getblockhash", height), 2)["tx"]
+        if len(txs) > 1:
+            spent = txs[1]["vin"][0]
+            return {"txid": spent["txid"], "vout": spent["vout"]}
+
+
+def publish(kind, hex):
+    return (kind, "POST", "/transactions", hex, {"Content-Type": "text/plain"})
+
+
+def mempool_stages(stale):
+    """Unconfirmed transactions of every kind, in three stages, each
+    compared on both servers once they agree with the node: see the head
+    of the script."""
+    rpc("setmocktime", 0)
+    pool = Pool()
+    # A chain of three, each spending the output of the one before
+    a1, a2, a3 = pool.address("legacy"), pool.address("bech32"), pool.address("p2sh-segwit")
+    parent = pool.pay(a1, 10**8)
+    child = pool.send(pool.spend(parent, a1, a2, 10**8 - 10**4))
+    grandchild = pool.send(pool.spend(child, a2, a3, 10**8 - 2 * 10**4))
+    # A replacement by fee
+    replaced = pool.pay(pool.address("bech32m"), 5 * 10**7)
+    replacing = pool.touched(rpc("bumpfee", replaced, wallet="miner")["txid"])
+    # One that the next block confirms
+    confirmed = pool.pay(pool.address("legacy"), 3 * 10**7)
+    # One that a conflict in the next block removes
+    coin = pool.coin()
+    satoshis = round(coin["amount"] * 10**8)
+    conflicted = pool.send(pool.signed([{"txid": coin["txid"], "vout": coin["vout"]}], [{pool.address(): coins(satoshis - 10**4)}]))
+    conflicting = pool.signed([{"txid": coin["txid"], "vout": coin["vout"]}], [{pool.address(): coins(satoshis - 2 * 10**4)}])
+    # Transactions to publish: one that the node takes, one with no fee,
+    # one that spends a spent output, one that conflicts with a smaller fee
+    fresh = pool.coin()
+    fresh_satoshis = round(fresh["amount"] * 10**8)
+    taken = pool.signed([{"txid": fresh["txid"], "vout": fresh["vout"]}], [{pool.address(): coins(fresh_satoshis - 10**4)}])
+    no_fee = pool.signed([{"txid": fresh["txid"], "vout": fresh["vout"]}], [{pool.address(): coins(fresh_satoshis)}])
+    double = rpc("createrawtransaction", [spent_in_block()], [{pool.miner: coins(10**6)}])
+    weak = pool.spend(child, a2, pool.address(), 10**8 - 2 * 10**4)
+    watched = {parent, child, grandchild, replaced, replacing, confirmed, conflicted}
+    wait_until_agreed(watched)
+    asked = pool.requests(watched) + [publish("publish", taken), publish("publish", no_fee), publish("publish", double),
+                                      publish("publish", weak), publish("publish", rpc("getrawtransaction", parent))]
+    compare("unconfirmed", asked, stale, first=False)
+    watched.add(pool.touched(rpc("decoderawtransaction", taken)["txid"]))
+    # A block that confirms one and holds a conflict of another
+    block = rpc("generateblock", pool.miner, [confirmed, conflicting])["hash"]
+    watched.add(pool.touched(rpc("decoderawtransaction", conflicting)["txid"]))
+    print(f"block {block} confirms {confirmed} and removes {conflicted}", flush=True)
+    wait_until_agreed(watched)
+    compare("after a block", pool.requests(watched), stale, first=False)
+    # A reorganisation that returns a transaction to the mempool
+    returned = pool.pay(pool.address("p2sh-segwit"), 2 * 10**7)
+    watched.add(returned)
+    wait_until_agreed(watched)
+    left = rpc("generateblock", pool.miner, [returned])["hash"]
+    wait_until_agreed(watched)
+    # haskoin-store hears of a reorganisation only from a longer chain: two
+    # blocks without the transaction replace the one that held it
+    rpc("invalidateblock", left)
+    for _ in range(2):
+        rpc("generateblock", pool.miner, [])
+    print(f"block {left} left the chain, and {returned} is unconfirmed again", flush=True)
+    wait_until_agreed(watched)
+    compare("after a reorganisation", pool.requests(watched), stale + [rpc("getblock", left, 2)], first=False)
 
 
 def stop():
@@ -490,7 +783,9 @@ def main():
         if not any("settled" in line for line in folds()):
             sys.exit("the indexer did not fold: the comparison would ask its tip layer only")
         blocks, addresses, stale = chain_facts()
-        compare(requests(blocks, addresses, stale), stale)
+        if not MEMPOOL_ONLY:
+            compare("the chain", requests(blocks, addresses, stale), stale)
+        mempool_stages(stale)
     finally:
         if not KEEP:
             stop()

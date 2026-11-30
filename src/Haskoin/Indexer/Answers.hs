@@ -24,19 +24,30 @@
 -- == The design
 --
 -- An answer joins three layers (@architecture.md@, "The three layers of
--- an answer"). Two are written: the settled files and the tip layer
--- above them ("Haskoin.Indexer.Layers"). A function here takes one value
--- of the layers, so that its answer is of one state of the chain.
+-- an answer"): the settled files, the tip layer above them, and the
+-- mempool layer over both ("Haskoin.Indexer.Layers"). A function here
+-- takes one value of the layers, so that its answer is of one state of
+-- the chain and of the mempool.
 --
 -- Blocks and transactions are read as the settled ones are, through the
--- facts that both layers give ("Haskoin.Indexer.Settled.Confirmed"): a
--- transaction of the tip layer is in the node's files as a settled one
--- is. An address is joined here: its totals are those of its records in
--- the address files, plus what the tip layer pays it, less what the tip
--- layer spends of it; its transactions and its unspent outputs are those
--- of the tip layer, newest, then those of the settled files. What is pure
--- here, the order of a list, its limits and the forms of haskoin-store,
--- stays when the mempool layer comes.
+-- facts that the two confirmed layers give
+-- ("Haskoin.Indexer.Settled.Confirmed"): a transaction of the tip layer
+-- is in the node's files as a settled one is. An address is joined here:
+-- its totals are those of its records in the address files, plus what the
+-- tip layer pays it, less what the tip layer spends of it; its
+-- transactions and its unspent outputs are those of the tip layer,
+-- newest, then those of the settled files.
+--
+-- The mempool is laid over the chain by the rules of haskoin-store
+-- (@Haskoin.Store.Database.Query.Pooled@): a transaction of the mempool
+-- comes first in a list of transactions, newest first; its outputs that
+-- the mempool does not spend are unspent, and the outputs of the chain
+-- that it spends are not; a balance takes what the mempool spends from
+-- its confirmed amount and counts what it pays and does not spend as
+-- unconfirmed (@withMempool@); and each output of a transaction shows the
+-- input of the mempool that spends it, after those of blocks. A list that
+-- starts at a transaction of the mempool starts in the mempool's part;
+-- one that starts at a block has none of it.
 --
 -- Each function runs the reads of its question several at once, and ends
 -- with a t'Failure' when a file holds what cannot be right.
@@ -50,6 +61,9 @@
 -- * The best block is the best block of the node's files that the
 --   layers hold, which the follower brings up to date when the node
 --   connects a block ("Haskoin.Indexer.Follow").
+-- * A transaction that left the mempool without a block is not known:
+--   haskoin-store keeps none either, but those that its database of
+--   version 20 still has.
 module Haskoin.Indexer.Answers
   ( -- * Blocks
     TxList (..),
@@ -75,11 +89,13 @@ where
 import Control.Monad (when)
 import Data.ByteString.Short qualified as BSS
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
+import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortBy, sortOn)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Ord (Down (..), comparing)
 import Data.Set qualified as Set
-import Data.Word (Word32, byteSwap32)
+import Data.Word (Word32, Word64, byteSwap32)
 import Haskoin.Address (Address, addressToScriptBS, scriptToAddressBS)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Address.Join (Totals (..), newestOfBoth)
@@ -87,6 +103,8 @@ import Haskoin.Indexer.Files.Address.Lookup (Page (..), pageOf)
 import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
+import Haskoin.Indexer.Layers.Mempool (AddressPool (..), Member (..), Mempool, addressPool, memTxData, memberOf, memberTx, spendersOfTx, summaryOf)
+import Haskoin.Indexer.Layers.Mempool qualified as Mempool
 import Haskoin.Indexer.Layers.Tip (Below (..), Tip, tipBelow, tipFundings, tipSpent)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, scriptKey)
 import Haskoin.Indexer.Scan.Summary (Spent (..))
@@ -95,7 +113,7 @@ import Haskoin.Indexer.Settled.Blocks (TxList (..), blockData, blockTxs)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (SettledTx (..), findTx, fullTx)
-import Haskoin.Store.Data (Balance (..), BlockData, BlockRef (..), Transaction, TxRef (..), Unspent (..), toTransactionWithId)
+import Haskoin.Store.Data (Balance (..), BlockData, BlockRef (..), Spender, Transaction, TxData (..), TxRef (..), Unspent (..), toTransactionWithId)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash)
 import Haskoin.Util (eitherToMaybe)
 
@@ -126,7 +144,7 @@ latestBlocks layers list = blocksAtHeights layers list (takeWhile (> 0) (take 10
 blockTransactions :: Layers -> BlockHash -> IO (Either Failure (Maybe [Transaction]))
 blockTransactions layers hash = runLookup $ case chain.heightOfHash hash of
   Nothing -> pure Nothing
-  Just height -> fmap (map (uncurry (toTransactionWithId layers.settled.network))) <$> blockTxs chain height
+  Just height -> fmap (map (\(txid, data') -> toTransactionWithId layers.settled.network txid (withMempoolSpenders layers.mempool txid data'))) <$> blockTxs chain height
   where
     chain = confirmed layers
 
@@ -138,21 +156,51 @@ blockTransactions layers hash = runLookup $ case chain.heightOfHash hash of
 -- earlier one stays in the transactions of its block and in the history
 -- of its addresses, where haskoin-store moved it to the later block. The
 -- four pay to a public key, which has no address: no history shows them.
+--
+-- A transaction of the mempool comes from it, and the others from the
+-- chain, as in haskoin-store.
 transactions :: Layers -> [TxHash] -> IO (Either Failure [Transaction])
 transactions layers txids = runLookup (catMaybes <$> inParallel layers.settled full (nubOrd txids))
   where
     chain = confirmed layers
-    full txid = findTx chain txid >>= traverse (\found -> toTransactionWithId layers.settled.network found.txid <$> fullTx chain found)
+    full txid = case unconfirmed layers.mempool txid of
+      Just (tx, member) -> pure (Just (toTransactionWithId layers.settled.network txid (memTxData layers.mempool txid tx member)))
+      Nothing -> findTx chain txid >>= traverse (\found -> toTransactionWithId layers.settled.network found.txid . withMempoolSpenders layers.mempool found.txid <$> fullTx chain found)
 
--- | The raw transactions of ids, in the order of the ids, each once. An
--- id that no transaction of the chain has gives none.
+-- | The raw transactions of ids, in the order of the ids, each once: from
+-- the mempool, or else from the chain. An id that neither has gives none.
 rawTransactions :: Layers -> [TxHash] -> IO (Either Failure [Tx])
-rawTransactions layers txids = runLookup (map (\found -> found.tx) . catMaybes <$> inParallel layers.settled (findTx (confirmed layers)) (nubOrd txids))
+rawTransactions layers txids = runLookup (catMaybes <$> inParallel layers.settled raw (nubOrd txids))
+  where
+    raw txid = case unconfirmed layers.mempool txid of
+      Just (tx, _) -> pure (Just tx)
+      Nothing -> fmap (\found -> found.tx) <$> findTx (confirmed layers) txid
+
+-- | A transaction of the mempool, decoded, with what the mempool keeps of
+-- it.
+unconfirmed :: Mempool -> TxHash -> Maybe (Tx, Member)
+unconfirmed mempool txid = memberOf mempool txid >>= \member -> (,member) <$> memberTx member
+
+-- | A transaction of the chain with the inputs of the mempool that spend
+-- its outputs, after those of blocks, as haskoin-store joins them
+-- (@withSpenders@).
+withMempoolSpenders :: Mempool -> TxHash -> TxData -> TxData
+withMempoolSpenders mempool txid data' =
+  TxData
+    { block = data'.block,
+      tx = data'.tx,
+      prevs = data'.prevs,
+      deleted = data'.deleted,
+      rbf = data'.rbf,
+      timestamp = data'.timestamp,
+      spenders = IntMap.union data'.spenders (spendersOfTx mempool txid :: IntMap.IntMap Spender)
+    }
 
 -- | The balance of each address, in the order of the addresses: one read
--- of each address file for each, and the tip layer in memory.
+-- of each address file for each, the tip layer in memory, and the
+-- mempool over them (@withMempool@).
 balances :: Layers -> [Address] -> IO (Either Failure [Balance])
-balances layers = runLookup . inParallel layers.settled balanceOf
+balances layers = runLookup . inParallel layers.settled (\address -> withMempool (keyOf address >>= addressPool layers.mempool) <$> balanceOf address)
   where
     balanceOf address = do
       (settled, atTip) <- case keyOf address of
@@ -177,6 +225,27 @@ balances layers = runLookup . inParallel layers.settled balanceOf
             received = settled.received + gained
           }
     zero = Totals {txCount = 0, unspentCount = 0, balance = 0, received = 0}
+
+-- | A balance of the chain with what the mempool does at its address, as
+-- haskoin-store applies it (@applySummary@): what the mempool spends of
+-- the confirmed outputs leaves the confirmed amount, and what it pays and
+-- does not spend is unconfirmed. A difference that would fall below zero
+-- is zero.
+withMempool :: Maybe AddressPool -> Balance -> Balance
+withMempool Nothing chain = chain
+withMempool (Just pool) chain =
+  Balance
+    { address = chain.address,
+      confirmed = chain.confirmed `minus` (pooled.spent `minus` pooled.both),
+      unconfirmed = chain.unconfirmed + (pooled.paid `minus` pooled.both),
+      utxo = (chain.utxo `minus` (pooled.spentCount `minus` pooled.bothCount)) + (pooled.paidCount `minus` pooled.bothCount),
+      txs = chain.txs + pooled.txs,
+      received = chain.received + pooled.paid
+    }
+  where
+    pooled = summaryOf pool
+    minus :: Word64 -> Word64 -> Word64
+    minus x y = if y > x then 0 else x - y
 
 -- | What the tip layer says of an address.
 data TipAddress = TipAddress
@@ -223,16 +292,37 @@ data Start
     AtBlock !BlockHeight
   deriving (Eq, Show)
 
--- | The page of a list that limits want, or 'Nothing' when the start is
--- a transaction that the chain does not have.
-pageFor :: Confirmed -> Limits -> Lookup (Maybe Page)
-pageFor chain limits = fmap page <$> start
+-- | Where a list starts, as haskoin-store places it (@From@ of
+-- @Haskoin.Store.Database.Query.Pooled@).
+data From = From
+  { -- | where the part of the mempool starts: at its newest entry, at the
+    -- transaction that came at a second and has an id, or nowhere, for a
+    -- list that has no part of the mempool
+    mempool :: !(Maybe (Maybe (Down Word64, TxHash))),
+    -- | the page of the part of the chain
+    page :: !Page
+  }
+
+-- | Where the list that limits want starts, or 'Nothing' when the start
+-- is a transaction that neither the mempool nor the chain has.
+fromOf :: Layers -> Limits -> Lookup (Maybe From)
+fromOf layers limits = case limits.start of
+  Nothing -> pure (Just (From (Just Nothing) (page Nothing)))
+  Just (AtBlock height) -> pure (Just (From Nothing (page (lastTxAt chain height))))
+  Just (AtTx txid) -> case memberOf layers.mempool txid of
+    Just member -> pure (Just (From (Just (Just (Down member.time, txid))) (page Nothing)))
+    Nothing -> fmap (\found -> From Nothing (page (Just found.number))) <$> findTx chain txid
   where
-    start = case limits.start of
-      Nothing -> pure (Just Nothing)
-      Just (AtBlock height) -> pure (Just (lastTxAt chain height))
-      Just (AtTx txid) -> fmap (\found -> Just found.number) <$> findTx chain txid
+    chain = confirmed layers
     page from = Page {from, skip = fromIntegral limits.offset, limit = limitOf limits}
+
+-- | The entries of the part of the mempool of a list, from where it starts,
+-- given them all, newest first.
+fromStart :: (Ord k) => Maybe (Maybe k) -> [(k, a)] -> [a]
+fromStart start entries = case start of
+  Nothing -> []
+  Just Nothing -> map snd entries
+  Just (Just first) -> [entry | (k, entry) <- entries, k >= first]
 
 -- | The number of the last transaction of a block, or 'Nothing' above the
 -- best block, where every transaction is below.
@@ -244,17 +334,21 @@ limitOf :: Limits -> Int
 limitOf limits = if limits.limit == 0 then maxBound else fromIntegral limits.limit
 
 -- | The transactions of an address, newest first, as haskoin-store lists
--- them: by block, then by place in the block. Those of the tip layer come
--- first, then those of the settled files.
+-- them: those of the mempool, by the second they came, then by id; then
+-- those of the chain, by block, then by place in the block. Those of the
+-- tip layer come before those of the settled files.
 addressTxs :: Layers -> Address -> Limits -> IO (Either Failure [TxRef])
 addressTxs layers address limits = runLookup $ do
-  page <- pageFor chain limits
-  case (,) <$> keyOf address <*> page of
+  start <- fromOf layers limits
+  case (,) <$> keyOf address <*> start of
     Nothing -> pure []
     Just (key, from) -> do
-      records <- findRecords layers.settled key
-      let atTip = tipHistory (tipAddress layers.tip key)
-      txRefs chain =<< newestOfBoth (\part -> pure (pageOf part id atTip)) (settledHistory layers.settled records) from
+      let pooled = fromStart from.mempool [(entry, TxRef {block = MemRef time, txid}) | entry@(Down time, txid) <- maybe [] (\pool -> Set.toAscList pool.txs) (addressPool layers.mempool key)]
+          ofChain part = do
+            records <- findRecords layers.settled key
+            let atTip = tipHistory (tipAddress layers.tip key)
+            txRefs chain =<< newestOfBoth (\tipPart -> pure (pageOf tipPart id atTip)) (settledHistory layers.settled records) part
+      newestOfBoth (\part -> pure (take part.limit (drop part.skip pooled))) ofChain from.page
   where
     chain = confirmed layers
 
@@ -262,25 +356,38 @@ addressTxs layers address limits = runLookup $ do
 -- order of haskoin-store ('unspentOrder'), then cut by the offset and the
 -- limit.
 --
--- Each address gives its newest outputs, as many as the offset and the
--- limit together, and the other outputs of the transaction of the last
--- one: those of the tip layer that its blocks do not spend, then those of
--- the settled files that the tip layer does not spend ('newestOutputs').
--- The lists are joined and ordered, then cut.
+-- Each address gives the outputs that the mempool pays it and does not
+-- spend, then its newest outputs of the chain that the mempool does not
+-- spend, as many as the offset and the limit together, and the other
+-- outputs of the transaction of the last one: those of the tip layer that
+-- its blocks do not spend, then those of the settled files that the tip
+-- layer does not spend ('newestOutputs'). The lists are joined and
+-- ordered, then cut.
 unspents :: Layers -> [Address] -> Limits -> IO (Either Failure [Unspent])
 unspents layers addresses limits = runLookup $ do
-  page <- pageFor chain limits
-  case page of
+  start <- fromOf layers limits
+  case start of
     Nothing -> pure []
     Just from -> do
-      lists <- inParallel layers.settled (unspentOf from) (nubOrdOn fst [(key, address) | address <- addresses, Just key <- [keyOf address]])
+      lists <- inParallel layers.settled (unspentsOf from) (nubOrdOn fst [(key, address) | address <- addresses, Just key <- [keyOf address]])
       pure (take (limitOf limits) (drop (fromIntegral limits.offset) (sortBy unspentOrder (concat lists))))
   where
     chain = confirmed layers
     below = tipBelow layers.tip
     -- So many outputs of each address, saturated at the largest Int
-    wanted = fromIntegral (min (toInteger (maxBound :: Int)) (toInteger limits.offset + toInteger (limitOf limits)))
-    unspentOf from (key, _) = do
+    wanted extra = fromIntegral (min (toInteger (maxBound :: Int)) (toInteger limits.offset + toInteger (limitOf limits) + toInteger extra))
+    unspentsOf from (key, address) = case addressPool layers.mempool key of
+      Nothing -> unspentOf from.page (wanted (0 :: Int)) (key, address)
+      Just pool -> do
+        let -- The outputs of the chain that the mempool spends are left
+            -- out, so as many more are read
+            spentHere = Map.size pool.spent - Map.size (Map.intersection pool.spent pool.paid)
+            -- A start at a transaction of the mempool is at its first output
+            start = fmap (fmap (\(time, txid) -> (time, OutPoint txid 0))) from.mempool
+            pooled = fromStart start (sortOn fst [((Down time, output.outpoint), output) | output@Unspent {block = MemRef time} <- Mempool.unspentOf layers.mempool pool])
+        ofChain <- unspentOf from.page (wanted spentHere) (key, address)
+        pure (pooled <> [output | output <- ofChain, Map.notMember output.outpoint pool.spent])
+    unspentOf from want (key, _) = do
       records <- findRecords layers.settled key
       let atTip = tipAddress layers.tip key
           gone = Set.fromList [(spent.tx, spent.position) | spent <- atTip.spent]
@@ -289,7 +396,7 @@ unspents layers addresses limits = runLookup $ do
               (\output -> (Down output.tx, output.position))
               [output | output <- atTip.funded, (output.tx, output.position) `Set.notMember` gone, maybe True (output.tx <=) from.from]
           spentSettled = [Output {tx = spent.tx, position = spent.position, amount = spent.amount} | spent <- atTip.spent, spent.tx < below.txCount]
-      outputs <- newestOutputs made spentSettled (settledUnspent layers.settled records from.from) wanted
+      outputs <- newestOutputs made spentSettled (settledUnspent layers.settled records from.from) want
       map unspent <$> unspentTxs chain key outputs
     unspent output =
       let script = BSS.fromShort output.script

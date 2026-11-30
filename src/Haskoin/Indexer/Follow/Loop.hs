@@ -15,20 +15,23 @@
 --
 -- == When
 --
--- 'followLoop' calls 'followChain' each time that its t'Timing' wakes it,
--- until a failure stops it. The timing is a parameter. Until build-order
--- step 5 of @architecture.md@, it is a timer ('timerTiming'), and the
--- follower takes the block with the most work of the node's files as the
--- best block. Step 5 gives a timing that waits for the node to say that
--- it connected a block, with the best block that the node names; the
--- loop stays as it is.
+-- 'followLoop' calls 'followTip' each time that its t'Timing' wakes it,
+-- until a failure stops it, and folds beside the calls, in a thread of
+-- its own ('foldBeside'): a fold writes for 7 to 13 s on mainnet today,
+-- and longer as the recent files grow, while new blocks and the mempool
+-- go on (@architecture.md@, "Following the chain").
 --
--- The timer wakes the follower every 'followSeconds'. A call costs 0.02
--- to 0.04 s on mainnet when the node's files hold nothing new, 0.16 s
--- with a new block, and 10 to 13 s when it folds, about once a day
--- (@architecture.md@, "Following the chain"). The interval bounds how
--- late a new block reaches the answers, against the cost of the calls
--- that find nothing.
+-- The timing is a parameter. The program gives the timing of the node
+-- ("Haskoin.Indexer.Follow.Node"): it wakes the follower when the node
+-- says that a block joined or left its chain, with the best block that
+-- the node names, and every 'followSeconds' while the indexer hears
+-- nothing from the node. A test gives a timing of its own.
+--
+-- While the indexer hears nothing from the node, its timer wakes the
+-- follower every 'followSeconds'. A call costs 0.02 to 0.04 s on mainnet
+-- when the node's files hold nothing new, and 0.16 s with a new block.
+-- The interval bounds how late a new block reaches the answers then,
+-- against the cost of the calls that find nothing.
 --
 -- == Failures
 --
@@ -41,6 +44,9 @@
 -- say only 4 hours later. Nothing here deletes the index: when the index
 -- must be built again, the sentence says so, and the user decides.
 --
+-- A fold that fails is logged in the same way, and the next one is tried
+-- after 'retrySeconds'; one that cannot be mended ends the loop.
+--
 -- The loop does not catch the exceptions of a call. One that a call
 -- throws, which is no t'FollowFailure', ends the loop with it, and a stop
 -- of the program cancels the loop where it is, a fold included: the
@@ -50,7 +56,6 @@ module Haskoin.Indexer.Follow.Loop
   ( -- * The loop
     followLoop,
     Timing (..),
-    timerTiming,
     followSeconds,
     retrySeconds,
 
@@ -62,8 +67,11 @@ module Haskoin.Indexer.Follow.Loop
 where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (race)
+import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
+import Control.Monad (unless)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Indexer.Follow (FollowFailure (..), Followed (..), Follower, describeFollowFailure, followChain, withLayers)
+import Haskoin.Indexer.Follow (FollowFailure (..), Followed (..), Follower, describeFollowFailure, foldBeside, followTip, withLayers)
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..))
 import Haskoin.Indexer.Follow.Watch (WatchFailure (..))
 import Haskoin.Indexer.Layers (confirmed)
@@ -80,21 +88,12 @@ data Timing = Timing
     pause :: IO ()
   }
 
--- | The timing until build-order step 5: a wake every 'followSeconds',
--- with no best block named, and a pause of 'retrySeconds' after a
--- failure.
-timerTiming :: Timing
-timerTiming = Timing {wake = seconds followSeconds >> pure Nothing, pause = seconds retrySeconds}
-  where
-    seconds count = threadDelay (count * 1000000)
-
--- | The seconds between two calls of the timer: 5. A new block reaches
--- the answers at most 5 s after the node wrote it, which is short beside
--- the 10 minutes between two blocks. The calls that find nothing new
--- cost 0.02 to 0.04 s of one core every 5 s on mainnet: under 1%. A
--- shorter interval costs more for little: haskoin-store learns a block
--- from its peers within about a second, and step 5 brings the indexer
--- there with the node's message.
+-- | The seconds between two calls of the timer, while the indexer hears
+-- nothing from the node: 5. A new block reaches the answers at most 5 s
+-- after the node wrote it, which is short beside the 10 minutes between
+-- two blocks. The calls that find nothing new cost 0.02 to 0.04 s of one
+-- core every 5 s on mainnet: under 1%. While the node's messages come, a
+-- block comes with its message instead.
 followSeconds :: Int
 followSeconds = 5
 
@@ -106,23 +105,43 @@ followSeconds = 5
 retrySeconds :: Int
 retrySeconds = 60
 
--- | Calls the follower each time that a timing wakes it, and logs what
--- each call changed ('followedLines') and each failure that a later call
--- may mend ('retryLine'), until a 'lasting' failure, which it gives: see
--- the head of the module.
+-- | Calls the follower each time that a timing wakes it, folds beside the
+-- calls, and logs what each call and each fold changed
+-- ('followedLines') and each failure that a later call may mend
+-- ('retryLine'), until a 'lasting' failure, which it gives: see the head
+-- of the module.
 followLoop :: (String -> IO ()) -> Timing -> Follower -> IO FollowFailure
-followLoop logLine timing follower = loop
+followLoop logLine timing follower = do
+  -- Whether a fold may have fallen due since the last one
+  due <- newTVarIO True
+  either id id <$> race (calls due) (folds due)
   where
-    loop = do
+    calls due = do
       named <- timing.wake
-      followChain follower named >>= \case
+      followTip follower named >>= \case
         Right followed -> do
           best <- withLayers follower (\layers -> pure (confirmed layers).best)
           mapM_ logLine (followedLines best followed)
-          loop
+          unless (null followed.connected) $ atomically (writeTVar due True)
+          calls due
         Left failure
           | lasting failure -> pure failure
-          | otherwise -> logLine (retryLine failure) >> timing.pause >> loop
+          | otherwise -> logLine (retryLine failure) >> timing.pause >> calls due
+    folds due = do
+      atomically (readTVar due >>= check >> writeTVar due False)
+      foldBeside follower >>= \case
+        Right Nothing -> folds due
+        Right (Just height) -> do
+          logLine (foldedLine height)
+          atomically (writeTVar due True)
+          folds due
+        Left failure
+          | lasting failure -> pure failure
+          | otherwise -> do
+              logLine (retryLine failure)
+              threadDelay (retrySeconds * 1000000)
+              atomically (writeTVar due True)
+              folds due
 
 -- | Whether no later call of the follower can mend a failure, so that the
 -- follower stops for good:
@@ -163,7 +182,7 @@ followedLines :: BlockHeight -> Followed -> [String]
 followedLines best followed =
   [blocks (fork + 1) left <> " left the chain." | left > 0]
     <> [blocks (fork + 1) joined <> " joined the chain." | joined > 0]
-    <> ["The blocks up to " <> show height <> " are settled in the files of the index." | height <- followed.folded]
+    <> map foldedLine followed.folded
   where
     left = fromIntegral (length followed.disconnected)
     joined = fromIntegral (length followed.connected)
@@ -173,6 +192,11 @@ followedLines best followed =
     blocks first count
       | count == 1 = "Block " <> show first
       | otherwise = "Blocks " <> show first <> " to " <> show (first + count - 1)
+
+-- | The line of the log of a fold, given the height of the last settled
+-- block after it.
+foldedLine :: BlockHeight -> String
+foldedLine height = "The blocks up to " <> show height <> " are settled in the files of the index."
 
 -- | The line of the log of a failure that a later call may mend.
 retryLine :: FollowFailure -> String

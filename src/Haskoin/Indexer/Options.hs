@@ -1,0 +1,187 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Options
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The command line of the indexer: one command, with its options. It is
+-- part of the library so that a test reads a command line as the program
+-- does ('parser').
+--
+-- The options are few, and named as those of haskoin-store where they
+-- mean the same: @--net@, @--dir@, @--host@, @--port@, @--node-rpc@,
+-- @--block-timeout@ and @--tx-timeout@ (decision 6 of @architecture.md@).
+-- The defaults keep the server to this machine, and find the node where
+-- Bitcoin Core puts it by default: its files in @~\/.bitcoin@, its RPC on
+-- the port of the network of this machine, with the cookie that it writes
+-- in its data folder. The indexer asks the node where it publishes its
+-- ZeroMQ notifications, so that no option names them.
+module Haskoin.Indexer.Options
+  ( Options (..),
+    readOptions,
+    parser,
+    buildCoresOn,
+    serverCoresOn,
+    blocksPath,
+    cookiePath,
+    rpcAddressOf,
+    sizeBytes,
+  )
+where
+
+import Data.Char (isDigit)
+import Data.List (intercalate)
+import Data.Version (showVersion)
+import Data.Word (Word64)
+import Haskoin.Indexer.Node.Rpc (RpcAddress, parseRpcAddress)
+import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
+import Haskoin.Network.Data (Network (..))
+import Options.Applicative
+import Paths_haskoin_indexer (version)
+import System.FilePath ((</>))
+import Text.Read (readMaybe)
+
+-- | What the command line asks.
+data Options = Options
+  { -- | the network of the node
+    network :: !Network,
+    -- | the data folder of the node, or its @-blocksdir@
+    node :: !(Maybe FilePath),
+    -- | the folder of the index
+    index :: !(Maybe FilePath),
+    -- | the folder of the temporary files of the first build
+    temporary :: !(Maybe FilePath),
+    -- | the address that the server listens on
+    host :: !String,
+    -- | the port that the server listens on
+    port :: !Int,
+    -- | the bytes of memory that the whole program may use in the first
+    -- build
+    buildMemory :: !(Maybe Int),
+    -- | the cores that the first build and the start of the follower may
+    -- use, instead of every core of the machine
+    buildCores :: !(Maybe Int),
+    -- | the cores that answer questions
+    cores :: !Int,
+    -- | the address of the RPC of the node, as the user wrote it
+    nodeRpc :: !(Maybe String),
+    -- | the most seconds since the best block for @\/health@
+    blockTimeout :: !Word64,
+    -- | the most seconds since the last transaction for @\/health@
+    txTimeout :: !Word64
+  }
+
+-- | The options of the command line, or the help, the version or an
+-- error, which end the program.
+readOptions :: IO Options
+readOptions = execParser (info (parser <**> helper <**> versionOption) about)
+  where
+    versionOption = simpleVersioner ("haskoin-indexer " <> showVersion version)
+    about =
+      fullDesc
+        <> header "haskoin-indexer - answers haskoin-wallet from the files of a Bitcoin Core node"
+        <> progDesc "Builds an index of the blocks of a Bitcoin Core node on this machine, then answers haskoin-wallet as haskoin-store does."
+        <> footer
+          "The index is made from the block and undo files of the node, which \
+          \must not be pruned. The first start builds it, and a start after \
+          \that opens it. The indexer then follows the node: its ZeroMQ \
+          \notifications sequence say each new block and each change of the \
+          \mempool, and its RPC gives the mempool and takes the transactions \
+          \to publish. The node needs the line \
+          \zmqpubsequence=tcp://127.0.0.1:28332 in its bitcoin.conf. The RPC \
+          \is reached with the cookie of the node's data folder, unless \
+          \--node-rpc gives a user and a password."
+
+-- | The parser of the options.
+parser :: Parser Options
+parser =
+  Options
+    <$> option
+      (eitherReader (\name -> maybe (Left ("The network must be " <> names <> ".")) Right (networkNamed name)))
+      ( long "net"
+          <> metavar "NAME"
+          <> value btc
+          <> showDefaultWith (.name)
+          <> help ("the network of the node: " <> names)
+      )
+    <*> optional (strOption (long "node" <> metavar "DIR" <> help "the data folder of the node, or its -blocksdir (default: ~/.bitcoin)"))
+    <*> optional (strOption (long "dir" <> metavar "DIR" <> help "the folder of the index (default: ~/.haskoin-indexer/NAME)"))
+    <*> optional (strOption (long "temp" <> metavar "DIR" <> help "the folder of the temporary files of the first build (default: the folder of the index)"))
+    <*> strOption (long "host" <> metavar "ADDRESS" <> value "127.0.0.1" <> showDefault <> help "the address to listen on: * for every address of the machine")
+    <*> option (positive "port") (long "port" <> metavar "PORT" <> value 3000 <> showDefault <> help "the port to listen on")
+    <*> optional (option (eitherReader size) (long "build-memory" <> metavar "SIZE" <> help "the memory that the first build may use, in bytes, or in MiB or GiB with M or G (default: half of the memory available)"))
+    <*> optional (option (positive "count of cores") (long "build-cores" <> metavar "N" <> help "the cores that the first build, and the start of the server that brings the index to the node, compute on, at most those of the machine (default: all of them); up to N more threads read the node's files ahead of the scan of the blocks"))
+    <*> option (positive "count of cores") (long "cores" <> metavar "N" <> value 4 <> showDefault <> help "the cores that answer questions and follow the node once the server listens, at most those of the machine; --build-cores gives those of the first build")
+    <*> optional (strOption (long "node-rpc" <> metavar "URL" <> help "the JSON-RPC of the node, http://[USER:PASSWORD@]HOST[:PORT] (default: http://127.0.0.1 on the port of the network, with the cookie of the node's data folder)"))
+    <*> option (positive "count of seconds") (long "block-timeout" <> metavar "SECONDS" <> value (4 * 3600) <> showDefault <> help "/health says that the indexer is not well when its best block is older")
+    <*> option (positive "count of seconds") (long "tx-timeout" <> metavar "SECONDS" <> value (30 * 60) <> showDefault <> help "/health says that the last transaction is too old when it is older, as haskoin-store does, but does not count it to say whether the indexer is well")
+  where
+    names = intercalate ", " (map (.name) (init networks)) <> " or " <> (last networks).name
+    size = maybe (Left "The size must be a number of bytes, or of MiB or GiB with M or G, such as 512M or 8G.") Right . sizeBytes
+    positive what = eitherReader $ \text -> case readMaybe text of
+      Just n | n > 0 -> Right n
+      _ -> Left ("The " <> what <> " must be a whole number above 0.")
+
+-- | The networks of Bitcoin Core, by the names of haskoin-store. The
+-- testnet3 of Bitcoin Core is left out: haskoin-core gives it up for
+-- testnet4.
+networks :: [Network]
+networks = [btc, btcTest4, btcRegTest]
+
+-- | A network by its name.
+networkNamed :: String -> Maybe Network
+networkNamed name = case filter (\network -> network.name == name) networks of
+  network : _ -> Just network
+  [] -> Nothing
+
+-- | The cores that the first build and the start of the server compute
+-- on, on a machine of so many cores: those of @--build-cores@, at most
+-- those of the machine, or all of them.
+buildCoresOn :: Int -> Options -> Int
+buildCoresOn machine options = maybe machine (min machine) options.buildCores
+
+-- | The cores that answer questions once the server listens, on a machine
+-- of so many cores: those of @--cores@, at most those of the machine.
+serverCoresOn :: Int -> Options -> Int
+serverCoresOn machine options = min machine options.cores
+
+-- | The folder of the block files of a node of a network, from its data
+-- folder or its @-blocksdir@, as Bitcoin Core places it.
+blocksPath :: Network -> FilePath -> FilePath
+blocksPath network folder = networkFolder network folder </> "blocks"
+
+-- | The cookie file of the RPC of a node of a network, from its data
+-- folder, as Bitcoin Core places it.
+cookiePath :: Network -> FilePath -> FilePath
+cookiePath network folder = networkFolder network folder </> ".cookie"
+
+-- | The folder of a network in a folder of a node.
+networkFolder :: Network -> FilePath -> FilePath
+networkFolder network folder
+  | network == btcTest4 = folder </> "testnet4"
+  | network == btcRegTest = folder </> "regtest"
+  | otherwise = folder
+
+-- | The address of the RPC of the node that the options give, or why it
+-- is none: by default, this machine on the port of Bitcoin Core for the
+-- network.
+rpcAddressOf :: Options -> Either String RpcAddress
+rpcAddressOf options = case parseRpcAddress port (maybe "http://127.0.0.1" id options.nodeRpc) of
+  Left why -> Left ("The option --node-rpc is wrong: " <> why <> ".")
+  Right address -> Right address
+  where
+    port
+      | options.network == btcTest4 = 48332
+      | options.network == btcRegTest = 18443
+      | otherwise = 8332
+
+-- | A size in bytes, or in MiB or GiB with the suffix M or G.
+sizeBytes :: String -> Maybe Int
+sizeBytes size = case span isDigit size of
+  ("", _) -> Nothing
+  (digits, suffix) -> (*) <$> readMaybe digits <*> lookup suffix [("", 1), ("M", 2 ^ (20 :: Int)), ("G", 2 ^ (30 :: Int))]

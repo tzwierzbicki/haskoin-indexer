@@ -9,16 +9,19 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The layers of an answer, joined: the settled files and the tip layer
--- above them (@architecture.md@, "The three layers of an answer"), and
--- the summaries of new blocks, whose inputs spend outputs of both.
+-- The layers of an answer, joined: the settled files, the tip layer
+-- above them and the mempool layer over both (@architecture.md@, "The
+-- three layers of an answer"), the summaries of new blocks, whose inputs
+-- spend outputs of the first two, and the outputs that unconfirmed
+-- transactions spend, which may be in any of the three.
 --
 -- == The design
 --
--- t'Layers' is one immutable value: the open index and the tip layer
--- that extends its last settled block. A question takes one value and
+-- t'Layers' is one immutable value: the open index, the tip layer that
+-- extends its last settled block, and the mempool of the chain of both
+-- ("Haskoin.Indexer.Layers.Mempool"). A question takes one value and
 -- answers from it alone, so its answer never mixes two states of the
--- chain. The mempool layer of build-order step 5 is to be a third field.
+-- chain, nor a block with a mempool that still has its transactions.
 --
 -- 'confirmed' gives the readers of "Haskoin.Indexer.Settled.Confirmed"
 -- the facts of both layers: the facts of a settled block come from the
@@ -35,6 +38,11 @@
 -- summarised from one value of the layers, so a start that summarises
 -- 100 blocks sorts the records of the tip layer a few times and not 100
 -- times.
+--
+-- 'coinsOf' finds the outputs that unconfirmed transactions spend, for the
+-- mempool layer: in the transactions themselves, which may spend each
+-- other, in the mempool layer, or in the confirmed chain, each
+-- transaction of which is read once, several at once.
 module Haskoin.Indexer.Layers
   ( Layers (..),
     settledLayers,
@@ -42,16 +50,21 @@ module Haskoin.Indexer.Layers
     confirmed,
     NewBlock (..),
     summarise,
+    blockTxsOf,
+    coinsOf,
   )
 where
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
+import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..))
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Short (toShort)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -62,6 +75,7 @@ import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
+import Haskoin.Indexer.Layers.Mempool (Coin (..), Mempool, emptyMempool, memberOf, memberTx)
 import Haskoin.Indexer.Layers.Tip
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Node.BlockFiles (Place)
@@ -69,20 +83,24 @@ import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), Id
 import Haskoin.Indexer.Scan.Summary
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledTxids)
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Txs (Located (..), SettledTx (..), decodeSettledTx, locateTx, readTx)
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..))
+import Haskoin.Indexer.Settled.Txs (Located (..), SettledTx (..), decodeSettledTx, findTx, locateTx, readTx, txidOf)
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), TxOut (..), decodeTx)
 import Text.Printf (printf)
 
 -- | The layers of an answer: see the head of the module.
 data Layers = Layers
   { settled :: !Index,
     -- | the tip layer, which extends the last settled block of the index
-    tip :: !Tip
+    tip :: !Tip,
+    -- | the unconfirmed transactions, which spend outputs of the chain of
+    -- the two other layers or of each other
+    mempool :: !Mempool
   }
 
--- | The layers of an index with no block above its last settled block.
+-- | The layers of an index with no block above its last settled block,
+-- and no mempool.
 settledLayers :: Index -> Layers
-settledLayers index = Layers {settled = index, tip = emptyTip (indexBelow index)}
+settledLayers index = Layers {settled = index, tip = emptyTip (indexBelow index), mempool = emptyMempool index.network}
 
 -- | The last settled block of an index, as the block below a tip layer.
 indexBelow :: Index -> Below
@@ -265,3 +283,44 @@ locatedAt :: Confirmed -> (IdPrefix, BlockHeight) -> Lookup [Located]
 locatedAt chain (prefix, height) = do
   numbers <- chain.txids prefix
   mapM (locateTx chain TxidsFile) [number | number <- numbers, chain.heightOfTx number == Just height]
+
+-- | The transactions of a new block, with their ids, in their order, from
+-- its bytes and the places that its summary gives: what the mempool layer
+-- drops when the block joins the chain
+-- ('Haskoin.Indexer.Layers.Mempool.afterBlock'). Each is decoded and
+-- hashed again: the summary keeps 8 bytes of each id only.
+blockTxsOf :: NewBlock -> Summary -> Either String [(TxHash, Tx)]
+blockTxsOf block summary = mapM txAt (zip offsets (drop 1 offsets <> [BS.length block.bytes]))
+  where
+    offsets = [fromIntegral place.offset | place <- VS.toList summary.places]
+    txAt (start, end) = do
+      let raw = BS.take (end - start) (BS.drop start block.bytes)
+      tx <- decodeTx raw
+      txid <- txidOf raw tx
+      pure (txid, tx)
+
+-- | The output that each input of some transactions spends, by the output
+-- that it names: found in the transactions that a lookup gives, those
+-- that come with them, which may spend each other, then in the mempool
+-- layer, then in the confirmed chain. An output that none of them has is
+-- missing from the map: its spender cannot join the mempool.
+--
+-- Each transaction of the chain that is spent from is read once, several
+-- at once, and only the outputs spent are kept of it.
+coinsOf :: Layers -> (TxHash -> Maybe Tx) -> [Tx] -> Lookup (Map OutPoint Coin)
+coinsOf layers given txs = do
+  let outpoints = nubOrd [input.outpoint | tx <- txs, input <- tx.inputs]
+      inMemory = Map.fromList [(outpoint, coin) | outpoint <- outpoints, Just coin <- [near outpoint]]
+      parents = Map.fromListWith (<>) [(outpoint.hash, [outpoint]) | outpoint <- outpoints, Map.notMember outpoint inMemory]
+  found <- inParallel layers.settled fromChain (Map.toList parents)
+  pure (Map.union inMemory (Map.fromList (concat found)))
+  where
+    chain = confirmed layers
+    near outpoint = (given outpoint.hash <|> (memberOf layers.mempool outpoint.hash >>= memberTx)) >>= \tx -> coinAt tx outpoint
+    fromChain (txid, wanted) =
+      findTx chain txid >>= \case
+        Nothing -> pure []
+        Just found -> lift (evaluate (force [(outpoint, coin) | outpoint <- wanted, Just coin <- [coinAt found.tx outpoint]]))
+    coinAt tx outpoint = case drop (fromIntegral outpoint.index) tx.outputs of
+      output : _ -> Just Coin {value = output.value, script = toShort output.script}
+      [] -> Nothing

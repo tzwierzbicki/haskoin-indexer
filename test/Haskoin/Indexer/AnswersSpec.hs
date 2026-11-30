@@ -5,8 +5,9 @@
 -- | The answers to the questions of the wallet, from the index of the
 -- regtest chain, compared with the node's description of the chain
 -- (@chain.json@) and with the rules of haskoin-store: blocks,
--- transactions, addresses, the reads that each question costs, the
--- failures of damaged files, and questions asked at once.
+-- transactions, addresses, the mempool laid over them, the reads that
+-- each question costs, the failures of damaged files, and questions
+-- asked at once.
 module Haskoin.Indexer.AnswersSpec (spec) where
 
 import Control.Concurrent.Async (mapConcurrently)
@@ -23,7 +24,12 @@ import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHeight, headerHash)
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Build.Runs (overwriteAt)
-import Haskoin.Indexer.Layers (settledLayers)
+import Haskoin.Indexer.Layers (Layers (..), coinsOf, settledLayers)
+import Haskoin.Indexer.Layers.Mempool (Coin (..), emptyMempool)
+import Haskoin.Indexer.MempoolTxs (Pooled (..), child, mempoolOf, mh5c, mqxiScript, spend)
+import Haskoin.Indexer.Settled.Index (runLookup)
+import Haskoin.Network.Constants (btcRegTest)
+import Data.ByteString.Short (toShort)
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
 import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), addressOf, named, nodeAddresses)
 import Haskoin.Indexer.RegtestData (NodeBlock (..), NodeInput (..), NodeOutput (..), NodePrevout (..), NodeTx (..), changeByte, stale40)
@@ -43,6 +49,8 @@ spec = aroundAll withRegtestIndex $ do
   balanceSpec
   historySpec
   unspentSpec
+  mempoolSpec
+  coinsSpec
   readsSpec
   defectSpec
   atOnceSpec
@@ -195,6 +203,71 @@ unspentSpec = describe "unspents" $ do
     fmap (map (.block)) <$> unspents regtest.layers [mqxi] allOf {start = Just (AtBlock 133)} `shouldReturn` Right [BlockRef 133 1, BlockRef 124 1, BlockRef 121 1]
   it "gives nothing for an address that no block pays" $ \regtest ->
     unspents regtest.layers [unpaid] allOf `shouldReturn` Right []
+
+mempoolSpec :: SpecWith Regtest
+mempoolSpec = describe "the mempool laid over the chain" $ do
+  it "takes from the confirmed balance of an address what the mempool spends of it, and counts what it pays it as unconfirmed" $ \regtest ->
+    -- 5,999,989,223 - 2,499,990,000 = 3,499,999,223 confirmed; one output
+    -- spent and one paid: 4 outputs; 260 + 1 transactions; 8,549,861,723
+    -- + 1,000,000,000 received
+    balances (withPool regtest [spend]) [mqxi]
+      `shouldReturn` Right [Balance {address = mqxi, confirmed = 3499999223, unconfirmed = 1000000000, utxo = 4, txs = 261, received = 9549861723}]
+  it "counts no output that the mempool both pays to an address and spends" $ \regtest ->
+    -- child spends the 1,000,000,000 that spend pays back: nothing
+    -- unconfirmed, 4 - 1 outputs, 260 + 2 transactions
+    balances (withPool regtest [spend, child]) [mqxi]
+      `shouldReturn` Right [Balance {address = mqxi, confirmed = 3499999223, unconfirmed = 0, utxo = 3, txs = 262, received = 9549861723}]
+  it "gives an address that only the mempool pays its unconfirmed balance" $ \regtest ->
+    -- 1,499,980,000 + 999,990,000 = 2,499,970,000
+    balances (withPool regtest [spend, child]) [mh5c]
+      `shouldReturn` Right [Balance {address = mh5c, confirmed = 0, unconfirmed = 2499970000, utxo = 2, txs = 2, received = 2499970000}]
+  it "lists the unconfirmed transactions of an address first, newest first, then those of the chain" $ \regtest ->
+    addressTxs (withPool regtest [spend, child]) mqxi allOf {limit = 3}
+      `shouldReturn` Right
+        [ TxRef (MemRef 1750150100) (txHash "8447fcdbf07a7727cbaf63d239dee490ec6c77ee6b749726390b1989a9d506e3"),
+          TxRef (MemRef 1750150000) (txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b"),
+          TxRef (BlockRef 209 1) (txHash "d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1")
+        ]
+  it "starts a list at an unconfirmed transaction" $ \regtest ->
+    fmap (map (.block)) <$> addressTxs (withPool regtest [spend, child]) mqxi allOf {limit = 2, start = Just (AtTx (txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b"))}
+      `shouldReturn` Right [MemRef 1750150000, BlockRef 209 1]
+  it "starts a list at a block below the mempool, as haskoin-store does" $ \regtest ->
+    fmap (map (.block)) <$> addressTxs (withPool regtest [spend, child]) mqxi allOf {limit = 1, start = Just (AtBlock 1000)} `shouldReturn` Right [BlockRef 209 1]
+  it "leaves out of the unspent outputs of an address those that the mempool spends, and adds those that it pays, first" $ \regtest ->
+    fmap (map (\unspent -> (unspent.block, unspent.outpoint.index, unspent.value))) <$> unspents (withPool regtest [spend]) [mqxi] allOf
+      `shouldReturn` Right [(MemRef 1750150000, 0, 1000000000), (BlockRef 133 1, 0, 499999223), (BlockRef 124 1, 0, 2000000000), (BlockRef 121 1, 0, 1000000000)]
+  it "gives an unconfirmed transaction in the mempool since the second it came" $ \regtest ->
+    fmap (map (\tx -> (tx.txid, tx.block, tx.timestamp))) <$> transactions (withPool regtest [spend]) [txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b"]
+      `shouldReturn` Right [(txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b", MemRef 1750150000, 1750150000)]
+  it "gives an output of the chain the unconfirmed input that spends it, beside the spender of the chain of another output" $ \regtest ->
+    -- In chain.json, input 0 of c8cbaaea... in block 207 spends output 0
+    fmap (map (map (.spender) . (.outputs))) <$> transactions (withPool regtest [spend]) [txHash "831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b"]
+      `shouldReturn` Right
+        [ [ Just Spender {txid = txHash "c8cbaaeae668dfe7c7806ee16ec4f34e45b12df51c59e3cbb61f2b85e5cb0c1d", index = 0},
+            Just Spender {txid = txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b", index = 0}
+          ]
+        ]
+  it "gives the bytes of an unconfirmed transaction as its raw form" $ \regtest ->
+    fmap (map encode) <$> rawTransactions (withPool regtest [child]) [txHash "8447fcdbf07a7727cbaf63d239dee490ec6c77ee6b749726390b1989a9d506e3"]
+      `shouldReturn` Right [hex "02000000019b4f0f81228079d8611b16a2ae3d752dc592c33d6ea5dd9f6941dbb9b9e828be0000000000fdffffff01f0a29a3b000000001976a914111111111111111111111111111111111111111188ac00000000"]
+  where
+    withPool regtest pool = Layers {settled = regtest.layers.settled, tip = regtest.layers.tip, mempool = mempoolOf pool}
+
+coinsSpec :: SpecWith Regtest
+coinsSpec = describe "the outputs that new transactions spend" $ do
+  it "are found among the transactions given, and in the chain" $ \regtest ->
+    runLookup (coinsOf regtest.layers (\txid -> if txid == spend.txid then Just spend.tx else Nothing) [spend.tx, child.tx])
+      `shouldReturn` Right
+        ( Map.fromList
+            [ (OutPoint (txHash "831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b") 1, Coin {value = 2499990000, script = toShort mqxiScript}),
+              (OutPoint (txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b") 0, Coin {value = 1000000000, script = toShort mqxiScript})
+            ]
+        )
+  it "are found in the mempool of the layers" $ \regtest ->
+    runLookup (coinsOf regtest.layers {mempool = mempoolOf [spend]} (const Nothing) [child.tx])
+      `shouldReturn` Right (Map.fromList [(OutPoint (txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b") 0, Coin {value = 1000000000, script = toShort mqxiScript})])
+  it "leave out an output that neither the chain nor the mempool has" $ \regtest ->
+    runLookup (coinsOf regtest.layers {mempool = emptyMempool btcRegTest} (const Nothing) [child.tx]) `shouldReturn` Right Map.empty
 
 readsSpec :: SpecWith Regtest
 readsSpec = describe "the reads of a question" $ do

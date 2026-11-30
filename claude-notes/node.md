@@ -1,0 +1,42 @@
+# The node and the mempool
+
+What to know before work on `Node.Rpc`, `Node.Zmq`, `Node.Sequence`,
+`Layers.Mempool`, `Follow.Node`, `/health`, `POST /transactions`, the
+options of the program, or a run against a node. The design and the
+measures are in `architecture.md`, "The mempool and the node"; what the
+node sends in each case is in `test/data/sequence/README.md`.
+
+## Tests
+
+- Unconfirmed transactions on outputs of the regtest chain: `MempoolTxs`,
+  made by `python3 -B test/data/mempool/make_txs.py`; `fromChain` gives
+  a confirmed transaction as a mempool member. A follower with a mempool:
+  `changeMempool follower (const (mempoolOf pool))` (`FollowSpec`).
+- The order of the changes is tested on `Follow.Node.applyChanges`
+  (`Follow/NodeSpec`), with no node.
+- The command line: `OptionsSpec` reads it with `execParserPure
+  defaultPrefs (info parser mempty)`. `Options` has no `Show`.
+
+## Runs against a node
+
+- A regtest node of your own: `-regtest -datadir=SCRATCH -rpcport=A
+  -port=B -listen=0 -zmqpubsequence=tcp://127.0.0.1:C`, and the program
+  with `--node-rpc http://127.0.0.1:A`: it asks the node for C.
+- `python3 -B -I test/data/sequence/zmtp_record.py HOST PORT sequence
+  OUT` records the channel beside the program, counters included.
+- `getrawtransaction TXID 2` has no `prevout` for a transaction of the
+  mempool: take the spent amounts from `gettxout`, or from the parent in
+  the mempool.
+- Inside the smallest machine, start `systemd-run --user --scope ...
+  taskset -c 0-3 BIN` from Python: `Popen.pid` is the program's.
+- The memory of the mempool: the live bytes of `+RTS -S` after the load,
+  against a start with `--node-rpc http://127.0.0.1:1`, which has none.
+- `hw` with no proxy: `claude-notes/web.md`, "haskoin-wallet against the
+  indexer"; `/health` fails until the whole mempool is read.
+
+## haskoin-store beside a regtest node
+
+- It does not see `invalidateblock` alone: mine two blocks after it, as
+  `mempool_stages` of `bench/check/store_compare.py` does.
+- It times a transaction of the mempool by its own clock, the indexer by
+  the node's: space the transactions of a comparison by seconds.

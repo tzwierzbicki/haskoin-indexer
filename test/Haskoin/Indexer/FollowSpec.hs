@@ -20,6 +20,8 @@ import Haskoin.Indexer.Follow.Chain (ChainProblem (..))
 import Haskoin.Indexer.Follow.Fold (FoldStep (..))
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Layers (Layers (..), settledLayers)
+import Haskoin.Indexer.Layers.Mempool (hasTx)
+import Haskoin.Indexer.MempoolTxs (Pooled (..), doomed, doomedChild, fromChain, mempoolOf, spend)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
@@ -87,6 +89,18 @@ spec = aroundAll withBuilds $ do
       run.toEnd `shouldBe` Right Followed {disconnected = [staleHash run.builds 210], connected = map (mainHash run.builds) [210 .. 240], folded = [212, 224]}
     it "ends with the answers of the index that the first build made at the best block" $ \run ->
       differences run.answers run.builds.answers240 `shouldBe` []
+
+  beforeAllWith confirming . describe "a follower whose mempool holds transactions of new blocks" $ do
+    it "holds the transactions that it is given" $ \held ->
+      held.heldBefore `shouldBe` [True, True, True, True]
+    it "takes out of the mempool a transaction that a block confirms" $ \held ->
+      -- c10ffbc1... is tx 1 of block 215
+      held.heldAfter !! 0 `shouldBe` False
+    it "takes out of the mempool a transaction that spends what a block spends, and the one that spends its output" $ \held ->
+      -- doomed spends what tx 1 of block 216 spends
+      (held.heldAfter !! 1, held.heldAfter !! 2) `shouldBe` (False, False)
+    it "keeps a transaction that no new block touches" $ \held ->
+      held.heldAfter !! 3 `shouldBe` True
 
   describe "a fold that stops" $ do
     forM_ [minBound .. maxBound] $ \step -> do
@@ -215,6 +229,30 @@ reorganised builds =
       toEnd <- followChain follower Nothing
       answers <- withLayers follower everyAnswer
       pure Reorganised {builds, started, foundBefore, foundAfter, toMain, toRival, noUndo, toEnd, answers}
+    either (fail . describeFollowFailure) pure run
+
+-- | Whether the mempool of a follower holds tx 1 of block 215,
+-- 'doomed', 'doomedChild' and 'spend', in that order, when the node's
+-- files end at block 213, and after the follower took blocks 214 to 220.
+data Confirming = Confirming {heldBefore :: [Bool], heldAfter :: [Bool]}
+
+-- | See t'Confirming'.
+confirming :: Builds -> IO Confirming
+confirming builds =
+  withFolderOf regtestFiles $ \nodeCopy -> withIndexCopy builds.at200 $ \indexCopy -> do
+    let growTo height = grownTo nodeCopy (hashAt builds.chain height) (hashAt builds.chain height)
+    confirmed <- fromChain 215 1 1750150400
+    let pool = [confirmed, doomed, doomedChild, spend]
+        held layers = pure [hasTx layers.mempool one.txid | one <- pool]
+    growTo 213
+    node <- openBlocksFolder btcRegTest nodeCopy
+    run <- withFollower (followerSettings indexCopy) node Nothing $ \follower -> do
+      changeMempool follower (const (mempoolOf pool))
+      heldBefore <- withLayers follower held
+      growTo 220
+      _ <- either (fail . describeFollowFailure) pure =<< followChain follower Nothing
+      heldAfter <- withLayers follower held
+      pure Confirming {heldBefore, heldAfter}
     either (fail . describeFollowFailure) pure run
 
 -- | The settings of a follower whose first fold stops after a step, as a

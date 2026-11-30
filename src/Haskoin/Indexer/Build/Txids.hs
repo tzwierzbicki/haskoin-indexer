@@ -95,8 +95,9 @@ module Haskoin.Indexer.Build.Txids
 where
 
 import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, takeMVar, withMVar)
+import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.DeepSeq (force)
-import Control.Exception (Exception, IOException, bracket, displayException, evaluate, handle, throwIO, try)
+import Control.Exception (Exception, IOException, bracket, bracket_, displayException, evaluate, handle, throwIO, try)
 import Control.Monad (forM, forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
@@ -409,14 +410,18 @@ spreadGroup run memory (first, end) =
 -- Twice as many threads as the plan has work here: a thread that waits
 -- for the drive leaves its processor to the sort of another bucket. In
 -- 8 GB, with 4 processors, the sorts and the writes of mainnet took 18.5
--- seconds so, and 20.5 with one thread for each processor.
+-- seconds so, and 20.5 with one thread for each processor. Only as many
+-- sorts as the plan has work run at once, though: the sort kernel runs
+-- outside the cores of the runtime, and a build that may use 4 cores of
+-- 24 would otherwise sort on 8.
 sortGroup :: Run -> Ptr Word8 -> FilePath -> (Int, Int) -> IO ([(FirstKeys, [[Word32]])], Work)
 sortGroup run memory output (first, end) = do
   tables <- V.replicateM (end - first) newEmptyMVar
+  sorts <- newQSem (max 1 run.tasks)
   work <- inThreads (2 * run.tasks) [first .. end - 1] unordered withWriter $ \descriptor bucket -> do
     let at = memory `plusPtr` (txidSize * places VU.! (bucket - first))
         size = txidSize * run.totals VU.! bucket
-    (done, sorting) <- timed (sortBuffer Layout {recordSize = txidSize, keyOffset = 0, keySize = txidSize} at size)
+    (done, sorting) <- bracket_ (waitQSem sorts) (signalQSem sorts) (timed (sortBuffer Layout {recordSize = txidSize, keyOffset = 0, keySize = txidSize} at size))
     either (throwIO . FilesDiffer . printf "the sort kernel refused bucket %d: %s" bucket . show) pure done
     -- The table and the groups are copies: the memory of the group is
     -- used again

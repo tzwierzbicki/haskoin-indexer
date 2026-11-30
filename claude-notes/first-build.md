@@ -107,8 +107,10 @@ build". The formats of the settled files have their own note.
   it, step 5 held 5.5 GB on a 5 GB budget inside 4 cores and 8 GB.
 - A number bound without `!` in an IO loop becomes a heap value. Find it
   with `ghc -ticky -ticky-allocd`, `+RTS -rFILE` and `-ddump-stg-final`.
-- `/tmp` of the development machine is memory. The output of a run goes to
-  a folder on a drive, and is deleted after the run.
+- `/tmp` is memory: the output of a run goes to a drive, deleted after.
+- The cores of a build: `--build-cores N`, and `/proc/PID/stat` sampled
+  every 0.5 s. A kernel called `safe` runs beside the runtime's N cores:
+  bound how many run at once, as `Txids.sortGroup` does.
 
 ## Not checked
 

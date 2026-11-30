@@ -117,7 +117,7 @@ reason.
 Read a file before any work on what its line names.
 
 - `claude-notes/node-files.md`: before work that reads the node's block or
-  undo files, or that uses or changes the modules of `Haskoin.Indexer.Node`.
+  undo files, or on the modules of `Haskoin.Indexer.Node` that read them.
 - `claude-notes/scanner.md`: before work that scans blocks, or that changes
   the scanner kernel in C, its record or its binding.
 - `claude-notes/files.md`: before work on a file of the index, or on the
@@ -133,6 +133,9 @@ Read a file before any work on what its line names.
 - `claude-notes/web.md`: before work on the routes, the modules of
   `Haskoin.Indexer.Web`, the program in `app/`, the comparison with
   haskoin-store, or a trial of `hw` against the indexer.
+- `claude-notes/node.md`: before work on the RPC, the ZeroMQ channel, the
+  mempool layer, `Follow.Node`, `/health`, publishing, the options of the
+  program, or a run against a node.
 
 ## Working notes
 
@@ -186,10 +189,11 @@ Read a file before any work on what its line names.
 - A local binding without arguments, such as `stop = Left . Stopped rank`,
   is not generalised under GHC2024: give it a signature.
 - `stack path --dist-dir` prints a path relative to the package.
+- `pkill -f` and `pgrep -f` match the shell that runs them: stop a program
+  by the pid of `$!`, kept in a file. `(cd X && cmd) &` gives the subshell's.
 - `+RTS -hT` gives a census of the heap by type without a profiling build.
 - A strict `Map` whose values look up the map loops: use `Data.Map.Lazy`.
   Under `-threaded` the spec then hangs with an idle processor, silently.
-- `pkill -f WORD` also matches the shell that runs it: kill by pid.
 - An output that pays to a public key has no address: `outputAddress` of
   haskoin-core answers `Nothing` for it. It has no place in the address file.
 - `crypton` 1.1.5, which haskoin-core hashes with, has no code for the SHA

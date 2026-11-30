@@ -74,6 +74,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   best block of the node's files, with one state of the chain for each
   request, and compared with a real haskoin-store on regtest while both
   follow the chain. Bounds on the items and bytes of a request, and on
-  the questions answered at once. Until the indexer has a connection to
-  its node, `/health` says that it has no peer and no mempool, and
-  publishing a transaction is refused.
+  the questions answered at once.
+- The connection to the node: an RPC client that reads the node's cookie
+  file, and a subscriber of its ZeroMQ channel `sequence`, written without
+  a library. The indexer follows each new block as the node announces it,
+  and keeps the node's mempool in memory, joined into every answer by the
+  rules of haskoin-store: no transaction is counted twice or lost, and
+  the whole mempool is read again by RPC when a message was lost or the
+  connection came back. Folds run beside the calls, so a new block and
+  the mempool reach the answers while a fold writes.
+- `POST /transactions` publishes through the node's RPC, with the answers
+  of haskoin-store and the node's reason for a refusal. `/health` makes
+  every check of haskoin-store on the node's best header, peers and
+  mempool, and says in plain words when the node cannot be reached or
+  publishes no `sequence` channel, with the line to add to `bitcoin.conf`.
+  haskoin-wallet syncs and publishes with the indexer, with no proxy.
+- The options `--node-rpc`, `--block-timeout`, `--tx-timeout` and
+  `--build-cores`.

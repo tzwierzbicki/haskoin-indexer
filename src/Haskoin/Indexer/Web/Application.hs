@@ -67,6 +67,7 @@ import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, 
 import Control.Exception (SomeAsyncException, SomeException, catch, evaluate, finally, fromException, mask, throwIO)
 import Control.Monad ((<=<))
 import Data.Aeson (ToJSON (..), encode)
+import Data.Aeson qualified as A
 import Data.Aeson.Encoding (Encoding, encodingToLazyByteString, list)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -82,7 +83,7 @@ import Haskoin.Store.Data (Except (..), HealthCheck, Healthy (..), RawResultList
 import Haskoin.Transaction.Common (txHash, txHashToHex)
 import Haskoin.Transaction.Judge (maxTxSize)
 import Haskoin.Util.Marshal (MarshalJSON, marshalEncoding)
-import Network.HTTP.Types (ResponseHeaders, Status, hContentType, status200, status413, status429, status500, status503)
+import Network.HTTP.Types (ResponseHeaders, Status, hContentType, status200, status202, status413, status429, status500, status503)
 import Network.HTTP.Types qualified as Http
 import Network.Wai (Application, RequestBodyLength (..), Response, getRequestBodyChunk, rawPathInfo, rawQueryString, requestBodyLength, requestMethod, responseLBS)
 import Network.Wai qualified as Wai
@@ -171,9 +172,12 @@ reply network answers = \case
   Publish tx -> traverse (published tx) =<< answers.publish tx
   Health -> Right . (,Nothing) . healthResponse <$> answers.health
   where
+    -- The answers of haskoin-store with a node to hand transactions to
     published tx = \case
       InBlock -> ok (toEncoding (TxId (txHash tx)))
-      NoNode -> pure (errorResponse ServerError, Just ("cannot publish transaction " <> T.unpack (txHashToHex (txHash tx)) <> ": the indexer has no connection to its node"))
+      Published -> pure (jsonResponse status202 [] (encodingToLazyByteString (A.pairs ("txid" A..= txHash tx <> "message" A..= ("A full node took the transaction." :: T.Text)))), Nothing)
+      Refused why -> pure (errorResponse (UserError ("A node refused the transaction: " <> T.unpack why)), Nothing)
+      NoNode why -> pure (errorResponse ServerError, Just ("cannot publish transaction " <> T.unpack (txHashToHex (txHash tx)) <> ": " <> why))
     -- The answer is encoded whole here, in the turn of its question and
     -- on its state of the chain: the encoding costs as much as the reads,
     -- and an error in it is a failure of the question. Encoded later, as

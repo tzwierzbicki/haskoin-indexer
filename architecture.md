@@ -27,8 +27,9 @@ This document proposes the design of an indexer that answers every question
   change: the user gives it the address of the indexer. A comparison with
   a real haskoin-store gave the same bytes for 51,188 of 56,035 requests,
   and decision 4 lists the causes of the others. The program follows the
-  blocks of the node's files. Until it has a connection to the node, it
-  has no mempool, its `/health` fails, and `hw` refuses to sync with it.
+  node's best block and its mempool through the node's ZeroMQ channel
+  `sequence` and its RPC, and publishes through the RPC: `hw` syncs and
+  publishes with it, with no proxy.
 - The price is a **dependency on a Bitcoin Core node on the same machine**,
   not pruned, and on the format of its undo files, which is internal to
   Bitcoin Core.
@@ -450,6 +451,17 @@ small: the table of blocks (0.2 GB) and one bit for each output (0.5 GB).
 The smallest machine the indexer supports has 4 cores and 8 GB of memory:
 the build must complete there, only slower.
 
+`--build-cores N` gives the build N processors: the runtime gets N cores,
+and each step plans N tasks. Step 5 sorts on twice as many threads as its
+tasks, so that a thread that writes leaves its core to another sort, but
+only as many sorts as its tasks run at once: the sort kernel runs outside
+the cores of the runtime. Step 2 reads up to as many files ahead of its
+scans as it scans at once, and these reads are not bounded: they wait for
+the drive, or copy from the cache of the system. A build of the first 300
+block files of mainnet (blocks 0 to 365,123, 43 GB) with 4, its cores
+sampled each half second, used 3.7, 4.0 and 3.5 cores at most in steps
+3, 4 and 5, and 1.8 at the median and 6.5 at most in step 2.
+
 The scan of ids, which is the part of step 2 that exists, was measured on
 the whole chain of a mainnet node at height 978,160: 5,894 block files and
 787 GB. The node had completed its sync and the machine did nothing else.
@@ -685,19 +697,29 @@ node, and 273.7 GB, then 95.2 GB, of the build.
 
 **One call.** `followChain` (`Follow`) brings the layers up to date with
 the chain that the node's files hold: the new blocks, a reorganisation,
-and the folds that fall due. Step 5 calls it when the node says on its
-ZeroMQ `sequence` channel that a block is connected, with the hash of the
-best block that the node gives by RPC. Without a hash, the best block is
-the one with the most work among the blocks that have undo data. A
-question runs on one value of the layers (`withLayers`), whatever the
-follower does meanwhile. One call runs at a time.
+and the folds that fall due. `followTip` does the same without the folds.
+The program calls `followTip` when the node says on its ZeroMQ `sequence`
+channel that a block joined the chain, with the hash of that block, or
+after a block left the chain, with the best block that the node's RPC
+names ("The mempool and the node"). Without a hash, the best block is the
+one with the most work among the blocks that have undo data. A question
+runs on one value of the layers (`withLayers`), whatever the follower
+does meanwhile. One call runs at a time. A call that adds blocks takes
+their transactions out of the mempool layer, and the transactions that
+spend what they spend, in the same value of the layers: no answer counts
+a transaction in a block and in the mempool.
 
-**The calls of the program** (`Follow.Loop`). Until step 5, the program
-calls `followChain` every 5 seconds, with no hash. A call that finds
-nothing new costs 0.02 to 0.04 s, so the timer takes under 1% of a core,
-and a new block reaches the answers at most 5 seconds after the node
-wrote it. Step 5 replaces the timer by the message of the node, and the
-loop stays as it is. A failure leaves the layers of the last call that
+**The calls of the program** (`Follow.Loop`, `Follow.Node`). Before
+build-order step 5, the program called the follower every 5 seconds,
+with no hash. Now the node's message wakes the loop, and no timer runs
+while the indexer hears the node: each block comes with its message, and
+a lost message shows in the counter of the channel, after which the
+indexer reads the whole mempool again with the best block of that
+moment. A slow timer as a net would only add calls that find nothing, at
+0.02 to 0.04 s each on mainnet. The timer of 5 seconds comes back only
+while the indexer hears nothing from the node: when its RPC does not
+answer, or it publishes no `sequence` channel, or the channel cannot be
+reached. A failure leaves the layers of the last call that
 ended well, so the answers stay right and only get older. After a
 failure that may pass, the loop logs it and tries again a minute later:
 a best block or an undo record that the files do not hold yet, a read
@@ -709,6 +731,28 @@ or bytes that cannot be right. The program never deletes its index; the
 message says when it must be built again. A request takes one value of
 the layers and keeps its index open until its answer is encoded, so the
 server answers during a fold, from the layers before it.
+
+**Folds beside the calls.** A fold writes for 7 to 13 s on mainnet
+today, and its recent files grow with each fold until the join of base
+and recent (build-order step 6). Made in the call, it would hold the new
+blocks and the mempool that long: a block that came during the fold, and
+every change of the mempool after it, would wait for its end. So the
+program folds in a thread of its own (`foldBeside`). The fold takes the
+lowest blocks of the tip layer under the lock of the follower, writes
+them without the lock, while `followTip` adds new blocks and the mempool
+changes, and takes the lock again only to open the new index and
+publish it, with the tip layer and the mempool of that moment. A chain
+that would leave a block that the fold writes is refused, as any chain
+that leaves the settled blocks: it is more than 100 blocks deep. The
+start, which may fold several times before the server listens, folds in
+the call. On mainnet, from an index settled at 978,084, with a tip layer
+of 146 blocks and a fold due at the next block (`follow --beside --keep 2
+--fold 144`, inside 4 cores, at a load of 1 to 4.7): the fold of 144
+blocks wrote for 7.1 s; a new block that came 1 s into the fold was in
+the layers 0.57 s later, against 0.20 s for a block alone, and two calls
+with no new block took 0.024 s each. In the call, that block would have
+waited about 6 s more. The regtest test of `Follow.Loop` checks that the
+answers after such a fold are those of an index built at once.
 
 **What the node's files hold** (`Follow.Watch`). At the start, the
 follower walks every block and undo file once, as step 1 of the first
@@ -911,19 +955,152 @@ and the tip layer and the walk held 70 MB of live data after the 7 folds.
 The indexer talks to the node in three ways:
 
 - **Files**: `blk*.dat`, `rev*.dat` and `xor.dat`, read only.
-- **ZeroMQ `sequence` channel**: every change of the mempool and of the
-  best block, each with a counter. When the counter shows a lost message,
-  the indexer reads the whole mempool again by RPC.
-- **RPC**: the best block, the whole mempool, the count of peers for
-  `/health`, and `sendrawtransaction` for `POST /transactions`. The RPC
-  gives the reason when the node refuses a transaction, which a peer never
-  learns. The indexer reads the node's cookie file, so the user sets no
-  password.
+- **ZeroMQ `sequence` channel** (`Node.Zmq`, `Node.Sequence`): every
+  change of the best block and of the mempool, in the node's order, each
+  message with a counter. A gap in the counter is a lost message. The
+  subscriber is a copy of `NodeZmq.hs` of haskoin-store: ZMTP 3.0 with no
+  encryption, on the sockets of the package `network`, so the user
+  installs no library of ZeroMQ (decision 7). The indexer asks the node
+  where it publishes (`getzmqnotifications`), so no option names it.
+- **RPC** (`Node.Rpc`): `getbestblockhash`; `getrawmempool false true`,
+  the ids of the mempool and the sequence of its next change;
+  `getrawtransaction` and `getmempoolentry`, a transaction and the second
+  it came, 500 in one request; `getconnectioncount` and
+  `getblockchaininfo` every 10 s, for `/health`; `sendrawtransaction` for
+  `POST /transactions`. The RPC gives the reason when the node refuses a
+  transaction, which a peer never learns. The indexer reads the node's
+  cookie file at each request, so the user sets no password, and a node
+  that starts again is reached with its new cookie.
 
-For each transaction of the mempool, the indexer finds the outputs it spends
-in the mempool layer or through the `txids` files, and keeps the transaction
-in memory. The indexer keeps no transaction that left the mempool without a
-block. `hw` already handles a server that no longer knows a transaction.
+**What the node says.** A regtest node of Bitcoin Core 32.1 recorded the
+messages of each case (`test/data/sequence/README.md`): `C` when a block
+joins the best chain, `D` when one leaves it, `A` when a transaction
+enters the mempool and `R` when one leaves it for another reason than a
+block, the last two with the sequence of the mempool. The transactions
+that a block confirms leave with no message. A replacement by fee is the
+`R` of the old transaction, then the `A` of the new one. A transaction in
+conflict with a new block leaves with an `R` before the `C` of the block.
+After a block leaves the chain, its transactions that the new chain does
+not hold come back with an `A` each, after the `C` of the new chain.
+
+**The order of the changes** (`Follow.Node`). The mempool and the best
+block change together, and an answer must count each transaction once.
+So one thread, the loop of the follower, makes every change of the
+layers in the order of the node. A second thread only listens: it reads
+the channel into a queue as fast as the node writes, so that the node
+drops nothing while the loop follows a block, and it connects again when
+the connection ends. The loop takes the messages up to the next change of
+the chain, makes the changes of the mempool before it with one request
+for the transactions that came, and then follows the block. Each block
+takes its transactions out of the mempool, and those that spend what it
+spends, in the same value of the layers. This gives:
+
+- **Nothing counted twice.** A transaction is read from the node when its
+  change is made, after the blocks before it. One that a block confirmed
+  meanwhile is no longer in the node's mempool, so it does not join. A
+  `C` of a block that the layers hold already is skipped: after a `D`,
+  the loop follows the best block that the RPC names, which may be ahead
+  of the messages.
+- **Nothing lost.** A message that the node dropped shows in the counter.
+  The indexer then reads the whole mempool again, as at each connection:
+  the list of ids between two reads of the best block that agree, then
+  that block followed, then the transactions read, 500 in a request and 4
+  requests at once, then the outputs that they spend found, and the new
+  mempool replaces the old one whole. The messages that came meanwhile
+  wait in the queue, and a change below the sequence of the list is in
+  it already, so it is skipped.
+
+Two short windows remain, where an answer misses a transaction for a
+moment, and never counts one twice. A transaction in conflict with a new
+block leaves with its `R`, which comes before the block: until the call
+that follows the block ends, 0.2 s on mainnet, the output that both
+spend shows as unspent. The transactions of a block that left the chain
+come back with their `A` after the new chain: between the call that
+drops the block and the request for those transactions, they are in no
+layer. Both are the order in which the node says the changes; making the
+changes of the mempool and the block in one publication would close the
+first window, at the cost of holding the mempool changes during the
+call.
+
+**The mempool layer** (`Layers.Mempool`). For each transaction: its
+bytes, the second it came, as the node's `getmempoolentry` gives it, and
+the amount and script of each output that it spends. These outputs are
+found in the transactions that come with it, then in the mempool layer,
+then in the tip layer and the settled files. A transaction that spends an
+output found nowhere is left out and counted ("held" in `/health`): it
+cannot happen with a node whose chain the index follows, except for a
+moment while the indexer reads the whole mempool and the node changes.
+Maps by id, by spent output, and by address key give each answer what it
+joins: the history of an address, newest first, then the chain; its
+balance, by the rules of haskoin-store (`applySummary` of its
+`Pooled.hs`); its unspent outputs; the spender of an output; the
+transaction itself, with `MemRef` and the second it came.
+
+The indexer keeps no transaction that left the mempool without a block.
+haskoin-store keeps it and marks it deleted. `hw` treats both the same:
+`deadTransactions` of `Sync.hs` of haskoin-wallet marks dead a
+transaction that the store reports deleted or does not return.
+
+**Health.** `/health` makes the checks of haskoin-store from what the
+indexer knows: the best block against the node's best header
+(`getblockchaininfo`), at most 3 below; the age of the best block,
+`--block-timeout`; the age of the last transaction or block,
+`--tx-timeout`; the transactions still to read while the whole mempool
+is read, against 10,000; and the node's peers, at least 1. As in
+haskoin-store, the age of the last transaction and the transactions to
+read are reported and decide nothing. The node's best header is asked
+every 10 s, so a block may come after it: the indexer then gives that
+block as the best header, which the comparison with haskoin-store
+showed after a reorganisation. The node's peers count only
+while the indexer follows the channel and has its whole mempool: while
+the RPC does not answer, the channel cannot be heard or the mempool is
+read whole, `/health` counts no peer, fails, and says why in its
+warnings, so that `hw` does not sync with a mempool that may be stale.
+The mempool part of the answer says one source to read a whole mempool
+from, and `sync`: `synced`, `syncing` while it is read, `unknown` without
+the node.
+
+**Without the channel.** A node that publishes no `sequence` channel, or
+whose RPC does not answer, is followed through its files every 5 seconds,
+as before step 5, with no mempool. The indexer logs the trouble once,
+with the line to add to `bitcoin.conf` when the channel is missing, asks
+the node again every 5 seconds, and connects by itself when it can. On a
+regtest node started again with the line, the indexer heard it within 5
+seconds and read its mempool.
+
+### Measured on mainnet
+
+The program, built for release, inside 4 cores and 8 GB (`systemd-run
+--scope -p MemoryMax=8G`, `taskset -c 0-3`), on a copy of the index of
+978,084, with a node of Bitcoin Core 32.1 at 978,230. The machine was
+not idle: the node built an index of its own and another program read
+the chain, a load of 2 to 5 at the starts and of 0 to 7 over the hours:
+
+- **The start.** The server listened 20 to 22 s after the start: the walk
+  of the node's files and the 146 blocks of the tip layer. The whole
+  mempool, 32,093 to 32,511 transactions, was then read in 1.9 to 2.0 s:
+  `/health` said `syncing` for that time, with the transactions still to
+  read, and then `synced`. None was held.
+- **The memory of the mempool.** The live data of the heap after the
+  start (`+RTS -S`) was 648 MB with a mempool of 32,256 transactions,
+  and 593 MB in a start whose RPC could not be reached: the mempool
+  layer holds about 55 MB, 1.7 kB for each transaction, its bytes
+  included. The read of the whole mempool raised the live data to 722 MB
+  for a moment.
+- **Over 1.6 hours.** The node published 29,259 messages: 28,393
+  transactions in, 855 out without a block, and 11 blocks, with no gap in
+  the counter of a second subscriber. The indexer followed the 11 blocks
+  at their message, read the whole mempool only at its start, held no
+  transaction, and `/health` answered 200 at each of 192 asks, with the
+  node's best header and 10 or 11 peers. Its resident memory went from
+  1,775 MB after the start to 837 to 1,095 MB, with a mempool of 25,500
+  to 33,000 transactions.
+- **The answers.** Every 5 minutes, 50 transactions of the node's
+  mempool, chosen at random, were asked of the indexer: all 1,000 had
+  the fee, the amount of each input and output, the size, the weight and
+  the second that the node gives (`getmempoolentry`, `gettxout`). Twice,
+  the indexer was asked for every transaction of the node's mempool,
+  28,873 and 31,495: it gave each one, as unconfirmed.
 
 ## The cost of each question
 
@@ -1137,7 +1314,9 @@ src/Haskoin/Indexer/
     HashIndex    pure: hashes in one string of bytes, a row found by its hash
     ChainMap     pure: headers to main chain, block to undo record
     BlocksFolder input/output: the files of the folder, the walk of all of them
-    Rpc, Zmq     the two channels to the node
+    Rpc          input/output: the JSON-RPC of the node, with its cookie file
+    Zmq          input/output: a subscriber of ZeroMQ, without a library
+    Sequence     pure: the messages of the channel sequence, and a lost one
   Kernel/      the bindings of the kernels in C
     Sha256       the hashes that Haskell makes
     Scan         the scan of many blocks of a file in one call, the unmasking
@@ -1196,23 +1375,26 @@ src/Haskoin/Indexer/
     Blocks       a block as haskoin-store gives it, and its transactions
     Addresses    the record of an address, its history, its unspent outputs
   Answers      the questions of the wallet, as values of haskoin-store-data
+  Options      the command line of the program
   Layers       the layers of an answer joined, and the summaries of new blocks
-  Layers/      pure: the tip layer, and the sorted records it keeps
+  Layers/      pure: the tip layer, the mempool layer, and the sorted records they keep
     Tip          the summaries of the blocks above the last settled block
+    Mempool      the unconfirmed transactions, by id, spent output and address
     Packed       records of one size, sorted, in one string of bytes
   Follow       input/output: the layers kept up to date with the node's files
   Follow/
     Watch        input/output: the blocks and undo records that the files hold beside the settled ones
     Chain        pure: the chain above the last settled block, a reorganisation too deep
     Fold         input/output: the lowest blocks of the tip layer written into the settled files
-    Loop         input/output: the calls of the follower while the program serves, and its failures
+    Loop         input/output: the calls of the follower while the program serves, the folds beside them
+    Node         input/output: the node's messages in their order, the mempool read whole, its state
   Web/         the routes of haskoin-store that the wallet asks, over HTTP
     Limits       the bounds of a request: items, offset, questions at once
     Routes       pure: the question of a request, or the error of haskoin-store
     Answers      the answers as a record of functions, those of one value of the layers, and their source
-    Health       pure: the report of /health without a connection to the node
+    Health       pure: the report of /health from the layers and what the indexer knows of its node
     Application  the application of WAI: turns, bodies, encoding, failures to the log
-app/           the program: its options, the first build with its progress, the follower, the server
+app/           the program: the first build with its progress, the follower, the node, the server
 cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
@@ -1339,13 +1521,24 @@ shows that it limits the build.
   makes a regtest chain, serves it with a real haskoin-store and with the
   indexer, and asks both the same requests; "Decisions for you", decision
   4, gives the result. Both servers follow the chain while it grows, and
-  the indexer folds once. The chain has no unconfirmed transaction yet,
-  since the indexer has no mempool. The test suite pins each route on the
-  regtest data (`WebSpec`), and the routes and the loop of a follower
-  (`Follow.LoopSpec`): a block of the tip layer, a block that joins at a
-  wake, an answer during a fold, each kind of failure, and a stop during
-  a fold that the next start repairs. The regtest of haskoin-wallet is to
-  run against the indexer once it has a mempool.
+  the indexer folds once. Three stages of unconfirmed transactions
+  follow, with `/health` and `POST /transactions`. The test suite pins
+  each route on the regtest data (`WebSpec`), and the routes and the loop
+  of a follower (`Follow.LoopSpec`): a block of the tip layer, a block
+  that joins at a wake, a block that joins during a fold beside the
+  calls, each kind of failure, and a stop during a fold that the next
+  start repairs.
+- **The mempool** (step 5): the messages that a regtest node of Bitcoin
+  Core 32.1 published for each case (`test/data/sequence`) are read as the
+  node meant them (`Node.SequenceSpec`). The ZeroMQ subscriber talks to a
+  server of ZMTP in the test (`Node.ZmqSpec`), and the reading of the RPC
+  is checked on answers of a regtest node (`Node.RpcSpec`). The mempool
+  layer and its join into each answer are checked against values worked
+  out by hand from the rules of haskoin-store (`Layers.MempoolSpec`,
+  `AnswersSpec`), and a follower takes out of the mempool the
+  transactions that a new block confirms or conflicts with (`FollowSpec`).
+  haskoin-wallet was then run against the indexer with no proxy, on
+  regtest and on mainnet: decision 4.
 - **Answers against the node and the bytes of the chain** (step 3): on the
   regtest chain, each answer of the settled files is compared with what
   the node says in `chain.json`, and each kind of damaged file gives its
@@ -1470,6 +1663,15 @@ shows that it limits the build.
     node whose undo files still hold such records, and asks for a
     `-reindex` of the node. The scanner has a status of its own for a spent
     output with no height.
+17. The node drops the messages of its `sequence` channel that a slow
+    subscriber does not read, a thousand behind, and a connection can
+    end. The counter of the messages shows a gap, and a new connection
+    knows nothing of what came before, so the indexer reads the whole
+    mempool again in both cases. The mempool changes while it is read:
+    the list gives the sequence of the next change, and a message below it
+    is in the list already. A transaction of the list that left the
+    mempool before its request is left out, and its `R` or its block
+    comes after ("The mempool and the node").
 
 ## Build order
 
@@ -1491,10 +1693,14 @@ shows that it limits the build.
 4. **The tip layer**: new blocks, reorganisations, folds, starts and
    crashes, as a library: `Follow` and `Layers`. It is written, checked
    on regtest against indexes built at once, and measured on mainnet
-   ("Following the chain"). The program calls it every 5 seconds, until
-   step 5 calls it from the channels to the node.
-5. **The mempool, publishing and health.** After this step `hw` can use the
-   indexer.
+   ("Following the chain"). This step is complete.
+5. **The mempool, publishing and health**: the channels to the node, the
+   mempool layer joined into every answer, the calls of the follower on
+   the node's messages with the folds beside them, `POST /transactions`
+   and `/health`. It is written, compared with a real haskoin-store on
+   regtest, and run on mainnet with `hw`, which syncs and publishes with
+   the indexer with no proxy ("The mempool and the node"). This step is
+   complete.
 6. **Join of base and recent**, then Bitcoin Cash.
 
 ## Why these choices
@@ -1585,28 +1791,53 @@ shows that it limits the build.
    was read as a list of ids, and an unknown parameter of `/block/heights`
    did not name `heights` as haskoin-store does.
 
-   What the comparison does not ask differs by design until the indexer
-   has a connection to its node:
-   - `/health` answers 503. Its best header and best block are the best
-     block of the node's files, and the age of the last block is the age
-     of that block, so these checks pass while the node gets blocks. It
-     has no peer, which is true, and the one check that fails. A warning
-     says that the indexer has no mempool and cannot publish. `hw`
-     refuses a server whose health fails, so it does not sync with the
-     indexer yet, and that is the intent: a sync that went on would mark
-     dead each unconfirmed transaction of the wallet, since the indexer
-     gives none, and would send the wallet's own again to a server that
-     cannot publish them. `Haskoin.Indexer.Web.Health` gives the reasons.
-     Through a proxy that only added a peer to `/health`, `hw` synced a
-     wallet of the public test mnemonic of BIP 39 on mainnet, at block
-     978,217 of the tip layer: a full sync, 93 requests in 1.5 s with the
-     start of its container, found nothing to change in the 413
-     transactions on 89 addresses of its sync at block 978,084. Without
-     the proxy, `hw sync` says: `The store at URL says it is not
-     healthy: it has no peer`.
-   - `POST /transactions` of a transaction that no block holds answers
-     500, as haskoin-store with no peer, and the log names the
-     transaction.
+   The comparison then makes unconfirmed transactions in three stages,
+   with the node's ZeroMQ channel and RPC given to both servers: a chain
+   of three, a replacement by fee, a transaction that the next block
+   confirms, one that a conflict in that block removes, and one that a
+   reorganisation returns to the mempool. At each stage it waits until
+   both servers agree with the node on each transaction, and asks both
+   every route of these transactions and their addresses, with the grid of
+   limits, offsets and starts, `/health`, and in the first stage `POST
+   /transactions` of a transaction that the node takes, one with no fee,
+   one that spends an output that a block spent, one in conflict with a
+   smaller fee, and one in the mempool already. In the last run, the
+   5,274 requests of the three stages gave 441 differences, none new, of
+   three causes:
+   - **The second that a transaction entered the mempool** (437 answers).
+     The indexer gives the node's time (`getmempoolentry`), haskoin-store
+     its own clock when it heard of the transaction. The script spaces
+     the transactions 8 s apart, so the order is the same, and compares
+     the answers without these seconds: they are then the same.
+   - **The facts of `/health` that each server has of its own** (3
+     answers): the version, the time, the ages, the database and Redis of
+     haskoin-store, the sources of a whole mempool, the warnings. The
+     status, the checks and their limits are the same.
+   - **A transaction that haskoin-store refuses before the node does**
+     (1 answer): both answer 400, haskoin-store with the words of its own
+     checks, the indexer with the node's reason, `A node refused the
+     transaction: REASON`. The indexer does not check a transaction
+     itself: the node does, and says why.
+
+   The run before it found one defect, now fixed: after the
+   reorganisation, `/health` gave a best header 2 below its best block,
+   the node's header of 10 s before.
+
+   haskoin-store keeps a transaction that left the mempool without a
+   block, marked deleted, and the indexer forgets it. Both answered the
+   same for each such transaction of the stages; the script counts the
+   case apart should they differ.
+
+   `hw` then used the indexer with no proxy. On regtest, beside the
+   comparison, a throwaway wallet synced, saw a payment unconfirmed and
+   then confirmed, and sent a payment, which the indexer gave to the node
+   and `hw` saw unconfirmed, then confirmed after the next block. On
+   mainnet, the wallet of the public test mnemonic of BIP 39 synced at
+   block 978,231 from the indexer inside 4 cores and 8 GB: 413
+   transactions on 89 addresses, in 0.9 s with the start of its
+   container.
+
+   What the comparison does not ask differs by design:
    - A request names at most 200,000 addresses or heights, and 5,000 ids
      of transactions or heights of full blocks; more is refused with 400.
      A form is read up to 80 bytes for each item that it may name, 16 MB;
@@ -1623,13 +1854,19 @@ shows that it limits the build.
 6. **The command and its options. Made on 2026-11-30: a few conventional
    ones, which can change later.** One program, `haskoin-indexer`, with
    `--net`, `--node`, `--dir`, `--temp`, `--host`, `--port`,
-   `--build-memory` and `--cores`; the README lists them with their
-   defaults. The first start builds the index and says how far it is;
-   each start then opens it, and follows the node's files. SIGINT and
+   `--build-memory`, `--build-cores`, `--cores`, `--node-rpc`,
+   `--block-timeout` and `--tx-timeout`; the README lists them with their
+   defaults. The node needs `zmqpubsequence` in its `bitcoin.conf`, and the
+   indexer reads its cookie file: no option names the channel, which the
+   node gives by RPC. The first start builds the index and says how far
+   it is; each start then opens it, and follows the node. SIGINT and
    SIGTERM stop it.
-7. **The channels to the node.** haskoin-store has a ZeroMQ subscriber and
-   an RPC client (`NodeZmq.hs`, `NodeRpc.hs`). The indexer can copy what it
-   needs, or both can share them through a small library.
+7. **The channels to the node. Made on 2026-11-30: a copy.** haskoin-store
+   has a ZeroMQ subscriber and an RPC client (`NodeZmq.hs`,
+   `NodeRpc.hs`). The indexer copies what it needs, in `Node.Zmq` and
+   `Node.Rpc`: about 250 and 370 lines. A small library shared by both
+   would tie the releases of the two packages, for code that changes only
+   with the protocols of ZeroMQ and of Bitcoin Core.
 8. **The cores of the runtime and the questions at once.** A question
    runs its reads 32 at a time, and nothing bounds the reads of all
    questions together ("The cost of each question"). So the server must

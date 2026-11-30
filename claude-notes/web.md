@@ -32,6 +32,8 @@ HTTP", and "The calls of the program" in "Following the chain".
 - Amounts go to the RPC as strings of 8 decimals: a float is refused.
 - A difference with a cause that `architecture.md` lists is counted by
   `known`; only the others go to `WORK/differences.txt`.
+- `--reuse --mempool-only` asks the stages of the mempool again on a kept
+  WORK; a whole run took 13 minutes at a load of 1 to 3.
 
 ## Measures
 
@@ -54,6 +56,5 @@ HTTP", and "The calls of the program" in "Following the chain".
   -v SCRATCH:/root localhost/hw-regtest-services COMMAND`.
 - Its setup reads 5 lines for one network: the networks, the default
   network, the type, the journal, the server.
-- `hw sync` refuses a server whose `/health` fails, so it refuses the
-  indexer while it has no peer (`Web.Health` says why). A proxy that
-  answers `/health` with a peer lets it sync.
+- `hw sync` refuses a server whose `/health` fails: the indexer's fails
+  while it does not hear the node or reads its whole mempool.

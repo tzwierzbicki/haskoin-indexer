@@ -3,30 +3,33 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 
 -- | The program of the indexer: one command, which builds the index the
--- first time, then opens it, follows the node's files, and answers the
--- routes of haskoin-store until it is told to stop.
+-- first time, then opens it, follows the node, and answers the routes of
+-- haskoin-store until it is told to stop.
 --
 -- The program does the input and the output only: the options
--- ("Options"), the lines of the build ("Progress"), the signals, the
--- server and the threads. The rest is the library.
+-- ("Haskoin.Indexer.Options"), the lines of the build ("Progress"), the
+-- signals, the server and the threads. The rest is the library.
 --
 -- __Following.__ After the build, the follower of the chain opens the
 -- index and makes its tip layer from the node's files, with every core
 -- of the machine, as the build does. The server then answers from the
--- layers of the follower, and a thread keeps them up to date
--- ("Haskoin.Indexer.Follow.Loop"): every few seconds until the indexer
--- has a connection to its node. A request takes one state of the layers
--- and keeps it until its answer is encoded, so requests are answered
--- during a fold, from the layers before it. A failure of the follower
--- that no later call can mend stops the server, with its reason, and the
--- exit code 1.
+-- layers of the follower, and threads keep them up to date
+-- ("Haskoin.Indexer.Follow.Loop"), woken by the node's messages
+-- ("Haskoin.Indexer.Follow.Node"). A request takes one state of the
+-- layers and keeps it until its answer is encoded, so requests are
+-- answered during a fold, from the layers before it. A failure of the
+-- follower that no later call can mend stops the server, with its
+-- reason, and the exit code 1. A node that cannot be reached stops
+-- nothing: the log and @\/health@ say so, the indexer follows the node's
+-- files meanwhile, and it reaches the node again by itself.
 --
 -- __Cores.__ The first build and the start of the follower use every
--- core of the runtime, which is every core of the machine by default
--- (@-N@). The server then answers with fewer, @--cores@: a question runs
--- its reads in parallel already, and more cores made the transactions of
--- a block and the balances of a wallet slower (decision 8 and "Through
--- HTTP" of @architecture.md@).
+-- core of the machine by default (@-N@), or @--build-cores@: the runtime
+-- gets that many capabilities, and the build plans that many tasks. The
+-- server then answers with fewer, @--cores@: a question runs its reads in
+-- parallel already, and more cores made the transactions of a block and
+-- the balances of a wallet slower (decision 8 and "Through HTTP" of
+-- @architecture.md@).
 --
 -- __Stopping.__ SIGINT and SIGTERM stop the program, which says so at
 -- once. During the build, they stop it where it is, and the next start
@@ -55,18 +58,21 @@ import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt)
 import Haskoin.Indexer.Files.Manifest (manifestPath)
 import Haskoin.Indexer.Follow (FollowFailure (..), Follower, describeFollowFailure, followSettings, withFollower, withLayers)
-import Haskoin.Indexer.Follow.Loop (followLoop, timerTiming)
+import Haskoin.Indexer.Follow.Loop (followLoop)
+import Haskoin.Indexer.Follow.Node (newNode, withNodeTiming)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Index (..), describeOpenFailure)
 import Haskoin.Indexer.Settled.Index qualified as Index
-import Haskoin.Indexer.Web.Answers (followedSource)
+import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcAddress, newRpc)
+import Haskoin.Indexer.Web.Answers (followedSource, nodeAnswers)
 import Haskoin.Indexer.Web.Application (application, newGate)
+import Haskoin.Indexer.Web.Health (HealthLimits (..))
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Network.Data (Network (..))
 import Network.Wai.Handler.Warp qualified as Warp
-import Options (Options (..), blocksPath, readOptions)
+import Haskoin.Indexer.Options (Options (..), blocksPath, buildCoresOn, cookiePath, readOptions, rpcAddressOf, serverCoresOn)
 import Paths_haskoin_indexer (version)
 import Progress (eventLine, progressLine)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getHomeDirectory, listDirectory)
@@ -80,8 +86,11 @@ main = do
   hSetBuffering stdout LineBuffering
   options <- readOptions
   home <- getHomeDirectory
-  let node = blocksPath options.network (maybe (home </> ".bitcoin") id options.node)
+  let folder = maybe (home </> ".bitcoin") id options.node
+      node = blocksPath options.network folder
       index = maybe (home </> ".haskoin-indexer" </> options.network.name) id options.index
+  rpcAddress <- either failWith pure (rpcAddressOf options)
+  rpc <- newRpc rpcAddress (cookiePath options.network folder)
   -- A signal stops the build where it is, and the server when it serves.
   -- What it does changes once the server runs.
   thread <- myThreadId
@@ -89,7 +98,7 @@ main = do
   mapM_ (\signal -> installHandler signal (Catch (join (readIORef stop))) Nothing) [sigINT, sigTERM]
   stopped <- try $ do
     build options node index
-    serve options node index (writeIORef stop)
+    serve options node index (Linking rpc (describeRpcAddress rpcAddress)) (writeIORef stop)
   case stopped of
     Left UserInterrupt -> putStrLn "Stopped."
     Left other -> throwIO other
@@ -108,9 +117,11 @@ build options node index = do
   unless built $ do
     putStrLn ("Building the index in " <> index <> " from the block files in " <> node <> ".")
     putStrLn "This takes a while. If the program stops, the next start goes on from the last step done."
+  cores <- (`buildCoresOn` options) <$> getNumProcessors
+  setNumCapabilities cores
   folder <- openBlocksFolder options.network node
   lastLine <- newIORef =<< getMonotonicTime
-  let settings = (settingsFor (ScanFolders index temporary)) {Build.memory = options.buildMemory}
+  let settings = (settingsFor (ScanFolders index temporary)) {Build.memory = options.buildMemory, Build.processors = Just cores}
       said line = getMonotonicTime >>= writeIORef lastLine >> putStrLn line
       tell = \case
         Finished {} | built -> pure ()
@@ -131,21 +142,26 @@ hasBlockFiles folder = do
   exists <- doesDirectoryExist folder
   if exists then any ("blk" `isPrefixOf`) <$> listDirectory folder else pure False
 
+-- | The RPC of the node, and how the program names it.
+data Linking = Linking
+  { rpc :: !Rpc,
+    described :: !String
+  }
+
 -- | Starts the follower of the index, and serves its answers until a
--- signal, or until the follower stops, given what sets the action of a
--- signal.
-serve :: Options -> FilePath -> FilePath -> (IO () -> IO ()) -> IO ()
-serve options node index onSignal = do
+-- signal, or until the follower stops, given the RPC of the node and what
+-- sets the action of a signal.
+serve :: Options -> FilePath -> FilePath -> Linking -> (IO () -> IO ()) -> IO ()
+serve options node index linking onSignal = do
   folder <- openBlocksFolder options.network node
   putStrLn "Opening the index and reading the node's newer blocks."
   served <- withFollower (followSettings (Index.settingsFor index)) folder Nothing $ \follower -> do
     ours <- withLayers follower (\layers -> pure (firstBlockOf options.network layers.settled))
     unless ours $
       failWith ("The index in " <> index <> " is not one of the network " <> options.network.name <> ": its first block is another.")
-    machine <- getNumProcessors
-    let cores = min options.cores machine
+    cores <- (`serverCoresOn` options) <$> getNumProcessors
     setNumCapabilities cores
-    serveFollower options cores follower onSignal
+    serveFollower options cores linking follower onSignal
   case served of
     Left (IndexRefused failure) -> failWith ("Cannot open the index: " <> describeOpenFailure failure)
     Left failure -> failWith (followFailure (describeFollowFailure failure))
@@ -154,11 +170,12 @@ serve options node index onSignal = do
     Right Nothing -> putStrLn "Stopped."
 
 -- | Serves the answers of a follower with so many cores, and keeps the
--- follower up to date, until a signal or a failure that stops the
--- follower: the line of that failure, when one stopped it.
-serveFollower :: Options -> Int -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
-serveFollower options cores follower onSignal = do
+-- follower up to date with the node, until a signal or a failure that
+-- stops the follower: the line of that failure, when one stopped it.
+serveFollower :: Options -> Int -> Linking -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
+serveFollower options cores linking follower onSignal = do
   logLock <- newMVar ()
+  node <- newNode options.network linking.rpc
   gate <- newGate
   -- What closes the server, once it listens
   closer <- newEmptyMVar
@@ -167,7 +184,7 @@ serveFollower options cores follower onSignal = do
   let address = options.host <> ":" <> show options.port
       ready = do
         putStrLn ("Serving blocks 0 to " <> show best <> " on " <> address <> " with " <> show cores <> " cores.")
-        putStrLn "It follows the node's block files, but has no connection to the node yet: it has no mempool, and cannot publish a transaction."
+        putStrLn ("It follows the node through its RPC at " <> linking.described <> " and its ZeroMQ notifications.")
       settings =
         Warp.setHost (fromString options.host)
           . Warp.setPort options.port
@@ -175,11 +192,13 @@ serveFollower options cores follower onSignal = do
           . Warp.setInstallShutdownHandler (\close -> putMVar closer close >> onSignal (stopping >> close))
           . Warp.setGracefulShutdownTimeout (Just 5)
           $ Warp.defaultSettings
-      app = application (logLine logLock) defaultLimits gate (followedSource options.network (showVersion version) follower)
+      limits = HealthLimits {blockTimeout = options.blockTimeout, txTimeout = options.txTimeout}
+      answers = nodeAnswers limits (showVersion version) node
+      app = application (logLine logLock) defaultLimits gate (followedSource options.network answers follower)
       -- Ends with the line of a failure, and closes the server: a stop of
       -- the server cancels it instead
       following = do
-        ended <- trySync (followLoop (logLine logLock) timerTiming follower)
+        ended <- trySync (withNodeTiming (logLine logLock) node follower (\timing -> followLoop (logLine logLock) timing follower))
         let why = followFailure (either show describeFollowFailure ended)
         writeIORef stopped (Just why)
         logLine logLock why
