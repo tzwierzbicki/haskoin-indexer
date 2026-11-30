@@ -71,13 +71,13 @@ module Haskoin.Indexer.Build.SpendersFiles
   )
 where
 
-import Control.Exception (IOException, try)
 import Control.Monad (replicateM, unless)
 import Data.Bits (testBit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Serialize (get, getByteString, getWord32le, getWord64le, isEmpty, put, putByteString, putWord32le, putWord64le, runGet, runPut)
 import Data.Word (Word64)
+import Haskoin.Indexer.Build.Drive (readDecoded)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..))
 import System.FilePath ((</>))
@@ -166,6 +166,4 @@ decodeSpendersMarker = runGet $ do
 -- 'Nothing' when there is no marker, or when its file does not decode,
 -- which a marker of another version of the indexer does not.
 readSpendersMarker :: ScanFolders -> IO (Maybe SpendersMarker)
-readSpendersMarker folders = do
-  bytes <- try (BS.readFile (spendersMarkerFile folders)) :: IO (Either IOException ByteString)
-  pure (either (const Nothing) (either (const Nothing) Just . decodeSpendersMarker) bytes)
+readSpendersMarker folders = readDecoded decodeSpendersMarker (spendersMarkerFile folders)

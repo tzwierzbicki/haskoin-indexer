@@ -70,11 +70,15 @@ regtestSpec = describe "buildTxidsWithPlan, on the 530 transactions of the regte
       (keys, file) <- lookupsIn out
       found <- mapM (\(_, txid) -> candidates keys file (idPrefix (txHash txid))) ids
       found `shouldBe` [Right [fromIntegral number] | (number, _) <- ids]
-  it "leaves the marker of block 240, the tip, with 530 transactions, 1 bucket and a table of 28 bytes" $ \_ ->
+  it "leaves the marker of block 240, the tip, with 530 transactions, 1 bucket, a table of 28 bytes, and no two transactions with the same start of id" $ \_ ->
     afterScan $ \out -> do
       written <- built single out
-      written.marker `shouldBe` TxidsMarker {tipHeight = 240, tipHash = "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", transactions = 530, buckets = 1, keysBytes = 28}
+      written.marker `shouldBe` TxidsMarker {tipHeight = 240, tipHash = "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", transactions = 530, buckets = 1, keysBytes = 28, sameStarts = 0}
       readTxidsMarker (foldersIn out) `shouldReturn` Just written.marker
+  it "leaves a file of the transactions that share the start of their id, with no transaction in it" $ \_ ->
+    afterScan $ \out -> do
+      _ <- built single out
+      readSameStarts (foldersIn out) `shouldReturn` Right []
   it "reads txids.dat twice and writes the file and its table, and has one bucket of 530 records" $ \_ ->
     afterScan $ \out -> do
       written <- built single out
@@ -149,6 +153,22 @@ madeUpSpec = describe "buildTxidsWithPlan, on starts that are made up" $ do
       _ <- built small out
       (keys, file) <- lookupsIn out
       candidates keys file (prefix "4000000000000001") `shouldReturn` Right [2, 0]
+  it "notes the two transactions of the same start for step 4, and counts them in its marker" $
+    withStarts five $ \out -> do
+      written <- built small out
+      readSameStarts (foldersIn out) `shouldReturn` Right [[0, 2]]
+      written.marker.sameStarts `shouldBe` 2
+  it "notes the same transactions with one bucket and one thread" $
+    withStarts five $ \out -> do
+      _ <- built Plan {tasks = 1, buckets = 1, chunkStarts = 100, groupBytes = 1000} out
+      readSameStarts (foldersIn out) `shouldReturn` Right [[0, 2]]
+  it "notes the groups of several buckets in the order of the starts" $
+    -- Transactions 0 and 3 are in the last of 4 buckets, and 1, 2 and 4
+    -- in the first
+    withStarts ["c000000000000007", "0000000000000009", "0000000000000009", "c000000000000007", "0000000000000009"] $ \out -> do
+      written <- built small out
+      readSameStarts (foldersIn out) `shouldReturn` Right [[1, 2, 4], [0, 3]]
+      written.marker.sameStarts `shouldBe` 5
   it "starts a block of the table at each bucket that has records, and none at the empty one" $
     withStarts five $ \out -> do
       written <- built small out
@@ -199,12 +219,13 @@ markerSpec = describe "the marker of buildTxidsWithPlan" $ do
       written <- built single out
       isJust written.cost `shouldBe` True
       doesFileExist (txidsFolder folders </> "left.over") `shouldReturn` False
+      doesFileExist (sameStartsFile folders) `shouldReturn` True
       -- 530 records of 12 bytes, and 2 entries of 14
       mapM (fmap BS.length . BS.readFile . ($ folders)) [txidsFile, txidKeysFile] `shouldReturn` [6360, 28]
   it "starts from nothing when the marker is the one of another chain" $
     afterScan $ \out -> do
       first <- built single out
-      BS.writeFile (txidsMarkerFile (foldersIn out)) (encodeTxidsMarker (TxidsMarker 239 first.marker.tipHash 530 1 28))
+      BS.writeFile (txidsMarkerFile (foldersIn out)) (encodeTxidsMarker (TxidsMarker 239 first.marker.tipHash 530 1 28 0))
       second <- built single out
       (isJust second.cost, second.marker) `shouldBe` (True, first.marker)
   it "deletes txids.dat of step 2 when it is asked to, and keeps its own files and its marker" $

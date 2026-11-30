@@ -61,6 +61,7 @@ module Haskoin.Indexer.Files.Txids
     encodeTxid,
     decodeTxid,
     txidKeys,
+    sameStarts,
     candidates,
   )
 where
@@ -68,6 +69,7 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort, toShort)
+import Data.ByteString.Unsafe (unsafeIndex)
 import Data.Serialize (encode)
 import Data.Serialize.Get (getWord32be, runGet)
 import Data.Serialize.Put (putWord32be, runPut)
@@ -106,6 +108,37 @@ decodeTxid bytes
 -- records is not checked.
 txidKeys :: ByteString -> Either String FirstKeys
 txidKeys = fixedKeys txidKeySize txidSize
+
+-- | The transactions of sorted records whose id starts with the 8 bytes
+-- of another record: the numbers of each group of such records, rising,
+-- in the order of the records. Bytes after the last whole record are
+-- not a record.
+--
+-- The first build asks this of every record of the file, to find the
+-- transactions that have the whole id of another one
+-- ("Haskoin.Indexer.Build.Replaced"). So a record that differs from the
+-- one before it, which is nearly every record, costs a look at one byte
+-- of each, the last of the 8: sorted records that follow each other
+-- differ there first.
+sameStarts :: ByteString -> [[Word32]]
+sameStarts records = go 1
+  where
+    count = BS.length records `div` txidSize
+    go :: Int -> [[Word32]]
+    go !record
+      | record >= count = []
+      | sameAsBefore record (idPrefixSize - 1) =
+          let end = until (\next -> next >= count || not (sameAsBefore next (idPrefixSize - 1))) (+ 1) (record + 1)
+           in map numberOf [record - 1 .. end - 1] : go (end + 1)
+      | otherwise = go (record + 1)
+    -- Whether a record has the bytes of the record before it, from the
+    -- byte at this rank down to the first
+    sameAsBefore :: Int -> Int -> Bool
+    sameAsBefore record byte =
+      unsafeIndex records (record * txidSize + byte) == unsafeIndex records ((record - 1) * txidSize + byte)
+        && (byte == 0 || sameAsBefore record (byte - 1))
+    numberOf :: Int -> Word32
+    numberOf record = BS.foldl' (\n byte -> n * 256 + fromIntegral byte) 0 (BS.take 4 (BS.drop (record * txidSize + idPrefixSize) records))
 
 -- | The numbers of the transactions whose id starts with these 8 bytes,
 -- newest first, with one read of the file at most. None, when no id of

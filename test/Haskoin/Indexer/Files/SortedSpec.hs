@@ -8,7 +8,7 @@ module Haskoin.Indexer.Files.SortedSpec (spec) where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Builder (toLazyByteString, word32BE)
+import Data.ByteString.Builder (toLazyByteString, word16BE, word32BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.Either (isLeft)
 import Data.List (nub)
@@ -135,6 +135,36 @@ spec = do
     it "refuses a table without a block for a file with bytes" $
       loadKeys 2 9210 "" `shouldSatisfy` isLeft
 
+  describe "partKeys" $ do
+    it "gives the table of a file that is one part, and the seam at its end" $
+      -- The blocks of the five records start at 0, 4,000, 4,200 and
+      -- 9,200, and the file has 9,210 bytes
+      fmap (\(entries, seam) -> (entries, seamEnd seam)) (partKeys 2 sizeIn fileStart (foldMap sized fiveRecords))
+        `shouldBe` Right (foldMap hex ["0001000000000000", "0003000000000fa0", "0004000000001068", "00050000000023f0"], 9210)
+    it "gives the same entries when the file is cut into two parts after its second record" $
+      (partKeys 2 sizeIn fileStart (foldMap sized (take 2 fiveRecords)) >>= \(first, seam) -> (first,) <$> partKeys 2 sizeIn seam (foldMap sized (drop 2 fiveRecords)))
+        `shouldSatisfy` either (const False) (\(first, (rest, seam)) -> (first, rest, seamEnd seam) == (hex "0001000000000000", foldMap hex ["0003000000000fa0", "0004000000001068", "00050000000023f0"], 9210))
+    it "starts no block at the first record of a part, when the record fits in the block that the part before left open" $
+      -- 3,000 bytes of the first part, and 1,000 of the second
+      (partKeys 2 sizeIn fileStart (sized ("0001", 3000)) >>= \(_, seam) -> fst <$> partKeys 2 sizeIn seam (sized ("0002", 1000)))
+        `shouldBe` Right ""
+    it "starts a block at the first record of a part, when the record does not fit in the block that is open" $
+      -- 3,000 + 1,097 = 4,097. The second part starts at 3,000 = 0xbb8
+      (partKeys 2 sizeIn fileStart (sized ("0001", 3000)) >>= \(_, seam) -> fst <$> partKeys 2 sizeIn seam (sized ("0002", 1097)))
+        `shouldBe` Right (hex "0002000000000bb8")
+    it "gives no entry for a part without a record, and the seam that it got" $
+      (partKeys 2 sizeIn fileStart (sized ("0001", 3000)) >>= \(_, seam) -> (\(entries, end) -> (entries, seamEnd end)) <$> partKeys 2 sizeIn seam "")
+        `shouldBe` Right ("", 3000)
+    it "refuses a record that passes the end of the part" $
+      partKeys 2 sizeIn fileStart (BS.take 2999 (sized ("0001", 3000))) `shouldSatisfy` isLeft
+    it "refuses a record without a byte" $
+      partKeys 2 (\_ _ -> 0) fileStart (sized ("0001", 3000)) `shouldSatisfy` isLeft
+    prop "gives, for a file cut into parts at any records, the table that the records give one by one" $
+      forAll (cutRecords =<< risingRecords) $ \parts ->
+        let records = concat parts
+            entries = foldl (\made part -> made >>= \(earlier, seam) -> (\(more, end) -> (earlier <> more, end)) <$> partKeys 4 sizeIn4 seam (foldMap sized4 part)) (Right ("", fileStart)) parts
+         in fmap fst entries === fmap storedKeys (tableOfKeys 4 records)
+
   describe "sortedStream" $ do
     it "gives the records in their order, then the table of the file" $
       -- Two records of 2,000 bytes fit in a block, and the third starts
@@ -203,3 +233,34 @@ recordSizes = do
   steps <- listOf1 (frequency [(9, chooseInt (1, 1000)), (1, pure 0)])
   sizes <- mapM (const (frequency [(20, chooseInt (5, 400)), (1, chooseInt (4000, 9000))])) steps
   pure (zip (map (BS.drop 4 . BS.take 8 . numbered) (scanl1 (+) steps)) sizes)
+
+-- | A record of a size with a key of 2 bytes, as its hex: the key, the
+-- size of the record in 2 bytes, most significant first, then zeros.
+sized :: (Text, Int) -> ByteString
+sized (key, size) = hex key <> BL.toStrict (toLazyByteString (word16BE (fromIntegral size))) <> BS.replicate (size - 4) 0
+
+-- | The size of the record of 'sized' at an offset of a part.
+sizeIn :: ByteString -> Int -> Int
+sizeIn part at = 256 * fromIntegral (BS.index part (at + 2)) + fromIntegral (BS.index part (at + 3))
+
+-- | The same record with a key of 4 bytes.
+sized4 :: (ByteString, Int) -> ByteString
+sized4 (key, size) = key <> BL.toStrict (toLazyByteString (word16BE (fromIntegral size))) <> BS.replicate (size - 6) 0
+
+-- | The size of the record of 'sized4' at an offset of a part.
+sizeIn4 :: ByteString -> Int -> Int
+sizeIn4 part at = 256 * fromIntegral (BS.index part (at + 4)) + fromIntegral (BS.index part (at + 5))
+
+-- | Records of a file whose keys all differ, as 'partKeys' wants them,
+-- of 6 bytes at least.
+risingRecords :: Gen [(ByteString, Int)]
+risingRecords = do
+  records <- recordSizes
+  pure [(key, max 6 size) | ((key, size), earlier) <- zip records (Nothing : map (Just . fst) records), Just key /= earlier]
+
+-- | A list cut into parts, some of them empty.
+cutRecords :: [a] -> Gen [[a]]
+cutRecords [] = pure []
+cutRecords records = do
+  size <- chooseInt (0, min 30 (length records))
+  (take size records :) <$> cutRecords (drop size records)

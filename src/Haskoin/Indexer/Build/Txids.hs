@@ -19,7 +19,8 @@
 --
 -- 'buildTxids' writes @txids@ of the index, one record of 12 bytes for
 -- each transaction, sorted, and its table of first keys @txids.keys@, in
--- the format of "Haskoin.Indexer.Files.Txids". The count of transactions
+-- the format of "Haskoin.Indexer.Files.Txids". It also notes, for step
+-- 4, the transactions that share the first 8 bytes of their id. The count of transactions
 -- comes from the marker of step 2 and from nowhere else: @txids.dat@ must
 -- have 8 bytes for each.
 --
@@ -56,6 +57,11 @@
 -- Haskell works for each chunk, each bucket and each block of 4 kB of the
 -- table, never for a record.
 --
+-- A sorted bucket has the transactions with the same first 8 bytes of
+-- id side by side. The step notes them, for step 4, in the file
+-- @same-starts@ ("Haskoin.Indexer.Build.TxidsFiles" says why): one more
+-- look at each record of a bucket, while its table is made.
+--
 -- Rejected: one thread that writes the buckets in their order while the
 -- others sort. With 24 cores it was the limit of the step: 8.5 seconds
 -- for the sorts and the writes of mainnet, where the threads that write
@@ -67,8 +73,9 @@
 -- step 2 writes its own ("Haskoin.Indexer.Build.Drive.writeDurably"). A
 -- run that finds the marker of the chain of the marker of step 2 does
 -- nothing. Any other run starts the step from nothing: it deletes its
--- marker first, then the folder @txids@ of the build folder, and @txids@
--- and @txids.keys@ of the index. It changes nothing of step 2.
+-- marker first, then the folder @txids@ of the build folder, with
+-- @same-starts@, and @txids@ and @txids.keys@ of the index. It changes
+-- nothing of step 2.
 --
 -- With 'deleteStarts', the step deletes @txids.dat@ when its marker is
 -- on the drive, and also when a run finds the marker. Step 3 reads
@@ -87,27 +94,27 @@ module Haskoin.Indexer.Build.Txids
   )
 where
 
-import Control.Concurrent.Async (replicateConcurrently)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.DeepSeq (force)
 import Control.Exception (Exception, IOException, bracket, displayException, evaluate, handle, throwIO, try)
 import Control.Monad (forM, unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
-import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word64, Word8)
+import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Haskoin.Indexer.Build.Drive
 import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), readMarker, scanFolder, txIdsFile)
 import Haskoin.Indexer.Build.ScanPlan (Machine)
+import Haskoin.Indexer.Build.Tasks (inThreads)
 import Haskoin.Indexer.Build.TxidsFiles
 import Haskoin.Indexer.Build.TxidsPlan
 import Haskoin.Indexer.Files.Sorted (FirstKeys, concatKeys, keysEnd, storedKeys)
-import Haskoin.Indexer.Files.Txids (txidKeySize, txidKeys, txidSize)
+import Haskoin.Indexer.Files.Txids (sameStarts, txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Kernel.Ids (Window (..), countStarts, spreadStarts)
 import Haskoin.Indexer.Kernel.Sort (Layout (..), sortBuffer)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, removePathForcibly)
@@ -311,11 +318,15 @@ fromNothing plan folders scan = do
         (spreadWork, spreadClock) <- timed (spreadGroup run memory group)
         ((keys, sortWork), sortClock) <- timed (sortGroup run memory output group)
         pure (keys, spreadWork <> sortWork, spreadClock, sortClock)
+  -- Two transactions with the same start are in one bucket, so the
+  -- groups of the buckets are the groups of the file
+  let same = concat [sharing | (sorted, _, _, _) <- passes, (_, sharing) <- sorted]
   (keysBytes, finishing) <- timed $ do
-    keys <- either (throwIO . FilesDiffer) pure (concatKeys txidKeySize (concat [keys | (keys, _, _, _) <- passes]))
+    keys <- either (throwIO . FilesDiffer) pure (concatKeys txidKeySize [keys | (sorted, _, _, _) <- passes, (keys, _) <- sorted])
     unless (keysEnd keys == txidSize * transactions) . throwIO . FilesDiffer $
       printf "its table of first keys ends at byte %d of a file of %d bytes" (keysEnd keys) (txidSize * transactions)
     writeDurably (txidKeysFile folders) (storedKeys keys)
+    writeDurably (sameStartsFile folders) (encodeSameStarts same)
     syncFile output
     syncFolder folders.index
     pure (BS.length (storedKeys keys))
@@ -338,7 +349,7 @@ fromNothing plan folders scan = do
             sortPasses = sum [t | (_, _, _, t) <- passes],
             finishing
           }
-  pure (TxidsMarker {tipHeight = scan.tipHeight, tipHash = scan.tipHash, transactions, buckets, keysBytes}, cost)
+  pure (TxidsMarker {tipHeight = scan.tipHeight, tipHash = scan.tipHash, transactions, buckets, keysBytes, sameStarts = sum (map length same)}, cost)
   where
     transactions = scan.transactions
     input = Input {path = txIdsFile folders, transactions, chunkStarts = max 1 plan.chunkStarts}
@@ -352,7 +363,7 @@ fromNothing plan folders scan = do
 countChunks :: Input -> Int -> Int -> Int -> IO (VS.Vector Word64, Work)
 countChunks input tasks buckets chunks = do
   counts <- VSM.replicate (chunks * buckets) 0
-  work <- inThreads tasks [0 .. chunks - 1] (withReader input) $ \reader chunk -> do
+  work <- inThreads tasks [0 .. chunks - 1] unordered (withReader input) $ \reader chunk -> do
     (starts, reading) <- readChunk input reader chunk
     (counted, counting) <- timed (countStarts (snd reader) starts (VSM.slice (chunk * buckets) buckets counts))
     either (throwIO . FilesDiffer . printf "the id kernel refused to count: %s" . show) pure counted
@@ -381,7 +392,7 @@ groupPlaces run (first, end) = VU.prescanl (+) 0 (VU.slice first (end - first) r
 -- the chunk.
 spreadGroup :: Run -> Ptr Word8 -> (Int, Int) -> IO Work
 spreadGroup run memory (first, end) =
-  inThreads run.tasks [0 .. run.chunks - 1] (withReader run.input) $ \reader chunk -> do
+  inThreads run.tasks [0 .. run.chunks - 1] unordered (withReader run.input) $ \reader chunk -> do
     (starts, reading) <- readChunk run.input reader chunk
     let at bucket = chunk * run.buckets + bucket
         cursorsFrom = VS.generate (end - first) (\i -> fromIntegral (places VU.! i) + run.before VS.! at (first + i))
@@ -399,23 +410,28 @@ spreadGroup run memory (first, end) =
 
 -- | Sorts each bucket of a group in the array of the group, and writes
 -- each bucket at its place in the file as soon as it is sorted: the
--- table of first keys of each bucket, in their order, and the work of
+-- table of first keys of each bucket and its transactions that share
+-- the start of their id, in the order of the buckets, and the work of
 -- the threads.
 --
 -- Twice as many threads as the plan has work here: a thread that waits
 -- for the drive leaves its processor to the sort of another bucket. In
 -- 8 GB, with 4 processors, the sorts and the writes of mainnet took 18.5
 -- seconds so, and 20.5 with one thread for each processor.
-sortGroup :: Run -> Ptr Word8 -> FilePath -> (Int, Int) -> IO ([FirstKeys], Work)
+sortGroup :: Run -> Ptr Word8 -> FilePath -> (Int, Int) -> IO ([(FirstKeys, [[Word32]])], Work)
 sortGroup run memory output (first, end) = do
   tables <- V.replicateM (end - first) newEmptyMVar
-  work <- inThreads (2 * run.tasks) [first .. end - 1] withWriter $ \descriptor bucket -> do
+  work <- inThreads (2 * run.tasks) [first .. end - 1] unordered withWriter $ \descriptor bucket -> do
     let at = memory `plusPtr` (txidSize * places VU.! (bucket - first))
         size = txidSize * run.totals VU.! bucket
     (done, sorting) <- timed (sortBuffer Layout {recordSize = txidSize, keyOffset = 0, keySize = txidSize} at size)
     either (throwIO . FilesDiffer . printf "the sort kernel refused bucket %d: %s" bucket . show) pure done
-    -- The table is a copy: the memory of the group is used again
-    (keys, tabling) <- timed (unsafePackCStringLen (castPtr at, size) >>= either (throwIO . FilesDiffer) evaluate . txidKeys)
+    -- The table and the groups are copies: the memory of the group is
+    -- used again
+    (keys, tabling) <- timed $ do
+      sorted <- unsafePackCStringLen (castPtr at, size)
+      table <- either (throwIO . FilesDiffer) evaluate (txidKeys sorted)
+      (table,) <$> evaluate (force (sameStarts sorted))
     ((), writing) <- timed (writeAt output descriptor (txidSize * (start + places VU.! (bucket - first))) at size)
     putMVar (tables V.! (bucket - first)) keys
     pure mempty {sortTime = sorting, tableTime = tabling, writeTime = writing}
@@ -427,19 +443,10 @@ sortGroup run memory output (first, end) = do
     start = VU.sum (VU.take first run.totals)
     withWriter = bracket (openFd output WriteOnly defaultFileFlags) closeFd
 
--- | Runs this count of threads, each with what the first action gives
--- it, and each takes the next job of the list until none is left: the
--- work of all of them.
-inThreads :: Int -> [job] -> ((own -> IO Work) -> IO Work) -> (own -> job -> IO Work) -> IO Work
-inThreads threads jobs withOwn one = do
-  left <- newIORef jobs
-  let next = atomicModifyIORef' left (\case [] -> ([], Nothing); job : rest -> (rest, Just job))
-      thread own = do
-        work <- newIORef mempty
-        let go = next >>= maybe (pure ()) (\job -> one own job >>= \done -> modifyIORef' work (<> done) >> go)
-        go
-        readIORef work
-  mconcat <$> replicateConcurrently (max 1 threads) (withOwn thread)
+-- | The admission of a job that waits for nothing: the chunks and the
+-- buckets of this step need no order ("Haskoin.Indexer.Build.Tasks").
+unordered :: job -> IO ()
+unordered = const (pure ())
 
 -- | Runs an action with a descriptor of the input of its own and the
 -- memory of one chunk.

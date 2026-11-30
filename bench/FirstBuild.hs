@@ -3,16 +3,17 @@
 
 -- | The steps of the first build that exist, on a node's blocks folder,
 -- with what they cost: a tool of the developers. It maps the chain,
--- runs step 2, the scan, step 3, the spenders, and step 5, the file of
--- transaction ids, for the processors
+-- runs step 2, the scan, step 3, the spenders, step 5, the file of
+-- transaction ids, and step 4, the address file, which needs the three
+-- before it, for the processors
 -- of the runtime (@+RTS -N@) and a budget of memory, and prints the plan
 -- of each step, the files that it wrote and its cost, one fact a line,
 -- as @name: value@. It exits with a failure when a step stopped.
 --
--- > first-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--delete-spends] [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]
+-- > first-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--delete-spends] [--delete-buckets] [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]
 --
 -- @--step@ runs one step alone, on what the steps before it left in the
--- two folders: 2, 3 or 5. With @--step 3@ or @--step 5@ the program has
+-- two folders: 2, 3, 4 or 5. With a step other than 2 the program has
 -- no way to the code of step 2, and writes nothing that step 2 wrote.
 -- Step 5 leaves @txids.dat@ of step 2 where it is.
 --
@@ -30,7 +31,9 @@
 --
 -- Step 3 leaves the spend records of step 2 where they are, so that it
 -- can be measured again: @--delete-spends@ has it delete them, as the
--- indexer does.
+-- indexer does. Step 4 leaves the funding records and the history
+-- records of step 2 in the same way, and @--delete-buckets@ has it
+-- delete them.
 --
 -- @--files@ scans some block files only, for a measure of step 2: the
 -- step then writes no marker, the flat files still have the size of the
@@ -56,6 +59,8 @@ import Data.Maybe (fromMaybe, isNothing)
 import Data.Vector.Unboxed qualified as VU
 import GHC.Stats (RTSStats (..), getRTSStats)
 import Haskoin.Block.Common (blockHashToHex)
+import Haskoin.Indexer.Build.Addresses qualified as Addresses
+import Haskoin.Indexer.Build.AddressesFiles (AddressesMarker (..))
 import Haskoin.Indexer.Build.Scan qualified as Scan
 import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Build.ScanPlan
@@ -88,6 +93,9 @@ data Options = Options
     onlyStep :: Maybe Int,
     -- | whether step 3 deletes the spend records of step 2
     deleteSpends :: Bool,
+    -- | whether step 4 deletes the funding records and the history
+    -- records of step 2
+    deleteBuckets :: Bool,
     fileRange :: Maybe (Int, Int),
     -- | the numbers that replace those of the plan of step 2
     chosenScanners :: Maybe Int,
@@ -132,6 +140,7 @@ main = do
   when (runs 2) (scanStep bench marker)
   when (runs 3 && isNothing options.fileRange) (spendersStep bench)
   when (runs 5 && isNothing options.fileRange) (txidsStep bench)
+  when (runs 4 && isNothing options.fileRange) (addressesStep bench)
   peak <- statusBytes "VmHWM"
   line "memory: peak resident bytes" peak
   line "memory: peak resident bytes, less those after the map" (peak - afterMap)
@@ -294,6 +303,58 @@ printTxidsCost cost time = do
   where
     threads = cost.reading + cost.counting + cost.spreading + cost.sorting + cost.tabling + cost.writing
 
+-- | Step 4, on what steps 2, 3 and 5 left: runs it, and prints its
+-- counts and its cost. Nothing here calls another step.
+addressesStep :: Bench -> IO ()
+addressesStep bench = do
+  let settings =
+        Addresses.Settings
+          { folders = bench.folders,
+            machine = bench.machine,
+            bucketFiles = if bench.options.deleteBuckets then Addresses.DeleteBucketFiles else Addresses.KeepBucketFiles
+          }
+      report bucket = hPutStrLn stderr (printf "wrote the addresses of bucket %d" bucket)
+  (result, time) <- timed (Addresses.addressesToFiles settings bench.folder report)
+  case result of
+    Left failure -> putStrLn ("failed: " <> Addresses.describeAddressesFailure failure) >> exitFailure
+    Right done -> do
+      line "addresses: tip height" done.marker.tipHeight
+      line "addresses: address keys" done.marker.addresses
+      line "addresses: bytes of the file" done.marker.bytes
+      line "addresses: bytes of the table of first keys" done.marker.keysBytes
+      line "addresses: transactions of all the histories" done.marker.transactions
+      line "addresses: unspent outputs" done.marker.unspent
+      line "addresses: satoshis received, summed" (toInteger done.marker.received)
+      line "addresses: satoshis of the balances, summed" (toInteger done.marker.balance)
+      line "addresses: outputs that a later transaction replaced" done.marker.replaced
+      case done.cost of
+        Nothing -> putStrLn "addresses: nothing to do, the marker of this chain is there"
+        Just cost -> printAddressesCost done.marker cost time
+
+-- | What step 4 cost: its time, its speed, its tasks, and the share of
+-- each kind of work in the time that the threads spent, summed.
+printAddressesCost :: AddressesMarker -> Addresses.AddressesCost -> Double -> IO ()
+printAddressesCost marker cost time = do
+  seconds "addresses: seconds" time
+  seconds "addresses: the start of the step, the table of blocks, the bits and the whole ids" cost.starting
+  seconds "addresses: the end of the step, the writes to the drive and the marker" cost.finishing
+  line "addresses: buckets" cost.buckets
+  line "addresses: memory that the tasks share, bytes" cost.shared
+  line "addresses: memory of the largest bucket, bytes" cost.largestBucket
+  line "addresses: most buckets at once" cost.mostAtOnce
+  line "addresses: buckets whose records needed more room" cost.grown
+  line "addresses: whole ids read in the node's files" cost.idsRead
+  line "addresses: bytes read from the files of step 2" cost.bytesRead
+  line "addresses: bytes written" cost.bytesWritten
+  printf "addresses: bytes written for each byte read: %.3f\n" (fromIntegral cost.bytesWritten / max 1 (fromIntegral cost.bytesRead) :: Double)
+  printf "addresses: GB read per second: %.3f\n" (fromIntegral cost.bytesRead / 1e9 / time)
+  printf "addresses: million address keys per second: %.2f\n" (fromIntegral marker.addresses / 1e6 / time)
+  forM_ [("reading", cost.reading), ("marking", cost.marking), ("sorting", cost.sorting), ("encoding", cost.packing), ("waiting for the turn", cost.waiting), ("tabling", cost.tabling), ("writing", cost.writing)] $ \(name, part) -> do
+    seconds (printf "addresses: %s, seconds summed over the threads" name) part
+    printf "addresses: share of %s, of the time of the threads: %.1f%%\n" (name :: String) (100 * part / max 1e-9 threads)
+  where
+    threads = cost.reading + cost.marking + cost.sorting + cost.packing + cost.waiting + cost.tabling + cost.writing
+
 -- | The files that the process has open.
 openFiles :: IO Int
 openFiles = length <$> listDirectory "/proc/self/fd"
@@ -340,7 +401,7 @@ parseOptions :: [String] -> Either String Options
 parseOptions = \case
   folder : index : rest
     | not ("--" `isPrefixOf` folder) && not ("--" `isPrefixOf` index) ->
-        go (Options folder index Nothing btc Nothing Nothing False Nothing Nothing Nothing Nothing Nothing Nothing Nothing) rest
+        go (Options folder index Nothing btc Nothing Nothing False False Nothing Nothing Nothing Nothing Nothing Nothing Nothing) rest
   _ -> Left "the blocks folder or the index folder is missing"
   where
     go options = \case
@@ -348,8 +409,9 @@ parseOptions = \case
       "--build" : path : rest -> go options {buildPath = Just path} rest
       "--network" : name : rest -> maybe (Left ("no network " <> name)) (\net -> go options {chosenNetwork = net} rest) (netByName name)
       "--memory" : size : rest | Just bytes <- sizeBytes size -> go options {memoryLimit = Just bytes} rest
-      "--step" : n : rest | Just step <- readMaybe n, step `elem` [2, 3, 5 :: Int] -> go options {onlyStep = Just step} rest
+      "--step" : n : rest | Just step <- readMaybe n, step `elem` [2, 3, 4, 5 :: Int] -> go options {onlyStep = Just step} rest
       "--delete-spends" : rest -> go options {deleteSpends = True} rest
+      "--delete-buckets" : rest -> go options {deleteBuckets = True} rest
       "--files" : range : rest
         | (first, '-' : final) <- span isDigit range,
           Just a <- readMaybe first,
@@ -369,13 +431,15 @@ parseOptions = \case
 -- | How to call the program.
 usage :: String
 usage =
-  "\n\nfirst-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--delete-spends]\n\
+  "\n\nfirst-build BLOCKS_FOLDER INDEX_FOLDER [--step N] [--build FOLDER] [--network NAME] [--memory SIZE] [--delete-spends] [--delete-buckets]\n\
   \            [--files FIRST-LAST] [--scanners N] [--readers N] [--in-memory N] [--buffer SIZE] [--key-buckets N] [--ranges N]\n\
-  \  --step           the one step to run, on what the steps before it left: 2, the scan, 3, the spenders, or 5, the transaction ids\n\
+  \  --step           the one step to run, on what the steps before it left: 2, the scan, 3, the spenders, 4, the addresses,\n\
+  \                   which needs steps 3 and 5, or 5, the transaction ids\n\
   \  --build          the folder of the temporary files, instead of the index folder\n\
   \  --network        btc (the default), btctest, btctest4, btcreg, bch, ...\n\
   \  --memory         the memory that the whole program may use: bytes, or with M or G for MiB or GiB\n\
   \  --delete-spends  step 3 deletes the spend records of step 2 when it is complete\n\
+  \  --delete-buckets step 4 deletes the funding records and the history records of step 2 when it is complete\n\
   \  --files          the numbers of the first and of the last block file to scan: a measure of step 2, with no marker\n\
   \  --scanners       the block files scanned at once, instead of the count of the plan\n\
   \  --readers        the block files read at once\n\

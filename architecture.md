@@ -136,7 +136,7 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 - **Map of the chain**: the list of the blocks of the main chain, with the
   place of each block and of its undo data in the node's files. The indexer
   makes it from the node's files, as step 1 of the first build.
-- **Kernel**: one of the six small parts of the indexer that are written
+- **Kernel**: one of the seven small parts of the indexer that are written
   in C, because they do almost all the processor work of the first build.
 
 ## The settled files
@@ -336,20 +336,41 @@ minutes: a later step that took the best chain of the moment would not fit
 the files of step 2. The blocks above that tip are not read. The indexer
 follows them when the build is complete.
 
-**Step 4: addresses.** For each bucket of address keys: load it (about 170
-MB), sort it by key and transaction number, and write one record for each
-address. The bit of step 3 says which outputs are unspent. The buckets are
-in key order, so the base file is the buckets one after the other.
+**Step 4: addresses.** The step has one task for each bucket of address
+keys of step 2. A task loads the funding records and the history records
+of its bucket, marks the funding records whose output is unspent, sorts
+both kinds with the sort kernel, and writes one record for each address.
+The buckets are in key order, so the file is the records of the buckets
+one after the other.
 
-The buckets are not of equal size, although the keys are hashes: all the
-records of one address are in one bucket, and some addresses have millions
-of records. On 300 block files of 2026, one address had 6.0 of the 192.5
-million funding records, and 6 of 449 buckets were 14 to 22 times the
-median. More buckets do not help. So step 4 takes the size of each bucket
-from the marker of step 2, and it has a path for a bucket that is larger
-than the memory of a task: the records of one address need an order by
-transaction number only, so such a bucket can be cut by ranges of
-transaction number.
+The mark comes before the sort. A funding record names its output by
+transaction number and position in its block, and the bit of step 3 is by
+output number. Before the sort, the records are in the order of the scan,
+so the block of a record is the block of the record before it or one near
+it, and the bits are near each other. A small kernel in C sets the top bit
+of the amount of each record whose output is unspent, in 8 ns a record.
+
+The records are encoded in Haskell, in a buffer, with no value for each
+record: 16 ns for a record of step 2. The size of the records of a bucket
+is known only when they are encoded. So the tasks pass a turn in bucket
+order: in its turn a task learns its place in the file and adds its
+entries to the table of first keys, then it passes the turn and writes its
+records itself. No thread writes for the others. The file and its table
+are the same bytes on every machine.
+
+A task takes the memory of its two files, and half as much for its
+records, from the memory of the step. Over the whole chain the buckets are
+fairly even, and the largest needs 1.0 GB. A bucket that needs more than
+the memory of the step is refused before any file is written: with a
+budget of 5 GB, that is a bucket of 2.9 GB of records, 4 times the largest
+of mainnet. On 300 block files of 2026 alone, one address had 6.0 of the
+192.5 million funding records, so a part of the chain can be less even
+than the whole. The largest address of mainnet has 7.9 million funding
+records, and the largest record has 28 MB.
+
+Step 4 runs after steps 3 and 5: it needs the bits of step 3, and from
+step 5 the transactions that share the first 8 bytes of their id (edge
+case 6).
 
 **Step 5: transaction ids.** The step reads `txids.dat` of step 2, which
 holds the first 8 bytes of the id of each transaction, and writes the
@@ -444,7 +465,7 @@ of the block files: 4,600 inputs and 5,200 outputs for each million bytes,
 where mainnet has 4,550 and 5,130. A scan with records holds 170 MB: its
 block file, its undo file and 13 MB of arrays.
 
-Steps 3 and 5 were measured alone on the files that step 2 left for the
+Steps 3, 4 and 5 were measured alone on the files that step 2 left for the
 whole chain, with the machine idle and those files not in the memory of the
 system. Both machines wrote the same bytes.
 
@@ -456,6 +477,9 @@ system. Both machines wrote the same bytes.
 | Step 5, time | 12 seconds | 40 seconds |
 | Step 5, most memory | 17.4 GB | 4.6 GB |
 | Step 5, read and written | 35.7 GB and 17.9 GB | 71.5 GB and 17.9 GB |
+| Step 4, time | 60 seconds | 185 seconds |
+| Step 4, most memory | 11.3 GB | 3.3 GB |
+| Step 4, read and written | 161.9 GB and 49.0 GB | the same |
 
 Step 3 left 457,169,008 outputs with no spender: the 4,039,245,749 outputs
 less the 3,582,076,741 spend records. So every spend found its output, and
@@ -463,6 +487,15 @@ no output has two spenders. The threads of step 3 spent 38% of their time
 in the reads and 60% in the kernel. The small machine was given a budget of
 5 GB for each step, as for step 2: step 5 then makes 5 groups of buckets
 and reads `txids.dat` 6 times.
+
+The address file of the whole chain has 48.8 GB, for 1,566,380,781 address
+keys, and its table of first keys has 213 MB. The addresses hold
+159,803,548 unspent outputs and 18,401,897.14383717 BTC together. In step
+4 the threads spent 40 to 49% of their time in the sort, 21 to 25% in the
+reads and 13 to 18% in the encoding. A program in C that shares no code
+with the indexer (`bench/check/addresses_check.c`) compared every record
+of the file with the records of step 2 and the bits of step 3: the counts,
+the sums, the unspent outputs and the whole history of each address.
 
 Each step writes a marker when it is complete. A build that stops starts
 again at the first step without a marker.
@@ -594,6 +627,7 @@ src/Haskoin/Indexer/
     Route        the copy of each record of an array to the buffer of its bucket
     Spend        the index of the transactions of a range and the join of step 3
     Ids          the count of the ids of each bucket and the records of step 5
+    Mark         the mark of the funding records whose output is unspent
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -621,15 +655,21 @@ src/Haskoin/Indexer/
     TxidsPlan    pure: the buckets and the groups of step 5 from the machine
     TxidsFiles   the files of step 5 and the marker
     Txids        input/output: step 5, from txids.dat to the file of ids
+    Tasks        tasks in threads that share a budget of memory
+    Replaced     the outputs of a transaction that a later one replaced
+    UnspentMark  the mark of the unspent funding records of a bucket
+    AddressesPlan pure: the memory of each bucket of step 4
+    AddressesFiles the files of step 4 and the marker
+    Addresses    input/output: step 4, from the buckets to the address file
   Files/       pure: one module for each settled file, its format, read and write
     Blocks, Txs, Spenders, Txids, Manifest
     Sorted       the blocks of a sorted file and the table of first keys
     Vlq          numbers of variable length
-    Address/     the record of an address: Record, Build, Lookup, Join
+    Address/     the record of an address: Record, Build, Pack, Lookup, Join
   Layers/      pure: tip layer, mempool layer, the join of the three layers
   Follow       new blocks, reorganisations, folds
   Web/         the 11 routes
-cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids
+cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark
 bench/         tools of the developers: the scans and the steps of the build, measured
 ```
 
@@ -640,7 +680,7 @@ start to end, listen to the node.
 
 ### The kernels in C
 
-Haskell is the language of the indexer. Six small parts of the first build
+Haskell is the language of the indexer. Seven small parts of the first build
 do almost all of its processor work, and they are written in C. I call them
 kernels. Cabal and Stack compile C files of a package with no other tool, as
 haskoin-store does for its own.
@@ -694,6 +734,11 @@ haskoin-store does for its own.
   counts 1.5 to 2.1 billion starts a second, and the second makes 360 to
   660 million records a second.
 
+- **The mark of step 4.** It sets the top bit of the amount of each
+  funding record of a bucket whose output has its bit of step 3 set. It
+  knows the first transaction number and the first output number of each
+  block, and no format of the index.
+
 Four rules keep the C small and safe:
 
 1. **One call does a lot of work.** Haskell calls a kernel once for a file
@@ -714,9 +759,10 @@ Four rules keep the C small and safe:
 The kernels read only the files of the user's own node. The code that reads
 requests from the network is Haskell.
 
-The other hot loops, such as the encoding of the address records in step 4,
-start in Haskell. A loop moves to C only when a measurement shows that it
-limits the build.
+The encoding of the address records in step 4 is Haskell, as rule 2 asks.
+It was measured: 13 to 18% of the time of the threads of step 4, once it
+allocated nothing for a record. A loop moves to C only when a measurement
+shows that it limits the build.
 
 ## Tests
 
@@ -786,8 +832,13 @@ limits the build.
    records carry the height, so they name the right one. None of the four
    outputs is spent. The node counts the later output of each pair only:
    the earlier one was replaced in its set of unspent outputs. Step 3
-   leaves the bit of the earlier ones as unspent, which is wrong for a
-   balance: step 4 must not count them.
+   leaves the bit of the earlier ones as unspent. Step 4 does not count
+   them, and needs no constant of mainnet for that: step 5 notes the
+   transactions that share the first 8 bytes of their id, step 4 reads
+   their whole ids in the node's files, and the outputs of the earlier
+   transaction of a pair with the same id are not unspent. On mainnet the
+   two outputs pay to a public key, which has no address, so the address
+   file is the same with or without this rule.
 7. Two transactions can share the first 8 bytes of their id. A lookup reads
    the transaction and compares the full id. In step 3, the height tells
    them apart. When it does not, because both are in one block, the step

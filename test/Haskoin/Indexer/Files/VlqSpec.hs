@@ -13,11 +13,13 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Either (isLeft)
 import Data.Serialize.Get (runGet)
 import Data.Word (Word64)
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (castPtr, minusPtr)
 import Haskoin.Indexer.Files.Vlq
 import Haskoin.Indexer.Hex (hex)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (arbitrary, chooseInt, forAll, (===))
+import Test.QuickCheck (arbitrary, chooseInt, forAll, ioProperty, (===))
 
 spec :: Spec
 spec = do
@@ -38,6 +40,16 @@ spec = do
     it "writes the largest number of 64 bits in 10 bytes" $
       -- 64 bits are one bit, then 9 groups of 7 bits
       written maxBound `shouldBe` hex "81ffffffffffffffff7f"
+
+  describe "pokeVlq" $ do
+    it "writes 300 as 822c at the place, and gives the place after its 2 bytes" $
+      poked 300 `shouldReturn` hex "822c"
+    it "writes 0 as one byte" $
+      poked 0 `shouldReturn` hex "00"
+    it "writes the largest number of 64 bits in 10 bytes" $
+      poked maxBound `shouldReturn` hex "81ffffffffffffffff7f"
+    prop "writes the bytes that putVlq writes" $
+      forAll arbitrary $ \n -> ioProperty ((=== written n) <$> poked n)
 
   describe "vlqSize" $ do
     it "counts 1 byte up to 127, 2 up to 16,383, 3 up to 2,097,151, then 4" $
@@ -70,3 +82,10 @@ spec = do
 -- | The bytes of a number.
 written :: Word64 -> ByteString
 written = BL.toStrict . toLazyByteString . putVlq
+
+-- | The bytes that 'pokeVlq' writes for a number: from the place that
+-- it is given to the place that it gives.
+poked :: Word64 -> IO ByteString
+poked n = allocaBytes 16 $ \at -> do
+  end <- pokeVlq at n
+  BS.packCStringLen (castPtr at, end `minusPtr` at)

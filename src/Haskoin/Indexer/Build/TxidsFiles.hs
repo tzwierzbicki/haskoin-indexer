@@ -19,30 +19,49 @@
 -- at their final place, and its marker in the folder @txids@ of the
 -- build folder:
 --
--- > INDEX/txids            the records, sorted ("Haskoin.Indexer.Files.Txids")
--- > INDEX/txids.keys       its table of first keys ("Haskoin.Indexer.Files.Sorted")
--- > BUILD/txids/complete   the marker
+-- > INDEX/txids              the records, sorted ("Haskoin.Indexer.Files.Txids")
+-- > INDEX/txids.keys         its table of first keys ("Haskoin.Indexer.Files.Sorted")
+-- > BUILD/txids/same-starts  the transactions that share the start of their id
+-- > BUILD/txids/complete     the marker
 --
--- The step writes no temporary file: its buckets are in memory only
--- ("Haskoin.Indexer.Build.TxidsPlan"). The folder of the build is for
--- the marker, apart from the files of step 2, which a new run of step 2
+-- The step writes no temporary file for its own work: its buckets are in
+-- memory only ("Haskoin.Indexer.Build.TxidsPlan"). The folder of the
+-- build is apart from the files of step 2, which a new run of step 2
 -- deletes.
+--
+-- == The transactions that share the start of their id
+--
+-- The step sorts the first 8 bytes of every id of the chain, so it is
+-- the one place of the build where two transactions with the same 8
+-- bytes are side by side, whatever their blocks. It notes them in
+-- @same-starts@, group by group, for step 4: two transactions with the
+-- same whole id are among them, and the outputs of the earlier one are
+-- not unspent ("Haskoin.Indexer.Build.Replaced"). The whole ids are
+-- not in the files of the build: step 4 reads them in the node's files,
+-- for the transactions of this file only. Mainnet has two groups, of
+-- two coinbase transactions each.
 --
 -- == The marker
 --
--- The t'TxidsMarker' is written last, when both files are complete and on
--- the drive. It names the chain by the tip of the marker of step 2 that
+-- The t'TxidsMarker' is written last, when the three files are complete
+-- and on the drive. It names the chain by the tip of the marker of step 2 that
 -- the step read, and holds the counts that a reader of the files checks
 -- them with.
 --
--- This module is pure, but for the read of the marker.
--- "Haskoin.Indexer.Build.Txids" writes the files.
+-- This module is pure, but for the reads of the marker and of the
+-- groups. "Haskoin.Indexer.Build.Txids" writes the files.
 module Haskoin.Indexer.Build.TxidsFiles
   ( -- * Where the files are
     txidsFolder,
     txidsFile,
     txidKeysFile,
     txidsMarkerFile,
+
+    -- * The transactions that share the start of their id
+    sameStartsFile,
+    encodeSameStarts,
+    decodeSameStarts,
+    readSameStarts,
 
     -- * The marker
     TxidsMarker (..),
@@ -53,10 +72,13 @@ module Haskoin.Indexer.Build.TxidsFiles
 where
 
 import Control.Exception (IOException, try)
-import Control.Monad (unless)
+import Control.Monad (replicateM, unless, when)
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Serialize (Get, get, getByteString, getWord32le, getWord64le, isEmpty, put, putByteString, putWord32le, putWord64le, runGet, runPut)
+import Data.Serialize (Get, get, getByteString, getWord32le, getWord64le, isEmpty, put, putByteString, putWord32le, putWord64le, remaining, runGet, runPut)
+import Data.Word (Word32)
+import Haskoin.Indexer.Build.Drive (readDecoded)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..))
 import System.FilePath ((</>))
@@ -78,6 +100,49 @@ txidKeysFile folders = folders.index </> "txids.keys"
 txidsMarkerFile :: ScanFolders -> FilePath
 txidsMarkerFile folders = txidsFolder folders </> "complete"
 
+-- | The transactions that share the first 8 bytes of their id, for step
+-- 4.
+sameStartsFile :: ScanFolders -> FilePath
+sameStartsFile folders = txidsFolder folders </> "same-starts"
+
+-- | The first bytes of the file of the transactions that share the
+-- start of their id.
+sameStartsMagic :: ByteString
+sameStartsMagic = "haskoin-indexer same starts 1\n"
+
+-- | The bytes of the file of the transactions that share the start of
+-- their id, from the numbers of each group: the name and the version of
+-- the file, as a line of text, then for each group the count of its
+-- numbers and each number, 4 bytes each, least significant byte first.
+encodeSameStarts :: [[Word32]] -> ByteString
+encodeSameStarts groups = runPut $ do
+  putByteString sameStartsMagic
+  mapM_ (\group -> putWord32le (fromIntegral (length group)) >> mapM_ putWord32le group) groups
+
+-- | The groups from the bytes of their file, or why the bytes are not
+-- such a file: bytes of another layout, a group of fewer than two
+-- transactions, and bytes that are cut.
+decodeSameStarts :: ByteString -> Either String [[Word32]]
+decodeSameStarts = runGet $ do
+  start <- getByteString (BS.length sameStartsMagic)
+  unless (start == sameStartsMagic) $ fail "not a file of the transactions that share the start of their id, of this version"
+  groups
+  where
+    groups :: Get [[Word32]]
+    groups = isEmpty >>= \end -> if end then pure [] else (:) <$> group <*> groups
+    group = do
+      count <- fromIntegral <$> getWord32le
+      left <- remaining
+      when (count < 2 || 4 * count > left) $ fail "a group of transactions that share the start of their id is not whole"
+      replicateM count getWord32le
+
+-- | The groups of the build folder, or why their file cannot be read.
+-- A complete step 5 always leaves the file.
+readSameStarts :: ScanFolders -> IO (Either String [[Word32]])
+readSameStarts folders = do
+  bytes <- try (BS.readFile (sameStartsFile folders)) :: IO (Either IOException ByteString)
+  pure (first show bytes >>= decodeSameStarts)
+
 -- | What a complete step 5 says of its files.
 data TxidsMarker = TxidsMarker
   { -- | the height of the tip in the marker of step 2 that the step read
@@ -91,14 +156,17 @@ data TxidsMarker = TxidsMarker
     -- first keys depends on: each bucket starts a block
     buckets :: !Int,
     -- | the bytes of the table of first keys
-    keysBytes :: !Int
+    keysBytes :: !Int,
+    -- | the transactions that share the first 8 bytes of their id with
+    -- another one: the numbers of the file @same-starts@
+    sameStarts :: !Int
   }
   deriving (Eq, Show)
 
 -- | The first bytes of a marker: what the file is, and the version of
 -- its layout.
 magic :: ByteString
-magic = "haskoin-indexer txids 1\n"
+magic = "haskoin-indexer txids 2\n"
 
 -- | The bytes of a marker: the name and the version of the file, as a
 -- line of text, then each field in its order. The height is 4 bytes and
@@ -108,7 +176,7 @@ encodeTxidsMarker marker = runPut $ do
   putByteString magic
   putWord32le marker.tipHeight
   put marker.tipHash
-  mapM_ (putWord64le . fromIntegral) [marker.transactions, marker.buckets, marker.keysBytes]
+  mapM_ (putWord64le . fromIntegral) [marker.transactions, marker.buckets, marker.keysBytes, marker.sameStarts]
 
 -- | The marker from the bytes of its file, or why they are not one:
 -- bytes of another layout, bytes that are cut, or bytes after the end.
@@ -121,9 +189,10 @@ decodeTxidsMarker = runGet $ do
   transactions <- count
   buckets <- count
   keysBytes <- count
+  sameStarts <- count
   end <- isEmpty
   unless end $ fail "bytes follow the marker"
-  pure TxidsMarker {tipHeight, tipHash, transactions, buckets, keysBytes}
+  pure TxidsMarker {tipHeight, tipHash, transactions, buckets, keysBytes, sameStarts}
   where
     count :: Get Int
     count = fromIntegral <$> getWord64le
@@ -132,6 +201,4 @@ decodeTxidsMarker = runGet $ do
 -- none, or when its file does not decode, which a marker of another
 -- version of the indexer does not.
 readTxidsMarker :: ScanFolders -> IO (Maybe TxidsMarker)
-readTxidsMarker folders = do
-  bytes <- try (BS.readFile (txidsMarkerFile folders)) :: IO (Either IOException ByteString)
-  pure (either (const Nothing) (either (const Nothing) Just . decodeTxidsMarker) bytes)
+readTxidsMarker folders = readDecoded decodeTxidsMarker (txidsMarkerFile folders)

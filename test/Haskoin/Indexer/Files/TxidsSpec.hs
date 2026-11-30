@@ -10,6 +10,8 @@ import Data.ByteString.Builder (toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (toShort)
 import Data.Either (isLeft)
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Haskoin.Indexer.CountedFile (countedFile)
 import Haskoin.Indexer.Files.Sorted (FirstKeys)
@@ -18,7 +20,7 @@ import Haskoin.Indexer.Hex (hex, txHash)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (arbitrary, forAll, (===))
+import Test.QuickCheck (arbitrary, choose, forAll, listOf, (===))
 
 spec :: Spec
 spec = do
@@ -40,6 +42,26 @@ spec = do
     prop "reads back what encodeTxid wrote" $
       forAll ((,) <$> arbitrary <*> arbitrary) $ \(start, number) ->
         decodeTxid (encodeTxid (prefix start) number) === Right (prefix start, number)
+
+  describe "sameStarts" $ do
+    it "gives the numbers of two transactions whose ids start with the same 8 bytes, as one group" $
+      sameStarts (record 1 3 <> record 2 7 <> record 2 9 <> record 3 4) `shouldBe` [[7, 9]]
+    it "gives one group for three transactions of one start, and another for two of another start" $
+      sameStarts (record 1 3 <> record 1 5 <> record 1 6 <> record 2 4 <> record 3 1 <> record 3 2) `shouldBe` [[3, 5, 6], [1, 2]]
+    it "gives the group of the last two records" $
+      sameStarts (record 1 3 <> record 2 7 <> record 2 9) `shouldBe` [[7, 9]]
+    it "gives no group when every start is another" $
+      sameStarts (record 1 3 <> record 2 7 <> record 3 9) `shouldBe` []
+    it "gives no group for starts that differ in their first byte only" $
+      -- 0x0100000000000005 and 0x0200000000000005
+      sameStarts (record 72057594037927941 1 <> record 144115188075855877 2) `shouldBe` []
+    it "gives no group for one record, and none for no record" $
+      map sameStarts [record 1 3, ""] `shouldBe` [[], []]
+    prop "gives the numbers of each start that several records have, by rising start" $
+      forAll (listOf ((,) <$> choose (0, 5) <*> arbitrary)) $ \pairs ->
+        let records = Set.toAscList (Set.fromList pairs)
+            byStart = Map.fromListWith (flip (<>)) [(start, [number]) | (start, number) <- records]
+         in sameStarts (foldMap (uncurry record) records) === [numbers | numbers <- Map.elems byStart, length numbers > 1]
 
   describe "candidates" $ do
     it "gives the number of the one transaction whose id starts so, with one read of its block" $ do

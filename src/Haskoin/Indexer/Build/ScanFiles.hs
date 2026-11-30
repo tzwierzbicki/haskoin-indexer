@@ -109,6 +109,7 @@ import Data.Vector.Unboxed qualified as VU
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
+import Haskoin.Indexer.Build.Drive (readDecoded)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
@@ -330,9 +331,7 @@ decodeMarker = runGet $ do
 -- 'Nothing' when there is no marker, or when its file does not decode,
 -- which a marker of another version of the indexer does not.
 readMarker :: ScanFolders -> IO (Maybe Marker)
-readMarker folders = do
-  bytes <- try (BS.readFile (markerFile folders)) :: IO (Either IOException ByteString)
-  pure (either (const Nothing) (either (const Nothing) Just . decodeMarker) bytes)
+readMarker folders = readDecoded decodeMarker (markerFile folders)
 
 -- | The records of the bytes of a file that holds whole records of one
 -- kind, such as a bucket file: a copy. 'Nothing' when the bytes are not

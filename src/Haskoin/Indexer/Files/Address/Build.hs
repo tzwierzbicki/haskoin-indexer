@@ -68,6 +68,7 @@
 module Haskoin.Indexer.Files.Address.Build
   ( fundingSize,
     historySize,
+    unspentMark,
     addressData,
     addressRecord,
     bucketRecords,
@@ -93,6 +94,21 @@ fundingSize = 28
 -- | Bytes of a history record of a bucket.
 historySize :: Int
 historySize = 16
+
+-- | The mark of an unspent output in the amount of a funding record: its
+-- most significant bit.
+--
+-- Step 4 of the first build asks for each funding record of a bucket
+-- whether its output is unspent before it sorts the bucket, when the
+-- records are still in the order of the chain and the answer is cheap
+-- ("Haskoin.Indexer.Kernel.Mark"). The answer must then move with its
+-- record through the sort, so it is in the record. No amount of a chain
+-- has this bit: all the coins of Bitcoin are below 2^51 satoshis.
+--
+-- 'addressData' takes records without a mark, and a test in its place.
+-- "Haskoin.Indexer.Files.Address.Pack" takes records with their marks.
+unspentMark :: Word64
+unspentMark = 0x8000000000000000
 
 -- | The number in this many bytes at an offset of a string, most
 -- significant byte first.

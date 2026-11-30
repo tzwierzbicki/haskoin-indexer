@@ -19,6 +19,7 @@ module Haskoin.Indexer.Scan.RecordCases
     askedAt,
     referenceRecords,
     kernelRecords,
+    keyOf,
   )
 where
 

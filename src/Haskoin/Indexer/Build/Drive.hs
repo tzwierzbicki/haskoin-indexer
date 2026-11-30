@@ -34,22 +34,28 @@ module Haskoin.Indexer.Build.Drive
     syncFile,
     syncFolder,
     removeIfThere,
+    readDecoded,
 
     -- * Flat files
     createFlat,
     readAt,
     writeAt,
+    withFd,
+
+    -- * Memory
+    withMemory,
 
     -- * Time
     timed,
   )
 where
 
-import Control.Exception (bracket, onException, throwIO, try)
+import Control.Exception (IOException, bracket, onException, throwIO, try)
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Word (Word8)
+import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import GHC.Clock (getMonotonicTime)
 import System.Directory (doesFileExist, removeFile, renameFile)
@@ -59,6 +65,7 @@ import System.IO.Error (isFullError)
 import System.Posix.Fcntl (fileAllocate)
 import System.Posix.Files (setFdSize)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, fdWriteBuf, openFd)
+import System.Posix.IO qualified as Posix (OpenMode)
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
 
@@ -68,14 +75,15 @@ writeDurably :: FilePath -> ByteString -> IO ()
 writeDurably path bytes = writeDurablyWith path (`BS.hPut` bytes)
 
 -- | Writes a file as 'writeDurably' does, with an action that writes
--- its bytes: for a file that is not in memory whole. When the action
--- fails, the file under the other name is removed, and the file that
--- was there stays.
-writeDurablyWith :: FilePath -> (Handle -> IO ()) -> IO ()
+-- its bytes, and gives what the action gives: for a file that is not in
+-- memory whole. When the action fails, the file under the other name is
+-- removed, and the file that was there stays.
+writeDurablyWith :: FilePath -> (Handle -> IO a) -> IO a
 writeDurablyWith path write = do
-  (withBinaryFile temporary WriteMode write >> syncFile temporary) `onException` removeIfThere temporary
+  written <- (withBinaryFile temporary WriteMode write <* syncFile temporary) `onException` removeIfThere temporary
   renameFile temporary path
   syncFolder (takeDirectory path)
+  pure written
   where
     temporary = path <> ".new"
 
@@ -91,6 +99,15 @@ syncFolder path = bracket (openFd path ReadOnly defaultFileFlags {directory = Tr
 -- | Removes a file, if it is there.
 removeIfThere :: FilePath -> IO ()
 removeIfThere path = doesFileExist path >>= \there -> when there (removeFile path)
+
+-- | What a decoder gives for the bytes of a file, such as the marker
+-- of a step: 'Nothing' when the file is not there, cannot be read, or
+-- does not decode, which a marker of another version of the indexer
+-- does not.
+readDecoded :: (ByteString -> Either String a) -> FilePath -> IO (Maybe a)
+readDecoded decoder path = do
+  bytes <- try (BS.readFile path) :: IO (Either IOException ByteString)
+  pure (either (const Nothing) (either (const Nothing) Just . decoder) bytes)
 
 -- | Creates a flat file of this size in bytes. The file system is asked
 -- for the whole room at once, so that it gives room in one piece when it
@@ -149,6 +166,17 @@ writeAt path descriptor at bytes size = do
               0 -> ioError . userError $ path <> ": only " <> show written <> " of " <> show size <> " bytes could be written at byte " <> show at <> ". Is the drive full?"
               more -> go (written + fromIntegral more)
   go 0
+
+-- | Runs an action with a descriptor of a file that is there, for the
+-- one thread that reads or writes at places of it.
+withFd :: FilePath -> Posix.OpenMode -> (Fd -> IO a) -> IO a
+withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
+
+-- | Runs an action with this count of bytes of memory of the C heap,
+-- which the collector does not manage and does not move, and frees
+-- them.
+withMemory :: Int -> (Ptr Word8 -> IO a) -> IO a
+withMemory size = bracket (mallocBytes (max 1 size)) free
 
 -- | The result of an action and the time it took, in seconds.
 timed :: IO a -> IO (a, Double)

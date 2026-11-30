@@ -111,31 +111,32 @@ module Haskoin.Indexer.Build.Spenders
   )
 where
 
-import Control.Concurrent.Async (concurrently, replicateConcurrently)
+import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Concurrent.QSemN (QSemN, newQSemN, signalQSemN, waitQSemN)
-import Control.Exception (Exception, bracket, bracket_, throwIO, try)
+import Control.Exception (Exception, bracket, throwIO, try)
 import Control.Monad (forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.Monoid (Sum (..))
 import Data.Serialize (decode)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
-import Foreign.Marshal.Alloc (callocBytes, free, mallocBytes)
+import Foreign.Marshal.Alloc (callocBytes, free)
 import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Build.BlocksFile (blockEntries, runningCounts)
-import Haskoin.Indexer.Build.Drive (createFlat, readAt, removeIfThere, syncFile, syncFolder, timed, writeAt, writeDurably, writeDurablyWith)
+import Haskoin.Indexer.Build.Drive (createFlat, readAt, removeIfThere, syncFile, syncFolder, timed, withFd, withMemory, writeAt, writeDurably, writeDurablyWith)
 import Haskoin.Indexer.Build.ScanFiles (Marker (..), RecordKind (Spends), ScanFolders (..), bucketFile, kindFolder, readMarker, readSettled, scanFolder, storedRecords, totalsFile, txIdsFile, txsFile)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.SpendJoin (IndexError, RangeBlocks (..), SpendRefusal (..), Stop (..))
 import Haskoin.Indexer.Build.SpendersFiles
 import Haskoin.Indexer.Build.SpendersPlan (RangeWork (..), blocksOfRange, pieceRecords, rangeMemory, rangeWorks, sharedMemory, taskShare)
+import Haskoin.Indexer.Build.Tasks (Room, inThreads, newRoom, withRoom)
 import Haskoin.Indexer.Build.Tip (markedChain)
 import Haskoin.Indexer.Build.Twins (Twin (..), twinsNamed)
 import Haskoin.Indexer.Build.UnspentBits (markUnspent, packUnspent)
@@ -148,7 +149,6 @@ import Haskoin.Util (encodeHex)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, removePathForcibly)
 import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
-import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
 import Text.Printf (printf)
 
@@ -410,7 +410,7 @@ data Run = Run
     borders :: !(MVar ()),
     -- | the memory that the tasks share, in bytes, and how much is free
     shared :: !Int,
-    room :: !QSemN
+    room :: !Room
   }
 
 -- | Step 3 for the chain of the marker of step 2, in folders that hold
@@ -435,7 +435,7 @@ spendersFromNothing settings node scanned chain report = do
   bracket (callocBytes (max 1 (unspentBytes outputs))) free $ \bits -> do
     borders <- newMVar ()
     let shared = sharedMemory settings.machine outputs blocks
-    gate <- newQSemN shared
+    gate <- newRoom shared
     let run = Run {folders, node, chain, chainTxs = fromIntegral (VU.last firstTxs), firstTxs, firstOutputs, bits, borders, shared, room = gate}
     -- A failure of one of the two stops the other
     (((), tabling), (unspent, cost)) <- concurrently (timed writeTable) (runTasks run (max 1 (min settings.machine.processors (length works))) works report)
@@ -463,22 +463,19 @@ spendersFromNothing settings node scanned chain report = do
 -- is free, and gives it back when the task ends, however it ends.
 runTasks :: Run -> Int -> [RangeWork] -> (Int -> IO ()) -> IO (Int, SpendersCost)
 runTasks run threads works report = do
-  waiting <- newIORef works
   running <- newIORef (0 :: Int)
   reporting <- newMVar ()
-  let next = atomicModifyIORef' waiting (\case [] -> ([], Nothing); work : rest -> (rest, Just work))
-      counted change = atomicModifyIORef' running (\tasks -> (tasks + change, tasks + change))
-      thread !unspent !cost =
-        next >>= \case
-          Nothing -> pure (unspent, cost)
-          Just work -> do
-            let share = taskShare run.shared work
-            (mostAtOnce, (found, spent)) <- bracket_ (waitQSemN run.room share) (signalQSemN run.room share) $
-              bracket (counted 1) (const (counted (-1))) (\tasks -> (tasks,) <$> rangeTask run work)
-            withMVar reporting (const (report work.range))
-            thread (unspent + found) (cost <> spent <> mempty {ranges = 1, largestTask = rangeMemory work, mostAtOnce})
-  done <- replicateConcurrently threads (thread 0 mempty)
-  pure (sum (map fst done), mconcat (map snd done))
+  let counted change = atomicModifyIORef' running (\tasks -> (tasks + change, tasks + change))
+      task () work = do
+        let share = taskShare run.shared work
+        (mostAtOnce, (found, spent)) <- withRoom run.room share $
+          bracket (counted 1) (const (counted (-1))) (\tasks -> (tasks,) <$> rangeTask run work)
+        withMVar reporting (const (report work.range))
+        pure (Sum found, spent <> mempty {ranges = 1, largestTask = rangeMemory work, mostAtOnce})
+  -- The ranges need no order: a thread waits for its memory inside its
+  -- task, and a smaller range can pass a larger one that waits
+  (Sum unspent, cost) <- inThreads threads works (const (pure ())) ($ ()) task
+  pure (unspent, cost)
 
 -- | The task of one range: see the head of the module. Gives the count
 -- of the outputs of the range that have no spender, and what the task
@@ -498,7 +495,7 @@ rangeTask run work =
         whole <- packUnspent (castPtr part) work.firstOutput work.outputs run.bits
         border <- withMVar run.borders (const (markUnspent (castPtr part) work.firstOutput work.outputs run.bits))
         pure (whole + border)
-      ((), writing) <- timed . withFile path WriteOnly $ \descriptor ->
+      ((), writing) <- timed . withFd path WriteOnly $ \descriptor ->
         writeAt path descriptor (4 * work.firstOutput) part (4 * work.outputs)
       spent <- readIORef cost
       pure (unspent, spent <> mempty {bytesWritten = 4 * work.outputs, packing, writing})
@@ -521,7 +518,7 @@ indexRange run work blocks table slots cost =
     modifyIORef' cost (<> mempty {bytesRead = 2 * size, reading, indexing, twins})
   where
     size = 8 * work.txs
-    load path memory = withFile path ReadOnly (\descriptor -> readAt path descriptor (8 * work.firstTx) memory size)
+    load path memory = withFd path ReadOnly (\descriptor -> readAt path descriptor (8 * work.firstTx) memory size)
     unindexed :: IndexError -> String
     unindexed why = printf "the transactions of the range of heights %d could not be indexed: %s" work.range (show why)
 
@@ -529,7 +526,7 @@ indexRange run work blocks table slots cost =
 -- each piece with the index of the range.
 joinRange :: Run -> RangeWork -> RangeBlocks -> Ptr Word8 -> Int -> Ptr Word32 -> IORef SpendersCost -> IO ()
 joinRange run work blocks table slots part cost =
-  withFile path ReadOnly $ \descriptor -> do
+  withFd path ReadOnly $ \descriptor -> do
     size <- fromIntegral . fileSize <$> getFdStatus descriptor
     unless (size == spendSize * work.spends) . throwIO . ScanFilesDiffer $
       printf "%s has %d bytes, and the marker of the scan counts %d records of %d bytes in it" path (size :: Int) work.spends spendSize
@@ -621,13 +618,3 @@ positionOf firstTxs number = TxPosition {height = fromIntegral block, index = tx
       | otherwise = search low middle
       where
         middle = (low + high) `div` 2
-
--- | Runs an action with this count of bytes of memory of the C heap,
--- which the collector does not manage, and frees them.
-withMemory :: Int -> (Ptr Word8 -> IO a) -> IO a
-withMemory size = bracket (mallocBytes (max 1 size)) free
-
--- | Runs an action with a descriptor of a file that is there, for this
--- task alone.
-withFile :: FilePath -> OpenMode -> (Fd -> IO a) -> IO a
-withFile path mode = bracket (openFd path mode defaultFileFlags) closeFd

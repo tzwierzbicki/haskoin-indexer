@@ -12,6 +12,7 @@ import Data.ByteString qualified as BS
 import Data.Either (isLeft)
 import Data.Serialize (decode)
 import Data.Text (Text)
+import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHeader)
 import Haskoin.Indexer.Files.Blocks
@@ -79,6 +80,10 @@ spec = do
       fmap (\blocks -> outputNumber blocks 4 3) fourBlocks `shouldBe` Right Nothing
     it "has no number for an output of a transaction that is not settled" $
       fmap (\blocks -> outputNumber blocks 7 0) fourBlocks `shouldBe` Right Nothing
+    it "gives the first transaction of each block as one array" $
+      fmap (VS.toList . firstTxs) fourBlocks `shouldBe` Right [0, 1, 4, 6]
+    it "gives the first output of each block as one array, which ends with the count of the outputs" $
+      fmap (VS.toList . firstOutputs) fourBlocks `shouldBe` Right [0, 2, 7, 10, 11]
     it "finds the height of each block by its hash" $
       fmap (\blocks -> map (heightOfHash blocks . blockHash) regtestHashes) fourBlocks
         `shouldBe` Right [Just 0, Just 1, Just 2, Just 3]

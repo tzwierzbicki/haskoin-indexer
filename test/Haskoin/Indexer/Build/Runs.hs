@@ -29,6 +29,15 @@ module Haskoin.Indexer.Build.Runs
     spendersWith,
     spendersInto,
     spent,
+
+    -- * Step 5
+    txidsInto,
+
+    -- * Step 4
+    beforeAddresses,
+    addressesWith,
+    addressesInto,
+    addressed,
   )
 where
 
@@ -40,10 +49,12 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (Storable)
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Build.Addresses qualified as Addresses
 import Haskoin.Indexer.Build.Scan
 import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Indexer.Build.Spenders qualified as Spenders
+import Haskoin.Indexer.Build.Txids qualified as Txids
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), openBlocksFolder)
 import Haskoin.Indexer.Node.ChainMap (Pairing (..), bestChain)
 import Haskoin.Indexer.RegtestData
@@ -146,3 +157,45 @@ spent plan processors memory action =
   withFolderOf [] $ \out -> do
     _ <- scanInto out plan blocksFolder >>= either (fail . describeFailure) pure
     spendersInto out processors memory blocksFolder >>= either (fail . Spenders.describeSpendersFailure) (action (foldersIn out))
+
+-- | Step 5 on what step 2 left in the folders of a test, which must
+-- succeed: what it gives.
+txidsInto :: FilePath -> IO Txids.Written
+txidsInto out =
+  Txids.buildTxids Txids.Settings {folders = foldersIn out, machine = Machine 2 (1024 * 1024 * 1024) 1024, deleteStarts = False}
+    >>= either (fail . Txids.describeTxidsFailure) pure
+
+-- | The steps before step 4 on the regtest folder, into the folders of
+-- a test, with a plan of step 2: steps 2, 3 and 5, which must succeed.
+beforeAddresses :: Plan -> FilePath -> IO ()
+beforeAddresses plan out = do
+  _ <- scanInto out plan blocksFolder >>= either (fail . describeFailure) pure
+  _ <- spendersInto out 2 (1024 * 1024 * 1024) blocksFolder >>= either (fail . Spenders.describeSpendersFailure) pure
+  _ <- txidsInto out
+  pure ()
+
+-- | Step 4 on what the steps before left in the folders of a test,
+-- with a folder of the regtest network, for this count of processors
+-- and this memory in bytes, with parts of the test in the place of the
+-- usual ones, and with what it does with the bucket files of step 2.
+-- The ranks of the buckets that the step reports are left out.
+addressesWith :: (Addresses.Custom -> Addresses.Custom) -> Addresses.BucketFiles -> FilePath -> Int -> Int -> FilePath -> IO (Either Addresses.AddressesFailure Addresses.Written)
+addressesWith change bucketFiles out processors memory path = do
+  (folder, _) <- surveyed path
+  let settings = Addresses.Settings {folders = foldersIn out, machine = Machine {processors, memory, openFiles = 1024}, bucketFiles}
+  Addresses.addressesWith (change (Addresses.usual folder)) settings folder (\_ -> pure ())
+
+-- | The same on the regtest folder, as the indexer runs the step, which
+-- leaves the bucket files of step 2 where they are.
+addressesInto :: FilePath -> Int -> Int -> IO (Either Addresses.AddressesFailure Addresses.Written)
+addressesInto out processors memory = addressesWith id Addresses.KeepBucketFiles out processors memory blocksFolder
+
+-- | Steps 2, 3, 5 and 4 on the regtest folder into a new temporary
+-- folder, with a plan of step 2, and this count of processors and this
+-- memory for step 4. All must succeed: the action gets the temporary
+-- folder and what step 4 gives.
+addressed :: Plan -> Int -> Int -> (FilePath -> Addresses.Written -> IO a) -> IO a
+addressed plan processors memory action =
+  withFolderOf [] $ \out -> do
+    beforeAddresses plan out
+    addressesInto out processors memory >>= either (fail . Addresses.describeAddressesFailure) (action out)

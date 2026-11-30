@@ -21,6 +21,7 @@ tested-with:
     GHC == 9.12.4
 extra-source-files:
     cbits/haskoin_indexer_ids.h
+    cbits/haskoin_indexer_mark.h
     cbits/haskoin_indexer_route.h
     cbits/haskoin_indexer_scan.h
     cbits/haskoin_indexer_sha256.h
@@ -50,10 +51,14 @@ extra-doc-files:
 library
   exposed-modules:
       Haskoin.Indexer
+      Haskoin.Indexer.Build.Addresses
+      Haskoin.Indexer.Build.AddressesFiles
+      Haskoin.Indexer.Build.AddressesPlan
       Haskoin.Indexer.Build.BlocksFile
       Haskoin.Indexer.Build.BucketFiles
       Haskoin.Indexer.Build.Doubt
       Haskoin.Indexer.Build.Drive
+      Haskoin.Indexer.Build.Replaced
       Haskoin.Indexer.Build.Scan
       Haskoin.Indexer.Build.ScanFiles
       Haskoin.Indexer.Build.ScanPlan
@@ -61,15 +66,18 @@ library
       Haskoin.Indexer.Build.SpendersFiles
       Haskoin.Indexer.Build.SpendersPlan
       Haskoin.Indexer.Build.SpendJoin
+      Haskoin.Indexer.Build.Tasks
       Haskoin.Indexer.Build.Tip
       Haskoin.Indexer.Build.Twins
       Haskoin.Indexer.Build.Txids
       Haskoin.Indexer.Build.TxidsFiles
       Haskoin.Indexer.Build.TxidsPlan
       Haskoin.Indexer.Build.UnspentBits
+      Haskoin.Indexer.Build.UnspentMark
       Haskoin.Indexer.Files.Address.Build
       Haskoin.Indexer.Files.Address.Join
       Haskoin.Indexer.Files.Address.Lookup
+      Haskoin.Indexer.Files.Address.Pack
       Haskoin.Indexer.Files.Address.Record
       Haskoin.Indexer.Files.Blocks
       Haskoin.Indexer.Files.Manifest
@@ -79,6 +87,7 @@ library
       Haskoin.Indexer.Files.Txs
       Haskoin.Indexer.Files.Vlq
       Haskoin.Indexer.Kernel.Ids
+      Haskoin.Indexer.Kernel.Mark
       Haskoin.Indexer.Kernel.Route
       Haskoin.Indexer.Kernel.Scan
       Haskoin.Indexer.Kernel.ScanRecords
@@ -108,6 +117,7 @@ library
       cbits
   c-sources:
       cbits/haskoin_indexer_ids.c
+      cbits/haskoin_indexer_mark.c
       cbits/haskoin_indexer_route.c
       cbits/haskoin_indexer_scan.c
       cbits/haskoin_indexer_sha256.c
@@ -125,6 +135,7 @@ library
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
+    , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
@@ -151,6 +162,7 @@ executable haskoin-indexer
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
+    , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
@@ -161,10 +173,15 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Haskoin.Indexer.Build.AddressesFilesSpec
+      Haskoin.Indexer.Build.AddressesPlanSpec
+      Haskoin.Indexer.Build.AddressesSpec
       Haskoin.Indexer.Build.BlocksFileSpec
       Haskoin.Indexer.Build.BucketFilesSpec
       Haskoin.Indexer.Build.DoubtSpec
       Haskoin.Indexer.Build.DriveSpec
+      Haskoin.Indexer.Build.MarkCases
+      Haskoin.Indexer.Build.ReplacedSpec
       Haskoin.Indexer.Build.Runs
       Haskoin.Indexer.Build.ScanFilesSpec
       Haskoin.Indexer.Build.ScanPlanSpec
@@ -173,17 +190,20 @@ test-suite spec
       Haskoin.Indexer.Build.SpendersPlanSpec
       Haskoin.Indexer.Build.SpendersSpec
       Haskoin.Indexer.Build.SpendJoinSpec
+      Haskoin.Indexer.Build.TasksSpec
       Haskoin.Indexer.Build.TipSpec
       Haskoin.Indexer.Build.TwinsSpec
       Haskoin.Indexer.Build.TxidsFilesSpec
       Haskoin.Indexer.Build.TxidsPlanSpec
       Haskoin.Indexer.Build.TxidsSpec
       Haskoin.Indexer.Build.UnspentBitsSpec
+      Haskoin.Indexer.Build.UnspentMarkSpec
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.Files.Address.BuildSpec
       Haskoin.Indexer.Files.Address.Cases
       Haskoin.Indexer.Files.Address.JoinSpec
       Haskoin.Indexer.Files.Address.LookupSpec
+      Haskoin.Indexer.Files.Address.PackSpec
       Haskoin.Indexer.Files.Address.RecordSpec
       Haskoin.Indexer.Files.BlocksSpec
       Haskoin.Indexer.Files.ManifestSpec
@@ -194,6 +214,7 @@ test-suite spec
       Haskoin.Indexer.Files.VlqSpec
       Haskoin.Indexer.Hex
       Haskoin.Indexer.Kernel.IdsSpec
+      Haskoin.Indexer.Kernel.MarkSpec
       Haskoin.Indexer.Kernel.RouteSpec
       Haskoin.Indexer.Kernel.ScanRecordsSpec
       Haskoin.Indexer.Kernel.ScanSpec
@@ -206,6 +227,7 @@ test-suite spec
       Haskoin.Indexer.Node.ChainMapSpec
       Haskoin.Indexer.Node.HashIndexSpec
       Haskoin.Indexer.Node.UndoFilesSpec
+      Haskoin.Indexer.RegtestAddresses
       Haskoin.Indexer.RegtestData
       Haskoin.Indexer.RegtestReads
       Haskoin.Indexer.Scan.AddressKeySpec
@@ -238,6 +260,7 @@ test-suite spec
     , haskoin-store-data >=4.0.0 && <4.1
     , hspec >=2.11.18 && <2.12
     , secp256k1-haskell >=3.0.0 && <3.1
+    , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
@@ -266,6 +289,7 @@ benchmark first-build
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
+    , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
@@ -293,6 +317,7 @@ benchmark scan-chain
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
+    , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9

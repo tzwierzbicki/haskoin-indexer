@@ -7,12 +7,9 @@
 module Haskoin.Indexer.Files.Address.BuildSpec (spec) where
 
 import Data.ByteString (ByteString)
-import Data.ByteString.Builder (toLazyByteString, word32BE, word64BE)
-import Data.ByteString.Lazy qualified as BL
 import Data.Either (isLeft)
 import Data.Vector.Unboxed qualified as VU
-import Data.Text (Text)
-import Data.Word (Word32, Word64)
+import Data.Word (Word32)
 import Haskoin.Indexer.Files.Address.Build
 import Haskoin.Indexer.Files.Address.Cases
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Output (..))
@@ -28,7 +25,7 @@ spec = do
     it "gives the same record when one transaction paid the same total with two outputs, and another spent both" $
       -- 100,000 + 50,000 = 150,000, and one history record for each of
       -- the two inputs of transaction 300
-      addressRecord allSpent (funding keyA 200 1 100000 <> funding keyA 200 2 50000) (spentOnceHistory <> spentOnceHistory)
+      addressRecord allSpent (fundingRecord keyA 200 1 100000 <> fundingRecord keyA 200 2 50000) (spentOnceHistory <> spentOnceHistory)
         `shouldBe` Right spentOnceBytes
     it "gives no unspent output and no balance to an address whose every output is spent" $
       fmap (\address -> (address.unspent, address.received)) (addressData allSpent threeFundings oneHistory)
@@ -45,21 +42,21 @@ spec = do
       fmap (\address -> address.history) (addressData allSpent threeFundings oneHistory)
         `shouldBe` Right (VU.fromList [1000, 900, 5])
     it "has a transaction once in the history when it pays the address with two outputs" $
-      fmap (\address -> address.history) (addressData allSpent (funding keyA 7 0 10 <> funding keyA 7 4 20) "")
+      fmap (\address -> address.history) (addressData allSpent (fundingRecord keyA 7 0 10 <> fundingRecord keyA 7 4 20) "")
         `shouldBe` Right (VU.fromList [7])
     it "keeps the unspent outputs of one transaction by rising position, with the newest transaction first" $
-      fmap (\address -> address.unspent) (addressData noneSpent (funding keyA 10 1 100 <> funding keyA 10 4 200 <> funding keyA 20 0 300 <> funding keyA 20 2 400) "")
+      fmap (\address -> address.unspent) (addressData noneSpent (fundingRecord keyA 10 1 100 <> fundingRecord keyA 10 4 200 <> fundingRecord keyA 20 0 300 <> fundingRecord keyA 20 2 400) "")
         `shouldBe` Right (VU.fromList [Output 20 0 300, Output 20 2 400, Output 10 1 100, Output 10 4 200])
     it "refuses an address without a funding record" $
       addressRecord allSpent "" spentOnceHistory `shouldSatisfy` isLeft
     it "refuses a funding record of another address" $
-      addressRecord allSpent (spentOnceFunding <> funding keyB 400 0 10) "" `shouldSatisfy` isLeft
+      addressRecord allSpent (spentOnceFunding <> fundingRecord keyB 400 0 10) "" `shouldSatisfy` isLeft
     it "refuses a history record of another address" $
-      addressRecord allSpent spentOnceFunding (history keyB 300) `shouldSatisfy` isLeft
+      addressRecord allSpent spentOnceFunding (historyRecord keyB 300) `shouldSatisfy` isLeft
     it "refuses funding records that are cut short" $
       addressRecord allSpent (spentOnceFunding <> hex "aabbccddeeff001122334455") "" `shouldSatisfy` isLeft
     it "refuses funding records that are not sorted by transaction" $
-      addressRecord allSpent (funding keyA 20 0 300 <> funding keyA 10 1 100) "" `shouldSatisfy` isLeft
+      addressRecord allSpent (fundingRecord keyA 20 0 300 <> fundingRecord keyA 10 1 100) "" `shouldSatisfy` isLeft
 
   describe "bucketRecords" $ do
     it "gives one record for each address of the bucket, in the order of the keys" $
@@ -74,10 +71,10 @@ spec = do
     it "ends with an error at a history record whose key has no funding record" $
       -- The key of the history record is between the two keys that have
       -- funding records
-      map isLeft (bucketRecords allSpent (threeFundings <> spentOnceFunding) (history "020202020202020202020202" 7))
+      map isLeft (bucketRecords allSpent (threeFundings <> spentOnceFunding) (historyRecord "020202020202020202020202" 7))
         `shouldBe` [False, True]
     it "ends with an error at a history record whose key is after the last funding record" $
-      map isLeft (bucketRecords allSpent threeFundings (history keyB 7)) `shouldBe` [False, True]
+      map isLeft (bucketRecords allSpent threeFundings (historyRecord keyB 7)) `shouldBe` [False, True]
 
   describe "addressStream" $
     it "gives the records as the bytes of the file, and the table with the first key at offset 0" $
@@ -90,43 +87,7 @@ spec = do
     keyA = "aabbccddeeff001122334455"
     keyB = "bbbbbbbbbbbbbbbbbbbbbbbb"
 
--- | A funding record of a bucket: the key in hex, the transaction number,
--- the position of the output in its block, and the amount.
-funding :: Text -> Word32 -> Word32 -> Word64 -> ByteString
-funding key tx position amount = hex key <> BL.toStrict (toLazyByteString (word32BE tx <> word32BE position <> word64BE amount))
-
--- | A history record of a bucket: the key in hex, and the transaction
--- number.
-history :: Text -> Word32 -> ByteString
-history key tx = hex key <> BL.toStrict (toLazyByteString (word32BE tx))
-
--- | The funding record of 'spentOnce': output 1 of the block of
--- transaction 200 = 0xc8 pays 150,000 = 0x249f0.
-spentOnceFunding :: ByteString
-spentOnceFunding = hex ("aabbccddeeff001122334455" <> "000000c8" <> "00000001" <> "00000000000249f0")
-
--- | A history record of 'spentOnce': an input of transaction 300 = 0x12c.
-spentOnceHistory :: ByteString
-spentOnceHistory = hex ("aabbccddeeff001122334455" <> "0000012c")
-
 -- | The record of the address of 'spentOnce' when nothing spent it yet,
 -- and its output is counted as spent all the same: one transaction.
 spentOnceFundedOnly :: ByteString
 spentOnceFundedOnly = foldMap hex ["aabbccddeeff001122334455", "09", "01" <> "00", "899370", "000000c8"]
-
--- | The funding records of 'twoUnspent', sorted: 25,000 = 0x61a8 in
--- transaction 5, 5,000 = 0x1388 in transaction 900 = 0x384, and 70,000 =
--- 0x11170 in transaction 1,000 = 0x3e8.
-threeFundings :: ByteString
-threeFundings =
-  foldMap
-    hex
-    [ "0102030405060708090a0b0c" <> "00000005" <> "00000009" <> "00000000000061a8",
-      "0102030405060708090a0b0c" <> "00000384" <> "00000000" <> "0000000000001388",
-      "0102030405060708090a0b0c" <> "000003e8" <> "00000003" <> "0000000000011170"
-    ]
-
--- | The history record of 'twoUnspent': an input of transaction 900
--- spends the output of transaction 5.
-oneHistory :: ByteString
-oneHistory = hex ("0102030405060708090a0b0c" <> "00000384")

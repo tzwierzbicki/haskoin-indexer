@@ -19,9 +19,9 @@
 --
 -- The wallet asks three things about an address: its balance, its newest
 -- transactions, and its unspent outputs. It asks the balance of thousands
--- of addresses at each sync. The chain has about 1.4 billion addresses
--- with 7 billion entries of history between them, so each byte of a
--- record is 1.4 GB of file. Most addresses were paid once and spent
+-- of addresses at each sync. The chain has 1.57 billion addresses with
+-- 6.0 billion entries of history between them, so each byte of a
+-- record is 1.6 GB of file. Most addresses were paid once and spent
 -- once, and a few have millions of transactions and hundreds of thousands
 -- of unspent outputs. One format must be small for the first and must
 -- not make the second slow.
@@ -113,7 +113,7 @@
 -- are still unspent. The two starts then give the balance of the address
 -- with no read of a list
 -- ('Haskoin.Indexer.Files.Address.Join.joinTotals'). The two kinds are
--- not told apart by a byte of the record, which would cost 1.4 GB in the
+-- not told apart by a byte of the record, which would cost 1.6 GB in the
 -- base: the manifest says which file is which.
 --
 -- == Sizes
@@ -128,15 +128,15 @@
 -- == The rejected designs
 --
 -- * Unspent outputs in variable length. About 10 bytes for each and
---   not 16, which is 1 GB less for the 170 million unspent outputs of the
---   chain. The place of the history would then need a size in the start
---   of every record, which is 1.4 GB more.
+--   not 16, which is 1 GB less for the 160 million unspent outputs of the
+--   addresses. The place of the history would then need a size in the
+--   start of every record, which is 1.6 GB more.
 -- * The table of blocks first, with offsets, in every record. The
 --   newest block would be read through it, at the cost of a read for a
 --   long table. With blocks that stand alone, the table is for the rare
 --   listings only.
 -- * Counts packed in half bytes, keys without the bytes that the block
---   shares. They save 1 to 4 GB of 50, and a record could no longer be
+--   shares. They save 1 to 4 GB of 49, and a record could no longer be
 --   read alone or by hand.
 module Haskoin.Indexer.Files.Address.Record
   ( -- * What a record holds
@@ -152,6 +152,7 @@ module Haskoin.Indexer.Files.Address.Record
     Start (..),
     maxStartSize,
     recordFrame,
+    recordSizeAt,
     decodeStart,
 
     -- * The lists of outputs
@@ -178,9 +179,11 @@ module Haskoin.Indexer.Files.Address.Record
 where
 
 import Control.Monad (replicateM, unless, when)
+import Data.Bits (shiftL, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (Builder, shortByteString, word16BE, word32BE, word64BE)
+import Data.ByteString.Unsafe qualified as BS (unsafeIndex)
 import Data.ByteString.Builder.Extra (toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (toShort)
@@ -464,6 +467,29 @@ recordFrame :: ByteString -> Either String (ByteString, Int)
 recordFrame bytes = do
   ((key, body), rest) <- runGetState ((,) <$> getBytes addressKeySize <*> getCount) bytes 0
   pure (key, BS.length bytes - BS.length rest + body)
+
+-- | The size in bytes of the record that starts at an offset of these
+-- bytes: the size that 'recordFrame' gives, with no value made on the
+-- way. The table of first keys of the address file is cut by a walk of
+-- every record of the file, 1.57 billion of them
+-- ('Haskoin.Indexer.Files.Sorted.partKeys').
+--
+-- 0 when the bytes end inside the key or inside the count that follows
+-- it, and when that count is not a count. The size can pass the end of
+-- the bytes: the caller compares.
+recordSizeAt :: ByteString -> Int -> Int
+recordSizeAt bytes at = go (at + addressKeySize) 0
+  where
+    -- The count so far, and the offset of its next byte
+    go :: Int -> Int -> Int
+    go !next !count
+      | next >= BS.length bytes || more > 0x3fffffffffff = 0
+      | byte < 0x80 = next + 1 - at + more
+      | otherwise = go (next + 1) more
+      where
+        byte = BS.unsafeIndex bytes next
+        more = count `shiftL` 7 .|. fromIntegral (byte .&. 0x7f)
+{-# INLINE recordSizeAt #-}
 
 -- | Reads a count or a size, which must fit a number of the machine with
 -- room to add a few of them.

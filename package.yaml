@@ -54,6 +54,9 @@ dependencies:
   - haskoin-store-data ^>= 4.0.0
   # The square root that gives a public key of the undo files back its y
   - secp256k1-haskell ^>= 3.0.0
+  # The memory that the tasks of a step of the first build share, and the
+  # turn of each bucket of step 4 to write
+  - stm ^>= 2.5.3.1
   # The hash of a block as hex, in the manifest of the index
   - text ^>= 2.1.4
   - transformers ^>= 0.6.3.0
@@ -69,6 +72,7 @@ library:
   # Haskell is built without optimisation, as haskell-dev does.
   c-sources:
     - cbits/haskoin_indexer_ids.c
+    - cbits/haskoin_indexer_mark.c
     - cbits/haskoin_indexer_route.c
     - cbits/haskoin_indexer_scan.c
     - cbits/haskoin_indexer_sha256.c
@@ -105,7 +109,7 @@ benchmarks:
       - '"-with-rtsopts=-N -T"'
     dependencies:
       - haskoin-indexer
-  # Steps 2 and 3 of the first build into files, together or one alone,
+  # Steps 2 to 5 of the first build into files, together or one alone,
   # each with its plan, its speed and its memory: bench/FirstBuild.hs
   first-build:
     main: FirstBuild.hs

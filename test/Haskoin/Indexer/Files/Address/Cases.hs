@@ -1,3 +1,5 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Address records written out by hand, each as its bytes in hex and as
@@ -27,20 +29,40 @@ module Haskoin.Indexer.Files.Address.Cases
     addressDatas,
     histories,
     outputLists,
+
+    -- * The records of a bucket of the first build
+    fundingRecord,
+    markedFunding,
+    historyRecord,
+    spentOnceFunding,
+    spentOnceHistory,
+    threeFundings,
+    threeFundingsMarked,
+    oneHistory,
+    BucketAddress (..),
+    bucketAddresses,
+    isUnspentPlace,
+    bucketFundings,
+    bucketHistories,
   )
 where
 
+import Data.Bits (shiftL, (.|.))
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Builder (toLazyByteString, word32BE, word64BE)
+import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SBS
-import Data.List (sortOn)
+import Data.List (sort, sortOn)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
+import Data.Text (Text)
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..))
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
-import Test.QuickCheck (Gen, arbitrary, choose, chooseInt, frequency, listOf, vectorOf)
+import Test.QuickCheck (Gen, arbitrary, choose, chooseInt, elements, frequency, listOf, vectorOf)
 
 -- | An address that transaction 200 paid 150,000 satoshis, and that
 -- transaction 300 spent: the most common kind.
@@ -193,3 +215,108 @@ outputLists = do
   places <- Set.toList . Set.fromList <$> listOf ((,) <$> choose (0, 50) <*> choose (0, 5))
   amounts <- vectorOf (length places) (choose (0, 2100000000000000))
   pure (VU.fromList [Output tx position amount | ((tx, position), amount) <- zip (sortOn (\(tx, position) -> (Down tx, position)) places) amounts])
+
+-- | A funding record of a bucket, 28 bytes: the key in hex, the
+-- transaction number, the position of the output in its block, and the
+-- amount.
+fundingRecord :: Text -> Word32 -> Word32 -> Word64 -> ByteString
+fundingRecord key tx position amount = hex key <> BL.toStrict (toLazyByteString (word32BE tx <> word32BE position <> word64BE amount))
+
+-- | The same record with the mark of an unspent output: the most
+-- significant bit of its amount, which is bit 63.
+markedFunding :: Text -> Word32 -> Word32 -> Word64 -> ByteString
+markedFunding key tx position amount = fundingRecord key tx position (amount .|. 1 `shiftL` 63)
+
+-- | A history record of a bucket, 16 bytes: the key in hex, and the
+-- transaction number.
+historyRecord :: Text -> Word32 -> ByteString
+historyRecord key tx = hex key <> BL.toStrict (toLazyByteString (word32BE tx))
+
+-- | The funding record of 'spentOnce': output 1 of the block of
+-- transaction 200 = 0xc8 pays 150,000 = 0x249f0.
+spentOnceFunding :: ByteString
+spentOnceFunding = hex ("aabbccddeeff001122334455" <> "000000c8" <> "00000001" <> "00000000000249f0")
+
+-- | A history record of 'spentOnce': an input of transaction 300 = 0x12c.
+spentOnceHistory :: ByteString
+spentOnceHistory = hex ("aabbccddeeff001122334455" <> "0000012c")
+
+-- | The funding records of 'twoUnspent', sorted: 25,000 = 0x61a8 in
+-- transaction 5, 5,000 = 0x1388 in transaction 900 = 0x384, and 70,000 =
+-- 0x11170 in transaction 1,000 = 0x3e8.
+threeFundings :: ByteString
+threeFundings =
+  foldMap
+    hex
+    [ "0102030405060708090a0b0c" <> "00000005" <> "00000009" <> "00000000000061a8",
+      "0102030405060708090a0b0c" <> "00000384" <> "00000000" <> "0000000000001388",
+      "0102030405060708090a0b0c" <> "000003e8" <> "00000003" <> "0000000000011170"
+    ]
+
+-- | The same records with the marks of 'twoUnspent': the outputs of
+-- transactions 900 and 1,000 are unspent, so the first byte of their
+-- amount is 80.
+threeFundingsMarked :: ByteString
+threeFundingsMarked =
+  foldMap
+    hex
+    [ "0102030405060708090a0b0c" <> "00000005" <> "00000009" <> "00000000000061a8",
+      "0102030405060708090a0b0c" <> "00000384" <> "00000000" <> "8000000000001388",
+      "0102030405060708090a0b0c" <> "000003e8" <> "00000003" <> "8000000000011170"
+    ]
+
+-- | The history record of 'twoUnspent': an input of transaction 900
+-- spends the output of transaction 5.
+oneHistory :: ByteString
+oneHistory = hex ("0102030405060708090a0b0c" <> "00000384")
+
+-- | An address of a generated bucket: its key, the outputs that pay it,
+-- by rising transaction and position, and the transaction of each input
+-- that spends from it, rising, some of them several times.
+data BucketAddress = BucketAddress
+  { key :: ByteString,
+    funded :: [(Word32, Word32, Word64)],
+    spending :: [Word32]
+  }
+  deriving (Eq, Show)
+
+-- | Whether a generated output is unspent: a rule on its transaction
+-- and its position, so that a test and the marks of the records say the
+-- same with no table.
+isUnspentPlace :: Word32 -> Word32 -> Bool
+isUnspentPlace tx position = (tx + position) `mod` 3 == 0
+
+-- | The addresses of a bucket, by rising key: up to 6, with keys that
+-- often share their first bytes. Most have a few outputs and inputs,
+-- and some have up to 1,500, which is more than a block of a history.
+-- The transaction numbers are close, so one transaction often pays an
+-- address twice, or pays it and spends from it.
+bucketAddresses :: Gen [BucketAddress]
+bucketAddresses = do
+  count <- chooseInt (0, 6)
+  keys <- Set.toList . Set.fromList <$> vectorOf count (BS.pack <$> vectorOf 12 (elements [0, 1, 255]))
+  mapM address keys
+  where
+    address key = do
+      size <- frequency [(12, chooseInt (1, 4)), (1, chooseInt (1000, 1500))]
+      places <- Set.toList . Set.fromList <$> vectorOf size ((,) <$> choose (0, fromIntegral (3 * size)) <*> choose (0, 3))
+      amounts <- vectorOf (length places) (frequency [(4, choose (0, 100000)), (1, choose (0, 2100000000000000))])
+      spends <- frequency [(1, pure 0), (2, chooseInt (0, 2 * size))]
+      spending <- sort <$> vectorOf spends (choose (0, fromIntegral (3 * size)))
+      pure BucketAddress {key, funded = [(tx, position, amount) | ((tx, position), amount) <- zip places amounts], spending}
+
+-- | The funding records of generated addresses, as a sorted bucket has
+-- them. With marks, an output that 'isUnspentPlace' accepts has the
+-- most significant bit of its amount set.
+bucketFundings :: Bool -> [BucketAddress] -> ByteString
+bucketFundings marks addresses =
+  BS.concat
+    [ address.key <> BL.toStrict (toLazyByteString (word32BE tx <> word32BE position <> word64BE (if marks && isUnspentPlace tx position then amount .|. 1 `shiftL` 63 else amount)))
+    | address <- addresses,
+      (tx, position, amount) <- address.funded
+    ]
+
+-- | The history records of generated addresses, as a sorted bucket has
+-- them.
+bucketHistories :: [BucketAddress] -> ByteString
+bucketHistories addresses = BS.concat [address.key <> BL.toStrict (toLazyByteString (word32BE tx)) | address <- addresses, tx <- address.spending]

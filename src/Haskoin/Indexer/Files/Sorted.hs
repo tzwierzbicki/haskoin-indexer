@@ -75,9 +75,9 @@
 -- loading it is one read with no decoding. The size of the file is not in
 -- it: the manifest has it.
 --
--- For mainnet at height 978,160 this is 18 bytes for each 4 kB of the
--- address file, about 0.23 GB for a file of 52 GB, and 14 bytes for each
--- 4,092 bytes of the file of transaction ids, 0.06 GB for its 17.9 GB.
+-- For mainnet at height 978,169 this is 18 bytes for each 4 kB of the
+-- address file, 0.21 GB for its 48.8 GB, and 14 bytes for each 4,092
+-- bytes of the file of transaction ids, 0.06 GB for its 17.9 GB.
 module Haskoin.Indexer.Files.Sorted
   ( -- * The table of first keys
     FirstKeys,
@@ -92,6 +92,12 @@ module Haskoin.Indexer.Files.Sorted
     firstKeys,
     fixedKeys,
     concatKeys,
+
+    -- * A table built part by part
+    Seam,
+    fileStart,
+    seamEnd,
+    partKeys,
 
     -- * A file from its records
     Stream (..),
@@ -325,6 +331,71 @@ concatKeys keySize parts = do
     -- The first keys of the first and of the last block of each part
     -- that has a block
     limits = [(entryKey part 0, entryKey part (keysBlockCount part - 1)) | part <- parts, keysBlockCount part > 0]
+
+-- | Where the table of a file stands between two parts of its records:
+-- how many bytes the records before take, and where the last block
+-- starts.
+--
+-- The first build makes the address file in parts, on several cores, and
+-- the count of the parts depends on the memory of the machine.
+-- 'concatKeys' starts a block at each part, so its table would depend on
+-- the machine too. A seam carries the block that is open from one part
+-- to the next: the table is then the one of 'addRecord' for every record
+-- of the file, however the file is cut. The price is that the parts are
+-- walked one after the other, record by record.
+data Seam = Seam
+  { -- | the bytes of the records so far
+    recordsEnd :: !Int,
+    -- | where the last block starts
+    lastBlock :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The seam before the first record of a file.
+fileStart :: Seam
+fileStart = Seam {recordsEnd = 0, lastBlock = 0}
+
+-- | The bytes of the records before a seam: where the next part starts
+-- in the file.
+seamEnd :: Seam -> Int
+seamEnd seam = seam.recordsEnd
+
+-- | The entries of the blocks that start in the next part of a file,
+-- and the seam after it. The entries of all the parts, one after the
+-- other, are the stored table of the file ('storedKeys').
+--
+-- The part is whole records, each with its key at its start. The
+-- function gives the size of the record that starts at an offset of the
+-- part: it is called once for each record, so it must make no value.
+--
+-- Every key of the file must be above the key before it: this is not
+-- checked, and the one who makes the records knows it. With such keys
+-- the answer is the one of 'addRecord' for each record.
+--
+-- Refused: a record of no byte, or shorter than its key, or one that
+-- passes the end of the part, and a file of 256 TB or more.
+partKeys ::
+  -- | the size of a key
+  Int ->
+  -- | the size of the record at an offset of the part
+  (ByteString -> Int -> Int) ->
+  Seam ->
+  ByteString ->
+  Either String (ByteString, Seam)
+partKeys keySize sizeAt seam part = checkEnd (seam.recordsEnd + BS.length part) >> go 0 seam.lastBlock mempty
+  where
+    go :: Int -> Int -> Builder -> Either String (ByteString, Seam)
+    go !at !blockStart entries
+      | at >= BS.length part = Right (run entries, Seam {recordsEnd = seam.recordsEnd + at, lastBlock = blockStart})
+      | size < max 1 keySize || at + size > BS.length part = Left ("the record at offset " <> show offset <> " of a sorted file is not whole")
+      -- The first record of the file, or a record that would take its
+      -- block past the limit
+      | offset == 0 || offset + size - blockStart > blockSize = go (at + size) offset (entries <> entry (BS.take keySize (BS.drop at part)) offset)
+      | otherwise = go (at + size) blockStart entries
+      where
+        size = sizeAt part at
+        offset = seam.recordsEnd + at
+{-# INLINE partKeys #-}
 
 -- | A sorted file as it is written: its records in their order, then its
 -- table. Whoever writes the file takes the records one by one, and holds

@@ -10,8 +10,8 @@
 --
 -- == The problem
 --
--- The address file holds 7 billion transaction numbers and a few counts
--- and amounts for each of 1.4 billion addresses. Most of these numbers
+-- The address file holds 6 billion transaction numbers and a few counts
+-- and amounts for each of 1.57 billion addresses. Most of these numbers
 -- are small: the count of the transactions of an address is 2 for most
 -- addresses, and two transactions of one address are often a few days
 -- apart. In 4 or 8 bytes each, they would make the file three times as
@@ -36,15 +36,18 @@
 -- which a shorter form writes without, and a number above 64 bits.
 module Haskoin.Indexer.Files.Vlq
   ( putVlq,
+    pokeVlq,
     vlqSize,
     getVlq,
   )
 where
 
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (countLeadingZeros, shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString.Builder (Builder, word8)
 import Data.Serialize.Get (Get, getWord8)
 import Data.Word (Word64, Word8)
+import Foreign.Ptr (Ptr, plusPtr)
+import Foreign.Storable (poke)
 
 -- | The bytes of a number.
 putVlq :: Word64 -> Builder
@@ -56,11 +59,30 @@ putVlq n = go (vlqSize n - 1)
     go rank = word8 (0x80 .|. group rank) <> go (rank - 1)
     group rank = fromIntegral ((n `shiftR` (7 * rank)) .&. 0x7f)
 
--- | How many bytes 'putVlq' writes for a number: 1 to 10.
+-- | Writes the bytes of a number at a place of memory, which has room
+-- for them, and gives the place after them: the bytes of 'putVlq'.
+--
+-- The first build writes 9 billion of these numbers into the memory of
+-- its buckets. A 'Builder' is a function for each byte, and a string of
+-- bytes for each number is an allocation: here a number is its bytes,
+-- written where they stay.
+pokeVlq :: Ptr Word8 -> Word64 -> IO (Ptr Word8)
+pokeVlq at n
+  | n < 0x80 = poke at (fromIntegral n) >> pure (at `plusPtr` 1)
+  | otherwise = go (vlqSize n - 1) at
+  where
+    -- The group at this rank from the last one, and the groups after it
+    go :: Int -> Ptr Word8 -> IO (Ptr Word8)
+    go 0 place = poke place (group 0) >> pure (place `plusPtr` 1)
+    go rank place = poke place (0x80 .|. group rank) >> go (rank - 1) (place `plusPtr` 1)
+    group :: Int -> Word8
+    group rank = fromIntegral ((n `shiftR` (7 * rank)) .&. 0x7f)
+
+-- | How many bytes 'putVlq' writes for a number: 1 to 10. A group for
+-- each 7 bits up to the highest bit that is set, and one group for 0.
 vlqSize :: Word64 -> Int
-vlqSize n
-  | n < 0x80 = 1
-  | otherwise = 1 + vlqSize (n `shiftR` 7)
+vlqSize n = (70 - countLeadingZeros (n .|. 1)) `div` 7
+{-# INLINE vlqSize #-}
 
 -- | Reads a number. Fails on a number that is not in its one form, and
 -- on a number above 64 bits.

@@ -115,6 +115,8 @@ module Haskoin.Indexer.Files.Blocks
     outputNumber,
     settledTxCount,
     settledOutputCount,
+    firstTxs,
+    firstOutputs,
   )
 where
 
@@ -127,6 +129,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Serialize (decode, encode)
 import Data.Serialize.Get (Get, getBytes, getWord32le, getWord64le, runGet)
 import Data.Serialize.Put (Put, putByteString, putWord32le, putWord64le, putWord8, runPut)
+import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
@@ -178,6 +181,10 @@ workSize = 32
 -- | Where the number of the first transaction is in a record.
 firstTxAt :: Int
 firstTxAt = 104
+
+-- | Where the number of the first output is in a record.
+firstOutputAt :: Int
+firstOutputAt = 120
 
 -- | The 180 bytes of a record.
 --
@@ -349,3 +356,18 @@ settledOutputCount = maybe 0 (\entry -> entry.firstOutput + fromIntegral entry.o
 -- | The last block of a table, if it has a block.
 lastBlock :: Blocks -> Maybe BlockEntry
 lastBlock blocks = guard (blocks.count > 0) >> blockAt blocks (fromIntegral (blocks.count - 1))
+
+-- | The number of the first transaction of each block of a table, by
+-- height: one array of 4 bytes for each block, for the one who asks the
+-- block of billions of transactions, as step 4 of the first build does.
+firstTxs :: Blocks -> VS.Vector Word32
+firstTxs blocks = VS.generate blocks.count (firstTxOf blocks)
+
+-- | The number of the first output of each block of a table, by
+-- height, then the count of the outputs of all its blocks: one number
+-- more than the table has blocks.
+firstOutputs :: Blocks -> VS.Vector Word64
+firstOutputs blocks = VS.generate (blocks.count + 1) $ \height ->
+  if height < blocks.count
+    then either (const 0) id (runGet getWord64le (BS.drop firstOutputAt (entryBytes blocks height)))
+    else settledOutputCount blocks

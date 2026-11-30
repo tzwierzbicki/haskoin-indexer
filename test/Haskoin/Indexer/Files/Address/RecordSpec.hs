@@ -126,6 +126,19 @@ spec = do
     it "gives the key and the size of the record, to step over it" $
       recordFrame (twoUnspentBytes <> spentOnceBytes) `shouldBe` Right (hex "0102030405060708090a0b0c", 60)
 
+  describe "recordSizeAt" $ do
+    it "gives the 60 bytes of the record at the start of the bytes, and the 23 of the one after it" $
+      map (recordSizeAt (twoUnspentBytes <> spentOnceBytes)) [0, 60] `shouldBe` [60, 23]
+    it "counts the two bytes of a size of 128 or more" $
+      -- 12 of key, 2 of size, and the 143 that the size says: 810f
+      recordSizeAt (hex "aabbccddeeff001122334455" <> hex "810f" <> BS.replicate 143 0) 0 `shouldBe` 157
+    it "gives 0 at the end of the bytes" $
+      recordSizeAt spentOnceBytes 23 `shouldBe` 0
+    it "gives 0 when the bytes end inside the key" $
+      recordSizeAt (BS.take 11 spentOnceBytes) 0 `shouldBe` 0
+    it "gives 0 when the bytes end inside the size" $
+      recordSizeAt (hex "aabbccddeeff001122334455" <> hex "81") 0 `shouldBe` 0
+
   describe "historyBlockLengths" $ do
     it "is one block for 1 to 1,024 transactions" $
       map historyBlockLengths [1, 1024] `shouldBe` [[1], [1024]]
