@@ -1,0 +1,70 @@
+cabal-version: 1.18
+
+-- This file has been generated from package.yaml by hpack version 0.39.6.
+--
+-- see: https://github.com/sol/hpack
+
+name:           haskoin-indexer
+version:        0.1.0
+synopsis:       Indexer of the Bitcoin chain for haskoin-wallet, without a database
+description:    An indexer that answers the questions haskoin-wallet asks its server, with
+                the routes and the JSON of Haskoin Store. It has no database and keeps no
+                copy of the chain: it reads the block and undo files of a Bitcoin Core node
+                on the same machine, and keeps flat arrays and sorted files that say where
+                things are. The design is in architecture.md.
+category:       Bitcoin, Finance, Network
+copyright:      (c) Haskoin Developers
+license:        MIT
+license-file:   LICENSE
+build-type:     Simple
+tested-with:
+    GHC == 9.12.4
+extra-doc-files:
+    README.md
+    CHANGELOG.md
+    architecture.md
+
+library
+  exposed-modules:
+      Haskoin.Indexer
+  other-modules:
+      Paths_haskoin_indexer
+  hs-source-dirs:
+      src
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
+  build-depends:
+      base >=4.21.2.0 && <4.22
+    , haskoin-core >=3.0.0 && <3.1
+    , haskoin-store-data >=4.0.0 && <4.1
+  default-language: GHC2024
+
+executable haskoin-indexer
+  main-is: Main.hs
+  other-modules:
+      Paths_haskoin_indexer
+  hs-source-dirs:
+      app
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+      base >=4.21.2.0 && <4.22
+    , haskoin-core >=3.0.0 && <3.1
+    , haskoin-indexer
+    , haskoin-store-data >=4.0.0 && <4.1
+  default-language: GHC2024
+
+test-suite spec
+  type: exitcode-stdio-1.0
+  main-is: Spec.hs
+  other-modules:
+      Paths_haskoin_indexer
+  hs-source-dirs:
+      test
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+      base >=4.21.2.0 && <4.22
+    , haskoin-core >=3.0.0 && <3.1
+    , haskoin-indexer
+    , haskoin-store-data >=4.0.0 && <4.1
+    , hspec >=2.11.18 && <2.12
+  default-language: GHC2024
+  build-tool-depends: hspec-discover:hspec-discover

@@ -1,0 +1,20 @@
+-- |
+-- Module      : Haskoin.Indexer
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- An indexer of the Bitcoin chain that answers the questions haskoin-wallet
+-- asks its server, with the routes and the JSON of Haskoin Store.
+--
+-- It has no database and keeps no copy of the chain. The block and undo
+-- files of a Bitcoin Core node on the same machine stay the only place
+-- where transactions are stored. The indexer adds flat arrays and sorted
+-- files that say where things are, for the blocks that are 100 or more
+-- below the best block, and keeps the last blocks and the mempool in memory.
+--
+-- This module is the root of the library and exports nothing yet. The
+-- design, with the modules to come, is in @architecture.md@ at the root of
+-- the package.
+module Haskoin.Indexer () where

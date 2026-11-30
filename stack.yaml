@@ -1,0 +1,17 @@
+# The resolver is the one of haskoin-store and haskoin-store-data
+resolver: nightly-2026-11-07
+ghc-options:
+  "$everything": -O2
+nix:
+  packages:
+  - secp256k1
+  - zlib
+  - pkg-config
+  - cacert
+packages:
+  - .
+extra-deps:
+  - base16-2.0
+  - secp256k1-haskell-3.0.0
+  - haskoin-core-3.0.0
+  - haskoin-store-data-4.0.0

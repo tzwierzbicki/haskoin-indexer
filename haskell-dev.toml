@@ -1,0 +1,3 @@
+# What sets haskoin-indexer apart for haskell-dev, the development loop of
+# https://github.com/jprupp/tools: `haskell-dev build`, `test` and `docs`.
+# Nothing yet: every setting is optional.

@@ -1,0 +1,8 @@
+cradle:
+  stack:
+    - path: "./src"
+      component: "haskoin-indexer:lib"
+    - path: "./app"
+      component: "haskoin-indexer:exe:haskoin-indexer"
+    - path: "./test"
+      component: "haskoin-indexer:test:spec"

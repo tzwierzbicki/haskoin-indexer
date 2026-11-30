@@ -1,0 +1,527 @@
+# haskoin-indexer: proposed architecture
+
+This document proposes the design of an indexer that answers every question
+`haskoin-wallet` asks its server, with no database.
+
+## Summary
+
+- The indexer keeps **no copy of the chain**. Bitcoin Core's block files
+  (`blk*.dat`) and undo files (`rev*.dat`) stay the only place where
+  transactions are stored. The indexer adds about 95 GB of small files that
+  say where things are.
+- The indexer has **no database, no write-ahead log and no undo log**. It
+  has a few large files that are written once, one flat file that is updated
+  in place, and the last blocks in memory.
+- The **first build** reads every block once, in parallel on all cores, and
+  never writes at a random place. I expect 15 to 30 minutes on this machine
+  (24 cores, 60 GB of memory, NVMe). This is an estimate. Step 1 of the
+  build order measures it.
+- A **question of the wallet** costs a fixed, small number of disk reads:
+  2 for the balance of an address, about 10 for a full transaction.
+- The indexer serves **the same HTTP routes and the same JSON as
+  haskoin-store**, for the 11 routes that `hw` uses. So `hw` works without a
+  change: the user gives it the address of the indexer.
+- The price is a **dependency on a Bitcoin Core node on the same machine**,
+  not pruned, and on the format of its undo files, which is internal to
+  Bitcoin Core.
+
+All sizes and counts in this document are my estimates for Bitcoin mainnet in
+late 2026: about 975,000 blocks, 1.4 billion transactions, 3.6 billion inputs,
+3.8 billion outputs, 770 GB of block files and 100 GB of undo files. The
+formats of Bitcoin Core's files are written from my knowledge of its source
+code. I did not check them against a running node for this document. Step 1
+of the build order checks them.
+
+## What the wallet asks
+
+`hw` asks its server 11 questions (`Store` in
+`haskoin-wallet/src/Haskoin/Wallet/Store.hs`). Each is one route of
+haskoin-store.
+
+| Question of `hw` | Route | What the indexer needs |
+|---|---|---|
+| `storeHealth` | `GET /health` | The node, by RPC |
+| `storeBestBlock` | `GET /block/best` | The table of blocks |
+| `storeBlocksAtHeights` | `GET /block/heights` | The table of blocks |
+| `storeLatestBlocks` | `GET /block/latest` | The table of blocks, with the fees of each block |
+| `storeBlockTransactions` | `GET /transactions/block/HASH` | A block, its undo data, the spenders of its outputs |
+| `storeBalances` | `GET /address/balances` | The record of each address |
+| `storeAddressTxs` | `GET /address/ADDRESS/transactions` | The record of the address, then the id of each transaction |
+| `storeTransactions` | `GET /transactions` | Transaction by id, the outputs it spends, the spenders of its outputs |
+| `storeUnspents` | `GET /address/unspent` | The record of each address |
+| `storeRawTransactions` | `GET /transactions/raw` | Transaction by id |
+| `storePublish` | `POST /transactions` | The node, by RPC |
+
+Three needs decide the design:
+
+1. **Address to balance, history and unspent outputs.** `hw` asks the
+   balance of every address of a wallet at every sync: thousands of
+   addresses, most of them never used. This must be the cheapest question.
+2. **Transaction id to full transaction**, with the script and the amount
+   of each output it spends.
+3. **Output to the transaction that spends it.** `hw` reads the `spender`
+   of an output to find a payment in conflict and to refuse a sweep of a
+   coin that is spent.
+
+`hw` does not use extended public keys, events, tokens by category or the
+blockchain.info routes of haskoin-store. They are not part of this design.
+
+## Principles
+
+1. **The index is derived data.** Everything in it can be computed again
+   from the node's files. So a crash loses nothing: the indexer goes back to
+   its last complete state and reads the newer blocks again.
+2. **The node's files are the store of transactions.** A transaction is
+   read from `blk*.dat` when a question needs it. The outputs it spends are
+   read from `rev*.dat`.
+3. **No random write during the first build.** Records are put in buckets,
+   each bucket is sorted in memory, and the result is written from start to
+   end.
+4. **Numbers, not hashes.** Inside the index, a transaction is a 4-byte
+   number. A hash is kept as a short prefix, and an answer is always checked
+   against the full hash.
+5. **Old blocks in files, new blocks in memory.** A reorganisation only
+   changes memory.
+6. **Every answer is exact.** A short hash only makes the index smaller. It
+   never makes an answer wrong.
+
+## Words used in this document
+
+- **Transaction number**: the position of a transaction in the main chain.
+  The coinbase of the first block is number 0. It fits in 4 bytes until the
+  chain has 4.29 billion transactions, which is about 19 years away at the
+  rate of today.
+- **Output number**: the same count for outputs. It needs more than 4
+  bytes, so it is kept as two parts: the number of the first output of the
+  block (8 bytes, in the table of blocks) and the position of the output in
+  the block (4 bytes).
+- **Address key**: the first 12 bytes of the SHA-256 hash of the output
+  script of an address. Two different addresses share a key with a
+  probability of about 1 in 10^11 over the whole chain, and nobody can
+  search for a second address with the key of a given address (2^96
+  attempts). An output without an address (a bare public key, a data
+  output, a script that is not standard) has no key and is not in the
+  address file. This is what haskoin-core and haskoin-store do.
+- **Settled block**: a block at least 100 blocks below the best block. `hw`
+  uses the same limit for its own settled block.
+- **Settled files**: the files of the index. They describe the settled
+  blocks only.
+- **Tip layer**: the blocks above the last settled block in the files, kept
+  in memory.
+- **Fold**: to write blocks of the tip layer into the settled files, once
+  they are settled.
+
+## The settled files
+
+| File | One record for each | Record | Size |
+|---|---|---|---|
+| `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, totals (size, weight, fees, output value), chain work | 0.2 GB, held in memory |
+| `txs.dat` | transaction, by transaction number | offset of the transaction in its block (4 bytes), position of its first output in the block (4 bytes) | 11 GB |
+| `spenders.dat` | output, by output number | transaction number of the spender, or "none" (4 bytes) | 15 GB |
+| `txids` (base and recent) | transaction, sorted by id | first 8 bytes of the id, transaction number (12 bytes) | 17 GB |
+| `addresses` (base and recent) | address, sorted by address key | see below | about 50 GB |
+| `manifest` | | names of the current files, last settled block, counts | 1 kB |
+
+The first three files are flat arrays: the place of a record is its number
+times its size. A lookup is arithmetic, with no search.
+
+The `txids` and `addresses` files are sorted by a hash, so their keys are
+evenly spread. A small table in memory holds the first key of each 4 kB of
+the file (about 0.2 GB for both files). A search in that table gives the
+place to read, so a lookup is one disk read.
+
+**The record of an address** holds:
+
+- its address key;
+- the total amount it received;
+- its history: the transaction numbers of every transaction that pays it or
+  spends from it, in rising order, each stored as the difference from the
+  one before;
+- its unspent outputs: transaction number, output index and amount of each.
+
+The balance of an address is the sum of its unspent outputs. Its count of
+transactions is the length of its history. So one record answers
+`/address/balances`, and it holds the lists for the two other address routes.
+A long history is stored in blocks of 1,024 numbers with a table of the
+blocks, so the newest transactions of a busy address are read without the
+rest.
+
+**Base and recent.** Each sorted file exists twice: a large base, and a small
+recent file that holds what changed since the base was written. A record of
+the recent address file adds history and unspent outputs, and lists the
+outputs of the base that are now spent. A lookup reads both and joins them.
+The indexer writes the recent files again at each fold. When the recent
+address file passes 5 GB, about twice a year, the indexer joins base and
+recent into a new base. Readers use the old files until the new ones are
+complete.
+
+`spenders.dat` is the one file that is updated in place: a fold writes the
+spender of each old output that the folded blocks spend. This write gives the
+same result when it is done twice, which is what makes it safe (see "A
+crash").
+
+## The three layers of an answer
+
+An answer joins three layers, oldest first:
+
+1. **Settled files**: all blocks up to the last fold.
+2. **Tip layer**: the blocks after that, in memory. Between 100 and about
+   250 blocks.
+3. **Mempool layer**: the unconfirmed transactions of the node, in memory.
+
+The tip layer and the mempool layer are immutable values. For each block, a
+pure function computes a block summary from the bytes of the block and of its
+undo data: the id of each transaction, what each address gains and loses, and
+which outputs are spent. The tip layer is the list of these summaries. A
+request takes the current value of the three layers once and answers from it,
+so an answer never mixes two states of the chain.
+
+The rules that join the mempool to a balance are those of haskoin-store: the
+confirmed balance loses the confirmed outputs that the mempool spends, the
+unconfirmed balance is the mempool outputs that the mempool does not spend,
+and the counts of transactions and of unspent outputs include the mempool.
+
+## The first build
+
+The first build has five steps. Steps 3 and 5 can run at the same time.
+
+**Step 1: map the chain (seconds).** Read the key of `blocks/xor.dat`. Walk
+each `blk` file from record to record and read only the 80-byte header and
+the count of transactions of each block. Link the headers by their previous
+hash. The node's best block, asked by RPC, names the main chain. Number the
+blocks, then number the transactions with the counts. Walk each `rev` file
+the same way and give each block its undo record.
+
+**Step 2: scan (the long step).** One task for each file number N reads
+`blk N` and `rev N` whole, on all cores. For each block of the main chain in
+the file, the scanner finds the limits of each transaction without building
+a value for it, and computes its id. It writes:
+
+- the two fields of each transaction, at their final place in `txs.dat`;
+- the first 8 bytes of each transaction id, in a temporary flat file by
+  transaction number;
+- for each input, a spend record: the height of the block that made the
+  output it spends, the first 8 bytes of the id of the transaction that made
+  it, the output index, and the number of the spending transaction. Spend
+  records go to bucket files by range of height;
+- for each output with an address, a funding record: address key,
+  transaction number, output index, amount. For each input that spends an
+  output with an address, a history record: address key and transaction
+  number. Both go to bucket files by the first bits of the address key;
+- the totals of each block, for `blocks.dat`.
+
+The script and the amount of a spent output come from the undo record, in
+the order of the inputs. No lookup is needed, so each file is independent of
+the others.
+
+**Step 3: spenders.** An input names the transaction it spends by id, and
+`spenders.dat` needs its number. A lookup for each of 3.6 billion inputs is
+the usual bottleneck of an indexer, and the undo data removes it here too:
+the undo record of an input gives the height of the block that made the
+spent output. So the spend records are grouped by range of height, about 500
+ranges. For one range, the ids of its transactions (20 MB) and its part of
+`spenders.dat` (30 MB) fit in memory. The task loads the ids, goes through
+the spend records of the range, and writes its part of `spenders.dat` in one
+piece. This step also sets one bit for each unspent output, in memory (0.5
+GB).
+
+**Step 4: addresses.** For each bucket of address keys: load it (about 170
+MB), sort it by key and transaction number, and write one record for each
+address. The bit of step 3 says which outputs are unspent. The buckets are
+in key order, so the base file is the buckets one after the other.
+
+**Step 5: transaction ids.** Group the id prefixes by their first bits, sort
+each group in memory, and write the base file.
+
+Each step writes a marker when it is complete. A build that stops starts
+again at the first step without a marker.
+
+This is a bucket sort on disk. The usual way to build such an index is to
+write sorted runs and merge them. Here the keys are hashes, so buckets of
+equal width hold equal amounts, and no merge is needed.
+
+### Expected cost of the first build
+
+| | Amount |
+|---|---|
+| Read from the node's files | 870 GB |
+| Temporary files, written then read | 250 GB |
+| Final files written | 95 GB |
+| Processor time | about 1 to 2 hours of one core, so a few minutes on 24 |
+
+The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
+to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
+busy. The drive of this machine is encrypted (LUKS), which can lower that
+rate. Step 1 of the build order measures it. On a machine with a second
+drive, the temporary files can go there, which removes most of the writes
+from the drive that holds the blocks. The second drive of this machine holds
+Windows and cannot be used.
+
+The node's files, the index and the temporary files need about 1.25 TB
+together during the build, and about 1 TB after it. The drive has 1.6 TB
+free, so it has room for that.
+
+## Following the chain
+
+**A new block.** The node says on its ZeroMQ `sequence` channel that a block
+is connected. The indexer reads the new records at the end of the last `blk`
+and `rev` files, computes the summary of the block and adds it to the tip
+layer. Each input of the block needs the number of the transaction it
+spends. This is one lookup in the `txids` files for each input, about 7,000
+for a full block. At one block every ten minutes this cost does not matter.
+
+**A reorganisation.** The node says which blocks are disconnected. The
+indexer drops their summaries from the tip layer and adds the summaries of
+the new blocks. Nothing on disk changes. This is why there is no undo log.
+
+**A fold.** When the tip layer holds 144 blocks more than the 100 it must
+keep, the indexer folds the oldest 144: about once a day. It writes new
+recent files, adds the new records at the end of the flat files, writes the
+spenders of the old outputs, then replaces the manifest in one rename. One
+fold a day, and not one for each block, keeps the writes low: a few GB a
+day.
+
+**A start.** The indexer reads the manifest, checks that the last settled
+block is still at its place in the node's files, and computes the summaries
+of the blocks above it again. This is 100 to 250 blocks: a few seconds.
+
+**A crash.** The manifest is the only commit point. Before the rename, the
+old manifest names complete files, and the records added at the end of the
+flat files are past the counts it holds, so they are ignored. A spender
+written in place for a fold that did not complete has a number at or above
+the count of settled transactions. Such a number is read as "none", and the
+tip layer gives the true spender. The next fold writes the same values
+again.
+
+**A reorganisation deeper than the tip layer** (more than 100 blocks) has
+never happened on Bitcoin. The indexer then builds everything again. On a
+test network, where it does happen, a build takes seconds to minutes.
+
+## The mempool and the node
+
+The indexer talks to the node in three ways:
+
+- **Files**: `blk*.dat`, `rev*.dat` and `xor.dat`, read only.
+- **ZeroMQ `sequence` channel**: every change of the mempool and of the
+  best block, each with a counter. When the counter shows a lost message,
+  the indexer reads the whole mempool again by RPC.
+- **RPC**: the best block, the whole mempool, the count of peers for
+  `/health`, and `sendrawtransaction` for `POST /transactions`. The RPC
+  gives the reason when the node refuses a transaction, which a peer never
+  learns. The indexer reads the node's cookie file, so the user sets no
+  password.
+
+For each transaction of the mempool, the indexer finds the outputs it spends
+in the mempool layer or through the `txids` files, and keeps the transaction
+in memory. The indexer keeps no transaction that left the mempool without a
+block. `hw` already handles a server that no longer knows a transaction.
+
+## The cost of each question
+
+Disk reads for one item, when nothing is in the cache of the system:
+
+| Question | Reads | How |
+|---|---|---|
+| Balance of an address | 2 | Its record in the base and in the recent file |
+| Balance of an address never used | 2 | The same two reads, which find nothing |
+| Listing of an address | 2, then 2 for each transaction | The record; then `txs.dat` and the transaction in the `blk` file, hashed to get its id |
+| Unspent outputs of an address | 2, then 2 for each output | The same |
+| Raw transaction by id | 4 | `txids` base and recent, `txs.dat`, the `blk` file. The transaction is hashed and compared with the id asked |
+| Full transaction by id | about 10 | The 4 reads above, the undo record of its block, its part of `spenders.dat`, and 2 reads for each spender to get its id |
+| Transactions of a block | 3, then 2 for each spender | The block, its undo record, its part of `spenders.dat` |
+| Best block, block at a height, latest blocks | 0 | The table of blocks is in memory |
+
+One NVMe read takes about 0.1 ms, and the reads of one request run in
+parallel. A sync of `hw` that asks about 5,000 addresses needs 10,000 reads
+for its balances: well under a second with nothing cached, and a few
+milliseconds after that.
+
+## The code
+
+The indexer is a Haskell package that uses haskoin-core for the types of the
+chain and haskoin-store-data for the JSON of the answers. It reuses the
+encoders of haskoin-store-data, so its answers cannot differ in form from
+those of haskoin-store.
+
+```
+src/Haskoin/Indexer/
+  Node/        the node's files and the node itself
+    BlockFiles   records of blk files, the XOR key
+    UndoFiles    records of rev files, their checksum, the spent outputs
+    ChainMap     pure: headers to main chain, block to undo record
+    Rpc, Zmq     the two channels to the node
+  Scan/        the fast scanner of a block
+    Tx           limits of a transaction, its id
+    Summary      pure: what one block changes
+  Build/       the first build, one module for each step
+  Files/       one module for each settled file: its format, read and write
+  Layers/      pure: tip layer, mempool layer, the join of the three layers
+  Follow       new blocks, reorganisations, folds
+  Web/         the 11 routes
+cbits/         the three kernels in C: SHA-256, the scanner, the sort
+```
+
+Pure code and input/output are apart. The formats, the block summary, the
+tip layer, the mempool layer and the join of the layers are pure functions.
+Input/output is in thin modules: read a range of a file, write a file from
+start to end, listen to the node.
+
+### The kernels in C
+
+Haskell is the language of the indexer. Three small parts of the first build
+do almost all of its processor work, and they are written in C. I call them
+kernels. Cabal and Stack compile C files of a package with no other tool, as
+haskoin-store does for its own.
+
+- **SHA-256.** The `crypton` library that haskoin-core uses has no code for
+  the SHA instructions of the processor. I checked its compiled code on this
+  machine. This processor has the instructions.
+- **The scanner of step 2.** It takes one block file and its undo file in
+  memory, and fills buffers with the records of step 2.
+- **The sort of steps 4 and 5.** It sorts one bucket of fixed-size records
+  in place.
+
+Four rules keep the C small and safe:
+
+1. **One call does a lot of work.** Haskell calls a kernel once for a file
+   or a bucket, never once for a transaction. The cost of a call then does
+   not count, and the data stays in memory that the garbage collector does
+   not manage.
+2. **A kernel knows no format of the index.** It reads the node's formats
+   and writes plain fixed-size records. Haskell alone reads and writes the
+   settled files, so each format has one implementation.
+3. **A kernel does no input or output and keeps no state.** It works on the
+   buffers it is given. Haskell opens the files, runs the threads and
+   decides the order of the work.
+4. **Haskell says what each kernel must do.** A slow, pure Haskell function
+   does the same work with the decoder of haskoin-core. A test compares both
+   on the same blocks, and the C is also run under the address and
+   undefined-behaviour checkers of the compiler.
+
+The kernels read only the files of the user's own node. The code that reads
+requests from the network is Haskell.
+
+The other hot loops, such as the encoding of the address records in step 4,
+start in Haskell. A loop moves to C only when a measurement shows that it
+limits the build.
+
+## Tests
+
+- **Scanner against haskoin-core**: the same ids, inputs and outputs, on
+  blocks of every kind (before and after SegWit, a coinbase, a transaction
+  with thousands of outputs).
+- **Undo records**: each undo record of Bitcoin Core ends with a checksum
+  of the record and of the hash of the previous block. The indexer checks
+  it for every block it reads. A wrong pairing of a block and an undo record
+  cannot pass.
+- **Build against fold**: an index built at once over N blocks answers the
+  same as an index built over fewer blocks and then folded up to N.
+- **Answers against haskoin-store**: on a regtest chain with
+  reorganisations and unconfirmed transactions, both servers get the same
+  requests and must give the same JSON. The regtest of haskoin-wallet then
+  runs against the indexer.
+- **Totals against the node**: the count and the sum of unspent outputs
+  must match what `gettxoutsetinfo` reports, once the outputs that the node
+  never counts are set apart.
+
+## Edge cases the design handles
+
+1. Blocks are not in chain order in the files, and the files hold blocks
+   that are not in the main chain. Step 1 finds the place of every block of
+   the main chain. The others are skipped.
+2. Block files are XOR-masked since Bitcoin Core 28. A node without
+   `xor.dat` has a key of zeros.
+3. The node reserves space ahead in its files, so a file ends with zeros.
+   The reader stops at the first record without the network's magic bytes.
+4. An undo file holds its records in the order the blocks were connected,
+   and holds records of blocks that left the main chain. The pairing goes
+   by order, then by the count of transactions, and the checksum decides.
+5. The first block has no undo record. A coinbase has no entry in the undo
+   record of its block.
+6. Two coinbase transactions of 2010 have the same id as two earlier ones.
+   The `txids` file returns the later one, as the node does. The spend
+   records carry the height, so they name the right one.
+7. Two transactions can share the first 8 bytes of their id. A lookup reads
+   the transaction and compares the full id. In step 3, the height tells
+   them apart, and when it does not, the full ids are read.
+8. An input can spend an output of its own block. The undo data covers the
+   first build. At the tip, the lookup also searches the block in progress.
+9. An address that appears several times in one transaction has that
+   transaction once in its history, and each output in its unspent outputs.
+10. The undo files store a script that pays to a public key in a short
+    form. The full script is computed again when a transaction is served.
+11. On Bitcoin Cash, a script can start with token data. The address key
+    comes from the script after the token data, as haskoin-core does.
+12. A pruned node is refused at the start. A node that was reindexed has
+    its blocks at other places: the check at the start sees it, and the
+    indexer builds everything again.
+13. A block that the node announced can be incomplete in the files for a
+    moment. The indexer reads it again after a short wait.
+
+## Build order
+
+1. **Read the node's files and scan.** Chain map, block and undo readers,
+   scanner, SHA-256. Check the formats against Bitcoin Core 32.1 on
+   regtest. Then scan mainnet and compute ids only. This measures the real
+   speed and replaces my estimates of counts and sizes.
+2. **The first build**: all five steps, and the totals checked against the
+   node.
+3. **Answers from the settled files** and the HTTP routes, compared with
+   haskoin-store.
+4. **The tip layer**: new blocks, reorganisations, folds, starts and
+   crashes.
+5. **The mempool, publishing and health.** After this step `hw` can use the
+   indexer.
+6. **Join of base and recent**, then Bitcoin Cash.
+
+## Why these choices
+
+- **Why no database.** A database gives a write-ahead log, transactions and
+  a sync to disk after each write. An index needs none of them, because it
+  can be computed again from the chain. LMDB and RocksDB are also at their
+  slowest on the work of a first build: billions of keys inserted in random
+  order.
+- **Why not one file for each address.** There would be over a billion
+  files. The file system would spend more on its own tables than any
+  database does.
+- **Why the address key has 12 bytes and the transaction id only 8.** The
+  record of an address holds its amounts, and nothing checks them at read
+  time. So the key itself must make a collision practically impossible:
+  with 8 bytes, there is about a 6% chance that two addresses of the chain
+  share a key. A transaction is read and checked against its full id
+  anyway, so 8 bytes are enough there.
+- **Why the spenders need a step of their own.** The undo data gives the
+  script and the amount of a spent output, but not the number of the
+  transaction that made it. Only the join of step 3 gives that number.
+- **Why the tip has no file.** It is a value in memory that is computed
+  again from the node's files. So there is no undo log to keep correct.
+
+## Decisions for you
+
+1. **The interface.** I propose the same routes and JSON as haskoin-store,
+   for the 11 routes above. `hw` then needs no change. The alternative is a
+   new binary interface, which is faster to encode but needs a second client
+   in `hw`.
+2. **The dependency on the node's undo files.** They make the first build
+   parallel. Their format is internal to Bitcoin Core and can change with a
+   release. The checksum and the tests of step 1 would catch a change. The
+   alternative, all unspent outputs in memory, works with any node but reads
+   the blocks one after the other: hours, not minutes.
+3. **Bitcoin first.** Bitcoin Cash Node descends from an old Bitcoin Core,
+   so I expect the same file formats without the XOR mask, but I have not
+   checked. It has no `sequence` channel, so its mempool would be read by
+   RPC at intervals.
+4. **Two answers that differ from haskoin-store.** The indexer returns
+   only blocks of the main chain at a height. It never returns a deleted
+   transaction. `hw` handles both today: it keeps only the main chain, and
+   it treats a missing transaction as a dead one.
+5. **A reorganisation deeper than 100 blocks rebuilds the index.** The
+   alternative is code that takes blocks out of the settled files. I would
+   not write it for a case that costs 30 minutes and has never happened on
+   mainnet.
+6. **The command and its options.** The indexer needs the directory of the
+   node, a directory for its own files, an optional directory for temporary
+   files, and the address it listens on. The names are yours to choose.
+7. **The channels to the node.** haskoin-store has a ZeroMQ subscriber and
+   an RPC client (`NodeZmq.hs`, `NodeRpc.hs`). The indexer can copy what it
+   needs, or both can share them through a small library.

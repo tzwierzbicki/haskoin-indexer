@@ -1,0 +1,62 @@
+name: haskoin-indexer
+version: 0.1.0
+synopsis: Indexer of the Bitcoin chain for haskoin-wallet, without a database
+description: |
+  An indexer that answers the questions haskoin-wallet asks its server, with
+  the routes and the JSON of Haskoin Store. It has no database and keeps no
+  copy of the chain: it reads the block and undo files of a Bitcoin Core node
+  on the same machine, and keeps flat arrays and sorted files that say where
+  things are. The design is in architecture.md.
+category: Bitcoin, Finance, Network
+copyright: (c) Haskoin Developers
+license: MIT
+license-file: LICENSE
+tested-with: GHC == 9.12.4
+extra-doc-files:
+  - README.md
+  - CHANGELOG.md
+  - architecture.md
+language: GHC2024
+ghc-options:
+  - -Wall
+  - -Wcompat
+  - -Widentities
+  - -Wincomplete-record-updates
+  - -Wincomplete-uni-patterns
+  - -Wmissing-export-lists
+  - -Wmissing-home-modules
+  - -Wpartial-fields
+  - -Wredundant-constraints
+dependencies:
+  - base ^>= 4.21.2.0
+  # The types of the chain: blocks, transactions, scripts, addresses
+  - haskoin-core ^>= 3.0.0
+  # The JSON of the answers, which is the one of Haskoin Store
+  - haskoin-store-data ^>= 4.0.0
+library:
+  source-dirs: src
+executables:
+  haskoin-indexer:
+    main: Main.hs
+    source-dirs: app
+    # All cores: the first build and the reads of a request run in parallel
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - -with-rtsopts=-N
+    dependencies:
+      - haskoin-indexer
+tests:
+  spec:
+    main: Spec.hs
+    source-dirs: test
+    verbatim:
+      build-tool-depends:
+        hspec-discover:hspec-discover
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - -with-rtsopts=-N
+    dependencies:
+      - haskoin-indexer
+      - hspec ^>= 2.11.18
