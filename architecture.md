@@ -228,7 +228,9 @@ and the counts of transactions and of unspent outputs include the mempool.
 
 ## The first build
 
-The first build has five steps. Steps 3 and 5 can run at the same time.
+The first build has five steps. Steps 3 and 5 need only the files of step
+2, so their order is free. Each step plans with the whole memory of the
+build, so the steps run one after the other.
 
 **Step 1: map the chain (seconds).** Read the key of `blocks/xor.dat`. Walk
 each `rev` file from record to record and read only the count of entries of
@@ -366,9 +368,12 @@ GB has three groups and reads it four times (48 GB). Bucket files would
 cost 18 GB of writes and as many reads, and writes are the slower of the
 two. Two small loops in C count the records and make them.
 
-The count of buckets depends on the count of transactions only, and each
-bucket starts a block of the file. So the file and its table are the same
-bytes on every machine, whatever its processors and its memory.
+The file is the same bytes on every machine, whatever its processors and
+its memory. Each bucket starts a block of the file, so the table of first
+keys depends on the count of buckets. That count depends on the count of
+transactions only, unless the memory of the step is too small for two
+buckets of 64 MB in a group: the step then makes smaller buckets, and the
+table differs.
 
 **What the build takes from the machine.** The sizes above (about 500 ranges
 of height, buckets of about 170 MB) are examples for a machine with much
@@ -804,7 +809,10 @@ limits the build.
     because an index without these outputs must be built again.
 12. A pruned node is refused at the start. A node that was reindexed has
     its blocks at other places: the check at the start sees it, and the
-    indexer builds everything again.
+    indexer builds everything again. This check is not written yet. The
+    hashes of a reindexed node are the same, so a step of the first build
+    that finds the tip of its marker in the node's files does not see the
+    reindex.
 13. A block that the node announced can be incomplete in the files for a
     moment. The walk of a file reads only the start of a record, so it
     cannot see that. Whoever reads a block checks that its header has the

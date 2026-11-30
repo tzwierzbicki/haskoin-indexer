@@ -62,7 +62,8 @@ build". The formats of the settled files have their own note.
   [--in-memory N] [--buffer S] [--key-buckets N] [--ranges N]`. `--step 3`
   or `--step 5` runs that step alone and cannot reach step 2. To run it
   again, delete only its marker, `complete` in `BUILD/spenders` or
-  `BUILD/txids`. It shares `bench/Measure.hs` with
+  `BUILD/txids`. Never after `--delete-spends`: the step would delete its
+  files and then miss its input. It shares `bench/Measure.hs` with
   `scan-chain`. Build it as `claude-notes/scanner.md` says, "Measuring".
 - A run inside a memory limit reads a file from the pages that an earlier
   run outside the limit left: drop them first with `dd if=FILE
