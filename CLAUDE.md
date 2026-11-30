@@ -120,6 +120,8 @@ Read a file before any work on what its line names.
   undo files, or that uses or changes the modules of `Haskoin.Indexer.Node`.
 - `claude-notes/scanner.md`: before work that scans blocks, or that changes
   the scanner kernel in C, its record or its binding.
+- `claude-notes/files.md`: before work on a file of the index, or on the
+  modules of `Haskoin.Indexer.Files`.
 - `claude-notes/first-build.md`: before work on the first build, the modules
   of `Haskoin.Indexer.Build`, the router kernel, or the benchmark
   `first-build`.

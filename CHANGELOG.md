@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Step 2 of the first build writes its files: the records go to bucket
   files through a router kernel in C, inside a memory budget, with a marker
   when the step is complete.
+- Formats of the files of the index, with their writers and readers: the
+  table of blocks, the flat arrays of transactions and spenders, the
+  sorted file of transaction ids, the address file and the manifest.
 - Sort kernel in C for the first build: a radix sort in place of
   fixed-size records by a key of bytes.
 - SHA-256 with the SHA instructions of x86-64 processors, and in plain C on

@@ -143,41 +143,58 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 
 | File | One record for each | Record | Size |
 |---|---|---|---|
-| `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, totals (size, weight, fees, output value), chain work | 0.2 GB, held in memory |
+| `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, counts of transactions, inputs and outputs, totals (weight, fees, output value), chain work (180 bytes) | 0.2 GB, held in memory |
 | `txs.dat` | transaction, by transaction number | offset of the transaction in its block (4 bytes), position of its first output in the block (4 bytes) | 11.9 GB |
 | `spenders.dat` | output, by output number | transaction number of the spender, or "none" (4 bytes) | 16.2 GB |
 | `txids` (base and recent) | transaction, sorted by id | first 8 bytes of the id, transaction number (12 bytes) | 17.9 GB |
 | `addresses` (base and recent) | address, sorted by address key | see below | about 50 GB |
-| `manifest` | | names of the current files, last settled block, counts | 1 kB |
+| `manifest` | | names of the current files, last settled block, counts, as lines of text | 1 kB |
 
 The first three files are flat arrays: the place of a record is its number
-times its size. A lookup is arithmetic, with no search.
+times its size. A lookup is arithmetic, with no search. Their numbers have
+the least significant byte first.
 
 The `txids` and `addresses` files are sorted by a hash, so their keys are
-evenly spread. A small table in memory holds the first key of each 4 kB of
-the file (about 0.2 GB for both files). A search in that table gives the
-place to read, so a lookup is one disk read.
+evenly spread. Their numbers have the most significant byte first, so that
+the order of the bytes is the order of the keys. Such a file is a sequence
+of blocks of whole records, of 4 kB at most, and a record that is larger is
+a block alone. A small table holds the first key of each block and its
+offset. It is a file of its own, held in memory: about 0.3 GB for both
+files. A search in that table gives the place to read, so a lookup is one
+disk read. No format depends on the machine.
 
-**The record of an address** holds:
+**The record of an address** starts with what `/address/balances` asks:
 
 - its address key;
-- the total amount it received;
-- its history: the transaction numbers of every transaction that pays it or
-  spends from it, in rising order, each stored as the difference from the
-  one before;
-- its unspent outputs: transaction number, output index and amount of each.
+- the count of its transactions and the count of its unspent outputs;
+- the total amount it received, and its balance.
 
-The balance of an address is the sum of its unspent outputs. Its count of
-transactions is the length of its history. So one record answers
-`/address/balances`, and it holds the lists for the two other address routes.
-A long history is stored in blocks of 1,024 numbers with a table of the
-blocks, so the newest transactions of a busy address are read without the
-rest.
+Then come its lists:
+
+- its unspent outputs, newest first: transaction number, position of the
+  output among the outputs of its block, and amount of each, 16 bytes;
+- its history: the transaction number of every transaction that pays it or
+  spends from it, once each, newest first, each stored as the difference
+  from the one before.
+
+So one read answers `/address/balances`, without the lists. The history is
+newest first because the routes list the newest transactions first. A long
+history is stored in blocks of 1,024 numbers, each readable alone, with a
+table of the blocks for a listing that starts deep in the history. The
+newest transactions of a busy address are then read without the rest. An
+address that was paid once and spent once takes about 26 bytes.
+
+An unspent output is named by its position in its block, as in the funding
+record of step 2 of the first build. Its index in its transaction is that
+position less the position of the first output of the transaction, which
+`txs.dat` holds. A listing reads `txs.dat` for each output anyway, to find
+the transaction.
 
 **Base and recent.** Each sorted file exists twice: a large base, and a small
 recent file that holds what changed since the base was written. A record of
 the recent address file adds history and unspent outputs, and lists the
-outputs of the base that are now spent. A lookup reads both and joins them.
+outputs of the base that are now spent, with their count and their sum, so
+that the two starts give the balance. A lookup reads both and joins them.
 The indexer writes the recent files again at each fold. When the recent
 address file passes 5 GB, about twice a year, the indexer joins base and
 recent into a new base. Readers use the old files until the new ones are
@@ -465,7 +482,7 @@ Disk reads for one item, when nothing is in the cache of the system:
 |---|---|---|
 | Balance of an address | 2 | Its record in the base and in the recent file |
 | Balance of an address never used | 2 | The same two reads, which find nothing |
-| Listing of an address | 2, then 2 for each transaction | The record; then `txs.dat` and the transaction in the `blk` file, hashed to get its id |
+| Listing of an address | 2, then 2 for each transaction | The record, and 1 or 2 reads more for each file when the history is long; then `txs.dat` and the transaction in the `blk` file, hashed to get its id |
 | Unspent outputs of an address | 2, then 2 for each output | The same |
 | Raw transaction by id | 4 | `txids` base and recent, `txs.dat`, the `blk` file. The transaction is hashed and compared with the id asked |
 | Full transaction by id | about 10 | The 4 reads above, the undo record of its block, its part of `spenders.dat`, and 2 reads for each spender to get its id |
@@ -515,7 +532,11 @@ src/Haskoin/Indexer/
     BucketFiles  input/output: the open bucket files of one kind
     Doubt        pure: which undo record of a doubt the chain holds
     Scan         input/output: step 2, from the map to its files
-  Files/       one module for each settled file: its format, read and write
+  Files/       pure: one module for each settled file, its format, read and write
+    Blocks, Txs, Spenders, Txids, Manifest
+    Sorted       the blocks of a sorted file and the table of first keys
+    Vlq          numbers of variable length
+    Address/     the record of an address: Record, Build, Lookup, Join
   Layers/      pure: tip layer, mempool layer, the join of the three layers
   Follow       new blocks, reorganisations, folds
   Web/         the 11 routes

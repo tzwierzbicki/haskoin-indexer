@@ -54,6 +54,8 @@ dependencies:
   - haskoin-store-data ^>= 4.0.0
   # The square root that gives a public key of the undo files back its y
   - secp256k1-haskell ^>= 3.0.0
+  # The hash of a block as hex, in the manifest of the index
+  - text ^>= 2.1.4
   - transformers ^>= 0.6.3.0
   # The reads of the node's files at a place, without the buffers of a
   # Handle. In the tests, a temporary folder.

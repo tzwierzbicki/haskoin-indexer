@@ -53,6 +53,17 @@ library
       Haskoin.Indexer.Build.Scan
       Haskoin.Indexer.Build.ScanFiles
       Haskoin.Indexer.Build.ScanPlan
+      Haskoin.Indexer.Files.Address.Build
+      Haskoin.Indexer.Files.Address.Join
+      Haskoin.Indexer.Files.Address.Lookup
+      Haskoin.Indexer.Files.Address.Record
+      Haskoin.Indexer.Files.Blocks
+      Haskoin.Indexer.Files.Manifest
+      Haskoin.Indexer.Files.Sorted
+      Haskoin.Indexer.Files.Spenders
+      Haskoin.Indexer.Files.Txids
+      Haskoin.Indexer.Files.Txs
+      Haskoin.Indexer.Files.Vlq
       Haskoin.Indexer.Kernel.Route
       Haskoin.Indexer.Kernel.Scan
       Haskoin.Indexer.Kernel.ScanRecords
@@ -96,6 +107,7 @@ library
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
+    , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
@@ -121,6 +133,7 @@ executable haskoin-indexer
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
+    , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
@@ -135,6 +148,19 @@ test-suite spec
       Haskoin.Indexer.Build.ScanFilesSpec
       Haskoin.Indexer.Build.ScanPlanSpec
       Haskoin.Indexer.Build.ScanSpec
+      Haskoin.Indexer.CountedFile
+      Haskoin.Indexer.Files.Address.BuildSpec
+      Haskoin.Indexer.Files.Address.Cases
+      Haskoin.Indexer.Files.Address.JoinSpec
+      Haskoin.Indexer.Files.Address.LookupSpec
+      Haskoin.Indexer.Files.Address.RecordSpec
+      Haskoin.Indexer.Files.BlocksSpec
+      Haskoin.Indexer.Files.ManifestSpec
+      Haskoin.Indexer.Files.SortedSpec
+      Haskoin.Indexer.Files.SpendersSpec
+      Haskoin.Indexer.Files.TxidsSpec
+      Haskoin.Indexer.Files.TxsSpec
+      Haskoin.Indexer.Files.VlqSpec
       Haskoin.Indexer.Hex
       Haskoin.Indexer.Kernel.RouteSpec
       Haskoin.Indexer.Kernel.ScanRecordsSpec
@@ -207,6 +233,7 @@ benchmark first-build
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
+    , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
@@ -233,6 +260,7 @@ benchmark scan-chain
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , secp256k1-haskell >=3.0.0 && <3.1
+    , text >=2.1.4 && <2.2
     , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , vector >=0.13.2.0 && <0.14
