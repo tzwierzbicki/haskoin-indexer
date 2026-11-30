@@ -32,9 +32,13 @@
  * same way by the next byte. A group of 32 records or fewer is sorted by
  * insertion. A pass where every record has the same byte, such as the
  * first bits of the keys of one bucket, moves nothing and goes to the next
- * byte. The time is at most three passes over the records for each byte
- * of the key, whatever the keys: equal, sorted, reversed or few distinct
- * ones. It is never quadratic. Keys that begin with hash bytes are spread
+ * byte. The time grows with the count of records times the size of the
+ * key, whatever the keys: equal, sorted, reversed or few distinct ones.
+ * It is never quadratic. The slowest keys are those that leave groups of
+ * a few tens of records for many bytes of the key: each pass over such a
+ * group also clears and walks 256 counts. Groups of 33 records that share
+ * 61 bytes of a 64-byte key were sorted 3.6 times slower than random
+ * keys. Keys that begin with hash bytes are spread
  * evenly, so about log256 of the count of records passes sort them: three
  * passes for the 14 million records of a bucket of 170 MB.
  *

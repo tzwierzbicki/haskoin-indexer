@@ -36,9 +36,9 @@
 -- same result.
 --
 -- The kernel is a radix sort from the first byte of the key, in place:
--- it needs no memory but its array, and its time is at most three passes
--- over the records for each byte of the key, whatever the keys. The C
--- header says why, and what it rejected.
+-- it needs no memory but its array, and its time grows with the count of
+-- records times the size of the key, whatever the keys: it is never
+-- quadratic. The C header says why, and what it rejected.
 --
 -- == The foreign call
 --
