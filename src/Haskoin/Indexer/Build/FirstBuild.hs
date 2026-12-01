@@ -27,6 +27,10 @@
 -- deletes the build folder. It tells its caller what happens through
 -- typed t'Event's, and has no text of its own: the caller shows them.
 --
+-- The map walks 'Haskoin.Indexer.Node.BlocksFolder.walksAtOnce' files of
+-- the node at once, whatever the processors of the build: it waits for
+-- the drive, not for them.
+--
 -- Step 3 runs before step 5 because the build needs less room on the
 -- drive so. Both read @txids.dat@ of step 2, step 3 also reads the spend
 -- records, and step 4 needs both of them.
@@ -108,7 +112,6 @@ module Haskoin.Indexer.Build.FirstBuild
   )
 where
 
-import Control.Concurrent (getNumCapabilities)
 import Control.Exception (IOException, try)
 import Control.Monad (forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
@@ -137,7 +140,7 @@ import Haskoin.Indexer.Build.TxidsPlan (Plan (..), planTxids)
 import Haskoin.Indexer.Files.Blocks (entrySize)
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, manifestPath)
 import Haskoin.Indexer.Files.Txids (txidSize)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), SurveyError, describeSurveyError, surveyFolder)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), SurveyError, describeSurveyError, surveyFolder, walksAtOnce)
 import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainTip, chainTo, describeMapError)
 import Haskoin.Indexer.Scan.BuildRecord (TxPlace)
 import Haskoin.Indexer.Scan.Plan (filesOfChain)
@@ -312,9 +315,8 @@ data Stop
 -- machine, then the steps.
 fromMarkers :: Settings -> BlocksFolder -> (Event -> IO ()) -> ExceptT BuildFailure IO Manifest
 fromMarkers settings node tell = do
-  readers <- lift (maybe getNumCapabilities pure settings.processors)
   started <- lift residentBytes
-  (surveyed, mapping) <- lift (timed (surveyFolder readers node))
+  (surveyed, mapping) <- lift (timed (surveyFolder walksAtOnce node))
   survey <- either (throwE . SurveyFailed) pure surveyed
   marker <- lift (readMarker folders)
   recorded <- lift (readDecoded decode (tipFile folders))

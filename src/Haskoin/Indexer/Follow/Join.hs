@@ -19,8 +19,8 @@
 -- about 22 MB a day on mainnet, and a fold takes longer each day. A new
 -- base that holds them both makes the recent files empty again. It must
 -- be written beside the calls, while every question still reads the
--- files before: 67 GB of base files on mainnet, read and written in one
--- to two minutes.
+-- files before: 67 GB of base files on mainnet, read and written in
+-- about 4 minutes on the 4 cores of a server ('joinThreads').
 --
 -- == The design
 --
@@ -85,6 +85,7 @@ module Haskoin.Indexer.Follow.Join
     joinFiles,
     recentBytes,
     roomMargin,
+    joinThreads,
   )
 where
 
@@ -199,7 +200,7 @@ joinFiles folder index partSize margin tell = do
       let idsSize = txidSize * fromIntegral before.txCount
       unless (before.txids.base.size + recentSize before.txids == idsSize) $
         throwE "the files of ids do not hold one record for each settled transaction"
-      threads <- lift (min joinThreads <$> getNumCapabilities)
+      threads <- lift (joinThreads <$> getNumCapabilities)
       lift $ do
         createFlat (path idsName) idsSize
         createFlat (path addressesName) (before.addresses.base.size + recentSize before.addresses)
@@ -227,12 +228,22 @@ joinFiles folder index partSize margin tell = do
       let base = kind <> "-base-" <> show before.height
       maybe (throwE ("no name for the new base file of " <> kind)) pure ((,) <$> fileName base <*> fileName (base <> ".keys"))
 
--- | The threads of a join, at most: 4. The join waits for the drive more
--- than for the processors, each thread holds about three parts of 64 MiB,
--- and the questions that the server answers meanwhile read the same
--- drive.
-joinThreads :: Int
-joinThreads = 4
+-- | The threads of a join on the cores of the program: one for each 4
+-- cores, at least 1 and at most 4. The server answers on the same cores
+-- meanwhile, and a join comes once in about 3 months, when questions
+-- come all day: so the join takes a quarter of the cores, and the
+-- questions keep the rest. At most 4, as before this rule: each thread
+-- holds about three parts of 64 MiB.
+--
+-- Inside 4 cores and 8 GB, on mainnet, the join of 1.54 GB of recent
+-- files took 104 to 126 s with 4 threads, 143 to 163 s with 2 and 213 s
+-- with 1, two runs each, while the questions of a wallet of 5,000
+-- addresses ran beside it. Those questions took 0.40 to 0.46 s before
+-- the join, and during it a median of 1.05 to 1.07 s with 4 threads,
+-- 0.54 s with 2 and 0.46 s with 1, and at most 2.4 s, 2.0 s and 0.67 s.
+-- The server has 4 cores by default, so a join there takes 1 thread.
+joinThreads :: Int -> Int
+joinThreads cores = max 1 (min 4 (cores `div` 4))
 
 -- | A file of the index that does not hold what a join reads: the
 -- reason. Thrown in the threads of a join, and given as its failure.

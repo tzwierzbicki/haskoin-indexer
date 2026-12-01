@@ -131,7 +131,7 @@ import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
 import Haskoin.Indexer.Layers (Layers (..), NewBlock (..), blockTxsOf, indexBelow, settledLayers, summarise)
 import Haskoin.Indexer.Layers.Mempool (Mempool, afterBlock, mempoolSize)
 import Haskoin.Indexer.Layers.Tip (Below (..), Taken (..), Tip, TipBlock (..), addSummaries, dropAbove, takeOldest, tipBelow, tipBlocks)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo, walksAtOnce)
 import Haskoin.Indexer.Scan.Summary (Summary)
 import Haskoin.Indexer.Settled.Index (Failure (..), Index (..), OpenFailure, Settings (..), describeFailure, describeOpenFailure, openIndex, reopenIndex)
 
@@ -150,7 +150,8 @@ data FollowSettings = FollowSettings
     -- memory of their bytes, 2 to 4 MB each on mainnet, and a summary of
     -- several blocks sorts the records of the tip layer once.
     batch :: !Int,
-    -- | the files of the node that the first walk reads at once
+    -- | the files of the node that the first walk reads at once, and the
+    -- blocks of a batch read at once
     walkers :: !Int,
     -- | Told each step of a fold when it is done: for a test that stops a
     -- fold there, or for a log.
@@ -169,9 +170,9 @@ data FollowSettings = FollowSettings
   }
 
 -- | The settings of the follower of an index: a tip layer of 100 blocks,
--- folds of 144 blocks, 16 blocks summarised together, 8 files of the
--- node walked at once, a join when the recent files hold 2 GiB, parts
--- of 64 MiB in a join, and 1 GiB left free on the drive.
+-- folds of 144 blocks, 16 blocks summarised together, 64 files of the
+-- node walked at once ('walksAtOnce'), a join when the recent files hold
+-- 2 GiB, parts of 64 MiB in a join, and 1 GiB left free on the drive.
 followSettings :: Settings -> FollowSettings
 followSettings index =
   FollowSettings
@@ -179,7 +180,7 @@ followSettings index =
       keep = 100,
       foldSize = 144,
       batch = 16,
-      walkers = 8,
+      walkers = walksAtOnce,
       onFoldStep = \_ -> pure (),
       joinAt = 2 * 1024 * 1024 * 1024,
       partBytes = 64 * 1024 * 1024,

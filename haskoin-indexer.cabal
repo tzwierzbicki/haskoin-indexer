@@ -275,6 +275,7 @@ test-suite spec
       Haskoin.Indexer.Files.TxidsSpec
       Haskoin.Indexer.Files.TxsSpec
       Haskoin.Indexer.Files.VlqSpec
+      Haskoin.Indexer.Follow.JoinSpec
       Haskoin.Indexer.Follow.LoopSpec
       Haskoin.Indexer.Follow.NodeSpec
       Haskoin.Indexer.FollowSpec

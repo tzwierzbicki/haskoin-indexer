@@ -42,7 +42,6 @@
 -- time a block file is done.
 module Main (main) where
 
-import Control.Concurrent (getNumCapabilities)
 import Control.Exception (evaluate)
 import Control.Monad (forM_, unless, when)
 import Data.Char (isDigit)
@@ -206,10 +205,9 @@ printMachine machine = do
 -- | One step alone, on what the steps before it left in the folders.
 oneStep :: Options -> BlocksFolder -> ScanFolders -> Int -> IO ()
 oneStep options folder folders step = do
-  processors <- getNumCapabilities
   marker <- readMarker folders
   beforeMap <- statusBytes "VmRSS"
-  (survey, mapTime) <- timed (either (die . show) pure =<< surveyFolder processors folder)
+  (survey, mapTime) <- timed (either (die . show) pure =<< surveyFolder walksAtOnce folder)
   printMap survey (buildChain marker survey.tree survey.pairing) mapTime
   afterMap <- statusBytes "VmRSS"
   line "map: resident bytes after the map" afterMap

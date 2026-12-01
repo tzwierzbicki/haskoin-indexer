@@ -44,7 +44,8 @@
 -- record, at places that are megabytes apart: it waits for the disk, not
 -- for the processor. So the files are walked several at once, and the
 -- caller says how many, as the right count depends on the drive and not
--- on the count of cores.
+-- on the count of cores: 'walksAtOnce' is the count that the first build
+-- and the follower use.
 --
 -- A mainnet node has a million blocks, so the survey keeps no value for
 -- each: a walk packs its records in arrays as it goes, and the tree and
@@ -81,6 +82,7 @@ module Haskoin.Indexer.Node.BlocksFolder
 
     -- * Actions several at once
     pooled,
+    walksAtOnce,
   )
 where
 
@@ -376,3 +378,17 @@ pooled atOnce items action = do
             result <- action item
             worker ((rank, result) : done)
   Map.elems . Map.fromList . concat <$> replicateConcurrently (max 1 atOnce) (worker [])
+
+-- | How many files a walk of every file of the folder reads at once: 64,
+-- whatever the count of cores. A walk waits for the drive at each record
+-- (see the head of the module), so its time is about the time of one
+-- read, times the records, divided by the reads that wait at once. On
+-- mainnet, 5,894 block files and as many undo files, with none of their
+-- pages in the cache of the system, 'surveyFolder' took 28 s with 4
+-- files at once, 14 to 15 s with 8, 6 s with 24, 3.8 to 3.9 s with 64
+-- and 3.2 to 4.2 s with 128, on 24 cores and inside 4 cores alike. The
+-- first build had walked as many files as it has cores, which made its
+-- map 7 times longer inside 4 cores. The threads of a walk compute
+-- little: they do not count against the cores of a build.
+walksAtOnce :: Int
+walksAtOnce = 64

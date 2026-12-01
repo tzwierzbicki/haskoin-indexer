@@ -241,9 +241,10 @@ $ stack test
 ## Run
 
 The program `haskoin-indexer` has one command. The first start builds the
-index from the files of the node. For mainnet this took 7.5 minutes on a
-machine of 24 cores with a drive of flash, and 13 minutes inside 4 cores
-and 8 GB of the same machine. The index holds the blocks up to 100 below
+index from the files of the node. For mainnet this took 7.5 to 12 minutes
+on a machine of 24 cores with a drive of flash, and 13 to 14.5 minutes
+inside 4 cores and 8 GB of the same machine, as its drive slowed from one
+build to the next. The index holds the blocks up to 100 below
 the best block of the node. Each start then opens the index, and reads
 the blocks of the node's files above it into memory: on mainnet, 8 to 30
 seconds, and up to 40 when it writes blocks into its files at the same
@@ -318,12 +319,12 @@ of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
 |---|---|---|
 | `--net NAME` | `btc` | The network of the node: `btc`, `btctest4` or `btcreg`, the names of haskoin-store |
 | `--node DIR` | `~/.bitcoin` | The data folder of the node, or its `-blocksdir`. The block files are in `DIR/blocks` for `btc`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others |
-| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 95 GB for mainnet in November 2026, and 68 GB more for one to two minutes every 3 months, while the indexer joins its files |
+| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 95 GB for mainnet in November 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
 | `--build-memory SIZE` | half of the memory available | The memory that the first build may use: bytes, or MiB and GiB with `M` and `G`, such as `8G` |
-| `--build-cores N` | all the cores of the machine | The cores that the first build computes on, and the start of the server, which reads the node's newer blocks; at most those of the machine. Up to N more threads read the node's files ahead of the scan of the blocks: they wait for the drive, or copy from the cache of the system. With 4, a build of the first 300 block files of mainnet used 4 cores at most, but 6.5 in the scan of the blocks |
+| `--build-cores N` | all the cores of the machine | The cores that the first build computes on, and the start of the server, which reads the node's newer blocks; at most those of the machine. Up to N more threads read the node's files ahead of the scan of the blocks: they wait for the drive, or copy from the cache of the system. The walk of the node's files at the start of the build and of the server reads 64 of them at once, whatever N, for the same reason. With 4, a build of the first 300 block files of mainnet used 4 cores at most, but 6.5 in the scan of the blocks |
 | `--cores N` | `4` | The cores that answer requests and follow the node once the server listens, at most those of the machine |
 | `--node-rpc URL` | `http://127.0.0.1:PORT`, with the cookie | The RPC of the node, `http://[USER:PASSWORD@]HOST[:PORT]`. PORT is 8332 for `btc`, 48332 for `btctest4` and 18443 for `btcreg`. Without a user, the indexer reads the cookie file of the node's data folder |
 | `--block-timeout SECONDS` | `14400` | `/health` fails when the best block is older: 4 hours, as in haskoin-store |

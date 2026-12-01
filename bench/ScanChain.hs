@@ -87,7 +87,7 @@ main = do
   processors <- getNumCapabilities
   folder <- openBlocksFolder options.chosenNetwork options.folderPath
   ((survey, chain), mapTime) <- timed $ do
-    survey <- either (die . show) pure =<< surveyFolder processors folder
+    survey <- either (die . show) pure =<< surveyFolder walksAtOnce folder
     -- Evaluated here, so that the time of the map counts it
     chain <- evaluate (bestChain survey.tree survey.pairing)
     pure (survey, chain)

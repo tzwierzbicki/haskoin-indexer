@@ -290,6 +290,14 @@ On a mainnet node at height 978,160, with 5,894 block files, the map takes
 1.9 seconds and 0.63 GB of memory with 24 cores, and 1.3 seconds and 0.53
 GB with 4 cores. The node had completed its sync and the files were in the
 page cache of the system: when they are not, the drive decides the time.
+Each read then waits for the drive, so the time depends on the files
+walked at once, and not on the cores. With none of the files in the cache
+(height 978,278), the map took 28 seconds with 4 files at once, 14 to 15
+with 8, 6 with 24, 3.8 to 3.9 with 64 and 3.2 to 4.2 with 128, on 24
+cores and inside 4 cores alike. So the map walks 64 files at once on
+every machine (`BlocksFolder.walksAtOnce`), and so does the start of the
+follower. It walked as many files as the build had cores, which made the
+map 28 seconds inside 4 cores.
 The map holds no value for a block. A block is a row of a few arrays, 260
 bytes for each block, which the garbage collector does not copy. The first
 version kept a value for each block in maps by hash, and took 25 seconds
@@ -652,30 +660,64 @@ node's blocks folder, the build needs 1.17 TB at its peak.
 
 **Measures of the whole build.** Measured on mainnet to height 978,084:
 978,085 blocks, 1,488,907,589 transactions and 4,038,492,113 outputs. Each
-run started from an empty folder, with the node stopped and the machine
-idle. The small machine is simulated with `systemd-run --user --scope -p
-MemoryMax=8G -p MemorySwapMax=0 taskset -c 0-3`, a budget of 5 GB, and the
-node's files dropped from the page cache first.
+run started from an empty folder. The small machine is simulated with
+`systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 taskset -c
+0-3`, a budget of 5 GB, and the node's files dropped from the page cache
+first. The runs of 2026-11-30 were made with the node stopped and the
+machine idle. Those of 2026-12-01 walked 64 files of the node at once in
+the map, ran with the two nodes of the machine, and came after a night of
+builds on the same drive: their step 2 read 2.10 and 1.65 GB a second,
+and the times of 2026-11-30 could not be made again ("The drive decides
+step 2" below).
 
-| | 24 cores | 4 cores, 8 GB allowed |
-|---|---|---|
-| Map | 4.1 seconds | 28.1 seconds |
-| Step 2 | 306 seconds | 454 seconds |
-| Step 3 | 47 seconds | 66 seconds |
-| Step 5 | 12 seconds | 45 seconds |
-| Step 4 | 76 seconds | 188 seconds |
-| Whole build | 449 seconds | 782 seconds |
-| Most memory | 21.8 GB, in step 5 | 4.65 GB, in step 4 |
-| Most memory of the collector | 0.92 GB | 0.88 GB |
+| | 24 cores, 2026-11-30 | 24 cores, 2026-12-01 | 4 cores, 8 GB allowed, 2026-11-30 | 4 cores, 8 GB allowed, 2026-12-01 |
+|---|---|---|---|---|
+| Map | 4.1 seconds | 3.8 seconds | 28.1 seconds | 3.9 seconds |
+| Step 2 | 306 seconds | 428 seconds | 454 seconds | 542 seconds |
+| Step 3 | 47 seconds | 45 seconds | 66 seconds | 70 seconds |
+| Step 5 | 12 seconds | 14 seconds | 45 seconds | 39 seconds |
+| Step 4 | 76 seconds | 97 seconds | 188 seconds | 207 seconds |
+| Whole build | 449 seconds | 591 seconds | 782 seconds | 864 seconds |
+| Most memory | 21.8 GB, in step 5 | 19.1 GB, in step 5 | 4.65 GB, in step 4 | 4.67 GB, in step 5 |
+| Most memory of the collector | 0.92 GB | 0.90 GB | 0.88 GB | 0.88 GB |
 
-Both runs wrote the same bytes, and so did a build that was stopped with
+Every run wrote the same bytes, and so did a build that was stopped with
 SIGINT inside step 2 and started again. The steps of the whole build hold
 what the steps before them left in the process: 0.83 GB after step 2 on
 the small machine, which is not memory of the collector. So each step gets
 the budget less what the process holds beyond what it held when the build
 read the machine. Without this, step 5 held 5.5 GB on the small machine.
-The run with 24 cores was made before this change, which matters little
-with a budget of 28 GB.
+The run of 2026-11-30 with 24 cores was made before this change, which
+matters little with a budget of 28 GB.
+
+**The drive decides step 2.** On 2026-12-01, the same build on 24 cores
+took 574 to 732 seconds, and the times above could not be made again.
+The build of commit 338af0d, from before the changes of 2026-11-30 and
+2026-12-01, ran between the builds of the commit of the day, with the
+two nodes of the machine running and no other work, each run right
+after the one before:
+
+| Build | Load average before | Step 2 | Read in step 2 | Whole build |
+|---|---|---|---|---|
+| 7e6f90f | 1.0 | 377 seconds | 2.38 GB a second | 574 seconds |
+| 7e6f90f, an arena for each thread | 15.9 | 424 seconds | 2.12 GB a second | 618 seconds |
+| 7e6f90f | 25 | 425 seconds | 2.11 GB a second | 592 seconds |
+| 338af0d | 15 | 389 seconds | 2.31 GB a second | 580 seconds |
+| 7e6f90f | 28 | 484 seconds | 1.85 GB a second | 680 seconds |
+| 7e6f90f | 29 | 535 seconds | 1.68 GB a second | 732 seconds |
+| 338af0d | 28 | 494 seconds | 1.82 GB a second | 686 seconds |
+
+The load average before a run is what the run before it left. The old
+build and the new took the same time, and so did one arena and an arena
+for each thread. Every run used 2,360 to 2,500 seconds of user time of
+the processors, and the times of steps 3 and 4 stayed within 43 to 47 and
+96 to 123 seconds: only step 2, which reads the 897 GB of the node's
+files, grew, with each run. In step 2 the drive stayed at 80 to 81 °C,
+its limit of temperature being 81.85 °C, and read from 1.0 to 2.9 GB a
+second over 30 seconds. The drive of that machine is encrypted with LUKS
+without the option `discard`, so no TRIM reaches it, and each build
+writes and deletes about 350 GB on it. Neither cause was tested apart:
+that would need a drive that receives TRIM.
 
 What the steps leave is mostly memory that the C library keeps free in
 its arenas after the threads of a step freed it, and the next step reuses
@@ -735,8 +777,9 @@ measured again with one.
 The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
 to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
 busy. No build does that all the time, hence my estimate of 15 to 30 minutes
-for the whole build. The measure is 7.5 minutes with 24 cores, and 13
-minutes inside 4 cores and 8 GB ("The build as one run"). A slower drive or fewer cores make the build longer in
+for the whole build. The measure is 7.5 to 12 minutes with 24 cores, and
+13 to 14.5 minutes inside 4 cores and 8 GB, as the drive slowed ("The
+build as one run"). A slower drive or fewer cores make the build longer in
 proportion, and an encrypted drive can lower the rate. The rate of the reads
 is measured: on the development machine, whose drive is encrypted, the scan
 of ids read the 787 GB of the block files at 4.0 GB a second, with 24 tasks.
@@ -822,8 +865,12 @@ new block only at the end of its last block file, and its undo data only
 in the undo file with the number of the block file. A walk stops before a
 record that passes the end of its file, which the node may be writing,
 and the next walk starts there. On mainnet the first walk takes 4 s when
-the node's files are in the cache of the system, and 10 to 19 s when part
-of them are not.
+the node's files are in the cache of the system. It waits for the drive
+when they are not, so it reads 64 files at once on every machine
+(`BlocksFolder.walksAtOnce`), as the map of the first build does. With
+none of their pages in the cache, at about 978,280, it took 15.7 s with 8
+files at once and 4.0 s with 64 on 24 cores, and 14.4 s and 4.4 s inside
+4 cores and 8 GB, two runs each.
 
 **Which chain** (`Follow.Chain`). Each block that the walk keeps links to
 a settled block through its parents, which gives its height and the work
@@ -948,8 +995,8 @@ the join keeps them, and the files before, until it ends.
 No fold runs while a join writes: a fold writes new recent files, which
 the join reads. The join runs in the thread of the folds, after a fold,
 so a fold that falls due during a join waits for its end, and the tip
-layer holds the new blocks meanwhile. A join takes one to two minutes
-on mainnet ("Measured"), less than a block. Rejected: a fold during the join, whose blocks the
+layer holds the new blocks meanwhile. A join takes about 4 minutes on
+mainnet on the 4 cores of a server ("Measured"), less than a block. Rejected: a fold during the join, whose blocks the
 next join would take. The recent files of that fold would then hold
 blocks that the new base holds too, and each kind of record would need a
 rule for the blocks that both name.
@@ -1142,8 +1189,9 @@ decoded and joined, which makes this join longer:
 | Largest resident memory during the join | 3.0 GB | 2.7 GB |
 | Resident memory before the join | 2.1 GB | 1.9 GB |
 
-The join works in 4 threads, but each collection of the runtime stops
-all the cores of the program: on 24 cores the collector took 35 s of
+The join worked in 4 threads then, on 24 cores and on 4 ("The threads
+of a join" below), but each collection of the runtime stops all the
+cores of the program: on 24 cores the collector took 35 s of
 the run, and 18 s on 4. The most room on the drive was 67.39 GB on 24
 cores: the address file is created at the size of base and recent,
 0.42 GB more than it ends with, and the check asked 68.5 GB.
@@ -1165,7 +1213,27 @@ with it:
 | Unspent outputs | 35 ms | 33 to 273 ms | 27 ms |
 
 The questions of the whole wallet took 0.45 s before the join, and
-2.0 s at most during it. A join runs for 2 minutes about every 3 months.
+2.0 s at most during it.
+
+**The threads of a join** (`Follow.Join.joinThreads`). The join took
+those 4 cores from the questions. On 2026-12-01, inside 4 cores and 8 GB,
+copies of an index made as index D was (a first build to 968,148, then 9
+folds of 1,104 blocks to 978,084: 1.54 GB of recent files) joined while
+the same wallet asked its questions again and again, with the pages of
+the index dropped first, two runs for each count of threads:
+
+| Threads of the join | The whole join | The whole wallet during the join: median | The whole wallet during the join: most |
+|---|---|---|---|
+| 4 | 104 and 126 s | 1.05 and 1.07 s | 1.7 and 2.4 s |
+| 2 | 143 and 163 s | 0.54 and 0.55 s | 0.82 and 2.0 s |
+| 1 | 213 and 213 s | 0.46 and 0.46 s | 0.61 and 0.67 s |
+
+The wallet took 0.40 to 0.46 s before the join, and 0.33 s after it. A
+join comes once in about 3 months, and questions come all day: so a join
+takes one thread for each 4 cores of the program, at least 1 and at most
+4. On the 4 cores of a server by default, it takes 1 thread and 3.5
+minutes in place of 2, and the questions stay within 0.3 s of their time
+before the join.
 
 ## The mempool and the node
 
@@ -1295,7 +1363,11 @@ not idle: the node built an index of its own and another program read
 the chain, a load of 2 to 5 at the starts and of 0 to 7 over the hours:
 
 - **The start.** The server listened 20 to 22 s after the start: the walk
-  of the node's files and the 146 blocks of the tip layer. The whole
+  of the node's files and the 146 blocks of the tip layer. The walk then
+  read 8 files at once. In the same scope, with the node's files out of
+  the cache, the walk of `bench/Follow.hs` took 14.4 s so, and 4.4 s with
+  the 64 files at once of the program now ("Following the chain"). The
+  program itself was not timed again. The whole
   mempool, 32,093 to 32,511 transactions, was then read in 1.9 to 2.0 s:
   `/health` said `syncing` for that time, with the transactions still to
   read, and then `synced`. None was held.
@@ -2136,6 +2208,34 @@ afterwards.
   transaction that made it. Only the join of step 3 gives that number.
 - **Why the tip has no file.** It is a value in memory that is computed
   again from the node's files. So there is no undo log to keep correct.
+- **Why the runtime keeps its default options.** On 2026-12-01 the
+  options of the collector that the GHC user guide suggests were
+  measured against the defaults on mainnet, on 24 cores and inside 4
+  cores and 8 GB, with the benches of the join, the fold, the start and
+  the answers (two runs each, four for the defaults of the answers):
+
+| Measure | Default | `-AL256m` | `-A64m -n4m` | `-qn4` | `-qg` |
+|---|---|---|---|---|---|
+| A join of 1.54 GB of recent files, 24 cores | 111 and 130 s | 117 and 118 s | 105 and 109 s | 95 and 102 s | 97 and 99 s |
+| A fold of 144 blocks, 24 cores | 35 and 37 s | 37 and 37 s | | 23 and 25 s | 22 and 23 s |
+| A fold of 144 blocks, 4 cores | 21 and 22 s | 21 and 23 s | | the default | |
+| The start of `bench/Follow.hs`, 24 cores | 12.0 and 12.2 s | 11.5 and 11.5 s | | 10.7 and 10.8 s | 10.7 and 10.8 s |
+| 1,000 transactions whole, by 100, 24 cores | 147 to 182 ms | 160 and 163 ms | 179 and 181 ms | 266 and 283 ms | 307 and 308 ms |
+| 1,000 transactions whole, by 100, 4 cores | 234 and 335 ms | 232 and 236 ms | 301 and 303 ms | the default | 308 and 309 ms |
+
+A larger limit of large objects (`-AL`) changed nothing but the start, by
+0.6 s. A larger allocation area cut the collections of a join from 71,000
+to 2,000, but the join held 5.2 GB in place of 2.8, and the questions
+slowed inside 4 cores. Fewer threads of collection (`-qn4`), or one
+(`-qg`), made the folds, the joins and the start faster on 24 cores,
+where each collection stops 24 threads: a run of the bench that folds
+spent 13.7 s in the collector on 24 cores, and 5.6 to 5.8 s on 4. But
+they slowed the question that reads 100 transactions at once, which runs
+on many cores, by 65 to 90%. The server answers, folds and joins on 4
+cores by default (`--cores`), where `-qn4` is what the runtime does
+anyway, and `-qg` is slower: so the defaults stay. A server that is given
+many cores, and whose folds matter more than its reads of many
+transactions, can take `+RTS -qn4`.
 
 ## Decisions for you
 

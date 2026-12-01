@@ -7,8 +7,9 @@ formats themselves are in the module headers and in
 
 ## Using the readers
 
-- The map of a folder: `openBlocksFolder net path`, `surveyFolder n folder`,
-  then `chainTo tip tree pairing` with the node's best block, or `bestChain
+- The map of a folder: `openBlocksFolder net path`, `surveyFolder
+  walksAtOnce folder` (fewer files at once make a cold map up to 7 times
+  slower), then `chainTo tip tree pairing` with the node's best block, or `bestChain
   tree pairing` without it. Read the `ChainMap` with `chainBlock`,
   `chainBlocks`, `chainTip`, `chainByFile`: `b.block.*`, and `b.undo` is the
   place of the undo record.

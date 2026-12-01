@@ -49,6 +49,9 @@ the chain"; each module header says why it is built as it is.
   still compares the answers with the tip layer.
 - A part of the follower alone (the walk, `chainAbove`, `summarise`): a
   throwaway program, as the working notes say for a timing.
+- `follow` folds only when the tip layer holds `--keep` + `--fold`
+  blocks: with fewer above the settled ones, lower `--keep`, or the run
+  ends without a fold and prints no `fold step`.
 
 ## The join of base and recent
 
@@ -56,8 +59,9 @@ the chain"; each module header says why it is built as it is.
   reached on regtest. The regtest file of ids is one bucket, and the
   address file one part unless `partBytes = 1`, which makes a part of
   each block: the only way to test the turn of the parts there.
-- On mainnet a join leaves no recent file: make a copy (`cp -r`, 95 GB,
-  2.5 minutes) of a followed index for each run. `follow ... --join`
+- On mainnet a join leaves no recent file: for each run, `cp -al` a
+  followed index whose files are `chmod a-w`. A join writes new files and
+  deletes names, never in place: the links take no room of their own. `follow ... --join`
   times each step; `answers ... --follow --join MODE` asks a mode again
   and again during a join. Compare with a first build at the height of
   the last fold: `txids-base-H` is `txids`, and so on; the manifest
@@ -65,8 +69,10 @@ the chain"; each module header says why it is built as it is.
 - Recent files near 2 GiB: a first build 9,936 blocks below the best block
   (`--unsettled`), then `follow` without `--join`: 69 folds, 31 minutes on
   24 cores, 1.5 GB of recent files. Copy that index before each join.
-- A join on 24 cores is slower than on 4: each collection of the runtime
-  stops every core. Time both.
+- A join or a fold on 24 cores is slower than on 4: each collection of
+  the runtime stops every core (`+RTS -qn4` takes most of it back, see
+  "Why the runtime keeps its default options" of `architecture.md`).
+  Time both.
 
 ## Traps that cost a measure
 

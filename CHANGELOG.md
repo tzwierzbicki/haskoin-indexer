@@ -93,8 +93,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `--build-cores`.
 - The join of base and recent: when the files that the daily folds write
   hold 2 GiB, the indexer writes them and its base files into new base
-  files, the same bytes as a first build at that height, in one to two
-  minutes on mainnet, while it answers from the files before. It first
+  files, the same bytes as a first build at that height, in a few
+  minutes on mainnet, while it answers from the files before with most
+  of its cores. It first
   checks that the drive has the room for the second copy, and logs what
   it lacks instead of filling the drive. A stop at any point leaves an
   index that answers, and the next start deletes what is left over.

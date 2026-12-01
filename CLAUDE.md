@@ -162,6 +162,8 @@ Read a file before any work on what its line names.
   type of this library imports the type with `(..)`.
 - For a timing, compile a throwaway program apart: `stack exec -- ghc -O2
   -optc-O2 -threaded -XGHC2024 -isrc -Icbits -outputdir DIR prog.hs cbits/*.c`.
+- Timings that read or write the drive drift slower run after run (whole
+  builds: 574 to 732 s in one night): run variants in turn, A B B A.
 - A haskoin-core hash has no exported constructor: `decode` its 32 bytes, or
   read hex (`Hash256` in the order of the hash, `TxHash` reversed).
 - hspec: data loaded inside `ioProperty` is loaded for every case. Load it

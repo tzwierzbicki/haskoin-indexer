@@ -57,6 +57,8 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   MemorySwapMax=0 taskset -c 0-3 BINARY ... +RTS -N4`.
 - `wallet` picks paid addresses with 20 transactions at most: an output
   picked at random pays a busy address more often than not.
+  `--join` picks them again at each round, from 500 whole blocks, so a
+  round is that load too: pick and questions allocate about 21 GB.
 - `bench/check/answers_check.py` checks the JSON of the `show-*` modes
   against the bytes of the blocks, with a parser of its own. Run it with
   `python3 -I`; 23 blocks and 25 addresses took 13 minutes. Another
