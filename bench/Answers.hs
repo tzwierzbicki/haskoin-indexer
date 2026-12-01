@@ -7,22 +7,24 @@
 -- reads at a place of a large file against the same file mapped in
 -- memory.
 --
--- > answers BLOCKS INDEX [--cold] [--reads N] [--follow [--best HASH] [--join]] MODE ...
+-- > answers BLOCKS INDEX [--network NAME] [--cold] [--reads N] [--follow [--best HASH] [--join]] MODE ...
 --
--- BLOCKS is the blocks folder of a mainnet node, and INDEX the folder of
--- the index. With @--cold@, the pages of every file of the index and of
--- the node that the system holds in memory are dropped before each
--- measure (@posix_fadvise@, which changes no file). @--reads N@ is the
--- count of reads at once of the index, 32 when it is not given. With
--- @--follow@, the follower of the chain ("Haskoin.Indexer.Follow") opens
--- the index and makes the tip layer of the blocks of the node's files
--- above it, and the questions take its layers. @--best HASH@ names its
--- best block, which is the one with the most work without it. With
--- @--join@, the follower also joins the base and recent files of the
--- index into a new base ('joinBeside'), and the mode runs once before the
--- join, again and again while the join runs, and once after it: the cost
--- of the answers while a join reads and writes the drive. A follower can
--- fold and join, and so write the index: give it a copy.
+-- BLOCKS is the blocks folder of a node, and INDEX the folder of the index.
+-- The node is one of mainnet, or of the network that @--network@ names by
+-- the names of haskoin-store, such as @btctest4@: the modes @show-*@ print
+-- its addresses. With @--cold@, the pages of every file of the index and of
+-- the node that the system holds in memory are dropped before each measure
+-- (@posix_fadvise@, which changes no file). @--reads N@ is the count of
+-- reads at once of the index, 32 when it is not given. With @--follow@, the
+-- follower of the chain ("Haskoin.Indexer.Follow") opens the index and
+-- makes the tip layer of the blocks of the node's files above it, and the
+-- questions take its layers. @--best HASH@ names its best block, which is
+-- the one with the most work without it. With @--join@, the follower also
+-- joins the base and recent files of the index into a new base
+-- ('joinBeside'), and the mode runs once before the join, again and again
+-- while the join runs, and once after it: the cost of the answers while a
+-- join reads and writes the drive. A follower can fold and join, and so
+-- write the index: give it a copy.
 --
 -- The modes:
 --
@@ -93,7 +95,8 @@ import Haskoin.Indexer.Layers (Layers (..), confirmed, settledLayers)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (SettledTx (..), readTx)
-import Haskoin.Network.Constants (btc)
+import Haskoin.Network.Constants (btc, netByName)
+import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreOutput (..), Transaction (..), TxRef (..))
 import Haskoin.Util.Marshal (marshalJSON)
 import Data.ByteString.Lazy.Char8 qualified as BL
@@ -121,7 +124,7 @@ main = do
         when run.cold (dropPages blocks folder)
         placeReads folder way (read count) (read threads) (read seed)
       _ -> do
-        node <- openBlocksFolder btc blocks
+        node <- openBlocksFolder run.net blocks
         let settings = Settings {folder, readsAtOnce = run.atOnce}
         when run.cold (dropPages blocks folder)
         start <- getMonotonicTimeNSec
@@ -142,23 +145,24 @@ main = do
           line "memory of the open index: largest live data while it opened (bytes)" peak
           line "memory of the open index: resident (bytes)" rss
           let cold = when run.cold (dropPages blocks folder)
+              net = run.net
+              addressesOf names = maybe (die ("an address of " <> net.name)) pure (mapM (textToAddr net . T.pack) names)
           case run.mode of
             ["questions", seed] -> questions cold layers (read seed)
-            ["wallet", count, used, seed] -> wallet cold layers (read count) (read used) (read seed)
-            ["address", key] -> address cold layers key
-            "show-txs" : ids -> showTxs layers =<< maybe (die "an id is 64 hex digits") pure (mapM (hexToTxHash . T.pack) ids)
-            ["show-random", count, seed] -> showTxs layers =<< randomTxids layers (randoms (read seed)) (read count)
-            "show-blocks" : heights -> showBlocks layers (map read heights)
+            ["wallet", count, used, seed] -> wallet cold net layers (read count) (read used) (read seed)
+            ["address", key] -> address cold net layers key
+            "show-txs" : ids -> showTxs net layers =<< maybe (die "an id is 64 hex digits") pure (mapM (hexToTxHash . T.pack) ids)
+            ["show-random", count, seed] -> showTxs net layers =<< randomTxids layers (randoms (read seed)) (read count)
+            "show-blocks" : heights -> showBlocks net layers (map read heights)
             "show-raw" : ids -> showRaw layers =<< maybe (die "an id is 64 hex digits") pure (mapM (hexToTxHash . T.pack) ids)
-            "show-address" : names -> mapM_ (showAddress layers) =<< addressesOf names
-            ["show-wallet", count, used, seed] -> showWallet layers (read count) (read used) (read seed)
-            "show-balance" : names -> mapM_ (\balance -> BL.putStr (marshalJSON btc balance) >> putStrLn "") =<< orDie . balances layers =<< addressesOf names
+            "show-address" : names -> mapM_ (showAddress net layers) =<< addressesOf names
+            ["show-wallet", count, used, seed] -> showWallet net layers (read count) (read used) (read seed)
+            "show-balance" : names -> mapM_ (\balance -> BL.putStr (marshalJSON net balance) >> putStrLn "") =<< orDie . balances layers =<< addressesOf names
             _ -> die usage
           line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
     Nothing -> die usage
   where
-    addressesOf names = maybe (die "an address of mainnet") pure (mapM (textToAddr btc . T.pack) names)
-    usage = "answers BLOCKS INDEX [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | reads pread|mmap COUNT THREADS SEED)"
+    usage = "answers BLOCKS INDEX [--network NAME] [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | reads pread|mmap COUNT THREADS SEED)"
 
 -- | Runs the measures of a mode on the layers of a follower before a
 -- join, again and again while the join runs, and once after it.
@@ -183,13 +187,14 @@ duringJoin follower measures = do
   withLayers follower measures
 
 -- | What the command line asks.
-data Run = Run {cold :: Bool, atOnce :: Int, follow :: Bool, join :: Bool, named :: Maybe BlockHash, mode :: [String]}
+data Run = Run {net :: Network, cold :: Bool, atOnce :: Int, follow :: Bool, join :: Bool, named :: Maybe BlockHash, mode :: [String]}
 
 -- | The folders and the run of a command line.
 options :: [String] -> Maybe (FilePath, FilePath, Run)
-options (blocks : folder : rest) = (blocks,folder,) <$> go Run {cold = False, atOnce = 32, follow = False, join = False, named = Nothing, mode = []} rest
+options (blocks : folder : rest) = (blocks,folder,) <$> go Run {net = btc, cold = False, atOnce = 32, follow = False, join = False, named = Nothing, mode = []} rest
   where
     go run = \case
+      "--network" : name : more -> netByName name >>= \net -> go run {net} more
       "--cold" : more -> go run {cold = True} more
       "--reads" : n : more -> go run {atOnce = read n} more
       "--follow" : more -> go run {follow = True} more
@@ -267,9 +272,9 @@ randomTxids layers numbers count =
     (.txid) <$> readTx (confirmed layers) TxsFile (fromIntegral (number `mod` fromIntegral (confirmed layers).txCount))
 
 -- | The load of a wallet that syncs: see the head of the module.
-wallet :: IO () -> Layers -> Int -> Int -> Word64 -> IO ()
-wallet cold layers count used seed = do
-  (paid, addresses) <- walletAddresses layers count used seed
+wallet :: IO () -> Network -> Layers -> Int -> Int -> Word64 -> IO ()
+wallet cold net layers count used seed = do
+  (paid, addresses) <- walletAddresses net layers count used seed
   line "largest resident memory after the choice of the addresses (bytes)" =<< statusBytes "VmHWM"
   printf "wallet: %d addresses, %d of them paid\n" (length addresses) (length paid)
   _ <- measured cold "balances, by 100 addresses" (forM (chunks 100 addresses) (orDie . balances layers))
@@ -283,9 +288,9 @@ wallet cold layers count used seed = do
 
 -- | The addresses of the wallet of a mode @wallet@: those that were paid,
 -- and all of them, the paid ones each followed by 9 that never were.
-walletAddresses :: Layers -> Int -> Int -> Word64 -> IO ([Address], [Address])
-walletAddresses layers count used seed = do
-  paid <- paidAddresses layers (randoms seed) used
+walletAddresses :: Network -> Layers -> Int -> Int -> Word64 -> IO ([Address], [Address])
+walletAddresses net layers count used seed = do
+  paid <- paidAddresses net layers (randoms seed) used
   let unused = [WitnessPubKeyAddress (either error id (decode (BS.pack (take 20 (bytesOf r))))) | r <- take (count - length paid) (randoms (seed + 1))]
   pure (paid, interleave paid unused)
   where
@@ -296,10 +301,10 @@ walletAddresses layers count used seed = do
 -- | The addresses of the wallet of a mode @wallet@, one on each line, a
 -- paid one with @paid@ after it: for a load of the same wallet over
 -- HTTP (@bench\/http_load.py@).
-showWallet :: Layers -> Int -> Int -> Word64 -> IO ()
-showWallet layers count used seed = do
-  (paid, addresses) <- walletAddresses layers count used seed
-  forM_ addresses $ \one -> putStrLn (maybe "" T.unpack (addrToText btc one) <> (if one `elem` paid then " paid" else ""))
+showWallet :: Network -> Layers -> Int -> Int -> Word64 -> IO ()
+showWallet net layers count used seed = do
+  (paid, addresses) <- walletAddresses net layers count used seed
+  forM_ addresses $ \one -> putStrLn (maybe "" T.unpack (addrToText net one) <> (if one `elem` paid then " paid" else ""))
 
 -- | Lists of so many items, the last one shorter.
 chunks :: Int -> [a] -> [[a]]
@@ -311,8 +316,8 @@ chunks size = \case
 -- most, as the addresses of a wallet have: an output picked at random
 -- pays a busy address more often than not, and such an address is
 -- measured by itself ('address').
-paidAddresses :: Layers -> [Word64] -> Int -> IO [Address]
-paidAddresses layers numbers count = do
+paidAddresses :: Network -> Layers -> [Word64] -> Int -> IO [Address]
+paidAddresses net layers numbers count = do
   candidates <-
     fmap (nubOrd . concat) . orDie . runLookup $
       forM (take count numbers) $ \number -> do
@@ -323,40 +328,40 @@ paidAddresses layers numbers count = do
           Just entry -> do
             txs <- wholeBlock index height entry
             -- Forced here, or each block stays in memory until the end
-            lift (evaluate (force (take 10 [found | tx <- drop 1 txs, output <- take 1 tx.tx.outputs, Right found <- [scriptToAddressBS btc output.script]])))
+            lift (evaluate (force (take 10 [found | tx <- drop 1 txs, output <- take 1 tx.tx.outputs, Right found <- [scriptToAddressBS net output.script]])))
   found <- orDie (balances layers candidates)
   pure (take count [one | (one, balance) <- zip candidates found, balance.txs <= 20])
 
 -- | Prints a transaction of the answers in JSON, on a line.
-printTx :: Transaction -> IO ()
-printTx tx = BL.putStr (marshalJSON btc tx) >> putStrLn ""
+printTx :: Network -> Transaction -> IO ()
+printTx net tx = BL.putStr (marshalJSON net tx) >> putStrLn ""
 
 -- | Prints the transactions of ids, then those that spend their outputs.
-showTxs :: Layers -> [TxHash] -> IO ()
-showTxs layers ids = do
+showTxs :: Network -> Layers -> [TxHash] -> IO ()
+showTxs net layers ids = do
   txs <- orDie (transactions layers ids)
-  mapM_ printTx txs
-  printSpenders layers txs
+  mapM_ (printTx net) txs
+  printSpenders net layers txs
 
 -- | Prints the transactions that spend the outputs of transactions, each
 -- once.
-printSpenders :: Layers -> [Transaction] -> IO ()
-printSpenders layers txs = do
+printSpenders :: Network -> Layers -> [Transaction] -> IO ()
+printSpenders net layers txs = do
   putStrLn "-- spenders"
-  mapM_ printTx =<< orDie (transactions layers (nubOrd [spender.txid | tx <- txs, output <- tx.outputs, Just spender <- [output.spender]]))
+  mapM_ (printTx net) =<< orDie (transactions layers (nubOrd [spender.txid | tx <- txs, output <- tx.outputs, Just spender <- [output.spender]]))
 
 -- | Prints the blocks at heights without their transactions, then every
 -- transaction of each block and the transactions that spend their
 -- outputs.
-showBlocks :: Layers -> [BlockHeight] -> IO ()
-showBlocks layers heights = do
+showBlocks :: Network -> Layers -> [BlockHeight] -> IO ()
+showBlocks net layers heights = do
   blocks <- orDie (blocksAtHeights layers CoinbaseOnly heights)
-  forM_ blocks $ \block -> BL.putStr (marshalJSON btc block) >> putStrLn ""
+  forM_ blocks $ \block -> BL.putStr (marshalJSON net block) >> putStrLn ""
   forM_ blocks $ \block -> do
     printf "-- block %d\n" block.height
     txs <- maybe (die "a block has no transactions") pure =<< orDie (blockTransactions layers (headerHash block.header))
-    mapM_ printTx txs
-    printSpenders layers txs
+    mapM_ (printTx net) txs
+    printSpenders net layers txs
 
 -- | Prints the raw transactions of ids in hex, one on each line.
 showRaw :: Layers -> [TxHash] -> IO ()
@@ -366,23 +371,23 @@ showRaw layers ids = mapM_ (putStrLn . T.unpack . encodeHex . encode) =<< orDie 
 -- its name, its balance, its whole history after a line @-- txs@, its
 -- unspent outputs after @-- unspent@, and the transactions of its
 -- history after @-- full@.
-showAddress :: Layers -> Address -> IO ()
-showAddress layers one = do
-  printf "-- address %s\n" (maybe "" T.unpack (addrToText btc one))
-  mapM_ (\balance -> BL.putStr (marshalJSON btc balance) >> putStrLn "") =<< orDie (balances layers [one])
+showAddress :: Network -> Layers -> Address -> IO ()
+showAddress net layers one = do
+  printf "-- address %s\n" (maybe "" T.unpack (addrToText net one))
+  mapM_ (\balance -> BL.putStr (marshalJSON net balance) >> putStrLn "") =<< orDie (balances layers [one])
   putStrLn "-- txs"
   refs <- orDie (addressTxs layers one Limits {limit = 0, offset = 0, start = Nothing})
   mapM_ (\ref -> BL.putStr (A.encode ref) >> putStrLn "") refs
   putStrLn "-- unspent"
-  mapM_ (\unspent -> BL.putStr (marshalJSON btc unspent) >> putStrLn "") =<< orDie (unspents layers [one] Limits {limit = 0, offset = 0, start = Nothing})
+  mapM_ (\unspent -> BL.putStr (marshalJSON net unspent) >> putStrLn "") =<< orDie (unspents layers [one] Limits {limit = 0, offset = 0, start = Nothing})
   putStrLn "-- full"
-  mapM_ printTx =<< orDie (transactions layers (map (.txid) refs))
+  mapM_ (printTx net) =<< orDie (transactions layers (map (.txid) refs))
 
 -- | The questions about the address of a key.
-address :: IO () -> Layers -> String -> IO ()
-address cold layers hex = do
+address :: IO () -> Network -> Layers -> String -> IO ()
+address cold net layers hex = do
   key <- maybe (die "a key is 24 hex digits") pure (keyFromHex hex)
-  one <- orDie (runLookup (addressOf layers key))
+  one <- orDie (runLookup (addressOf net layers key))
   printf "address: %s\n" (show one)
   [found] <- measured cold "balance" (orDie (balances layers [one]))
   printf "transactions %d, unspent outputs %d\n" found.txs found.utxo
@@ -417,15 +422,15 @@ keyFromHex hex
       _ -> Nothing
 
 -- | The address of a key, from an output that its record names.
-addressOf :: Layers -> AddressKey -> Lookup Address
-addressOf layers key = do
+addressOf :: Network -> Layers -> AddressKey -> Lookup Address
+addressOf net layers key = do
   let index = layers.settled
   found <- maybe (defect AddressFile "the base file has no such key") pure . (\records -> records.base) =<< findRecords index key
   -- The newest transactions of the history: the newest ones can spend
   -- from the address and not pay it
   numbers <- orDefect AddressFile =<< lift (historyNumbers index.addresses.base.file found (newest 100))
   txs <- mapM (readTx (confirmed layers) AddressFile) numbers
-  case [one | tx <- txs, output <- tx.tx.outputs, addressKey btc output.script == Just key, Right one <- [scriptToAddressBS btc output.script]] of
+  case [one | tx <- txs, output <- tx.tx.outputs, addressKey net output.script == Just key, Right one <- [scriptToAddressBS net output.script]] of
     one : _ -> pure one
     [] -> defect AddressFile "no output of the newest 100 transactions pays the key"
 

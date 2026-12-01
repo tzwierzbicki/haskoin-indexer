@@ -24,6 +24,10 @@ node sends in each case is in `test/data/sequence/README.md`.
   with `--node-rpc http://127.0.0.1:A`: it asks the node for C.
 - `python3 -B -I test/data/sequence/zmtp_record.py HOST PORT sequence
   OUT` records the channel beside the program, counters included.
+- The line of another node version, for real: a scratch copy with another
+  `Node.Version.checkedRelease`, built with `stack build` (seconds), on a
+  regtest node of your own. A stopped node deletes its cookie: the line
+  then says the cookie cannot be read, not that the RPC is unreachable.
 - `getrawtransaction TXID 2` has no `prevout` for a transaction of the
   mempool: take the spent amounts from `gettxout`, or from the parent in
   the mempool.
@@ -33,6 +37,24 @@ node sends in each case is in `test/data/sequence/README.md`.
   against a start with `--node-rpc http://127.0.0.1:1`, which has none.
 - `hw` with no proxy: `claude-notes/web.md`, "haskoin-wallet against the
   indexer"; `/health` fails until the whole mempool is read.
+
+## A trial on testnet4
+
+- A fold within the hour: `first-build BLOCKS DIR --network btctest4
+  --unsettled 242 --best HASH` (bench), then a second program on DIR with
+  `--port 3001`: it folds at its second new block. A first build with
+  `--best` at the settled height gives the flat files to `cmp`.
+- `bench/check/node_check.py URL --chain testnet4 HEIGHT...` checks the
+  running program against the RPC; `answers_check.py` and the bench
+  `answers` take `--network btctest4` after INDEX.
+- `scantxoutset` names an output by a descriptor it infers, such as
+  `rawtr(KEY)`: find its address by its script (`validateaddress`).
+- `POST /transactions` with curl needs `-H 'Content-Type: text/plain'`:
+  a form body is read as parameters (400 "Unknown parameter"), as
+  haskoin-store does.
+- Most testnet4 blocks hold the coinbase alone. Those with transactions
+  (`bits` 190215ed) came every one to two hours, with four or five empty
+  ones at once: a payment waits that long. Wait in steps under 180 s.
 
 ## haskoin-store beside a regtest node
 

@@ -55,11 +55,29 @@
 -- ('Control.Concurrent.getNumCapabilities', which @+RTS -N@ sets),
 -- unless a setting gives fewer or more. The open files are the hard
 -- limit of the process ('raiseOpenFiles'), less those that it has open.
+--
+-- == The memory that the steps free
+--
+-- The steps take their buffers with @malloc@ on many threads, and free
+-- them at the end of each task. By default, the C library of GNU gives
+-- each thread an arena of its own, and keeps what a thread frees at the
+-- end of its arena; @malloc_trim@ shrinks the end of the main arena
+-- only. The program serves after the build, and held that memory as long
+-- as it ran: 1,414 MiB after a whole build of testnet4 on 24 cores, where
+-- a start on the built index holds 329 MiB. So every program that links
+-- the library has one arena, which a constructor of
+-- @cbits\/haskoin_indexer_memory.c@ sets when the program loads, before
+-- the runtime starts its threads, and the build gives back what @malloc@
+-- holds free at its end ('giveBackFreeMemory'): the program then held 375
+-- MiB. Between the steps, a step can still take again what the steps
+-- before it freed, which its budget takes out ('residentBytes'). The C
+-- header says what was measured and rejected.
 module Haskoin.Indexer.Build.Machine
   ( readMachine,
     budgetOf,
     raiseOpenFiles,
     residentBytes,
+    giveBackFreeMemory,
 
     -- * The files of the system, read
     kibField,
@@ -127,6 +145,13 @@ groupRooms =
 -- @\/proc\/self\/status@, or 0 when the system does not say.
 residentBytes :: IO Int
 residentBytes = fromMaybe 0 <$> procKib "/proc/self/status" "VmRSS"
+
+-- | Gives the system back every whole page that @malloc@ holds free:
+-- see the head of the module. With a C library other than the one of
+-- GNU, it does nothing. @haskoin_indexer_give_back_free_memory@ of
+-- @cbits\/haskoin_indexer_memory.h@; safe, as it walks every free block.
+foreign import ccall safe "haskoin_indexer_give_back_free_memory"
+  giveBackFreeMemory :: IO ()
 
 -- | A size in kB of a file of @\/proc@, in bytes, if the file has it.
 procKib :: FilePath -> String -> IO (Maybe Int)

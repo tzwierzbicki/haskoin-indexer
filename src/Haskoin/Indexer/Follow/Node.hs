@@ -48,7 +48,9 @@
 -- writes, into a queue, so that the node drops nothing while the loop
 -- follows a block, and it connects again when the connection ends. A
 -- third asks the node every 10 s for its peers and its best header, for
--- @\/health@.
+-- @\/health@, and for its version, which the log warns of when it changes
+-- to one that the indexer is not checked against
+-- ("Haskoin.Indexer.Node.Version").
 --
 -- No timer runs beside the messages: each block comes with its message,
 -- and a lost message shows in the counter, after which the whole mempool
@@ -103,6 +105,7 @@ module Haskoin.Indexer.Follow.Node
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TQueue, TVar, atomically, check, flushTQueue, modifyTVar', newTQueueIO, newTVarIO, orElse, readTQueue, readTVar, readTVarIO, registerDelay, tryReadTQueue, writeTQueue, writeTVar)
@@ -123,7 +126,8 @@ import Haskoin.Indexer.Follow.Loop (Timing (..), followSeconds, retrySeconds)
 import Haskoin.Indexer.Layers (Layers (..), coinsOf, confirmed)
 import Haskoin.Indexer.Layers.Mempool (Coin, Member (..), Mempool, addTx, emptyMempool, mempoolSize, removeTx)
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
-import Haskoin.Indexer.Node.Rpc (NodeFacts, Rpc, RpcFailure, Snapshot (..), bestBlockHash, describeRpcFailure, mempoolEntries, mempoolSnapshot, nodeFacts, rpcAddress, sequenceAddress)
+import Haskoin.Indexer.Node.Rpc (NodeFacts, Rpc, RpcFailure, Snapshot (..), bestBlockHash, describeRpcFailure, mempoolEntries, mempoolSnapshot, nodeFacts, nodeVersion, rpcAddress, sequenceAddress)
+import Haskoin.Indexer.Node.Version (NodeVersion, versionNews)
 import Haskoin.Indexer.Node.Sequence (Change (..), Meaning (..), meaningOf)
 import Haskoin.Indexer.Node.Zmq (ZmqError (..), ZmqMessage (..), describeZmqAddress, parseZmqAddress, reachableAddress, subscribe)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
@@ -135,12 +139,16 @@ import Haskoin.Transaction.Common (OutPoint, Tx (..), TxHash, TxIn (..), decodeT
 data Node = Node
   { network :: !Network,
     rpc :: !Rpc,
+    -- | the version that the node gave before the indexer followed it,
+    -- which the log warned of already when it had to
+    version :: !(Maybe NodeVersion),
     state :: !(TVar NodeState)
   }
 
--- | The node of a network that answers on an RPC, not reached yet.
-newNode :: Network -> Rpc -> IO Node
-newNode network rpc = Node network rpc <$> newTVarIO NodeState {stage = Starting, facts = Nothing, held = 0}
+-- | The node of a network that answers on an RPC, not followed yet, with
+-- the version that it gave at the start of the program, if it answered.
+newNode :: Network -> Rpc -> Maybe NodeVersion -> IO Node
+newNode network rpc version = Node network rpc version <$> newTVarIO NodeState {stage = Starting, facts = Nothing, held = 0}
 
 -- | The RPC of the node.
 nodeRpc :: Node -> Rpc
@@ -256,7 +264,7 @@ withNodeTiming logLine node follower action = do
   queue <- newTQueueIO
   link <- Link logLine node follower queue <$> newIORef False <*> newIORef Nothing <*> newIORef 0 <*> newIORef Messages <*> newIORef Nothing <*> newIORef False
   withAsync (listen node queue) $ \_ ->
-    withAsync (watchFacts node) $ \_ ->
+    withAsync (watchFacts logLine node node.version) $ \_ ->
       action Timing {wake = wake link, pause = writeIORef link.retry True >> seconds retrySeconds}
 
 -- | The next block for the loop to follow: see the head of the module.
@@ -533,12 +541,17 @@ listen node queue = forever $ do
       Nothing -> displayException e
 
 -- | Asks the node every 10 s for its peers and its best header, for
--- @\/health@.
-watchFacts :: Node -> IO Void
-watchFacts node = forever $ do
+-- @\/health@, and for its version, given a log and the version that the
+-- node gave last: the log warns once of each new version that the
+-- indexer is not checked against.
+watchFacts :: (String -> IO ()) -> Node -> Maybe NodeVersion -> IO Void
+watchFacts logLine node before = do
   facts <- either (const Nothing) Just <$> nodeFacts node.rpc
   atomically (modifyTVar' node.state (\now -> NodeState {stage = now.stage, facts, held = now.held}))
+  version <- either (const Nothing) Just <$> nodeVersion node.rpc
+  mapM_ logLine (versionNews before =<< version)
   seconds 10
+  watchFacts logLine node (version <|> before)
 
 -- | Waits so many seconds.
 seconds :: Int -> IO ()

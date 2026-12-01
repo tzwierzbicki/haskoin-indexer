@@ -1,25 +1,30 @@
-# A check of the answers of the indexer on mainnet, which shares no code
-# with the indexer. It reads the node's block files and parses the blocks
+# A check of the answers of the indexer, which shares no code with the
+# indexer. It reads the node's block files and parses the blocks
 # itself. The index gives only where a block is: the file number, the
 # offset and the size at bytes 80, 84 and 88 of its record of 180 bytes in
 # INDEX/blocks.dat. Every fact is taken from the bytes of the block, which
 # are checked against the hash of the header, the link to the parent and
 # the merkle root.
 #
-#   python3 -I bench/check/answers_check.py ANSWERS BLOCKS INDEX HEIGHT...
+#   python3 -I bench/check/answers_check.py ANSWERS BLOCKS INDEX [--network NAME] HEIGHT...
 #
-# ANSWERS is the binary of the benchmark `answers`, whose modes show-*
-# print the answers as the JSON of haskoin-store. For each height: the
-# block and every transaction of it against its bytes, 15 random inputs
+# ANSWERS is the binary of the benchmark `answers`, whose modes show-* print
+# the answers as the JSON of haskoin-store. The node is one of mainnet, or
+# of the network that --network names, such as btctest4. For each height:
+# the block and every transaction of it against its bytes, 15 random inputs
 # against the bytes of the output that they spend, and 15 random spenders
 # against the bytes of the spender. Then 25 addresses paid in these blocks
 # with 20 transactions at most, 15 of them with unspent outputs: their
-# balance, history and unspent outputs against their transactions. Then
-# the two coinbases with a repeated id, and raw transactions.
+# balance, history and unspent outputs against their transactions. Then the
+# two coinbases of mainnet with a repeated id, and raw transactions.
 import hashlib, json, random, struct, subprocess, sys
 
 BENCH, BLOCKS, INDEX = sys.argv[1:4]
-HEIGHTS = [int(h) for h in sys.argv[4:]]
+REST = sys.argv[4:]
+NETWORK = "btc"
+if REST[:1] == ["--network"]:
+    NETWORK, REST = REST[1], REST[2:]
+HEIGHTS = [int(h) for h in REST]
 KEY = open(f"{BLOCKS}/xor.dat", "rb").read()
 failures = []
 counts = {}
@@ -158,7 +163,7 @@ def block(height):
 
 
 def bench(*args):
-    out = subprocess.run([BENCH, BLOCKS, INDEX, *args], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([BENCH, BLOCKS, INDEX, "--network", NETWORK, *args], capture_output=True, text=True, check=True).stdout
     return [line for line in out.splitlines() if line.startswith("{") or line.startswith("-- ")]
 
 
@@ -355,8 +360,9 @@ for start in range(0, len(names), 500):
 for name in holding[:15] + others[:10]:
     check_address(name)
 
-# The two pairs of coinbases with the same id: haskoin-store keeps the later
-for txid, later in [("e3bf3d07d4b0375638d5f1db5255fe07ba2c4cb067cd81b84ee974b6585fb468", 91880), ("d5d27987d2a3dfc724e359870c6644b40e497bdc0589a033220fe15429d88599", 91842)]:
+# The two pairs of coinbases of mainnet with the same id: haskoin-store
+# keeps the later
+for txid, later in [] if NETWORK != "btc" else [("e3bf3d07d4b0375638d5f1db5255fe07ba2c4cb067cd81b84ee974b6585fb468", 91880), ("d5d27987d2a3dfc724e359870c6644b40e497bdc0589a033220fe15429d88599", 91842)]:
     got = sections(bench("show-txs", txid))["head"][0]["block"]["height"]
     if got != later:
         fail(f"{txid}: in block {got}, not in the later block {later}")
@@ -366,7 +372,7 @@ for txid, later in [("e3bf3d07d4b0375638d5f1db5255fe07ba2c4cb067cd81b84ee974b658
 for h in HEIGHTS[:10]:
     txs = block(h)["txs"]
     sample = random.sample(txs, min(5, len(txs)))
-    got = [line for line in subprocess.run([BENCH, BLOCKS, INDEX, "show-raw", *[t["txid"] for t in sample]], capture_output=True, text=True, check=True).stdout.splitlines() if all(c in "0123456789abcdef" for c in line) and line]
+    got = [line for line in subprocess.run([BENCH, BLOCKS, INDEX, "--network", NETWORK, "show-raw", *[t["txid"] for t in sample]], capture_output=True, text=True, check=True).stdout.splitlines() if all(c in "0123456789abcdef" for c in line) and line]
     if got != [t["raw"].hex() for t in sample]:
         fail(f"block {h}: raw transactions differ")
     note("raw transactions checked", len(sample))

@@ -23,6 +23,12 @@
 -- nothing: the log and @\/health@ say so, the indexer follows the node's
 -- files meanwhile, and it reaches the node again by itself.
 --
+-- __The version of the node.__ The program asks the node its version
+-- before the build, and warns when it is not the release of Bitcoin Core
+-- that the indexer is checked against ("Haskoin.Indexer.Node.Version"),
+-- but goes on. The build reads only files: a node that does not answer
+-- within 5 seconds delays it no more, and the follower asks again.
+--
 -- __Cores.__ The first build and the start of the follower use every
 -- core of the machine by default (@-N@), or @--build-cores@: the runtime
 -- gets that many capabilities, and the build plans that many tasks. The
@@ -65,7 +71,8 @@ import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Index (..), describeOpenFailure)
 import Haskoin.Indexer.Settled.Index qualified as Index
-import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcAddress, newRpc)
+import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcAddress, newRpc, nodeVersion)
+import Haskoin.Indexer.Node.Version (NodeVersion, versionWarning)
 import Haskoin.Indexer.Web.Answers (followedSource, nodeAnswers)
 import Haskoin.Indexer.Web.Application (application, newGate)
 import Haskoin.Indexer.Web.Health (HealthLimits (..))
@@ -80,6 +87,7 @@ import System.Exit (exitFailure)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
 import System.Posix.Signals (Handler (..), installHandler, sigINT, sigTERM)
+import System.Timeout (timeout)
 
 main :: IO ()
 main = do
@@ -97,12 +105,22 @@ main = do
   stop <- newIORef (stopping >> throwTo thread UserInterrupt)
   mapM_ (\signal -> installHandler signal (Catch (join (readIORef stop))) Nothing) [sigINT, sigTERM]
   stopped <- try $ do
+    started <- startVersion rpc
     build options node index
-    serve options node index (Linking rpc (describeRpcAddress rpcAddress)) (writeIORef stop)
+    serve options node index (Linking rpc (describeRpcAddress rpcAddress) started) (writeIORef stop)
   case stopped of
     Left UserInterrupt -> putStrLn "Stopped."
     Left other -> throwIO other
     Right () -> pure ()
+
+-- | The version of the node, if its RPC answers within 5 seconds, after
+-- the line that warns of a version that the indexer is not checked
+-- against.
+startVersion :: Rpc -> IO (Maybe NodeVersion)
+startVersion rpc =
+  timeout 5000000 (nodeVersion rpc) >>= \case
+    Just (Right said) -> Just said <$ mapM_ (hPutStrLn stderr) (versionWarning said)
+    _ -> pure Nothing
 
 -- | Builds the index when it has no manifest, and tidies the temporary
 -- files of a build that ended otherwise.
@@ -142,10 +160,12 @@ hasBlockFiles folder = do
   exists <- doesDirectoryExist folder
   if exists then any ("blk" `isPrefixOf`) <$> listDirectory folder else pure False
 
--- | The RPC of the node, and how the program names it.
+-- | The RPC of the node, how the program names it, and the version that
+-- the node gave at the start.
 data Linking = Linking
   { rpc :: !Rpc,
-    described :: !String
+    described :: !String,
+    version :: !(Maybe NodeVersion)
   }
 
 -- | Starts the follower of the index, and serves its answers until a
@@ -175,7 +195,7 @@ serve options node index linking onSignal = do
 serveFollower :: Options -> Int -> Linking -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
 serveFollower options cores linking follower onSignal = do
   logLock <- newMVar ()
-  node <- newNode options.network linking.rpc
+  node <- newNode options.network linking.rpc linking.version
   gate <- newGate
   -- What closes the server, once it listens
   closer <- newEmptyMVar

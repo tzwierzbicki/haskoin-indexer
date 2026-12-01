@@ -98,3 +98,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   checks that the drive has the room for the second copy, and logs what
   it lacks instead of filling the drive. A stop at any point leaves an
   index that answers, and the next start deletes what is left over.
+- The indexer is checked against Bitcoin Core 32.1. It asks the node its
+  version at its start and while it serves, and warns with one line, but
+  goes on, when the node is another release or not Bitcoin Core. The
+  README says how to configure the node, with one network or two on one
+  machine.

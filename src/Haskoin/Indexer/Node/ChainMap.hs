@@ -212,6 +212,7 @@ module Haskoin.Indexer.Node.ChainMap
     bestChain,
     chainTo,
     MapError (..),
+    describeMapError,
     chainLength,
     chainBlock,
     chainBlocks,
@@ -241,7 +242,8 @@ import Data.Ord (Down (..))
 import Data.Serialize (Serialize, decode, encode)
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
-import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerHash)
+import Data.Text qualified as T
+import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex, headerHash)
 import Haskoin.Block.Headers (headerWork)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Node.BlockFiles (BlockRecord (..), Place (..))
@@ -311,6 +313,15 @@ data MapError
     -- record.
     NoUndoRecord !BlockHash
   deriving (Eq, Show)
+
+-- | A sentence that says why the files give no map of the chain.
+describeMapError :: MapError -> String
+describeMapError = \case
+  NoFirstBlock -> "The node's block files do not hold the first block of the network: the node is pruned, or the files are those of another network. The indexer needs every block, from the first."
+  UnknownTip hash -> "Block " <> hex hash <> " is not in the node's block files, or does not link to the first block."
+  NoUndoRecord hash -> "Block " <> hex hash <> " has no undo data in the node's files: the node had not written it yet when they were read. Start again."
+  where
+    hex = T.unpack . blockHashToHex
 
 -- | What a cell holds for "no row" or "no height".
 none :: Int

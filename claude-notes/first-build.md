@@ -103,10 +103,10 @@ build". The formats of the settled files have their own note.
   cores look faster than they are.
 - The bench resets the peak at each step: the peak of the build is the
   largest `step N: peak` line, not the maximum of `/usr/bin/time -v`.
-- A step starts with what the steps before left in the process, about 1
-  GB inside 4 cores. `FirstBuild.stepMemory` takes it out of the budget
-  but leaves step 4 its largest bucket. glibc keeps what threads free in
-  its arenas: `malloc_trim` gave none of 860 MB back in a test program.
+- A step starts with what the steps before left: about 1 GB inside 4
+  cores on mainnet, with an arena for each thread. `FirstBuild.stepMemory`
+  takes it out but leaves step 4 its largest bucket. `malloc_trim` never
+  shrinks the arena of a thread: one arena (`cbits/haskoin_indexer_memory.h`).
 - A number bound without `!` in an IO loop becomes a heap value. Find it
   with `ghc -ticky -ticky-allocd`, `+RTS -rFILE` and `-ddump-stg-final`.
 - `/tmp` is memory: the output of a run goes to a drive, deleted after.

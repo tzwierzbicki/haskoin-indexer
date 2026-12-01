@@ -300,6 +300,12 @@ spec = do
       pairing <- loadPairing
       let unknown = blockHash "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"
       chainTo unknown tree pairing `shouldBe` Left (UnknownTip unknown)
+    it "describes a best block that is not in the files by its hash" $
+      describeMapError (UnknownTip (blockHash "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"))
+        `shouldBe` "Block 000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f is not in the node's block files, or does not link to the first block."
+    it "describes a block of the chain without undo data by its hash, as one that the node has not written yet" $
+      describeMapError (NoUndoRecord (blockHash "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"))
+        `shouldBe` "Block 000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f has no undo data in the node's files: the node had not written it yet when they were read. Start again."
     it "refuses stale blocks 51 and 212 as best block, as the node never connected them" $ do
       tree <- loadTree
       pairing <- loadPairing

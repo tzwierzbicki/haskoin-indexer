@@ -158,6 +158,10 @@ spec = do
         survey.strangeEnds `shouldBe` [("blk00000.dat", 55567)]
         chainLength (bestChain survey.tree survey.pairing) `shouldBe` 128
 
+  describe "describeSurveyError" $
+    it "names the byte and the number of the file of a record that passes the end of its file" $
+      describeSurveyError (Damaged (TruncatedRecord 1 0)) `shouldBe` "A record at byte 0 of the node's block or undo file number 1 passes the end of the file."
+
   describe "pairAgain" $ do
     it "gives by the checksums the pairing that the order gave for file 2" $ do
       folder <- openBlocksFolder btcRegTest blocksFolder

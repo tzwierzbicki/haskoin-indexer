@@ -699,6 +699,30 @@ of 16 threads at 6 MB, but it made 25 MB buffers that 4 threads took,
 filled and freed 6 to 12 times slower, and its cost on a whole build is
 not measured.
 
+**One arena, given back at the end.** `malloc_trim` gives back the free
+blocks inside every arena, but it shrinks the end of the main arena
+only, and what the threads of a step free stays at the end of their own
+arenas. The program serves after the build, so it kept that memory as
+long as it ran: on testnet4, 1,414 MiB after a build on 24 cores and 721
+MiB inside 4 cores and 8 GB, where a start on the built index holds 329
+MiB, and 1,119 and 720 MiB with `malloc_trim` at the end of the build.
+So every program that links the library has one arena, which every
+thread shares: a constructor of `cbits/haskoin_indexer_memory.c` sets
+it when the program loads, before the runtime starts its threads, since
+a thread keeps the arena of its first `malloc`. Set at the start of the
+build instead, it left 1,266 MiB. The build gives back what `malloc`
+holds free at its end (`Build.Machine.giveBackFreeMemory`). The program
+then held 375 and 241 MiB after the build, which took 11.3 and 11.9
+seconds, as the others, and wrote the same bytes. In a program of 16
+threads that took, filled and freed 1 to 24 MB at a time, one arena left
+2 MiB after `malloc_trim`, where the default left 386 MiB, and ran 0 to
+20% slower, where the fixed threshold ran 3 times slower; with 4 threads
+and 25 MB buffers, one arena ran as fast as the default, and the fixed
+threshold 6 times slower. Between the steps, a step still takes again
+what the steps before it freed, so the budget of a step is as above. The
+measures of mainnet were made with an arena for each thread, and are not
+measured again with one.
+
 ### Expected cost of the first build
 
 | | Amount |
@@ -1159,8 +1183,9 @@ The indexer talks to the node in three ways:
   the ids of the mempool and the sequence of its next change;
   `getrawtransaction` and `getmempoolentry`, a transaction and the second
   it came, 500 in one request; `getconnectioncount` and
-  `getblockchaininfo` every 10 s, for `/health`; `sendrawtransaction` for
-  `POST /transactions`. The RPC gives the reason when the node refuses a
+  `getblockchaininfo` every 10 s, for `/health`; `getnetworkinfo` at the
+  start and every 10 s, for the version of the node (decision 2);
+  `sendrawtransaction` for `POST /transactions`. The RPC gives the reason when the node refuses a
   transaction, which a peer never learns. The indexer reads the node's
   cookie file at each request, so the user sets no password, and a node
   that starts again is reached with its new cookie.
@@ -1792,6 +1817,128 @@ passed it. The address file holds 159,858,066
 of the unspent outputs, 18,401,631.51921205 BTC, and the 2,635,195
 others, 1,717,153.95351267 BTC, have no address.
 
+### The trial on testnet4
+
+The first trial on a public chain with payments: testnet4, beside a node
+of Bitcoin Core 32.1 on the same machine, with the release build and the
+option `--net btctest4` alone, which finds the node's files, its RPC and
+its ZeroMQ channel. The chain held 164,068 blocks at the first build,
+14,953,122 transactions and 57,486,719 outputs, in 94 block files and
+13.8 GB. The node's best block was 164,167, so the index took blocks 0
+to 164,067.
+
+**The first build.** Each run started from an empty folder, with the
+node's files dropped from the page cache, while the node ran. The small
+machine is the scope of "The build as one run". There were eight runs on
+each machine, with the ways of `malloc` that "The build as one run"
+compares, which changed neither the times nor the most memory. The load
+average before the runs was 0.7 to 4.1.
+
+| | 24 cores | 4 cores, 8 GB allowed |
+|---|---|---|
+| Map | 0.7 seconds | 1.3 seconds |
+| Reading the blocks (step 2) | 5.4 to 6.8 seconds | 5.9 to 6.1 seconds |
+| The spenders (step 3) | 1.6 to 2.3 seconds | 1.1 to 1.2 seconds |
+| The ids (step 5) | 0.3 to 0.4 seconds | 0.3 seconds |
+| The addresses (step 4) | 1.7 to 1.9 seconds | 2.9 to 3.0 seconds |
+| Whole build | 10.1 to 12.2 seconds | 11.7 to 12.1 seconds |
+| Most memory | 5.0 to 5.4 GiB | 1.35 to 1.47 GiB |
+| Memory of the program after the build | 375 MiB | 241 MiB |
+| Room on the drive at the peak | 2.82 GiB | 2.82 GiB |
+
+The memory after the build is that of the build with one arena, which
+gives back what `malloc` holds free at its end ("The build as one run").
+Three builds at 164,067 wrote the same bytes, on 24 and on 4 cores, and
+so did the two builds of each way of `malloc`, at 164,074 to 164,076.
+The index at 164,067 is 992,266,613 bytes: 431.5 MB of addresses, 229.9
+MB of `spenders.dat`, 179.4 MB of ids, 119.6 MB of `txs.dat`, 29.5 MB of
+`blocks.dat`, and 2.2 MB of the tables of the two sorted files.
+
+**Totals against the node.** At 164,067, `totals_check` gives the
+numbers of `gettxoutsetinfo none 164067` to the satoshi:
+
+| | The node and the index |
+|---|---|
+| Hash of the block | `0000000000eb340809f2101740ce4ba79cf7c391eb5be462d6525205d56e39fa` |
+| Unspent outputs (`txouts`) | 14,304,891 |
+| Their amount (`total_amount`) | 7,256,200.89461911 BTC |
+| Never stored, up to the block (`total_unspendable_amount`) | 947,199.10538089 BTC |
+
+The address file holds 14,293,272 of the unspent outputs,
+7,256,000.72151861 BTC, and the 11,619 others, 200.17310050 BTC, have no
+address. The amount never stored is 50 BTC of the first block,
+946,899.06224078 BTC of unspendable scripts, which testnet4 burns in
+large amounts, and 250.04314011 BTC that miners did not claim.
+
+**Answers against the bytes and the node.** `answers_check.py`, with
+`--network btctest4`, checked 27 blocks from the first one to the last
+settled one: 2,954 transactions against their bytes, 264 inputs and 159
+spenders against the bytes of the other transaction, 30 raw
+transactions, and 25 addresses: no failure. `bench/check/node_check.py`
+asks the running program and the node's RPC: each block of a list
+against `getblock`, each of its transactions against `getblock HASH 3`,
+with the amount and script of each spent output from the node's undo
+data, and 40 addresses that the blocks pay against `scantxoutset`. On 14
+blocks of the settled files and of the tip layer, 2,709 transactions,
+5,002 inputs and 40 addresses: no failure.
+
+**A fold.** A second program served an index built with 242 blocks in
+its tip layer, `first-build --unsettled 242`, so that its second new
+block made a fold of 144 blocks. It folded at the arrival of block
+164,169, and settled the blocks up to 164,069. Its `txs.dat`,
+`spenders.dat` and `blocks.dat` are then those of a first build at
+164,069, byte for byte, and the totals at 164,069 are those of the node.
+The bench `answers` gave the same answers from both indexes for 146
+blocks around the fold with their 9,122 transactions, and for 60 of
+their addresses, and `node_check.py` on 8 blocks on both sides of the
+fold found no failure. The program with one arena ("The build as one
+run") folded 144 blocks at its start, from an index with 250 blocks in
+its tip layer: its flat files are those of a first build at 164,070,
+and it held 374 MiB at most.
+
+**Following.** The program followed the node from 00:32 to 04:05
+on 1 December 2026, through blocks 164,168 to 164,194, and started
+again four times on the built index, for new builds of the program: each
+start read the node's whole mempool, 14 to 77 transactions, within the
+second. Most blocks of testnet4 came every 20 minutes and held the
+coinbase alone. The blocks with transactions came every one to two
+hours, at a higher difficulty, three times with four or five empty
+blocks right behind them in the same two seconds, dated up to 2 hours
+ahead (edge case 20). A watch compared the program with the node:
+every 20 seconds the best block, at each new block the last 30 heights
+by hash, every hour the last 300, and every 10 minutes `/health` and the
+mempool against `getrawmempool`. Every check agreed: the same blocks,
+`/health` 200, no transaction of the node's mempool missing and none left
+over. The node did not reorganise. The program held 329 to 338 MiB after
+each start on the built index, and no more after hours. The program of
+the fold followed beside it from 00:42 to 04:05, and held 328 MiB at the
+end. The node gave the
+version 320100, `/Satoshi:32.1.0/`, so the program wrote no line on it
+(decision 2). `node_check.py` found no failure in two more runs, on
+blocks of the files and of the tip layer: 9 blocks, 357 transactions and
+1,999 inputs, then 3 blocks, 157 transactions and 485 inputs, with 40
+addresses each time.
+
+**A wallet.** A wallet of `hw` held test coins of the user: 100,000 and
+75,020 satoshis to its first address, confirmed at 164,169. Through the
+indexer alone, `hw` synced, and published T1, which paid 30,000 to a new
+address of the wallet and 68,872 of change, for a fee of 1,128 (141 vB ×
+8 sat/vB), then T2, which spent the unconfirmed change of T1: 20,000 and
+47,744 of change, for the same fee. Both confirmed in block 164,181. At
+each stage, unconfirmed and then confirmed, the balances and unspent
+outputs of the five addresses of the wallet were those worked out by
+hand by the rule of haskoin-store, on both programs, and each unspent
+output was unspent at the node. `hw sendall` then sent every coin back to
+the user: 172,764 satoshis less a fee of 2,512 (314 vB × 8 sat/vB),
+170,252 in one output, in transaction
+`4047fc3c8f6935a67b009a5f08698356929ee4fef7fc572e4d79eb0ae6cc2130`,
+confirmed in block 164,190. The node then had none of the outputs of the
+wallet unspent, and `hw` showed no coin. A transaction that the wallet
+had signed before, on an output that the return spent, got 400 and the
+reason of the node: `A node refused the transaction:
+bad-txns-inputs-missingorspent`. Neither the indexer nor `hw` showed it
+afterwards.
+
 ## Edge cases the design handles
 
 1. Blocks are not in chain order in the files, and the files hold blocks
@@ -1925,6 +2072,13 @@ others, 1,717,153.95351267 BTC, have no address.
     sorted files that neither manifest names. Its next fold names the
     files that it keeps, and a crash at any point leaves a manifest whose
     files are all there.
+20. The time of a block can be up to two hours ahead of the clock, and
+    before the time of its parent. On testnet4 both are common: 33 of 300
+    blocks had a time before their parent's, by up to 100 minutes, and
+    the best block was 116 minutes ahead. The indexer orders the blocks
+    by their height and never by their time, so it takes them as they
+    come. `/health` then gives the best block a negative age, as
+    haskoin-store does, and counts it as new.
 
 ## Build order
 
@@ -1992,11 +2146,27 @@ others, 1,717,153.95351267 BTC, have no address.
    by step, and the answers use the encoders of haskoin-store-data. The
    alternative was a new binary interface, which is faster to encode but
    needs a second client in `hw`.
-2. **The dependency on the node's undo files.** They make the first build
-   parallel. Their format is internal to Bitcoin Core and can change with a
-   release. The checksum and the tests of the readers would catch a change.
-   The alternative, all unspent outputs in memory, works with any node but
-   reads the blocks one after the other: hours, not minutes.
+2. **The dependency on the node's undo files. Made on 2026-12-01: Bitcoin
+   Core 32.1, and a warning for any other node.** The undo files make the
+   first build parallel. Their format, and those of the block files and
+   `xor.dat`, are internal to Bitcoin Core and can change with a release.
+   The indexer is checked against Bitcoin Core 32.1 only: the readers are
+   tested on files that 32.1.0 wrote, and the trial on testnet4 ran on
+   32.1.0. The README guarantees that release and no other. Two versions
+   are the same release when their major and minor numbers are: 32.1.0 and
+   32.1.1 are 32.1. The indexer asks the node its version
+   (`getnetworkinfo`) at its start and every 10 seconds while it serves,
+   and writes one line when the node is another release or another client
+   than Bitcoin Core, once for each version that the node gives
+   (`Haskoin.Indexer.Node.Version`). It goes on: another release may keep
+   the formats, and the checksum of each undo record and the checks of the
+   readers would stop it on most changes. A refusal would stop a user who
+   upgrades the node before the indexer is checked against the new
+   release. To support a new release: run the checks of
+   `test/data/regtest/README.md` on a node of that release, then change
+   `checkedRelease` and the README together. The alternative to the undo
+   files, all unspent outputs in memory, works with any node but reads the
+   blocks one after the other: hours, not minutes.
 3. **Bitcoin first.** Bitcoin Cash Node descends from an old Bitcoin Core,
    so I expect the same file formats without the XOR mask, but I have not
    checked. It has no `sequence` channel, so its mempool would be read by
@@ -2093,7 +2263,10 @@ others, 1,717,153.95351267 BTC, have no address.
    mainnet, the wallet of the public test mnemonic of BIP 39 synced at
    block 978,231 from the indexer inside 4 cores and 8 GB: 413
    transactions on 89 addresses, in 0.9 s with the start of its
-   container.
+   container. On testnet4, a wallet with test coins synced, published two
+   payments to itself, the second on the unconfirmed change of the first,
+   saw both unconfirmed and then confirmed, and sent every coin back
+   ("The trial on testnet4").
 
    What the comparison does not ask differs by design:
    - A request names at most 200,000 addresses or heights, and 5,000 ids

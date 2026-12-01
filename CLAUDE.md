@@ -183,7 +183,8 @@ Read a file before any work on what its line names.
 - `haskell-dev docs` refuses an instance that names a constructor which its
   module does not export. Export the constructor with `pattern`.
 - `haskell-dev docs` also refuses `(t'Name')` right after a parenthesis, a
-  slash for emphasis, and a `t'Name'` link inside a grid table.
+  slash for emphasis, a `t'Name'` link inside a grid table, and one
+  capitalised word in double quotes, such as "Requirements": a module link.
 - Two benchmarks in one `source-dirs` need explicit `other-modules` in
   `package.yaml`, or hpack makes each main a module of the other.
 - Stack does not compile a file again after `touch`: prove "no warning" in

@@ -58,3 +58,9 @@ HTTP", and "The calls of the program" in "Following the chain".
   network, the type, the journal, the server.
 - `hw sync` refuses a server whose `/health` fails: the indexer's fails
   while it does not hear the node or reads its whole mempool.
+- A mnemonic goes on standard input (`podman run -i`): the 12 words,
+  then an empty line for no passphrase. Write the output to a file, and
+  show it only after a check that it holds none of the words.
+- `hw` spends its own unconfirmed change, but never an unconfirmed
+  payment from another wallet: wait for a block before you spend it.
+- `hw preparesendall --coin` refuses `--leave-dust`.

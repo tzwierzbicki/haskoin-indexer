@@ -22,6 +22,7 @@ tested-with:
 extra-source-files:
     cbits/haskoin_indexer_ids.h
     cbits/haskoin_indexer_mark.h
+    cbits/haskoin_indexer_memory.h
     cbits/haskoin_indexer_room.h
     cbits/haskoin_indexer_route.h
     cbits/haskoin_indexer_scan.h
@@ -126,6 +127,7 @@ library
       Haskoin.Indexer.Node.Rpc
       Haskoin.Indexer.Node.Sequence
       Haskoin.Indexer.Node.UndoFiles
+      Haskoin.Indexer.Node.Version
       Haskoin.Indexer.Node.Zmq
       Haskoin.Indexer.Options
       Haskoin.Indexer.Scan.AddressKey
@@ -157,6 +159,7 @@ library
   c-sources:
       cbits/haskoin_indexer_ids.c
       cbits/haskoin_indexer_mark.c
+      cbits/haskoin_indexer_memory.c
       cbits/haskoin_indexer_room.c
       cbits/haskoin_indexer_route.c
       cbits/haskoin_indexer_scan.c
@@ -294,6 +297,7 @@ test-suite spec
       Haskoin.Indexer.Node.RpcSpec
       Haskoin.Indexer.Node.SequenceSpec
       Haskoin.Indexer.Node.UndoFilesSpec
+      Haskoin.Indexer.Node.VersionSpec
       Haskoin.Indexer.Node.ZmqSpec
       Haskoin.Indexer.OptionsSpec
       Haskoin.Indexer.RegtestAddresses

@@ -26,6 +26,8 @@
 --   and its best header, for @\/health@.
 -- * @getzmqnotifications@: where the node publishes the channel
 --   @sequence@, so that the user gives no second address.
+-- * @getnetworkinfo@: the version of the node, which the indexer checks
+--   ("Haskoin.Indexer.Node.Version").
 --
 -- == The design
 --
@@ -69,12 +71,14 @@ module Haskoin.Indexer.Node.Rpc
     NodeFacts (..),
     nodeFacts,
     sequenceAddress,
+    nodeVersion,
 
     -- * Pure parts
     callsBody,
     answerOf,
     answersOf,
     cookieCredentials,
+    versionOf,
   )
 where
 
@@ -85,12 +89,13 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
-import Data.List (sortOn)
+import Data.List (isPrefixOf, sortOn)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Serialize qualified as Serialize
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
+import Haskoin.Indexer.Node.Version (NodeVersion (..))
 import Haskoin.Transaction.Common (Tx, TxHash, txHashToHex)
 import Haskoin.Util (decodeHex, encodeHex)
 import GHC.IO.Exception (IOException (..))
@@ -118,10 +123,11 @@ data Credentials
 
 -- | An address of the RPC as haskoin-store takes it
 -- (@http:\/\/USER:PASSWORD\@HOST:PORT@), with the port of a network when
--- it gives none, or the reason that it is none.
+-- it gives none, or the reason that it is none, which repeats the address
+-- without its password.
 parseRpcAddress :: Int -> String -> Either String RpcAddress
 parseRpcAddress defaultPort text = case stripPrefix "http://" text of
-  Nothing -> Left ("the address of the RPC must start with http://: " <> text)
+  Nothing -> Left ("the address of the RPC must start with http://: " <> hidePassword text)
   Just rest -> do
     let place = takeWhile (/= '/') rest
         (user, hostPort) = case break (== '@') (reverse place) of
@@ -132,9 +138,9 @@ parseRpcAddress defaultPort text = case stripPrefix "http://" text of
           _ -> (unbracket hostPort, Nothing)
     credentials <- traverse userPassword user
     if null host
-      then Left ("no host in the address of the RPC: " <> text)
+      then Left ("no host in the address of the RPC: " <> hidePassword text)
       else case port of
-        Just number | number <= 0 || number >= 65536 -> Left ("not a port in the address of the RPC: " <> text)
+        Just number | number <= 0 || number >= 65536 -> Left ("not a port in the address of the RPC: " <> hidePassword text)
         _ -> Right RpcAddress {host, port = maybe defaultPort id port, user = credentials}
   where
     stripPrefix prefix value = if take (length prefix) value == prefix then Just (drop (length prefix) value) else Nothing
@@ -144,6 +150,21 @@ parseRpcAddress defaultPort text = case stripPrefix "http://" text of
     unbracket name = case name of
       '[' : more | not (null more), last more == ']' -> init more
       _ -> name
+
+-- | An address as the user wrote it, with @...@ in the place of its
+-- password, so that a message that repeats it does not print it.
+hidePassword :: String -> String
+hidePassword text = scheme <> hidden <> path
+  where
+    (scheme, remainder) = splitScheme "" text
+    splitScheme seen rest = case rest of
+      _ | "://" `isPrefixOf` rest -> (reverse seen <> "://", drop 3 rest)
+      c : more -> splitScheme (c : seen) more
+      [] -> ("", text)
+    (place, path) = break (== '/') remainder
+    hidden = case break (== '@') (reverse place) of
+      (host, '@' : credentials) | (name, ':' : _) <- break (== ':') (reverse credentials) -> name <> ":...@" <> reverse host
+      _ -> place
 
 -- | An address of the RPC, without its password.
 describeRpcAddress :: RpcAddress -> String
@@ -368,3 +389,11 @@ sequenceAddress rpc = resultOf channels <$> call rpc "getzmqnotifications" []
       listed <- parseJSON value
       found <- mapM (withObject "notification" (\one -> (,) <$> one .: "type" <*> one .: "address")) listed
       pure (lookup ("pubsequence" :: Text) found)
+
+-- | The version of the node (@getnetworkinfo@).
+nodeVersion :: Rpc -> IO (Either RpcFailure NodeVersion)
+nodeVersion rpc = versionOf <$> call rpc "getnetworkinfo" []
+
+-- | The version of the node, from its answer to @getnetworkinfo@.
+versionOf :: Either RpcFailure Value -> Either RpcFailure NodeVersion
+versionOf = resultOf (withObject "network" (\info -> NodeVersion <$> info .: "version" <*> info .: "subversion"))

@@ -9,6 +9,7 @@ module Haskoin.Indexer.Node.RpcSpec (spec) where
 
 import Data.Aeson (Value (..))
 import Haskoin.Indexer.Node.Rpc
+import Haskoin.Indexer.Node.Version (NodeVersion (..))
 import Test.Hspec
 
 spec :: Spec
@@ -18,6 +19,7 @@ spec = do
   bodySpec
   answerSpec
   sentSpec
+  versionSpec
 
 addressSpec :: Spec
 addressSpec = describe "an address of the RPC" $ do
@@ -35,6 +37,10 @@ addressSpec = describe "an address of the RPC" $ do
     parseRpcAddress 8332 "https://127.0.0.1" `shouldBe` Left "the address of the RPC must start with http://: https://127.0.0.1"
   it "refuses a user without a password, and does not repeat the host" $
     parseRpcAddress 8332 "http://alice@127.0.0.1" `shouldBe` Left "the address of the RPC names a user without a password: http://alice"
+  it "refuses a port above 65535, and repeats the address without its password" $
+    parseRpcAddress 8332 "http://alice:secret@127.0.0.1:65536" `shouldBe` Left "not a port in the address of the RPC: http://alice:...@127.0.0.1:65536"
+  it "refuses another scheme than http without repeating the password" $
+    parseRpcAddress 8332 "https://alice:secret@node.local" `shouldBe` Left "the address of the RPC must start with http://: https://alice:...@node.local"
   it "refuses a port above 65535" $
     parseRpcAddress 8332 "http://127.0.0.1:65536" `shouldBe` Left "not a port in the address of the RPC: http://127.0.0.1:65536"
   it "refuses an address with no host" $
@@ -90,3 +96,10 @@ sentSpec = describe "what the node did with a transaction to publish" $ do
     sentOf (Left (NodeError (-26) "min relay fee not met, 0 < 110")) `shouldBe` Right (Declined "min relay fee not met, 0 < 110")
   it "could not be asked when its RPC cannot be reached" $
     sentOf (Left (Unreachable "Connection refused")) `shouldBe` Left (Unreachable "Connection refused")
+
+versionSpec :: Spec
+versionSpec = describe "the version of the node" $
+  it "is the number and the user agent of its answer to getnetworkinfo" $
+    -- Fields of the answer of the testnet4 node of Bitcoin Core 32.1.0
+    versionOf (answerOf "{\"result\":{\"version\":320100,\"subversion\":\"/Satoshi:32.1.0/\",\"protocolversion\":70017,\"connections\":11},\"error\":null,\"id\":0}")
+      `shouldBe` Right NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/"}

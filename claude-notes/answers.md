@@ -59,7 +59,8 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   picked at random pays a busy address more often than not.
 - `bench/check/answers_check.py` checks the JSON of the `show-*` modes
   against the bytes of the blocks, with a parser of its own. Run it with
-  `python3 -I`; 23 blocks and 25 addresses took 13 minutes.
+  `python3 -I`; 23 blocks and 25 addresses took 13 minutes. Another
+  network: `--network NAME` after INDEX, for it and for `answers`.
 
 ## Tests
 

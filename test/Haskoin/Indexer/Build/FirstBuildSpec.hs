@@ -24,6 +24,8 @@ import Haskoin.Indexer.Build.SpendersFiles (spendersMarkerFile, unspentFile)
 import Haskoin.Indexer.Build.Step (Step (..))
 import Haskoin.Indexer.Files.Manifest (manifestPath)
 import Haskoin.Indexer.Hex (blockHash)
+import Haskoin.Indexer.Node.BlocksFolder (SurveyError (..))
+import Haskoin.Indexer.Node.ChainMap (MapError (..))
 import Haskoin.Indexer.RegtestData
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile)
 import System.FilePath ((</>))
@@ -114,6 +116,9 @@ memorySpec = describe "the memory of firstBuild" $ do
     -- 400 MiB and 530 MiB
     describeBuildFailure (MemoryTaken 419430400 555745280)
       `shouldBe` "The build may use 419430400 bytes of memory, and the map of the node's files took 555745280 bytes of them, which leaves nothing to the steps. Give the build more memory."
+  it "says that block files without the first block are those of a pruned node or of another network" $
+    describeBuildFailure (SurveyFailed (Unmapped NoFirstBlock))
+      `shouldBe` "The node's block files do not hold the first block of the network: the node is pruned, or the files are those of another network. The indexer needs every block, from the first."
   describe "stepMemory" $ do
     it "gives a step the budget less what the process grew by since the build read the machine" $
       -- 5,000 − 1,200

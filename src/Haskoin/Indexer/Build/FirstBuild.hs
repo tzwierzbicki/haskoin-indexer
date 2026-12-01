@@ -122,7 +122,7 @@ import Haskoin.Indexer.Build.Addresses qualified as Addresses
 import Haskoin.Indexer.Build.AddressesFiles (AddressesMarker (..), addressKeysFile, addressesFile)
 import Haskoin.Indexer.Build.AddressesPlan (leastMemory, recordsRoom)
 import Haskoin.Indexer.Build.Drive (readDecoded, removeIfThere, sizesDiffer, timed, writeDurably)
-import Haskoin.Indexer.Build.Machine (readMachine, residentBytes)
+import Haskoin.Indexer.Build.Machine (giveBackFreeMemory, readMachine, residentBytes)
 import Haskoin.Indexer.Build.Scan qualified as Scan
 import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart (..), readMarker, txsFile)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
@@ -137,8 +137,8 @@ import Haskoin.Indexer.Build.TxidsPlan (Plan (..), planTxids)
 import Haskoin.Indexer.Files.Blocks (entrySize)
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, manifestPath)
 import Haskoin.Indexer.Files.Txids (txidSize)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), SurveyError, surveyFolder)
-import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainTip, chainTo)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), SurveyError, describeSurveyError, surveyFolder)
+import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainTip, chainTo, describeMapError)
 import Haskoin.Indexer.Scan.BuildRecord (TxPlace)
 import Haskoin.Indexer.Scan.Plan (filesOfChain)
 import System.Directory (createDirectoryIfMissing, removeDirectory, removePathForcibly)
@@ -259,8 +259,8 @@ data BuildFailure
 -- the step that stopped.
 describeBuildFailure :: BuildFailure -> String
 describeBuildFailure = \case
-  SurveyFailed failure -> show failure
-  NoChain failure -> show failure
+  SurveyFailed failure -> describeSurveyError failure
+  NoChain failure -> describeMapError failure
   MemoryTaken setting mapped ->
     printf "The build may use %d bytes of memory, and the map of the node's files took %d bytes of them, which leaves nothing to the steps. Give the build more memory." setting mapped
   ScanFailed failure -> Scan.describeFailure failure
@@ -282,7 +282,9 @@ firstBuild settings node tell = do
     timed $
       readDecoded decodeManifest (manifestPath settings.folders.index) >>= \case
         Just manifest -> Right manifest <$ tidy settings
-        Nothing -> runExceptT (fromMarkers settings node tell)
+        -- The program serves after the build, and would keep what the
+        -- steps freed
+        Nothing -> runExceptT (fromMarkers settings node tell) <* giveBackFreeMemory
   forM_ result (\manifest -> tell (Finished manifest time))
   pure result
 

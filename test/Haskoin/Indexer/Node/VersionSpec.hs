@@ -1,0 +1,55 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The version of the node: which nodes get the warning, its line, and
+-- when the follower writes it again. The indexer is checked against
+-- Bitcoin Core 32.1.
+module Haskoin.Indexer.Node.VersionSpec (spec) where
+
+import Haskoin.Indexer.Node.Version
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  warningSpec
+  newsSpec
+
+warningSpec :: Spec
+warningSpec = describe "the warning of the version of the node" $ do
+  it "is not given for Bitcoin Core 32.1.0" $
+    versionWarning NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/"} `shouldBe` Nothing
+  it "is not given for Bitcoin Core 32.1.1, a version of the release 32.1 too" $
+    versionWarning NodeVersion {number = 320101, agent = "/Satoshi:32.1.1/"} `shouldBe` Nothing
+  it "is not given for Bitcoin Core 32.1.0 with the comments of -uacomment in its user agent" $
+    versionWarning NodeVersion {number = 320100, agent = "/Satoshi:32.1.0(alice; bob)/"} `shouldBe` Nothing
+  it "names an older release of Bitcoin Core, 32.0.0, and the risk" $
+    versionWarning NodeVersion {number = 320000, agent = "/Satoshi:32.0.0/"}
+      `shouldBe` Just "The node is Bitcoin Core 32.0.0, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read."
+  it "names a newer minor release of Bitcoin Core, 32.2.0" $
+    versionWarning NodeVersion {number = 320200, agent = "/Satoshi:32.2.0/"}
+      `shouldBe` Just "The node is Bitcoin Core 32.2.0, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read."
+  it "names a newer major release of Bitcoin Core, 33.0.0" $
+    versionWarning NodeVersion {number = 330000, agent = "/Satoshi:33.0.0/"}
+      `shouldBe` Just "The node is Bitcoin Core 33.0.0, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read."
+  it "names a node that adds a part of its own to the user agent of Bitcoin Core, whatever its version number" $
+    versionWarning NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/Knots:20251110/"}
+      `shouldBe` Just "The node names itself /Satoshi:32.1.0/Knots:20251110/, which is not Bitcoin Core, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another node can write its block and undo files in other formats: the index could be wrong, or the indexer could stop on files that it cannot read."
+  it "names a node of another name" $
+    versionWarning NodeVersion {number = 320100, agent = "/btcd:0.24.2/"}
+      `shouldBe` Just "The node names itself /btcd:0.24.2/, which is not Bitcoin Core, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another node can write its block and undo files in other formats: the index could be wrong, or the indexer could stop on files that it cannot read."
+
+newsSpec :: Spec
+newsSpec = describe "the line on a version that the node gives" $ do
+  it "is the warning at the first answer of a node of another release" $
+    versionNews Nothing release33
+      `shouldBe` Just "The node is Bitcoin Core 33.0.0, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read."
+  it "is not written again when the node gives the version that it gave last" $
+    versionNews (Just release33) release33 `shouldBe` Nothing
+  it "is the warning when the node comes back with another release than the checked one" $
+    versionNews (Just release321) release33
+      `shouldBe` Just "The node is Bitcoin Core 33.0.0, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read."
+  it "is not given when the node comes back with the checked release" $
+    versionNews (Just release33) release321 `shouldBe` Nothing
+  where
+    release321 = NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/"}
+    release33 = NodeVersion {number = 330000, agent = "/Satoshi:33.0.0/"}

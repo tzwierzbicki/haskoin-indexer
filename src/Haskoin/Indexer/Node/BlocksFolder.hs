@@ -75,6 +75,7 @@ module Haskoin.Indexer.Node.BlocksFolder
     -- * The survey of all the files
     Survey (..),
     SurveyError (..),
+    describeSurveyError,
     surveyFolder,
     pairAgain,
 
@@ -259,6 +260,12 @@ data SurveyError
   | -- | the blocks do not make a chain
     Unmapped !MapError
   deriving (Eq, Show)
+
+-- | A sentence that says why a folder gives no survey.
+describeSurveyError :: SurveyError -> String
+describeSurveyError = \case
+  Damaged (TruncatedRecord file offset) -> printf "A record at byte %d of the node's block or undo file number %d passes the end of the file." offset file
+  Unmapped failure -> describeMapError failure
 
 -- | Walks every undo file, then every block file, links the blocks and
 -- pairs them with their undo records. See the head of the module for the
