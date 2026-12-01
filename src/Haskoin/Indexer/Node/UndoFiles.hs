@@ -109,6 +109,7 @@ module Haskoin.Indexer.Node.UndoFiles
 
     -- * The encodings of Bitcoin Core
     varInt,
+    varIntAt,
     decompressAmount,
 
     -- * Undo records in an unboxed vector
@@ -122,12 +123,13 @@ module Haskoin.Indexer.Node.UndoFiles
 where
 
 import Control.DeepSeq (NFData (..), rwhnf)
-import Control.Monad (replicateM, replicateM_, unless, void, when, (>=>))
+import Control.Monad (replicateM, unless, void, when, (>=>))
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Serialize (encode)
-import Data.Serialize.Get (Get, getByteString, getWord8, remaining, runGet, skip)
+import Data.ByteString.Unsafe qualified as BS (unsafeIndex)
+import Data.Serialize.Get (Get, getByteString, getWord8, remaining, runGet, runGetState)
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as VGM
 import Data.Vector.Unboxed qualified as VU
@@ -332,25 +334,69 @@ decodeStored = runGet (listOf (listOf storedOutput) <* end)
 -- coinbase. 'Nothing' for an index past the last entry.
 --
 -- For a question about one transaction, which needs one entry of undo
--- data that holds thousands. The entries before it are stepped over and
--- not kept, and those after it are not read: 'decodeStored' builds them
--- all, which took 3 ms for a block of 8,000 inputs. So this does not
--- check the end of the undo data, as 'decodeStored' does.
+-- data that holds thousands. The entries before it are stepped over by a
+-- loop on the bytes that keeps nothing (@entryAt@), and those after it
+-- are not read: 'decodeStored' builds them all, which took 3 ms for a
+-- block of 8,000 inputs. So this does not check the end of the undo data,
+-- as 'decodeStored' does.
 storedOutputsOf :: Int -> ByteString -> Either String (Maybe [StoredOutput])
-storedOutputsOf entry = runGet $ do
-  count <- compactSize
+storedOutputsOf entry undo = countAt undo 0 Left $ \count first ->
   if entry < 0 || entry >= count
     then pure Nothing
     else do
-      replicateM_ entry (compactSize >>= (`replicateM_` skipOutput))
-      Just <$> listOf storedOutput
+      at <- entryAt undo entry first
+      Just <$> runGet (listOf storedOutput) (BS.drop at undo)
+
+-- | The offset of the entry at an index of undo data, from the offset of
+-- the first entry, after their count. Each entry before it is read as
+-- 'decodeStored' reads it, with the same refusals, and nothing is kept.
+--
+-- The decoder of 'decodeStored' made values of the heap for each number
+-- that it read and dropped. On undo records of the last weeks of
+-- mainnet, 248 kB on average, it took 400 to 440 µs to step to the middle
+-- entry, and this loop takes 105 to 110 µs. The loop is as fast as the
+-- same loop in C. The time is in the first pass over the bytes, whose
+-- fields of varied lengths the processor cannot predict: the same record
+-- walked again and again takes 23 µs.
+entryAt :: ByteString -> Int -> Int -> Either String Int
+entryAt bytes = entries
   where
-    -- The fields of 'storedOutput', read and dropped
-    skipOutput = do
-      code <- varInt32
-      when (code `shiftR` 1 > 0) (void varInt32)
-      _ <- varInt
-      skip . formSize =<< varInt32
+    -- The count of entries left to step over, and the offset of the next
+    entries :: Int -> Int -> Either String Int
+    entries 0 !at = Right at
+    entries left !at = countAt bytes at Left (outputs (left - 1))
+    -- The same, with the count of outputs left in the current entry
+    outputs :: Int -> Int -> Int -> Either String Int
+    outputs left 0 !at = entries left at
+    outputs left count !at =
+      varInt32At bytes at Left $ \code next ->
+        -- The field that 'storedOutput' reads and drops
+        if code `shiftR` 1 > 0
+          then varInt32At bytes next Left (\_ after -> amount after)
+          else amount next
+      where
+        amount !at' =
+          varIntAt bytes at' Left $ \_ next ->
+            varInt32At bytes next Left $ \form after ->
+              let end = after + formSize form
+               in if end > BS.length bytes
+                    then Left "the undo data ends inside a script"
+                    else outputs left (count - 1) end
+
+-- | The 'compactSize' at an offset of bytes, with the offset after it, to
+-- the last function, or why it cannot be read, to the other. A count of
+-- one byte, as almost every count of undo data is, makes no value of the
+-- heap.
+countAt :: ByteString -> Int -> (String -> r) -> (Int -> Int -> r) -> r
+countAt bytes at refused found
+  | at >= BS.length bytes = refused "the undo data ends before a count"
+  | first < 0xfd = found (fromIntegral first) (at + 1)
+  | otherwise = case runGetState compactSize (BS.drop at bytes) 0 of
+      Left why -> refused why
+      Right (count, rest) -> found count (BS.length bytes - BS.length rest)
+  where
+    first = BS.unsafeIndex bytes at
+{-# INLINE countAt #-}
 
 -- | A list that starts with its length as a compact size.
 listOf :: Get a -> Get [a]
@@ -385,6 +431,31 @@ varInt = go 0
         else when (n' == maxBound) tooLarge >> go (n' + 1)
     tooLarge = fail "a VARINT does not fit in 64 bits"
 
+-- | A 'varInt' at an offset of bytes: the number and the offset after it,
+-- to the last function, or why it cannot be read, to the other. It is
+-- inlined where it is called, as 'Haskoin.Indexer.Files.Vlq.vlqAt' is,
+-- so that a loop that reads numbers makes no value of the heap for one.
+--
+-- 'varInt' reads the same numbers, and refuses the same bytes, in the
+-- decoder of 'decodeStored'. Built on this function, through @ensure@ and
+-- @skip@ of cereal, it made 'decodeStored' about 8% slower on mainnet: so
+-- it keeps its own loop.
+varIntAt :: ByteString -> Int -> (String -> r) -> (Word64 -> Int -> r) -> r
+varIntAt bytes at refused found = go 0 at
+  where
+    -- The number so far, and the offset of its next byte
+    go !n !next
+      | next >= BS.length bytes = refused "the bytes end inside a VARINT"
+      | n > maxBound `shiftR` 7 = refused tooLarge
+      | byte .&. 0x80 == 0 = found n' (next + 1)
+      | n' == maxBound = refused tooLarge
+      | otherwise = go (n' + 1) (next + 1)
+      where
+        byte = BS.unsafeIndex bytes next
+        n' = n `shiftL` 7 .|. fromIntegral (byte .&. 0x7f)
+    tooLarge = "a VARINT does not fit in 64 bits"
+{-# INLINE varIntAt #-}
+
 -- | A 'varInt' in a field of 32 bits. The node refuses a number that does
 -- not fit in the field, and so does this.
 varInt32 :: Get Word32
@@ -392,6 +463,12 @@ varInt32 = do
   n <- varInt
   when (n > 0xffffffff) (fail "a VARINT does not fit in 32 bits")
   pure (fromIntegral n)
+
+-- | 'varIntAt' for a field of 32 bits, as 'varInt32' reads it.
+varInt32At :: ByteString -> Int -> (String -> r) -> (Word32 -> Int -> r) -> r
+varInt32At bytes at refused found = varIntAt bytes at refused $ \n next ->
+  if n > 0xffffffff then refused "a VARINT does not fit in 32 bits" else found (fromIntegral n) next
+{-# INLINE varInt32At #-}
 
 -- | The amount in satoshis, from its compressed form in the undo data:
 -- @DecompressAmount@ of Bitcoin Core. The compressed form takes out the

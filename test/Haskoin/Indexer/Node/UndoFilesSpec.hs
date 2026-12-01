@@ -233,6 +233,13 @@ spec = do
     it "refuses undo data that ends inside the entry asked" $ do
       Right undo <- storedUndoOfHeight 121
       storedOutputsOf 0 (BS.dropEnd 1 undo) `shouldSatisfy` isLeft
+    it "steps over an entry of 253 outputs, whose count takes 3 bytes" $
+      storedOutputsOf 1 longEntryFirst `shouldBe` Right (Just [StoredOutput 1 False 100000000 (WholeScript (hex "51"))])
+    it "refuses undo data that ends inside an entry before the one asked" $
+      storedOutputsOf 1 (BS.take 100 longEntryFirst) `shouldSatisfy` isLeft
+    it "refuses a code that does not fit in 32 bits in an entry before the one asked, as decodeStored does" $
+      -- Two entries; the first has one output, whose code is 4,294,967,296
+      storedOutputsOf 1 (hex "02018efefeff00") `shouldSatisfy` isLeft
 
   describe "restoreScript" $ do
     it "builds the script that pays to a key hash from form 0" $
@@ -261,6 +268,17 @@ spec = do
       runGet varInt (BS.replicate 10 0xff <> hex "00") `shouldSatisfy` isLeft
     it "refuses a number whose last byte is missing" $
       runGet varInt (hex "8080") `shouldSatisfy` isLeft
+
+  describe "varIntAt" $ do
+    forM_ varIntExamples $ \(bytes, number) ->
+      it ("reads " <> show bytes <> " as " <> show number <> ", and gives the offset after its bytes") $
+        varIntAt (hex bytes) 0 Left (\n next -> Right (n, next)) `shouldBe` Right (number, BS.length (hex bytes))
+    it "reads a number at an offset: 8100 after one byte is 256, and ends at offset 3" $
+      varIntAt (hex "ff8100") 1 Left (\n next -> Right (n, next)) `shouldBe` Right (256 :: Word64, 3 :: Int)
+    it "refuses a number that does not fit in 64 bits" $
+      varIntAt (BS.replicate 10 0xff <> hex "00") 0 Left (\n next -> Right (n, next)) `shouldSatisfy` isLeft
+    it "refuses a number whose last byte is missing" $
+      varIntAt (hex "8080") 0 Left (\n next -> Right (n, next)) `shouldSatisfy` isLeft
 
   describe "decompressAmount" $
     -- The examples of compress_tests.cpp of Bitcoin Core
@@ -325,6 +343,13 @@ specialAmounts =
   ]
 
 -- | A VARINT of Bitcoin Core and its number.
+-- | Undo data of two entries. The first has 253 outputs of height 0, no
+-- amount and an empty script (@000006@ each), so its count is @fdfd00@.
+-- The second has one output: height 1 (code @02@, then the field @00@),
+-- one coin (@09@), and the script @51@ of one byte (form @07@).
+longEntryFirst :: ByteString
+longEntryFirst = hex "02fdfd00" <> mconcat (replicate 253 (hex "000006")) <> hex "010200090751"
+
 varIntExamples :: [(Text, Word64)]
 varIntExamples =
   [ ("00", 0),

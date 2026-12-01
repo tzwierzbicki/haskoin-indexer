@@ -1567,6 +1567,33 @@ balances of a wallet holds: 5,000 balances took 38 ms with nothing
 cached. The slowest full transactions are payouts of 4,000 outputs: each
 has about 2,500 spenders to read, 60 to 130 ms.
 
+**The undo data of a full transaction.** A full transaction reads the
+undo record of its block, 248 kB on average in the last weeks of
+mainnet, checks its checksum, and steps over the entries of the
+transactions before it to reach its own. Since 2026-12-01 a loop on the
+bytes steps over them (`Node.UndoFiles.storedOutputsOf`), where the
+decoder of the whole record (`decodeStored`) made values of the heap for
+each number. Each way was timed in turn, A B B A, on the same index, in
+the same scope of 4 cores and 8 GB, with the nodes stopped and nothing
+else running, at a load average of 1.5 to 1.9:
+
+| Measure | Decoder | Loop on the bytes |
+|---|---|---|
+| Step to the middle entry, 300 blocks of the last weeks, in memory | 405 and 426 µs | 106 and 104 µs |
+| One full transaction, warm: median of 100 | 0.33 and 0.30 ms | 0.16 and 0.15 ms |
+| 100 full transactions at once, warm | 19.8 and 19.7 ms | 13.8 and 13.9 ms |
+| 1,000 transactions of the wallet in full, by 100, warm | 233 and 235 ms | 212 and 219 ms |
+| One full transaction, cold: median of 100 | 2.11 and 2.00 ms | 1.64 and 1.88 ms |
+| 100 full transactions at once, cold | 25.7 and 26.1 ms | 20.1 and 19.4 ms |
+| 1,000 transactions of the wallet in full, by 100, cold | 350 and 351 ms | 325 and 327 ms |
+
+Both ways give the same entries: all 1,669,654 entries of 300 blocks of
+the last weeks and of 300 blocks spread over the chain. The loop takes
+as long as the same loop in C. Most of its time is the first pass over
+the bytes: the same record stepped over again and again takes 23 µs. The
+transactions of a block, which decode the whole record, take the same
+time as before (26 to 36 ms).
+
 **With the tip layer joined.** The same questions on index A, opened by
 a follower with a tip layer of 100 blocks (`answers --follow`), on 4 cores
 and 8 GB, at a load average of 2.6 to 2.9, against the index alone just

@@ -38,6 +38,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   checks shared: 0.5 GB held while the index opened. Walk numbers.
 - One transaction decodes only its entry of the undo data
   (`storedOutputsOf`): `decodeStored` of a whole block took 3 ms.
+- Time the walk to an entry on records seen once: on one record walked
+  again and again, the processor learns its branches (23 µs, 105 µs on a
+  first pass). Time `decodeStored` alone: after code that allocates, the
+  collections fall in its time.
 - `spendersFrom` keeps only the id and the inputs asked of each spender:
   kept whole, the 2,500 spenders of a payout held 1 GB.
 - A small `ByteString` kept from many reads, even a `BS.copy`, is pinned
