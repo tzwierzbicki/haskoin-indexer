@@ -96,7 +96,7 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Foreign.Ptr (castPtr)
 import Haskoin.Block.Common (BlockHash)
-import Haskoin.Indexer.Build.Drive (readDecoded, removeDurably, removeIfThere, syncFolder, withFd, writeAt, writeDurably, writeDurablyWith)
+import Haskoin.Indexer.Build.Drive (readAhead, readDecoded, removeDurably, removeIfThere, syncFolder, withFd, writeAt, writeDurably, writeDurablyWith)
 import Haskoin.Indexer.Files.Address.Fold (Changes (..), foldPart)
 import Haskoin.Indexer.Files.Address.Record (Output (..), recordSizeAt)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), encodeEntry, entrySize)
@@ -113,7 +113,7 @@ import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode), withBinaryFile)
 import System.Posix.Files (setFdSize)
-import System.Posix.IO (OpenMode (WriteOnly))
+import System.Posix.IO (OpenMode (ReadOnly, WriteOnly))
 import System.Posix.Unistd (fileSynchronise)
 
 -- | The steps of a fold, in their order: the fold tells each when it is
@@ -317,9 +317,14 @@ replaceEnd path at bytes =
 -- | Writes the spender of each output in place, or no spender, several
 -- parts of the file at once, and has the system write the file to the
 -- drive. The outputs are in their order, so that each part writes near
--- places.
+-- places. The system is asked first to read the pages of the writes
+-- ('readAhead'): most are pages of old blocks that are not in its cache,
+-- and a fold of 144 blocks writes the spenders of 330,000 to 437,000
+-- outputs in place.
 writeInPlace :: FilePath -> [(Word64, Maybe Word32)] -> IO ()
 writeInPlace path spent = do
+  withFd path ReadOnly $ \descriptor ->
+    readAhead descriptor spenderSize [spenderSize * fromIntegral output | (output, _) <- spent]
   parts <- getNumCapabilities
   let size = max 1 ((length spent + parts - 1) `div` max 1 parts)
   forConcurrently_ (chunks size spent) $ \part ->

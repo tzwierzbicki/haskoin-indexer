@@ -938,6 +938,11 @@ In this order:
 2. It adds the records of the blocks at the end of `txs.dat`,
    `spenders.dat` and `blocks.dat`, after the counts of the manifest.
 3. It writes the spenders of the old outputs in `spenders.dat`, in place.
+   It first asks the system to read the pages of these writes, all at
+   once (`Build.Drive.readAhead`): a write of 4 bytes into a page that is
+   not in the cache reads the page first, and ext4 does one write into a
+   file at a time, so the writes would read their pages one after the
+   other.
 4. It writes the new recent `txids` file and its table of first keys,
    then the new recent address file and its table, under the height of
    the fold. A recent record is the record before the fold with the
@@ -959,9 +964,11 @@ each block, keeps the writes low. On mainnet a fold of 144 blocks adds
 5.3 MB to `txs.dat` and 6.3 MB to `spenders.dat`, writes the spenders of
 330,000 to 437,000 older outputs in place, at most as many pages of 4 kB,
 and writes the recent files again: 33 MB after the first fold, 192 MB
-after the seventh. It takes 10 to 13 s, of which 4 to 8 s write the
-spenders in place. A fold reads the recent files before it part by part,
-so its memory does not grow with them.
+after the seventh. It took 10 to 13 s, of which 4 to 8 s wrote the
+spenders in place. Since the fold reads their pages ahead (step 3), the
+spenders in place take under 1 s ("Measured" below). A fold reads the
+recent files before it part by part, so its memory does not grow with
+them.
 
 **A join of base and recent** (`Follow.Join`). When the recent files of
 ids and addresses hold 2 GiB together, the follower joins base and recent
@@ -1187,6 +1194,26 @@ On 4 cores and 8 GB the same start took 151 s, at a load average of 23
 that fell after a build: the spenders in place 6.9 to 9.6 s a fold, and
 the recent files 1.3 to 3.7 s. Its largest resident memory was 2.8 GB,
 and the tip layer and the walk held 70 MB of live data after the 7 folds.
+
+All the tables above were measured before a fold asked the system to
+read the pages of the spenders in place ahead (step 3 of "A fold"
+above). On copies of index D, the same fold of 144 blocks, which writes
+498,521 spenders in place, was timed with each way in turn, A B B A, on
+2026-12-01. The pages of the index were dropped before each run, and
+the nodes were stopped. Nothing else ran: the load averages of 4.3 to
+9.4 before the runs came from the copy of 28 GB before each run, and
+from the runs and the tests that came before.
+
+| Measure | Each write reads its page | Pages read ahead |
+|---|---|---|
+| 24 cores: the spenders in place | 7.3 and 8.2 s | 0.9 and 0.9 s |
+| 24 cores: the whole run of `follow` | 31.9 and 31.6 s | 24.0 and 24.3 s |
+| 4 cores and 8 GB: the spenders in place | 4.6 and 4.6 s | 0.8 and 0.8 s |
+| 4 cores and 8 GB: the whole run of `follow` | 25.9 and 26.1 s | 22.4 and 22.2 s |
+
+Both ways wrote the same bytes into the flat files, the recent files and
+the manifest (`cmp`). Each write waited for the drive in turn: 24 threads
+did not write faster than 4.
 
 **A join of base and recent.** `bench/Follow.hs --join` joined copies of
 index A after 4 folds of 12 blocks had taken it to 978,132: 14.8 MB of

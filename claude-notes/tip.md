@@ -57,6 +57,10 @@ the chain"; each module header says why it is built as it is.
   HASH(978,285) --keep 57`. The copy of its flat files takes 28 GB.
 - `fold step X done at` counts from the start of the follower, which
   walks and summarises the blocks before it folds: compare the gaps.
+- To time the spenders in place (`Appended` to `SpentInPlace`): after
+  the `cp` of `spenders.dat`, `sync` and drop the pages of the copy
+  (`posix_fadvise` `DONTNEED` on each file). A fresh copy is in the
+  cache, and its writes never wait for the drive.
 - Where the recent address file of that fold goes (3.9 s, 4 cores):
   `changesOf` 0.5 s, reads 0.7, `foldPart` of 16 parts 2.5, writes 0.4.
   `foldPart` decodes and encodes whole each of the 757,000 changed records.

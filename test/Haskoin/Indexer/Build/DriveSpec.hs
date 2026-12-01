@@ -19,6 +19,8 @@ import System.FilePath ((</>))
 import System.IO.Error (ioeGetErrorString)
 import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
 import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck (choose, forAll, listOf)
 
 spec :: Spec
 spec = do
@@ -82,6 +84,22 @@ spec = do
         bracket (openFd (out </> "flat") WriteOnly defaultFileFlags) closeFd $ \descriptor ->
           unsafeUseAsCStringLen "abc" (\(bytes, size) -> writeAt (out </> "flat") descriptor 4 (castPtr bytes) size)
         BS.readFile (out </> "flat") `shouldReturn` "0123abc789"
+
+  describe "pageRanges" $ do
+    it "puts places less than a page of 4 kB apart in one range" $
+      -- the last place ends at 4000 + 4 = 4004
+      pageRanges 4 [0, 100, 4000] `shouldBe` [(0, 4004)]
+    it "starts a range at a place a whole page after the end of the range before" $
+      -- 4100 - 4 = 4096 bytes lie between the first place and the second
+      pageRanges 4 [0, 4100] `shouldBe` [(0, 4), (4100, 4)]
+    it "starts a range at a place before the start of the range before" $
+      pageRanges 4 [8192, 0] `shouldBe` [(8192, 4), (0, 4)]
+    it "gives no range for no place" $
+      pageRanges 4 [] `shouldBe` []
+    prop "covers each place whole, whatever their order" $
+      forAll ((,) <$> choose (1, 16) <*> listOf (choose (0, 20000))) $ \(size, places) ->
+        let ranges = pageRanges size places
+         in all (\at -> any (\(first, count) -> first <= at && at + size <= first + count) ranges) places
 
   describe "readAt" $ do
     it "reads the bytes at a place of a file" $

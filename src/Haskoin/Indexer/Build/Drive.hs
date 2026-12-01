@@ -23,6 +23,13 @@
 -- no call that reads or writes at a place, so a descriptor that two
 -- tasks shared would have its place moved by one under the other.
 --
+-- A write of a few bytes at a place whose page is not in the cache of
+-- the system waits for the drive to read that page, and ext4 does one
+-- write into a file at a time: many such writes far apart in a large
+-- file read their pages one after the other, whatever the threads. A
+-- fold that writes spenders in place asks the system to read the pages
+-- ahead, all at once ('readAhead').
+--
 -- The reads and the writes go through descriptors, with calls that
 -- leave the other threads of the program free: a read through a
 -- 'System.IO.Handle' holds one of the few threads of the runtime for as
@@ -46,6 +53,8 @@ module Haskoin.Indexer.Build.Drive
     readAt,
     writeAt,
     withFd,
+    readAhead,
+    pageRanges,
 
     -- * Room
     freeBytes,
@@ -59,7 +68,7 @@ module Haskoin.Indexer.Build.Drive
 where
 
 import Control.Exception (IOException, bracket, onException, throwIO, try)
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Word (Word64, Word8)
@@ -74,7 +83,7 @@ import System.Directory (doesFileExist, removeFile, renameFile)
 import System.FilePath (takeDirectory)
 import System.IO (Handle, IOMode (WriteMode), SeekMode (AbsoluteSeek), withBinaryFile)
 import System.IO.Error (isFullError)
-import System.Posix.Fcntl (fileAllocate)
+import System.Posix.Fcntl (Advice (AdviceWillNeed), fileAdvise, fileAllocate)
 import System.Posix.Files (FileStatus, fileSize, getFileStatus, setFdSize)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, fdWriteBuf, openFd)
 import System.Posix.IO qualified as Posix (OpenMode)
@@ -206,6 +215,39 @@ writeAt path descriptor at bytes size = do
 -- one thread that reads or writes at places of it.
 withFd :: FilePath -> Posix.OpenMode -> (Fd -> IO a) -> IO a
 withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
+
+-- | Asks the system to read into its cache the pages of a file that hold
+-- these places, each of so many bytes, and does not wait for the reads:
+-- for the writes at these places that come next. The system reads the
+-- pages all at once, as many as the drive takes, where each write would
+-- read its own page in turn (see the head of the module). On mainnet, a
+-- fold of 144 blocks wrote 498,521 spenders in place in 4.6 to 8.2 s
+-- without this, and in 0.8 to 0.9 s with it (@architecture.md@, the
+-- measures of "Following the chain").
+--
+-- It is only a request: the system may refuse it, or drop the pages
+-- before the writes, and a write then reads its page itself, as without
+-- the request.
+readAhead :: Fd -> Int -> [Int] -> IO ()
+readAhead descriptor size places =
+  forM_ (pageRanges size places) $ \(at, count) ->
+    fileAdvise descriptor (fromIntegral at) (fromIntegral count) AdviceWillNeed
+
+-- | The ranges of bytes, as a first byte and a count, that cover places
+-- of so many bytes each, for 'readAhead'. A place less than 4 kB, the
+-- smallest page of Linux, after the end of the range before it joins
+-- that range: no whole page lies between them, so a range holds no page
+-- that no place needs. Places in their order give the fewest ranges, and
+-- one call of the system for each.
+pageRanges :: Int -> [Int] -> [(Int, Int)]
+pageRanges size = \case
+  [] -> []
+  at : rest -> extend at (at + size) rest
+  where
+    extend start end = \case
+      at : rest | at >= start, at - end < smallestPage -> extend start (max end (at + size)) rest
+      rest -> (start, end - start) : pageRanges size rest
+    smallestPage = 4096
 
 -- | The bytes that the indexer may still take on the drive of a file or
 -- a folder: what @statvfs@ gives a program that has not the rights of
