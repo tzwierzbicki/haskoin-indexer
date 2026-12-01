@@ -241,10 +241,12 @@ $ stack test
 ## Run
 
 The program `haskoin-indexer` has one command. The first start builds the
-index from the files of the node. For mainnet this took 7.5 to 12 minutes
+index from the files of the node. For mainnet this took 7 to 7.5 minutes
 on a machine of 24 cores with a drive of flash, and 13 to 14.5 minutes
-inside 4 cores and 8 GB of the same machine, as its drive slowed from one
-build to the next. The index holds the blocks up to 100 below
+inside 4 cores and 8 GB of the same machine. A drive of flash that
+receives no TRIM, such as one under disk encryption without discards,
+gets slower from one build to the next: up to 12 minutes on 24 cores.
+The index holds the blocks up to 100 below
 the best block of the node. Each start then opens the index, and reads
 the blocks of the node's files above it into memory: on mainnet, 8 to 30
 seconds, and up to 40 when it writes blocks into its files at the same

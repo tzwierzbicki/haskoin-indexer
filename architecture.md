@@ -667,8 +667,8 @@ first. The runs of 2026-11-30 were made with the node stopped and the
 machine idle. Those of 2026-12-01 walked 64 files of the node at once in
 the map, ran with the two nodes of the machine, and came after a night of
 builds on the same drive: their step 2 read 2.10 and 1.65 GB a second,
-and the times of 2026-11-30 could not be made again ("The drive decides
-step 2" below).
+and the times of 2026-11-30 could not be made again until the drive
+received TRIM ("The drive decides step 2" below).
 
 | | 24 cores, 2026-11-30 | 24 cores, 2026-12-01 | 4 cores, 8 GB allowed, 2026-11-30 | 4 cores, 8 GB allowed, 2026-12-01 |
 |---|---|---|---|---|
@@ -716,8 +716,26 @@ files, grew, with each run. In step 2 the drive stayed at 80 to 81 °C,
 its limit of temperature being 81.85 °C, and read from 1.0 to 2.9 GB a
 second over 30 seconds. The drive of that machine is encrypted with LUKS
 without the option `discard`, so no TRIM reaches it, and each build
-writes and deletes about 350 GB on it. Neither cause was tested apart:
-that would need a drive that receives TRIM.
+writes and deletes about 350 GB on it.
+
+The drive then received TRIM: the encrypted volume was given discards
+(`cryptsetup refresh --allow-discards --persistent`, then the logical
+volume above it loaded again), and `fstrim /` freed 755.6 GiB. The next
+build, of commit 003b484 on 24 cores, right after a start of the machine,
+with the two nodes stopped as on 2026-11-30, went faster than any build
+before, and wrote the same bytes as the index built on 2026-11-30:
+
+| Build | Load average before | Step 2 | Read in step 2 | Whole build |
+|---|---|---|---|---|
+| 003b484, after TRIM | 0.7 | 279 seconds | 3.22 GB a second | 426 seconds |
+
+Its map took 3.9 seconds, step 3 47, step 5 16 and step 4 76 seconds,
+with 16.6 GB of memory at most. The drive went from 46 to 80 °C in step
+2, as hot as in the slow runs: the heat did not slow them. This is one
+run, and the nodes were stopped, where they ran in the slow runs; a
+drive that slowed with each build points to the missing TRIM. A drive
+of flash under disk encryption should receive TRIM, at least once a week
+(`fstrim.timer`), for the build to keep its speed.
 
 What the steps leave is mostly memory that the C library keeps free in
 its arenas after the threads of a step freed it, and the next step reuses
@@ -777,9 +795,10 @@ measured again with one.
 The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
 to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
 busy. No build does that all the time, hence my estimate of 15 to 30 minutes
-for the whole build. The measure is 7.5 to 12 minutes with 24 cores, and
-13 to 14.5 minutes inside 4 cores and 8 GB, as the drive slowed ("The
-build as one run"). A slower drive or fewer cores make the build longer in
+for the whole build. The measure is 7 to 7.5 minutes with 24 cores on a
+drive that receives TRIM, up to 12 minutes on the same drive after a
+night of builds without TRIM, and 13 to 14.5 minutes inside 4 cores and
+8 GB without TRIM ("The build as one run"). A slower drive or fewer cores make the build longer in
 proportion, and an encrypted drive can lower the rate. The rate of the reads
 is measured: on the development machine, whose drive is encrypted, the scan
 of ids read the 787 GB of the block files at 4.0 GB a second, with 24 tasks.
