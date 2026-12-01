@@ -160,7 +160,8 @@ data FollowSettings = FollowSettings
     -- base and recent files falls due: see 'joinBeside'.
     joinAt :: !Int,
     -- | The bytes of a part of the address file that a join joins at
-    -- once, in each of its threads. A thread holds about three times as
+    -- once, in each of its threads, and of a part of a recent file that a
+    -- fold writes again at once. A thread holds about three times as
     -- many.
     partBytes :: !Int,
     -- | the bytes that a join leaves free on the drive, beyond its files
@@ -172,7 +173,8 @@ data FollowSettings = FollowSettings
 -- | The settings of the follower of an index: a tip layer of 100 blocks,
 -- folds of 144 blocks, 16 blocks summarised together, 64 files of the
 -- node walked at once ('walksAtOnce'), a join when the recent files hold
--- 2 GiB, parts of 64 MiB in a join, and 1 GiB left free on the drive.
+-- 2 GiB, parts of 64 MiB in a join and a fold, and 1 GiB left free on the
+-- drive.
 followSettings :: Settings -> FollowSettings
 followSettings index =
   FollowSettings
@@ -462,7 +464,7 @@ foldDue follower progress
     foldOnce = do
       let layers = progress.layers
           (taken, left) = takeOldest settings.foldSize layers.tip
-      written <- lift (tryIO (foldBlocks settings.index.folder layers.settled.manifest taken settings.onFoldStep))
+      written <- lift (tryIO (foldBlocks settings.index.folder layers.settled.manifest settings.partBytes taken settings.onFoldStep))
       manifest <- either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) written
       folded <- ExceptT (switchIndex follower layers.settled manifest left layers.mempool)
       lift (settleWatchOf follower folded)
@@ -494,7 +496,7 @@ foldBeside follower = (begin >>= maybe (pure (Right Nothing)) write) `finally` a
           atomically (writeTVar follower.folding settings.foldSize)
           pure (Just (layers.settled, fst (takeOldest settings.foldSize layers.tip)))
     write (settled, taken) = runExceptT $ do
-      written <- lift (tryIO (foldBlocks settings.index.folder settled.manifest taken settings.onFoldStep))
+      written <- lift (tryIO (foldBlocks settings.index.folder settled.manifest settings.partBytes taken settings.onFoldStep))
       manifest <- either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) written
       ExceptT . withMVar follower.lock $ \_ -> runExceptT $ do
         now <- lift (readLayers follower)

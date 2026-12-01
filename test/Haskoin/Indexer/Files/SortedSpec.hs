@@ -1,3 +1,4 @@
+{-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -10,7 +11,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word16BE, word32BE)
 import Data.ByteString.Lazy qualified as BL
-import Data.Either (isLeft, isRight)
+import Data.Either (isLeft)
 import Data.List (nub, sort)
 import Data.Text (Text)
 import Haskoin.Indexer.Files.Sorted
@@ -176,31 +177,6 @@ spec = do
     it "refuses a record that is shorter than a key" $
       collect (sortedStream 4 ["abc"]) `shouldSatisfy` isLeft
 
-  describe "checkedStream" $ do
-    it "ends the file with the first failure among its records" $
-      collect (checkedStream 1 [Right "\x01\&a", Left "a defect", Right "\x02\&b"]) `shouldBe` Left "a defect"
-
-  describe "chunkRecords" $ do
-    it "gives a record that two chunks hold, whole" $
-      -- Records of 3 bytes in chunks of 2 and 4 bytes
-      chunkRecords (const 3) ["ab", "cdef"] `shouldBe` [Right "abc", Right "def"]
-    it "gives a record larger than a chunk from all its chunks" $
-      -- The first byte is the size of the record
-      chunkRecords firstByteSize ["\x06\&a", "b", "cd", "e\x02", "f"] `shouldBe` [Right "\x06\&abcde", Right "\x02\&f"]
-    it "ends with a failure for bytes at the end that are not a whole record" $
-      chunkRecords (const 3) ["abcd"] `shouldBe` [Right "abc", Left "a sorted file ends inside the record at offset 3"]
-    it "ends with a failure for bytes that cannot start a record" $
-      -- A size of 0 in the first byte is not a size
-      chunkRecords firstByteSize ["\x02\&a\x00\&bc"] `shouldBe` [Right "\x02\&a", Left "the bytes at offset 2 of a sorted file are not a record"]
-    it "gives no record for a file of no byte" $
-      chunkRecords (const 3) [] `shouldBe` []
-
-  describe "mergeRecords" $ do
-    it "gives the records of the file and the new ones in the order of their bytes" $
-      mergeRecords [Right "a1", Right "c3"] ["b2", "d4"] `shouldBe` [Right "a1", Right "b2", Right "c3", Right "d4"]
-    it "gives nothing after a failure among the records of the file" $
-      dropWhile isRight (mergeRecords [Right "a1", Left "a defect", Right "c3"] ["b2", "d4"]) `shouldBe` [Left "a defect"]
-
   describe "mergeFixed" $ do
     it "puts the records of both runs in the order of their bytes" $
       mergeFixed 2 "a1c3e5" "b2d4" `shouldBe` "a1b2c3d4e5"
@@ -216,6 +192,46 @@ spec = do
       forAll ((,) <$> sortedRun <*> sortedRun) $ \(first, second) ->
         let records run = [BS.take 3 (BS.drop at run) | at <- [0, 3 .. BS.length run - 3]]
          in records (mergeFixed 3 first second) === sort (records first <> records second)
+
+  -- Records of 3 bytes with a key of 1 byte: a, b and d. An edit makes
+  -- its key then "ee" from a record of its key, and its key then "nn"
+  -- when the part has none.
+  describe "editPart" $ do
+    it "replaces the record of a key that the part holds with the record that the edit makes from it" $
+      editPart 1 three (const 0) "a11b22d33" [noted "b"] `shouldBe` Right "a11beed33"
+    it "puts the record of a key that the part does not hold where its key falls" $
+      editPart 1 three (const 0) "a11b22d33" [noted "c"] `shouldBe` Right "a11b22cnnd33"
+    it "puts the records of keys below and above every record of the part at its two ends" $
+      editPart 1 three (const 0) "a11b22d33" [noted "0", noted "z"] `shouldBe` Right "0nna11b22d33znn"
+    it "gives the part as it is with no edit" $
+      editPart 1 three (const 0) "a11b22d33" [] `shouldBe` Right "a11b22d33"
+    it "gives the same bytes when the walk starts later, at the block of the key" $
+      editPart 1 three (const 6) "a11b22d33" [noted "d"] `shouldBe` Right "a11b22dee"
+    it "refuses edits whose keys do not rise" $
+      editPart 1 three (const 0) "a11b22d33" [noted "d", noted "b"] `shouldSatisfy` isLeft
+    it "ends with a failure among the edits" $
+      editPart 1 three (const 0) "a11b22d33" [noted "b", Left "a defect"] `shouldBe` Left "a defect"
+    it "ends with the failure of the record that an edit makes" $
+      editPart 1 three (const 0) "a11b22d33" [Right Edit {key = "b", make = \_ -> Left "a defect"}] `shouldBe` Left "a defect"
+    it "refuses a record of the part that is not whole where the walk reaches it" $
+      editPart 1 three (const 0) "a11b2" [noted "z"] `shouldSatisfy` isLeft
+
+  -- Records of 2 bytes with a key of 1 byte
+  describe "cutFixed" $ do
+    it "cuts the records before the first record whose key is not below each key" $
+      cutFixed 1 2 ["b", "c"] "a1b2b3d4" `shouldBe` ["a1", "b2b3", "d4"]
+    it "gives the records whole with no key" $
+      cutFixed 1 2 [] "a1b2" `shouldBe` ["a1b2"]
+    it "gives an empty piece before a key below every record, and after a key above every record" $
+      (cutFixed 1 2 ["0"] "a1b2", cutFixed 1 2 ["z"] "a1b2") `shouldBe` (["", "a1b2"], ["a1b2", ""])
+
+  describe "cutKeyed" $ do
+    it "cuts the values before the first value whose key is not below each key" $
+      cutKeyed id ["b", "d"] ["a", "b", "c", "d", "e"] `shouldBe` [["a"], ["b", "c"], ["d", "e"]]
+    it "gives the values whole with no key" $
+      cutKeyed id [] ["a", "b"] `shouldBe` [["a", "b"]]
+    it "gives an empty list after a key above every value" $
+      cutKeyed id ["z"] ["a", "b"] `shouldBe` [["a", "b"], []]
 
   describe "bytesBelow" $ do
     it "gives the bytes of the records whose keys are below the key" $
@@ -270,14 +286,6 @@ spec = do
 fiveRecords :: [(Text, Int)]
 fiveRecords = [("0001", 3000), ("0002", 1000), ("0003", 200), ("0004", 5000), ("0005", 10)]
 
--- | The size of a record whose first byte is its size, that byte
--- included; a first byte of 0 is not a size.
-firstByteSize :: ByteString -> Int
-firstByteSize bytes = case BS.uncons bytes of
-  Nothing -> 0
-  Just (0, _) -> -1
-  Just (size, _) -> fromIntegral size
-
 -- | Three records of 2,000 bytes: the byte 01, 02 or 03, which is the key,
 -- then zeros.
 threeRecords :: [ByteString]
@@ -330,6 +338,15 @@ risingRecords :: Gen [(ByteString, Int)]
 risingRecords = do
   records <- recordSizes
   pure [(key, max 6 size) | ((key, size), earlier) <- zip records (Nothing : map (Just . fst) records), Just key /= earlier]
+
+-- | The size of each record of 3 bytes, at any offset.
+three :: ByteString -> Int -> Int
+three _ _ = 3
+
+-- | The edit of a key of 1 byte for 'editPart': the key, then "ee" when
+-- the part has a record of the key, and "nn" when it has none.
+noted :: ByteString -> Either String Edit
+noted key = Right Edit {key, make = Right . maybe (key <> "nn") (const (key <> "ee"))}
 
 -- | A run of records of 3 bytes, sorted by their bytes, some of them
 -- equal.

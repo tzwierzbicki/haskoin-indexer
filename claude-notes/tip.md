@@ -31,6 +31,9 @@ the chain"; each module header says why it is built as it is.
   mask: it cannot show that a stop waits. To stand for work that cannot
   be stopped, spin on an `IORef` with `yield` (`FollowSpec.stoppedStart`).
 - The whole spec takes about 20 s; `haskell-dev test Follow`.
+- The recent files of regtest fit in one block of their table: a fold
+  there writes one part, whatever `partBytes`. Parts of a fold are tested
+  in `Follow.FoldSpec`, on `writeRecent` with reads from memory.
 
 ## Measures on mainnet
 
@@ -49,6 +52,14 @@ the chain"; each module header says why it is built as it is.
   still compares the answers with the tip layer.
 - A part of the follower alone (the walk, `chainAbove`, `summarise`): a
   throwaway program, as the working notes say for a timing.
+- A fold of 144 blocks on 1.5 GB of recent files: a copy of index D
+  (join section below) made as above, then `follow ... --best
+  HASH(978,285) --keep 57`. The copy of its flat files takes 28 GB.
+- `fold step X done at` counts from the start of the follower, which
+  walks and summarises the blocks before it folds: compare the gaps.
+- Where the recent address file of that fold goes (3.9 s, 4 cores):
+  `changesOf` 0.5 s, reads 0.7, `foldPart` of 16 parts 2.5, writes 0.4.
+  `foldPart` decodes and encodes whole each of the 757,000 changed records.
 - `follow` folds only when the tip layer holds `--keep` + `--fold`
   blocks: with fewer above the settled ones, lower `--keep`, or the run
   ends without a fold and prints no `fold step`.
@@ -69,9 +80,9 @@ the chain"; each module header says why it is built as it is.
 - Recent files near 2 GiB: a first build 9,936 blocks below the best block
   (`--unsettled`), then `follow` without `--join`: 69 folds, 31 minutes on
   24 cores, 1.5 GB of recent files. Copy that index before each join.
-- Where a join allocates (278 GB on index D): per quarter of the address
+- Where a join allocates (284 GB on index D): per quarter of the address
   parts, the reads 12 GB, `BS.concat` of each part in `joinPart` 12, the
-  joined records 7, the new ones 5, the walk 3; `mergeFixed` of the ids
+  joined records 7, the new ones 5, the walk 3 and its edits 1.6; the ids
   9 GB per quarter of buckets. Most is buffers of what it reads and writes.
 - A join or a fold on 24 cores is slower than on 4: each collection of
   the runtime stops every core (`+RTS -qn4` takes most of it back, see

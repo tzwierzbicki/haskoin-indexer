@@ -68,7 +68,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
 import Haskoin.Indexer.Files.Address.Lookup (Page (..))
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), Parts (..), Start (..), decodeRecord, encodeParts, outputAt, outputSize, recentAsBase, recordSizeAt, splitBase)
-import Haskoin.Indexer.Files.Sorted (bytesBelow)
+import Haskoin.Indexer.Files.Sorted (Edit (..), editPart)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 
 -- | What the settled blocks say of an address, for the question of its
@@ -226,15 +226,15 @@ joinRecords base recent = do
 -- A record of an address that only the base has is copied with no
 -- decoding: this is nearly every record of the 49 GB of mainnet. The
 -- base records between two recent ones are copied as one run, and only
--- the records that a recent one joins or follows are walked. The
--- function finds for a key a place of the base records where the walk
--- to the key may start: the start of the block of the key, from the
+-- the records that a recent one joins or follows are walked ('editPart').
+-- The function finds for a key a place of the base records where the
+-- walk to the key may start: the start of the block of the key, from the
 -- table of first keys, so that no walk is longer than a block.
 --
 -- Refused, with the reason: a record that is not whole, recent records
--- whose keys do not rise, a pair of records that 'joinRecords' refuses, and
--- a recent record that spends an output when the base has no record of
--- its address.
+-- whose keys do not rise, a pair of records that 'joinRecords' refuses,
+-- and a recent record that spends an output when the base has no record
+-- of its address.
 joinPart ::
   -- | for a key, an offset of the base records at a record and not past
   -- the record of the key, or the place where it would be
@@ -244,24 +244,14 @@ joinPart ::
   -- | the recent records
   ByteString ->
   Either String ByteString
-joinPart near bases recents = BS.concat . reverse <$> go 0 0 BS.empty []
+joinPart near bases recents = editPart addressKeySize recordSizeAt near bases (edits 0)
   where
-    -- The bytes of the base from the offset from on are not in the
-    -- pieces yet, nor the recent records from the offset at on
-    go :: Int -> Int -> ByteString -> [ByteString] -> Either String [ByteString]
-    go !from !at before pieces
-      | at >= BS.length recents = Right (BS.drop from bases : pieces)
-      | recentSize < addressKeySize + 1 || at + recentSize > BS.length recents = Left ("the recent address record at offset " <> show at <> " of a part is not whole")
-      | key <= before = Left ("the recent address record at offset " <> show at <> " of a part has a key that is not above the key before it")
-      | otherwise = do
-          let start = max from (min (BS.length bases) (near key))
-          place <- (start +) <$> bytesBelow addressKeySize recordSizeAt key (BS.drop start bases)
-          let copied = BS.take (place - from) (BS.drop from bases)
-              baseSize = recordSizeAt bases place
-          if place < BS.length bases && BS.take addressKeySize (BS.drop place bases) == key
-            then (\joined -> go (place + baseSize) (at + recentSize) key (joined : copied : pieces)) =<< joinRecords (BS.take baseSize (BS.drop place bases)) recent
-            else (\new -> go place (at + recentSize) key (new : copied : pieces)) =<< recentAsBase recent
+    -- The recent records from the offset at on, each with what it makes
+    -- of the base record of its address
+    edits at
+      | at >= BS.length recents = []
+      | size < addressKeySize + 1 || at + size > BS.length recents = [Left ("the recent address record at offset " <> show at <> " of a part is not whole")]
+      | otherwise = Right Edit {key = BS.take addressKeySize recent, make = maybe (recentAsBase recent) (`joinRecords` recent)} : edits (at + size)
       where
-        recentSize = recordSizeAt recents at
-        recent = BS.take recentSize (BS.drop at recents)
-        key = BS.take addressKeySize recent
+        size = recordSizeAt recents at
+        recent = BS.take size (BS.drop at recents)

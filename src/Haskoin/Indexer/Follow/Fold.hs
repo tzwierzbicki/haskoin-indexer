@@ -35,7 +35,12 @@
 -- 3. The spenders of the older outputs, in place. A reader of the
 --    manifest before reads each as no spender: its number is not below
 --    the count of transactions of that manifest.
--- 4. The new recent files, under new names, with the height of the fold.
+-- 4. The new recent files, under new names, with the height of the fold:
+--    each is the recent file before it, read by parts of a few megabytes
+--    that start at its blocks, with the records of the fold put into
+--    each part ('writeRecent'). The records that the fold does not touch
+--    are copied as runs of bytes, and the memory of the fold holds a few
+--    parts, however large the recent files have grown.
 -- 5. The manifest, replaced in one rename.
 -- 6. The journal and the recent files before are deleted.
 --
@@ -66,13 +71,14 @@ module Haskoin.Indexer.Follow.Fold
     undoStoppedFold,
     removeUnnamed,
     journalPath,
+    writeRecent,
   )
 where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (forConcurrently_)
-import Control.Exception (IOException, try)
-import Control.Monad (forM_, unless)
+import Control.Exception (IOException, evaluate, try)
+import Control.Monad (forM, forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE)
 import Data.Bits (shiftL, (.|.))
@@ -81,7 +87,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Builder (byteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
-import Data.ByteString.Short (toShort)
+import Data.ByteString.Short (fromShort, toShort)
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.List (isPrefixOf, partition)
 import Data.Serialize (encode, runGet)
@@ -91,21 +97,21 @@ import Data.Word (Word32, Word64)
 import Foreign.Ptr (castPtr)
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Build.Drive (readDecoded, removeDurably, removeIfThere, syncFolder, withFd, writeAt, writeDurably, writeDurablyWith)
-import Haskoin.Indexer.Files.Address.Fold (Changes (..), foldRecords)
+import Haskoin.Indexer.Files.Address.Fold (Changes (..), foldPart)
 import Haskoin.Indexer.Files.Address.Record (Output (..), recordSizeAt)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), encodeEntry, entrySize)
 import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, fileNameText, manifestPath)
-import Haskoin.Indexer.Files.Sorted (FirstKeys, Stream (..), checkedStream, chunkRecords, keysEnd, mergeRecords, storedKeys)
+import Haskoin.Indexer.Files.Sorted (FirstKeys, concatKeys, cutFixed, cutKeyed, cutsOf, fileStart, keysEnd, loadKeys, mergeFixed, partKeys, seamEnd, storedKeys)
 import Haskoin.Indexer.Files.Spenders (encodeSpender, spenderSize)
-import Haskoin.Indexer.Files.Txids (txidKeySize, txidSize)
+import Haskoin.Indexer.Files.Txids (txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Files.Txs (encodeTxPlace, txPlaceSize)
-import Haskoin.Indexer.Layers.Packed (Packed, records)
+import Haskoin.Indexer.Layers.Packed (Packed, packedBytes, recordSize, records)
 import Haskoin.Indexer.Layers.Tip (Taken (..), TipBlock (..), tipFacts)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.Summary (Spent (..), decodeSpent, decodeSpenderRecord)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
-import System.IO (Handle)
+import System.IO (IOMode (ReadMode), withBinaryFile)
 import System.Posix.Files (setFdSize)
 import System.Posix.IO (OpenMode (WriteOnly))
 import System.Posix.Unistd (fileSynchronise)
@@ -129,10 +135,11 @@ journalPath folder = folder </> "fold-journal"
 -- | Writes the blocks that a fold takes from the tip layer into the
 -- settled files of the index in a folder, whose manifest is the one
 -- given, and gives the new manifest: see the head of the module. The
+-- recent files are written again by parts of about so many bytes. The
 -- action is told each step when it is done. A fold whose records cannot
 -- be written ends with the reason, and the manifest before stays.
-foldBlocks :: FilePath -> Manifest -> Taken -> (FoldStep -> IO ()) -> IO (Either String Manifest)
-foldBlocks folder before taken tell = runExceptT $ do
+foldBlocks :: FilePath -> Manifest -> Int -> Taken -> (FoldStep -> IO ()) -> IO (Either String Manifest)
+foldBlocks folder before partBytes taken tell = runExceptT $ do
   top <- case reverse taken.blocks of
     block : _ -> pure block
     [] -> throwE "a fold of no block"
@@ -157,15 +164,21 @@ foldBlocks folder before taken tell = runExceptT $ do
   -- 3
   lift (writeInPlace (path before.spenders) [(output, Just spender) | (output, spender) <- older] >> tell SpentInPlace)
   -- 4
-  txidFiles <- writeSorted "txids" height $ do
-    old <- recentChunks before.txids
-    pure (checkedStream txidKeySize (mergeRecords (chunkRecords (const txidSize) old) (records txidRecords)))
+  when (recordSize txidRecords /= txidSize) (throwE "the transaction ids of the tip layer are not records of the file of ids")
+  txidFiles <- writeSorted "txids" height txidKeySize before.txids $ \bounds ->
+    [ \part -> let merged = mergeFixed txidSize part new in (merged,) <$> txidKeys merged
+    | new <- cutFixed txidKeySize txidSize bounds (packedBytes txidRecords)
+    ]
   lift (tell TxidsWritten)
   -- 5
   changes <- except (changesOf fundingRecords spentRecords)
-  addressFiles <- writeSorted "addresses" height $ do
-    old <- recentChunks before.addresses
-    pure (checkedStream addressKeySize (foldRecords before.txCount changes (chunkRecords addressRecordSize old)))
+  addressFiles <- writeSorted "addresses" height addressKeySize before.addresses $ \bounds ->
+    [ \part -> do
+        folded <- foldPart before.txCount part mine
+        (stored, seam) <- partKeys addressKeySize recordSizeAt fileStart folded
+        (folded,) <$> loadKeys addressKeySize (seamEnd seam) stored
+    | mine <- cutKeyed (\c -> case c.key of AddressKey key -> fromShort key) bounds changes
+    ]
   lift (tell AddressesWritten)
   -- 6
   let after =
@@ -190,20 +203,24 @@ foldBlocks folder before taken tell = runExceptT $ do
   where
     path :: FileName -> FilePath
     path name = folder </> fileNameText name
-    -- The recent file of a kind and its table, from the records that an
-    -- action reads and joins: the stream is made inside the write, so
-    -- that nothing holds the records that were written
-    writeSorted kind height stream = do
+    -- The recent file of a kind and its table, with keys of a size, from
+    -- the recent file before it: see 'writeRecent'
+    writeSorted kind height keySize files rewrite = do
       let names = (,) <$> fileName (kind <> "-recent-" <> show height) <*> fileName (kind <> "-recent-" <> show height <> ".keys")
       (records', keys') <- maybe (throwE ("no name for the recent file of " <> kind)) pure names
-      written <- lift (writeDurablyWith (path records') (\handle -> writeStream handle =<< stream))
-      table <- either (\why -> lift (removeIfThere (path records')) >> throwE why) pure written
+      old <- traverse (ExceptT . recentTable keySize) files.recent
+      written <- lift . writeDurablyWith (path records') $ \handle ->
+        withBefore old $ \oldFile -> writeRecent (BS.hPut handle) keySize partBytes oldFile rewrite
+      table <- either (\why -> lift (removeIfThere (path records')) >> throwE ("the recent file of " <> kind <> ": " <> why)) pure written
       lift (writeDurably (path keys') (storedKeys table))
       pure SortedFile {records = records', keys = keys', size = keysEnd table}
-    -- The bytes of the recent file of a kind before the fold, read as
-    -- they are used
-    recentChunks :: SortedFiles -> IO [ByteString]
-    recentChunks files = maybe (pure []) (fmap BL.toChunks . BL.readFile . path . (\file -> file.records)) files.recent
+    -- A recent file before the fold, with its table
+    recentTable :: Int -> SortedFile -> IO (Either String (FilePath, FirstKeys))
+    recentTable keySize file = fmap (path file.records,) . loadKeys keySize file.size <$> BS.readFile (path file.keys)
+    -- The table of the file before, and the reads of its bytes in turn
+    withBefore old action = case old of
+      Nothing -> action Nothing
+      Just (file, table) -> withBinaryFile file ReadMode (\opened -> action (Just (table, BS.hGet opened)))
 
 -- | The spenders of the outputs of a fold, from the first output of the
 -- fold to the count of outputs after it: the spender that the fold gives
@@ -247,26 +264,46 @@ changesOf fundings spent = do
 numberAt :: (Num a) => Int -> Int -> ByteString -> a
 numberAt at width = fromIntegral . BS.foldl' (\n byte -> n `shiftL` 8 .|. fromIntegral byte) (0 :: Word64) . BS.take width . BS.drop at
 
--- | The size of the address record that starts these bytes, as
--- 'Haskoin.Indexer.Files.Sorted.chunkRecords' asks it: 0 when the bytes
--- end before its size, and -1 when they are not the start of a record.
--- The size of a record is a count of at most 7 bytes after its key.
-addressRecordSize :: ByteString -> Int
-addressRecordSize bytes = case recordSizeAt bytes 0 of
-  0 | BS.length bytes >= addressKeySize + 7 -> -1
-  size -> size
-
--- | Writes the records of a sorted file, many at a time, and gives its
--- table of first keys, or the failure that ends its records.
-writeStream :: Handle -> Stream -> IO (Either String FirstKeys)
-writeStream handle = go [] (0 :: Int)
+-- | Writes a recent sorted file from the one before it, if there was
+-- one, and gives its table, or why it cannot. The file before is read by
+-- parts of at least so many bytes that start at its blocks
+-- ('Haskoin.Indexer.Files.Sorted.cutsOf'), one after the other. The
+-- function is given the first key of each part but the first, and gives
+-- for each part what the part becomes: its bytes, and their table. The
+-- records of a key are all in one part, so the table of the file is the
+-- tables of the parts, one after the other ('concatKeys'), and a block
+-- starts at each part.
+--
+-- A fold went through the records one by one before, in lists: 2.2 s
+-- and 33 GB of the heap for the 44 million records of the 531 MB recent
+-- file of ids of mainnet after 69 days, with nothing to change.
+writeRecent ::
+  -- | writes the next bytes of the new file
+  (ByteString -> IO ()) ->
+  -- | the size of a key
+  Int ->
+  -- | the least bytes of a part
+  Int ->
+  -- | the table of the file before, and what reads its next bytes, as
+  -- many as it is asked or as are left
+  Maybe (FirstKeys, Int -> IO ByteString) ->
+  -- | what each part becomes, from the first key of each part but the
+  -- first
+  ([ByteString] -> [ByteString -> Either String (ByteString, FirstKeys)]) ->
+  IO (Either String FirstKeys)
+writeRecent write keySize partBytes before rewrite = runExceptT $ do
+  tables <- forM (zip sizes (rewrite (map snd cuts))) $ \(size, part) -> do
+    old <- lift (maybe (pure BS.empty) (\(_, readBytes) -> readBytes size) before)
+    unless (BS.length old == size) (throwE "the file before the fold ends before its table says")
+    (bytes, table) <- except (part old)
+    lift (write bytes)
+    -- Evaluated now: a table that is not holds the bytes of its part
+    lift (evaluate table)
+  except (concatKeys keySize tables)
   where
-    go pending count = \case
-      Record record rest
-        | count >= 4096 -> flush pending >> go [record] 1 rest
-        | otherwise -> go (record : pending) (count + 1) rest
-      End table -> flush pending >> pure table
-    flush pending = BS.hPut handle (BS.concat (reverse pending))
+    cuts = maybe [] (\(table, _) -> cutsOf table partBytes) before
+    ends = map fst cuts <> [maybe 0 (keysEnd . fst) before]
+    sizes = zipWith (-) ends (0 : ends)
 
 -- | Writes bytes into a file at an offset, cuts the file where they end,
 -- and has the system write it to the drive.

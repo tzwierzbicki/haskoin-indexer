@@ -102,13 +102,14 @@ module Haskoin.Indexer.Files.Sorted
     -- * A file from its records
     Stream (..),
     sortedStream,
-    checkedStream,
     collect,
 
-    -- * Records read from a file
-    chunkRecords,
-    mergeRecords,
+    -- * Records put into a part of a file
     mergeFixed,
+    Edit (..),
+    editPart,
+    cutFixed,
+    cutKeyed,
 
     -- * The stored table
     storedKeys,
@@ -425,70 +426,21 @@ sortedStream ::
   Int ->
   [ByteString] ->
   Stream
-sortedStream keySize = checkedStream keySize . map Right
-
--- | The file of these records, as 'sortedStream' makes it, or the first
--- failure among them: for records read from another file, or joined by
--- a rule that can find a defect. The file then ends with that failure.
-checkedStream ::
-  -- | the size of a key
-  Int ->
-  [Either String ByteString] ->
-  Stream
-checkedStream keySize = go (noRecords keySize)
+sortedStream keySize = go (noRecords keySize)
   where
     go !filling [] = End (firstKeys filling)
-    go _ (Left why : _) = End (Left why)
-    go !filling (Right record : rest) = Record record (go (addRecord (BS.take keySize record) (BS.length record) filling) rest)
-
--- | The records of a file, in their order, from its bytes in chunks of any
--- size, as a lazy read gives them: a file larger than the memory is read
--- with a few chunks in memory at a time. A record larger than a chunk is
--- gathered from its chunks once, not grown chunk by chunk.
---
--- The size of a record comes from its first bytes: a positive size, 0
--- when the bytes are too few to say it, or a negative number when they
--- cannot start a record. Bytes that are not a record, and bytes at the
--- end that are not a whole record, end the list with a failure.
-chunkRecords :: (ByteString -> Int) -> [ByteString] -> [Either String ByteString]
-chunkRecords sizeOf = go 0 BS.empty
-  where
-    -- at: the offset in the file of the bytes that are left
-    go :: Int -> ByteString -> [ByteString] -> [Either String ByteString]
-    go !at left chunks
-      | size > 0 && size <= BS.length left = Right (BS.take size left) : go (at + size) (BS.drop size left) chunks
-      | size < 0 = [Left ("the bytes at offset " <> show at <> " of a sorted file are not a record")]
-      | null chunks = if BS.null left then [] else [Left ("a sorted file ends inside the record at offset " <> show at)]
-      | otherwise = let (more, rest) = gather (max size (BS.length left + 1) - BS.length left) chunks in go at (BS.concat (left : more)) rest
-      where
-        size = sizeOf left
-    -- Chunks that hold at least so many bytes, or all of them
-    gather :: Int -> [ByteString] -> ([ByteString], [ByteString])
-    gather need = \case
-      chunk : rest | need > 0 -> let (more, after) = gather (need - BS.length chunk) rest in (chunk : more, after)
-      chunks -> ([], chunks)
-
--- | Records of a file and new records, both sorted by all their bytes, as
--- one sorted list: the records of a recent file after a fold. A failure
--- among the records of the file ends the list.
-mergeRecords :: [Either String ByteString] -> [ByteString] -> [Either String ByteString]
-mergeRecords old [] = old
-mergeRecords [] new = map Right new
-mergeRecords (Left why : _) _ = [Left why]
-mergeRecords (Right first : old) (next : new)
-  | next < first = Right next : mergeRecords (Right first : old) new
-  | otherwise = Right first : mergeRecords old (next : new)
+    go !filling (record : rest) = Record record (go (addRecord (BS.take keySize record) (BS.length record) filling) rest)
 
 -- | Two runs of records of one size, each sorted by all its bytes, as one
--- sorted run: a part of the file of ids of the join of base and recent.
+-- sorted run: a part of the file of ids of the join of base and recent,
+-- or of the recent file of ids that a fold writes again.
 -- A record of the second run comes after an equal record of the first.
 -- Bytes after the last whole record of a run are not a record.
 --
 -- The second run is the small one: the records of the first are copied
 -- in runs, between the places of the records of the second, which a
--- search by halves finds. A merge record by record, as 'mergeRecords'
--- makes it, would make a value for each of the 1.5 billion ids of
--- mainnet.
+-- search by halves finds. A merge record by record would make a value
+-- for each of the 1.5 billion ids of mainnet.
 mergeFixed ::
   -- | the size of a record
   Int ->
@@ -516,6 +468,118 @@ mergeFixed size first second = BS.concat (go 0 0)
       | otherwise = after record low middle
       where
         middle = (low + high) `div` 2
+
+-- | A record put into a part of a sorted file at its key, by 'editPart':
+-- the record that it makes from the record of its key in the part, or
+-- from none when the part has no record of that key, or the reason why
+-- it cannot.
+data Edit = Edit
+  { key :: !ByteString,
+    make :: Maybe ByteString -> Either String ByteString
+  }
+
+-- | A part of a sorted file with records put in at their keys: the bytes
+-- of the new part. The record of a key that the part holds is replaced by
+-- the record that the edit makes from it, and the record of another key
+-- goes where its key falls.
+--
+-- The records between the places of two keys are copied as one run, and
+-- none is decoded. The walk to the place of a key starts where the
+-- function says, or after the record of the key before. The join of base
+-- and recent puts the recent records into the base, a few in each block
+-- of 4 kB: it starts at the block of the key, from the table of first
+-- keys. A fold puts the changes of its blocks into the recent address
+-- file, and walks from one change to the next.
+--
+-- The edits are values of the heap, a few for each record put in: 6.5 GB
+-- of the 284 GB that a join of mainnet allocates, where a loop of the
+-- join's own made none, in the same time. Edits that come from a step
+-- function in place of a list saved 0.6 GB of these. Inlined, as
+-- 'bytesBelow' is, so that the size of a record is the code of the caller
+-- and not a call through a closure: the walk of a fold of 144 blocks
+-- through the recent address file of 1 GB of mainnet allocated 3.2 GB
+-- without it, and 1.5 GB with it.
+--
+-- Refused, with the reason: an edit whose key is not above the key of
+-- the edit before it, a failure among the edits or of the records that
+-- they make, and a record of the part that is not whole where it is
+-- walked.
+editPart ::
+  -- | the size of a key
+  Int ->
+  -- | the size of the record at an offset of the part
+  (ByteString -> Int -> Int) ->
+  -- | for a key, an offset of the part at a record and not past the
+  -- record of the key, or the place where it would be
+  (ByteString -> Int) ->
+  -- | the records of the part
+  ByteString ->
+  -- | the edits, in the order of their keys
+  [Either String Edit] ->
+  Either String ByteString
+editPart keySize sizeAt near records = fmap (BS.concat . reverse) . go 0 BS.empty []
+  where
+    -- The records of the part from the offset from on are not in the
+    -- pieces yet
+    go :: Int -> ByteString -> [ByteString] -> [Either String Edit] -> Either String [ByteString]
+    go !from before pieces = \case
+      [] -> Right (BS.drop from records : pieces)
+      Left why : _ -> Left why
+      Right edit : rest
+        | edit.key <= before -> Left "a record put into a part of a sorted file has a key that is not above the key before it"
+        | otherwise -> do
+            let start = max from (min (BS.length records) (near edit.key))
+            place <- (start +) <$> bytesBelow keySize sizeAt edit.key (BS.drop start records)
+            let copied = BS.take (place - from) (BS.drop from records)
+                -- The walk goes on from an offset, with the record made
+                next after made = go after edit.key (made : copied : pieces) rest
+            -- One test, made at once: kept as values for two uses, the
+            -- test and the size made the edits of a join allocate 18 %
+            -- more
+            if place < BS.length records && BS.take keySize (BS.drop place records) == edit.key
+              then do
+                let size = sizeAt records place
+                next (place + size) =<< edit.make (Just (BS.take size (BS.drop place records)))
+              else next place =<< edit.make Nothing
+{-# INLINE editPart #-}
+
+-- | A run of records of one size, sorted by their keys, cut before the
+-- first record whose key is not below each of these keys, which rise:
+-- one piece more than the keys. A fold cuts its new transaction ids at
+-- the first keys of the parts of the recent file before it. Bytes after
+-- the last whole record are not a record.
+cutFixed ::
+  -- | the size of a key
+  Int ->
+  -- | the size of a record
+  Int ->
+  [ByteString] ->
+  ByteString ->
+  [ByteString]
+cutFixed keySize size keys records = go 0 keys
+  where
+    count = BS.length records `div` max 1 size
+    piece from to = BS.take ((to - from) * size) (BS.drop (from * size) records)
+    go from = \case
+      [] -> [piece from count]
+      key : rest -> let to = firstFrom key from count in piece from to : go to rest
+    -- The first rank from low to before high whose key is not below a
+    -- key, or high when none is
+    firstFrom key low high
+      | low >= high = low
+      | BS.take keySize (BS.drop (middle * size) records) < key = firstFrom key (middle + 1) high
+      | otherwise = firstFrom key low middle
+      where
+        middle = (low + high) `div` 2
+
+-- | Values in the order of their keys, cut before the first value whose
+-- key is not below each of these keys, which rise: one list more than
+-- the keys. A fold cuts the changes of its addresses at the first keys of
+-- the parts of the recent file before it.
+cutKeyed :: (a -> ByteString) -> [ByteString] -> [a] -> [[a]]
+cutKeyed keyOf keys values = case keys of
+  [] -> [values]
+  key : rest -> let (below, after) = span ((< key) . keyOf) values in below : cutKeyed keyOf rest after
 
 -- | The bytes of a whole file and its table, in memory: for a part of a
 -- file that the first build holds anyway, and for tests.

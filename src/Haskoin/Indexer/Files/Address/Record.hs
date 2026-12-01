@@ -390,8 +390,8 @@ sumOf = VU.foldl' (\total output -> total + output.amount) 0
 -- decoded number by number, to write the same numbers back. The join of
 -- 1.54 GB of recent files into the base of mainnet then allocated 730 GB
 -- and took 100 to 115 s on 24 cores. This way, and with the loops of this
--- module, which make no value of the heap for a number, it allocates
--- 278 GB and takes 70 to 73 s.
+-- module, which make no value of the heap for a number, it allocated
+-- 278 GB and took 70 to 73 s.
 --
 -- The older blocks of a history must each have 'historyBlockLength'
 -- numbers, as every block of a record but the newest has: the blocks

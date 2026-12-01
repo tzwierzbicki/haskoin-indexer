@@ -31,6 +31,10 @@ What to know before work on a file of the index or on the modules of
 - The layout is written in three places: `encodeRecord`, the join's
   `splitBase` and `encodeParts`, and `recentAsBase`. Properties of
   `JoinSpec` and `RecordSpec` compare the last two with `encodeRecord`.
+- `Sorted.editPart` puts records into a part, for the join and the fold.
+  It stays `INLINE`: the walk of a fold allocated twice as much without.
+  It tests for the record of a key in one `if`: a `let` that two branches
+  share is a thunk per record, 18 % more allocation in a join.
 - Cost of one call: a throwaway program with `setAllocationCounter`, a
   loop of calls on inputs that vary, built with `-fno-full-laziness`:
   else GHC computes the call once.

@@ -31,11 +31,16 @@
 --   joins the spent outputs of the record.
 --
 -- An address that the fold does not touch keeps its record, byte for
--- byte. The records are in the order of their keys, as the records of
--- the file before and the changes are.
+-- byte: the records between two changed ones are copied as one run, and
+-- not decoded ('foldPart'). A fold of 144 blocks on mainnet touched
+-- 757,000 of the 24.9 million records of a recent file of 1 GB: a fold
+-- that went through them all one by one spent most of its time on the
+-- others.
+-- The records are in the order of their keys, as the records of the file
+-- before and the changes are.
 module Haskoin.Indexer.Files.Address.Fold
   ( Changes (..),
-    foldRecords,
+    foldPart,
     changedData,
   )
 where
@@ -47,8 +52,9 @@ import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
-import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), decodeRecord, encodeRecord, recordFrame)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
+import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), decodeRecord, encodeRecord, recordSizeAt)
+import Haskoin.Indexer.Files.Sorted (Edit (..), editPart)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 
 -- | What the blocks of a fold change for one address.
 data Changes = Changes
@@ -61,29 +67,28 @@ data Changes = Changes
   }
   deriving (Eq, Show)
 
--- | The records of the recent file after a fold, in the order of their
--- keys, from the records before it and the changes of the fold, both in
--- the order of their keys. The fold starts at the transaction of this
--- number: an output below it was made before the fold. The records before
--- are read from their file, one at a time
--- ('Haskoin.Indexer.Files.Sorted.chunkRecords'), and a failure among them
--- comes through. A record that does not decode, or that the changes would
--- make wrong, ends the list with the reason.
-foldRecords :: Word32 -> [Changes] -> [Either String ByteString] -> [Either String ByteString]
-foldRecords first = go
+-- | A part of the recent address file after a fold: the bytes of the
+-- records of the part before the fold, with the changes of the fold for
+-- the keys of the part, in the order of the keys. The fold starts at the
+-- transaction of this number: an output below it was made before the
+-- fold.
+--
+-- The changes are close together, so the part is walked from one to the
+-- next ('editPart'), with no look at the table of first keys.
+--
+-- Refused, with the reason: a record before that does not decode, or
+-- that is not whole where the part is walked, changes that would make a
+-- record wrong, and changes whose keys do not rise.
+foldPart :: Word32 -> ByteString -> [Changes] -> Either String ByteString
+foldPart first records = editPart addressKeySize recordSizeAt (const 0) records . map (Right . edit)
   where
-    go [] before = before
-    go changes [] = map (record Nothing) changes
-    go _ (Left why : _) = [Left why]
-    go (changes : more) (Right old : before) = case compare (keyBytes changes.key) . fst <$> recordFrame old of
-      Left problem -> [Left problem]
-      Right LT -> record Nothing changes : go more (Right old : before)
-      Right GT -> Right old : go (changes : more) before
-      Right EQ -> record (Just old) changes : go more before
-    record old changes = case traverse (fmap fst . decodeRecord Recent) old of
-      Left problem -> Left problem
-      Right decoded -> encodeRecord Recent (changedData first decoded changes)
-    keyBytes (AddressKey bytes) = fromShort bytes
+    edit changes =
+      Edit
+        { key = fromShort (case changes.key of AddressKey bytes -> bytes),
+          make = \old -> do
+            decoded <- traverse (fmap fst . decodeRecord Recent) old
+            encodeRecord Recent (changedData first decoded changes)
+        }
 
 -- | The recent record of an address after a fold: its record before, if
 -- it had one, with the changes of the fold: see the head of the module.

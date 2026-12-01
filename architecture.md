@@ -941,7 +941,12 @@ In this order:
 4. It writes the new recent `txids` file and its table of first keys,
    then the new recent address file and its table, under the height of
    the fold. A recent record is the record before the fold with the
-   blocks of the fold on top (`Files.Address.Fold`).
+   blocks of the fold on top (`Files.Address.Fold`). Each file is the
+   one before it, read by parts of 64 MiB that start at its blocks,
+   with the records of the fold put into each part
+   (`Follow.Fold.writeRecent`): the new ids are merged in, and only the
+   address records that the fold changes are decoded. The others are
+   copied as runs of bytes. A block of the table starts at each part.
 5. It replaces the manifest, in one rename.
 6. It deletes the journal and the recent files before.
 
@@ -955,8 +960,8 @@ each block, keeps the writes low. On mainnet a fold of 144 blocks adds
 330,000 to 437,000 older outputs in place, at most as many pages of 4 kB,
 and writes the recent files again: 33 MB after the first fold, 192 MB
 after the seventh. It takes 10 to 13 s, of which 4 to 8 s write the
-spenders in place. A fold reads the recent files before it and writes the
-new ones record by record, so its memory does not grow with them.
+spenders in place. A fold reads the recent files before it part by part,
+so its memory does not grow with them.
 
 **A join of base and recent** (`Follow.Join`). When the recent files of
 ids and addresses hold 2 GiB together, the follower joins base and recent
@@ -1150,11 +1155,33 @@ writing takes about 17 ms for each MB of either file:
 | 60, 976,788 | 468.5 MB | 887.9 MB | 22.7 s | 3.1 s |
 | 69, 978,084 | 531.5 MB | 1,010.0 MB | 26.5 s | 2.5 s |
 
-At this rate the recent files reach the 2 GiB of a join after about 14
-weeks, and their writing then takes about 37 s. The join empties them,
-so a fold writes for 10 to 40 s whatever the age of the index. Without
-the join they would hold about 5 GB after 8 months, and take 1.5
-minutes to write at each fold.
+These folds wrote the recent files record by record. Since 2026-12-01 a
+fold writes them part by part, and decodes only the address records that
+it changes (step 4 of "A fold" above). On copies of index D, the fold of
+144 blocks after its 69 folds was timed with each way in turn, A B B A,
+with the pages of the index dropped before each run:
+
+| Measure | Record by record | Part by part |
+|---|---|---|
+| 24 cores: the recent file of ids | 9.8 and 10.2 s | 1.0 and 1.0 s |
+| 24 cores: the recent address file | 11.1 and 12.2 s | 4.9 and 5.2 s |
+| 24 cores: bytes allocated by the run | 182 GB | 118 GB |
+| 24 cores: the collector, of the time of the run | 11.5 and 12.3 s | 5.5 and 5.8 s |
+| 4 cores and 8 GB: the recent file of ids | 4.3 and 3.6 s | 1.0 and 0.9 s |
+| 4 cores and 8 GB: the recent address file | 7.0 and 7.2 s | 3.9 and 4.1 s |
+| 4 cores and 8 GB: largest resident memory | 3.6 GB | 2.5 GB |
+
+Both ways wrote the same records (`cmp`). The tables of first keys
+differ: a block of the table now starts at each part of 64 MiB, as one
+starts at each bucket in the base files. The fold changed 757,000 of the
+24.9 million records of the recent address file, and decodes and writes
+each of these whole: most of the time of that file goes there.
+
+At the rate of index D, the recent files reach the 2 GiB of a join after
+about 14 weeks. Part by part, at about 4 ms for each MB on 24 cores,
+their writing then takes about 8 s. The join empties them. Without the
+join they would hold about 5 GB after 8 months, and take about 20 s to
+write at each fold.
 
 On 4 cores and 8 GB the same start took 151 s, at a load average of 23
 that fell after a build: the spenders in place 6.9 to 9.6 s a fold, and
@@ -1231,6 +1258,13 @@ each byte of these records cost about 500 bytes of the heap. What it
 still allocates is mostly the buffers of the bytes that it reads and
 writes. With 1 thread, the join reads a part, joins it, then writes
 it: it does not read the next part while it joins one.
+
+Since the fold puts its changes into the recent address file with the
+same walk of a part (`Files.Sorted.editPart`), a join allocates 284 GB,
+for the same time: in turn with the join before, on 24 cores, it took
+60.1 and 69.9 s, and the join before 71.9 and 69.4 s. The edits of the
+walk are values of the heap, a few for each record that the join puts
+in.
 
 The most room on the drive was 67.39 GB on 24 cores: the address file is
 created at the size of base and recent, 0.42 GB more than it ends with,
@@ -2273,7 +2307,9 @@ to 2,000, but the join held 5.2 GB in place of 2.8, and the questions
 slowed inside 4 cores. These joins decoded the records of both files
 whole: the join of today makes 19,000 collections with the defaults, and
 its collector takes 10 s of the run in place of 32 ("A join of base and
-recent" above). Fewer threads of collection (`-qn4`), or one
+recent" above), and these folds wrote the recent files record by
+record: a fold of today allocates 118 GB in place of 182 ("Measured"
+of "Following the chain"). Fewer threads of collection (`-qn4`), or one
 (`-qg`), made the folds, the joins and the start faster on 24 cores,
 where each collection stops 24 threads: a run of the bench that folds
 spent 13.7 s in the collector on 24 cores, and 5.6 to 5.8 s on 4. But
