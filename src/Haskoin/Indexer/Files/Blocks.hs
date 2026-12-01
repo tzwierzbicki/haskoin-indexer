@@ -102,6 +102,7 @@ module Haskoin.Indexer.Files.Blocks
   ( -- * The record of a block
     BlockEntry (..),
     blockEntry,
+    holdsTx,
     entrySize,
     encodeEntry,
     decodeEntry,
@@ -171,6 +172,10 @@ data BlockEntry = BlockEntry
     work :: !Integer
   }
   deriving (Eq, Show)
+
+-- | Whether a transaction, by its number, is one of the block's.
+holdsTx :: BlockEntry -> Word32 -> Bool
+holdsTx entry number = number >= entry.firstTx && number - entry.firstTx < entry.txCount
 
 -- | The entry of one block in the table of blocks, from the totals of its
 -- scan: the first build makes one for each block of the chain, and a fold

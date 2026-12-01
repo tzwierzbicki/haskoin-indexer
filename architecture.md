@@ -919,7 +919,12 @@ case (edge case 4), and the follower does not.
 **A new block.** The follower reads the block and its undo records,
 computes the summary of the block and adds it to the tip layer. Each input
 of the block needs the number of the transaction it spends: in the tip
-layer, in the `txids` files, or in a block of the same call. Blocks are
+layer, in the `txids` files, or in a block of the same call. The undo data
+gives the height of the block of that transaction, so the follower looks
+in the one place that holds the block (`Settled.Confirmed.txidsAt`): the
+tip layer in memory, or one file of ids. The base file of ids has one
+record for each of the first transactions of the chain, so its size gives
+the number of the first transaction of the recent file. Blocks are
 summarised in batches of 16, on all the cores, from one value of the
 layers, so that a start does not sort the arrays of the tip layer once for
 each block. On mainnet, a call with one new block takes 0.16 to 0.18 s,
@@ -1051,7 +1056,12 @@ takes 8 to 19 s with 99 blocks above the settled ones, and 26 to 29 s with
 243: the walk of the node's files, then about 50 ms for the summary of
 each block. A follower that was stopped
 for a week, 1,108 blocks, starts in 138 s on 24 cores and 151 s on 4
-cores, with its 7 folds.
+cores, with its 7 folds. Since each spend reads only the one file of ids
+that holds the block it spends (see "A new block"), a start with 201
+blocks above the settled ones of index D (978,084 to 978,285, no fold)
+takes 11.7 s instead of 12.8 s on 24 cores, and 10.0 s instead of 13.1 s
+on 4 cores (two runs of each, nothing else on the machine, the node
+stopped). A fold of 144 blocks writes the same files as before.
 
 **A crash.** The manifest is the only commit point. Before the rename, the
 old manifest names complete files, and the records added at the end of the

@@ -30,6 +30,9 @@ the chain"; each module header says why it is built as it is.
 - A wait on an `MVar` lets an asynchronous exception in even under a
   mask: it cannot show that a stop waits. To stand for work that cannot
   be stopped, spin on an `IORef` with `yield` (`FollowSpec.stoppedStart`).
+- No spend of the regtest chain reaches a block of the recent file of
+  ids: a wrong choice of file passes the follower runs. `FollowSpec`
+  (`inEachPart`) asks a transaction of each part by its height.
 - The whole spec takes about 20 s; `haskell-dev test Follow`.
 - The recent files of regtest fit in one block of their table: a fold
   there writes one part, whatever `partBytes`. Parts of a fold are tested

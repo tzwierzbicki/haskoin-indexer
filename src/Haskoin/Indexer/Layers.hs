@@ -70,7 +70,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Vector.Storable qualified as VS
 import Haskoin.Block.Common (BlockHeader, BlockHeight)
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx, holdsTx)
 import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
@@ -81,7 +81,7 @@ import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Node.BlockFiles (Place)
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), IdPrefix, SpendRecord (..), TxPlace (..))
 import Haskoin.Indexer.Scan.Summary
-import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledTxids)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledTxids, settledTxidsAt)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (Located (..), SettledTx (..), decodeSettledTx, findTx, locateTx, readTx, txidOf)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), TxOut (..), decodeTx)
@@ -132,7 +132,11 @@ confirmed layers =
             then orDefect SpendersFile =<< lift (readSpenders index.spenders below.txCount first count)
             else pure (replicate count Nothing)
         pure (zipWith (<|>) settled (tipSpenders tip first count)),
-      txids = \prefix -> (tipTxids tip prefix <>) <$> settledTxids index prefix
+      txids = \prefix -> (tipTxids tip prefix <>) <$> settledTxids index prefix,
+      txidsAt = \prefix height ->
+        if height <= below.height
+          then settledTxidsAt index prefix height
+          else pure (maybe [] (\entry -> filter (holdsTx entry) (tipTxids tip prefix)) (tipEntry tip height))
     }
   where
     index = layers.settled
@@ -278,11 +282,10 @@ foundSpends chain batch scanned = do
         printf "an input spends output %d of a transaction of the block at height %d, which does not have it" spend.record.output spend.record.height
 
 -- | The transactions of the confirmed chain whose id starts with these 8
--- bytes, in the block at this height.
+-- bytes, in the block at this height: from the tip layer or from the one
+-- file of ids that holds the block.
 locatedAt :: Confirmed -> (IdPrefix, BlockHeight) -> Lookup [Located]
-locatedAt chain (prefix, height) = do
-  numbers <- chain.txids prefix
-  mapM (locateTx chain TxidsFile) [number | number <- numbers, chain.heightOfTx number == Just height]
+locatedAt chain (prefix, height) = mapM (locateTx chain TxidsFile) =<< chain.txidsAt prefix height
 
 -- | The transactions of a new block, with their ids, in their order, from
 -- its bytes and the places that its summary gives: what the mempool layer

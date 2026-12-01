@@ -241,7 +241,7 @@ joiningLines = \case
 
 -- | The line of the log of a join that failed: the index goes on with its
 -- recent files. The line already says that the join failed, so the
--- reason of a t'JoinRefused' comes alone.
+-- reason of a v'JoinRefused' comes alone.
 joinRetryLine :: FollowFailure -> String
 joinRetryLine failure = "The indexer cannot join its base and recent files now, and tries again after the next fold: " <> why
   where

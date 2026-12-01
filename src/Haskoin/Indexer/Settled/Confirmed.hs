@@ -24,6 +24,12 @@
 -- hold them for the settled blocks, and the tip layer in memory for the
 -- blocks above.
 --
+-- A spend of a new block knows the height of the transaction that it
+-- spends, from the undo data: its candidates come from the one place
+-- that holds that block ('txidsAt'), the tip layer or one file of ids. A
+-- question about an id does not know the height, and reads both files
+-- of ids ('settledTxids').
+--
 -- == The design
 --
 -- The readers of "Haskoin.Indexer.Settled.Txs",
@@ -42,16 +48,17 @@ module Haskoin.Indexer.Settled.Confirmed
   ( Confirmed (..),
     settledOnly,
     settledTxids,
+    settledTxidsAt,
   )
 where
 
 import Control.Monad.Trans.Class (lift)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Indexer.Files.Blocks (BlockEntry, blockAt, heightOfHash, heightOfTx)
-import Haskoin.Indexer.Files.Manifest (Manifest (..))
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx, holdsTx)
+import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
-import Haskoin.Indexer.Files.Txids (candidates)
+import Haskoin.Indexer.Files.Txids (candidates, txidSize)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix, TxPlace)
 import Haskoin.Indexer.Settled.Index
@@ -83,7 +90,10 @@ data Confirmed = Confirmed
     spenders :: Word64 -> Int -> Lookup [Maybe Word32],
     -- | The numbers of the transactions whose id starts with these 8
     -- bytes, newest first. The caller compares the whole id.
-    txids :: IdPrefix -> Lookup [Word32]
+    txids :: IdPrefix -> Lookup [Word32],
+    -- | The same, in the block at this height only, from the one place
+    -- that holds the block.
+    txidsAt :: IdPrefix -> BlockHeight -> Lookup [Word32]
   }
 
 -- | The confirmed chain of the settled files alone.
@@ -98,14 +108,36 @@ settledOnly index =
       heightOfTx = heightOfTx index.blocks,
       txPlaces = \first count -> orDefect TxsFile =<< lift (readTxPlaces index.txs index.manifest.txCount first count),
       spenders = \first count -> orDefect SpendersFile =<< lift (readSpenders index.spenders index.manifest.txCount first count),
-      txids = settledTxids index
+      txids = settledTxids index,
+      txidsAt = settledTxidsAt index
     }
 
 -- | The settled transactions whose id starts with these 8 bytes, newest
--- first: those of the recent file, then those of the base file.
+-- first: those of the recent file, then those of the base file. The two
+-- files are read one after the other: read at once, a question about one
+-- id took 0.1 to 0.2 ms less on a cold cache, but 100 ids at once took
+-- 0.7 ms more, as these reads already run side by side.
 settledTxids :: Index -> IdPrefix -> Lookup [Word32]
 settledTxids index prefix = do
-  recent <- maybe (pure []) inFile index.txids.recent
-  (recent <>) <$> inFile index.txids.base
+  recent <- maybe (pure []) (inTxidFile prefix) index.txids.recent
+  (recent <>) <$> inTxidFile prefix index.txids.base
+
+-- | The settled transactions of the block at a height whose id starts
+-- with these 8 bytes, newest first, from the one file of ids that holds
+-- the block. The base file has a record for each of the first
+-- transactions of the chain, and the recent file for each of those
+-- after them. A height above the settled blocks has none.
+settledTxidsAt :: Index -> IdPrefix -> BlockHeight -> Lookup [Word32]
+settledTxidsAt index prefix height = case blockAt index.blocks height of
+  Nothing -> pure []
+  Just entry -> filter (holdsTx entry) <$> maybe (pure []) (inTxidFile prefix) (fileOf entry)
   where
-    inFile sorted = orDefect TxidsFile =<< lift (candidates sorted.keys sorted.file prefix)
+    fileOf entry
+      | entry.firstTx < baseTxCount = Just index.txids.base
+      | otherwise = index.txids.recent
+    baseTxCount = fromIntegral (index.manifest.txids.base.size `div` txidSize)
+
+-- | The transactions of one file of ids whose id starts with these 8
+-- bytes, newest first.
+inTxidFile :: IdPrefix -> Sorted -> Lookup [Word32]
+inTxidFile prefix sorted = orDefect TxidsFile =<< lift (candidates sorted.keys sorted.file prefix)

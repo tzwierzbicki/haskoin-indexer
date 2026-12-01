@@ -319,6 +319,7 @@ test-suite spec
       Haskoin.Indexer.SequenceData
       Haskoin.Indexer.Settled.AddressesSpec
       Haskoin.Indexer.Settled.BlocksSpec
+      Haskoin.Indexer.Settled.ConfirmedSpec
       Haskoin.Indexer.Settled.IndexSpec
       Haskoin.Indexer.WebCalls
       Haskoin.Indexer.WebSpec

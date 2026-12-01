@@ -13,7 +13,8 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, sort)
-import Haskoin.Block.Common (BlockHash, headerHash)
+import Data.Word (Word32)
+import Haskoin.Block.Common (BlockHash, BlockHeight, headerHash)
 import Haskoin.Indexer.Answers (TxList (..), bestBlock, transactions)
 import Haskoin.Indexer.Build.Runs (Stopped (..), builtIndex)
 import Haskoin.Indexer.Follow
@@ -22,16 +23,20 @@ import Haskoin.Indexer.Files.Manifest (decodeManifest)
 import Haskoin.Indexer.Follow.Fold (FoldStep (..), removeUnnamed)
 import Haskoin.Indexer.Follow.Join (JoinStep (..))
 import Haskoin.Indexer.Hex (blockHash, txHash)
+import Haskoin.Indexer.Files.Txids (idPrefix)
 import Haskoin.Indexer.Layers (Layers (..), settledLayers)
+import Haskoin.Indexer.Layers qualified as Layers (confirmed)
 import Haskoin.Indexer.Layers.Mempool (hasTx)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), doomed, doomedChild, fromChain, mempoolOf, spend)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestIndex (followerSettings, settledAt, withIndexCopy)
-import Haskoin.Indexer.Settled.Index (describeOpenFailure, settingsFor, withIndex)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
+import Haskoin.Indexer.Settled.Index (Failure, describeOpenFailure, runLookup, settingsFor, withIndex)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Transaction.Common (TxHash)
 import System.Directory (canonicalizePath, getSymbolicLinkTarget, listDirectory)
 import System.FilePath (takeFileName, (</>))
 import System.IO (IOMode (ReadWriteMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
@@ -50,6 +55,14 @@ spec = aroundAll withBuilds $ do
       -- the third, and leaves blocks 225 to 240 in the layer
       answers <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> everyAnswer (settledLayers layers.settled)))
       fmap (`differences` builds.answers224) answers `shouldBe` Right []
+    it "finds a transaction of a block by its height, in the base file, the recent file and the tip layer" $ \builds -> do
+      found <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> mapM (idsAt layers) inEachPart))
+      -- Transaction 1 of block 121 is transaction 122 of the chain,
+      -- transaction 1 of block 208 is 492, the coinbase of block 230 is 519
+      found `shouldBe` Right [Right [122], Right [492], Right [519]]
+    it "finds none of these transactions in the block below theirs" $ \builds -> do
+      found <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> mapM (idsAt layers) [(txid, height - 1) | (txid, height) <- inEachPart]))
+      found `shouldBe` Right [Right [], Right [], Right []]
     it "writes the flat files that the first build writes" $ \builds -> do
       written <- onWholeChain builds (\folder _ -> mapM (BS.readFile . (folder </>)) flatFiles)
       direct <- mapM (BS.readFile . ((builds.at224 </> "index") </>)) flatFiles
@@ -498,6 +511,21 @@ onCopy builds action =
 -- 200, on the whole regtest folder, and the folder of the copy.
 onWholeChain :: Builds -> (FilePath -> Follower -> IO a) -> IO (Either FollowFailure a)
 onWholeChain builds action = onCopy builds (\indexCopy node -> withFollower (followerSettings indexCopy) node Nothing (action indexCopy))
+
+-- | A transaction and the height of its block in each part of the chain
+-- of a follower on the whole chain, after its folds to 224: the base
+-- file (to 200), the recent file and the tip layer (225 to 240).
+inEachPart :: [(TxHash, BlockHeight)]
+inEachPart =
+  [ (txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81", 121),
+    (txHash "2fee3cbb91e3b64409956324637cd27816ccc1fa171a5c5db64f551de4943c0c", 208),
+    (txHash "6148b313d766fe8d005788a6cfae9ecfcbf1e9bb8a4d97435eb5586e4f030789", 230)
+  ]
+
+-- | The numbers of the transactions of the block at a height of the layers
+-- whose id starts as the one of a transaction.
+idsAt :: Layers -> (TxHash, BlockHeight) -> IO (Either Failure [Word32])
+idsAt layers (txid, height) = runLookup ((Layers.confirmed layers).txidsAt (idPrefix txid) height)
 
 -- | The hash of the best block of the layers.
 bestHash :: Layers -> IO BlockHash
