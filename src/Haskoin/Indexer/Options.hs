@@ -60,8 +60,8 @@ data Options = Options
     host :: !String,
     -- | the port that the server listens on
     port :: !Int,
-    -- | the bytes of memory that the whole program may use in the first
-    -- build
+    -- | the bytes of memory that the first build may use, its map of the
+    -- node's files included
     buildMemory :: !(Maybe Int),
     -- | the cores that the first build and the start of the follower may
     -- use, instead of every core of the machine

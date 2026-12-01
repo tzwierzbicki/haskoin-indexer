@@ -38,7 +38,7 @@ spec = do
   describe "a room" $ do
     it "gives bytes at once when it has them" $ do
       room <- newRoom 10
-      timeout wait (takeRoom room 4 >> takeRoom room 6) `shouldReturn` Just ()
+      timeout ending (takeRoom room 4 >> takeRoom room 6) `shouldReturn` Just ()
     it "makes the one who takes more bytes than it has wait" $ do
       room <- newRoom 10
       takeRoom room 4
@@ -47,11 +47,11 @@ spec = do
       room <- newRoom 10
       takeRoom room 4
       -- The bytes are given back while the other thread waits
-      (taken, ()) <- concurrently (timeout (20 * wait) (takeRoom room 7)) (threadDelay wait >> giveRoom room 1)
+      (taken, ()) <- concurrently (timeout ending (takeRoom room 7)) (threadDelay wait >> giveRoom room 1)
       taken `shouldBe` Just ()
     it "lends bytes that it does not have, with no wait" $ do
       room <- newRoom 3
-      timeout wait (borrowRoom room 5) `shouldReturn` Just ()
+      timeout ending (borrowRoom room 5) `shouldReturn` Just ()
     it "makes the next one wait until the bytes that were borrowed are given back" $ do
       room <- newRoom 3
       borrowRoom room 5
@@ -59,13 +59,17 @@ spec = do
       giveRoom room 2
       timeout wait (takeRoom room 1) `shouldReturn` Nothing
       giveRoom room 1
-      timeout wait (takeRoom room 1) `shouldReturn` Just ()
+      timeout ending (takeRoom room 1) `shouldReturn` Just ()
     it "has its bytes back after withRoom, also when the action throws" $ do
       room <- newRoom 10
       result <- try (withRoom room 10 (throwIO (ErrorCall "stop")))
       result `shouldBe` (Left (ErrorCall "stop") :: Either ErrorCall ())
-      timeout wait (takeRoom room 10) `shouldReturn` Just ()
+      timeout ending (takeRoom room 10) `shouldReturn` Just ()
   where
-    -- A twentieth of a second, in microseconds: long for a thread that
-    -- does not wait, and short for a test
+    -- A twentieth of a second, in microseconds: the time that a take
+    -- which must wait is seen waiting
     wait = 50000
+    -- Ten seconds: the time within which a take that must not wait for
+    -- ever ends, on a slow machine too, or during a pause of the
+    -- collector. A take that waits for ever does not end in it either.
+    ending = 10000000

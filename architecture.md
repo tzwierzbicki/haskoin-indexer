@@ -565,7 +565,15 @@ files. It reads the machine once, at the start, and every step plans with
 the same two numbers: the processors of the runtime, and a budget of half
 the memory that the system has available. Under a memory limit of the
 control group of the process (cgroup v2), the room under the limit counts
-when it is smaller. A setting replaces either number. The build reports
+when it is smaller. A setting replaces either number. A setting of
+memory is for the whole build, its map included: the steps get it less
+what the process grew by during the map, and a setting that the map
+takes whole stops the build before any step. What the process held
+before the build is not counted. The program builds at its start, but a
+test process holds what the specs before it left: when the setting was
+for the whole process, the specs that built an index after specs that
+left 2 GB in their process had a budget of nothing, and step 4 refused
+a bucket of 17 kB. The build reports
 through a function that it is given, with typed events: a step started, a
 part of a step is done, a step is complete with its cost, a part of the
 files of step 2 is deleted, the manifest is written. It writes no text:
@@ -668,6 +676,28 @@ the budget less what the process holds beyond what it held when the build
 read the machine. Without this, step 5 held 5.5 GB on the small machine.
 The run with 24 cores was made before this change, which matters little
 with a budget of 28 GB.
+
+What the steps leave is mostly memory that the C library keeps free in
+its arenas after the threads of a step freed it, and the next step reuses
+it in part: given the whole budget, step 5 held 5.51 GB, 0.14 GB more
+than the map and the budget, and in the next run the process had grown by
+0.98 GB at its start. With glibc 2.43, a program of 16 threads that took
+and freed 1 to 24 MB at a time held 860 MB after it freed everything,
+and `malloc_trim` gave none of it back. So the memory that is taken out
+can leave a step less than it needs on a smaller budget: inside 4 cores
+and 8 GB, the process held 0.84 to 1.05 GB more at the start of steps 3,
+5 and 4, and step 4 needs its largest bucket, 1.0 GB, and the bits, 0.5
+GB. With a budget of 2 GB, and as much left in the process, step 4 would
+refuse a bucket that fits the budget. A step is therefore given no less
+than it needs at least, when the
+budget holds that: step 4 gets its largest bucket, which then runs alone,
+and the process can be above the budget by what it grew by, at most. A
+bucket that does not fit the budget itself is refused, against the whole
+budget. Rejected: buffers given back to the system as soon as they are
+freed (`mallopt` with a fixed threshold for `mmap`). It left the program
+of 16 threads at 6 MB, but it made 25 MB buffers that 4 threads took,
+filled and freed 6 to 12 times slower, and its cost on a whole build is
+not measured.
 
 ### Expected cost of the first build
 

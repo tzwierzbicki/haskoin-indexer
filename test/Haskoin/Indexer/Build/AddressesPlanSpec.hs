@@ -46,6 +46,14 @@ spec = do
     it "is above a room of nothing" $
       grownRoom 0 0 0 10 `shouldBe` 2
 
+  describe "leastMemory" $ do
+    it "is what the step holds once and what its largest bucket takes: 3,662 bytes" $
+      -- The third bucket: 9 × 28 + 9 × 16 = 396 bytes of files, and 198.
+      -- 3,068 + 594
+      leastMemory recordsRoom 1343 241 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` 3662
+    it "is what the step holds once when there is no bucket" $
+      leastMemory recordsRoom 1343 241 VU.empty VU.empty `shouldBe` 3068
+
   describe "tooLarge" $ do
     it "names the first bucket that needs more than the shared memory, with what it needs" $
       -- The second bucket: 3 × 28 + 3 × 16 = 132 bytes of files, and 66

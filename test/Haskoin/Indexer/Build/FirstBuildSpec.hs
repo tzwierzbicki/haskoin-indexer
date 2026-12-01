@@ -3,8 +3,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The whole first build on the regtest folder, into a temporary
--- folder: its index, its temporary files, and a build that is stopped
--- at each step and starts again.
+-- folder: its index, its temporary files, a build that is stopped at
+-- each step and starts again, and the memory that it may use.
 --
 -- The chain has 241 blocks, 530 transactions and 1,343 outputs. Its
 -- files have the sizes that the specs of the steps check against
@@ -35,6 +35,7 @@ spec = do
   temporarySpec
   stopSpec
   chainSpec
+  memorySpec
 
 -- | The manifest of the index of the 241 blocks, as the file holds it.
 manifest240 :: ByteString
@@ -91,6 +92,46 @@ indexSpec = describe "firstBuild" $ do
       map fst <$> sizes out `shouldReturn` ["addresses", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat"]
   where
     sizes folder = mapM (\name -> (name,) . BS.length <$> BS.readFile (folder </> name)) . sort =<< listDirectory folder
+
+-- | The memory that a build may use, from its setting.
+memorySpec :: Spec
+memorySpec = describe "the memory of firstBuild" $ do
+  it "is enough at 256 MiB for the index of block 240, in a process that held 320 MiB of other memory before the build" $
+    -- What the process held before the build is not the build's: a test
+    -- process holds what the specs before it left
+    holding (320 * mebibyte) . builtIndex (\settings -> settings {memory = Just (256 * mebibyte)}) blocksFolder $ \out _ ->
+      BS.readFile (manifestPath (out </> "index")) `shouldReturn` manifest240
+  it "is enough at 256 MiB for step 4, when the process grew by 320 MiB before it, as by what the steps before left" $
+    -- Step 4 needs a few kilobytes here, and the build has them
+    withFolderOf [] $ \out ->
+      fmap (const ()) <$> grownAt (releaseOf IdStarts) (320 * mebibyte) (buildSettings out) {memory = Just (256 * mebibyte)} blocksFolder
+        `shouldReturn` Right ()
+  it "stops the build before any step when the setting is no more than what the map took: a setting of no memory" $
+    withFolderOf [] $ \out -> do
+      (result, events) <- wholeBuild (buildSettings out) {memory = Just 0} blocksFolder
+      (either settingTaken (const Nothing) result, [step | Started step _ <- events]) `shouldBe` (Just 0, [])
+  it "says what the build may use and what its map took, when the map leaves nothing to the steps" $
+    -- 400 MiB and 530 MiB
+    describeBuildFailure (MemoryTaken 419430400 555745280)
+      `shouldBe` "The build may use 419430400 bytes of memory, and the map of the node's files took 555745280 bytes of them, which leaves nothing to the steps. Give the build more memory."
+  describe "stepMemory" $ do
+    it "gives a step the budget less what the process grew by since the build read the machine" $
+      -- 5,000 − 1,200
+      stepMemory 5000 1200 0 `shouldBe` 3800
+    it "gives a step the whole budget when the process gave memory back since" $
+      stepMemory 5000 (-300) 0 `shouldBe` 5000
+    it "gives a step no less than it needs at least, when the budget holds that" $
+      -- 5,000 − 4,500 = 500 is less than 1,000
+      stepMemory 5000 4500 1000 `shouldBe` 1000
+    it "gives a step that needs more than the budget the whole budget" $
+      stepMemory 5000 4500 6000 `shouldBe` 5000
+    it "gives no memory to a step that needs none at least, when the process grew by more than the budget" $
+      stepMemory 5000 6000 0 `shouldBe` 0
+  where
+    mebibyte = 1024 * 1024
+    settingTaken = \case
+      MemoryTaken setting _ -> Just setting
+      _ -> Nothing
 
 temporarySpec :: Spec
 temporarySpec = describe "the temporary files of firstBuild" $ do

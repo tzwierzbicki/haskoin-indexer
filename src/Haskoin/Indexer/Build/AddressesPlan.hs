@@ -47,7 +47,10 @@
 -- must fit in the shared memory. 'tooLarge' names the first bucket that
 -- does not, and the step refuses it before it writes anything. This is
 -- the limit that the design puts on one address: its records are in one
--- bucket, whatever the count of the buckets.
+-- bucket, whatever the count of the buckets. The first build gives the
+-- step 'leastMemory' at least when its budget holds that, so a bucket is
+-- refused for the budget of the build, and not for what the steps
+-- before left in the process.
 --
 -- Mainnet at height 978,169. The address with the most records has
 -- 7,882,275 funding records and as many history records, 347 MB, in
@@ -75,6 +78,7 @@ module Haskoin.Indexer.Build.AddressesPlan
     recordsRoom,
     bucketNeed,
     grownRoom,
+    leastMemory,
     tooLarge,
 
     -- * The tasks
@@ -140,6 +144,17 @@ grownRoom room written done fundings
   | otherwise = max (room + room `div` 4 + 1) (expected + expected `div` 16)
   where
     expected = ceiling (fromIntegral written * fromIntegral fundings / fromIntegral done :: Double) :: Int
+
+-- | The least memory, in bytes, that the step runs with: what it holds
+-- once and what its largest bucket takes, which then runs alone. From
+-- the room of the address records ('bucketNeed'), the outputs and the
+-- blocks of the chain, and the counts of the funding records and of the
+-- history records of each bucket. The first build gives the step no
+-- less, when its budget holds it, whatever the steps before left in
+-- the process ("Haskoin.Indexer.Build.FirstBuild").
+leastMemory :: (Int -> Int) -> Int -> Int -> VU.Vector Int -> VU.Vector Int -> Int
+leastMemory room outputs chainBlocks fundings histories =
+  heldOnce outputs chainBlocks + VU.maximum (VU.cons 0 (VU.zipWith (bucketNeed room) fundings histories))
 
 -- | The first bucket that needs more than the shared memory, with what
 -- it needs: from the room of the address records ('bucketNeed'), the

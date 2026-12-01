@@ -45,6 +45,8 @@ module Haskoin.Indexer.Build.Runs
     buildSettings,
     wholeBuild,
     builtIndex,
+    holding,
+    grownAt,
     stoppedAt,
     Stopped (..),
     startOf,
@@ -58,15 +60,19 @@ module Haskoin.Indexer.Build.Runs
   )
 where
 
-import Control.Exception (Exception, throwIO, try)
+import Control.Exception (Exception, bracket, finally, throwIO, try)
 import Control.Monad (forM, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub, sortOn)
 import Data.Maybe (isJust)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word8)
+import Foreign.Marshal.Alloc (free, mallocBytes)
+import Foreign.Marshal.Utils (fillBytes)
+import Foreign.Ptr (Ptr)
 import Foreign.Storable (Storable)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Build.Addresses qualified as Addresses
@@ -158,8 +164,9 @@ scanRegtest :: FilePath -> IO Marker
 scanRegtest out = scanInto out inOrder blocksFolder >>= either (fail . describeFailure) (pure . (.marker))
 
 -- | The settings of a whole build in the folders of a test: two
--- processors, a process of 2 GiB, and every block of the chain of the
--- node, which the regtest files have to block 240.
+-- processors, 2 GiB for the build, whatever the test process holds, and
+-- every block of the chain of the node, which the regtest files have to
+-- block 240.
 buildSettings :: FilePath -> FirstBuild.Settings
 buildSettings out = (FirstBuild.settingsFor (foldersIn out)) {FirstBuild.processors = Just 2, FirstBuild.memory = Just (2 * 1024 * 1024 * 1024), FirstBuild.unsettledBlocks = 0}
 
@@ -180,6 +187,32 @@ builtIndex change path action =
   withFolderOf [] $ \out -> do
     (result, events) <- wholeBuild (change (buildSettings out)) path
     either (fail . FirstBuild.describeBuildFailure) (const (action out events)) result
+
+-- | Runs an action while the process holds this count of bytes more
+-- ('held'), and frees them after it. For a build in a process that
+-- holds memory of its own, as a test process holds what the specs
+-- before it left.
+holding :: Int -> IO a -> IO a
+holding bytes action = bracket (held bytes) free (const action)
+
+-- | A whole build during which the process takes this count of bytes
+-- more ('held') at the first event that matches, until the build ends:
+-- for a step that starts in a process that grew since the build read
+-- the machine, as the steps before it can leave memory in it.
+grownAt :: (FirstBuild.Event -> Bool) -> Int -> FirstBuild.Settings -> FilePath -> IO (Either FirstBuild.BuildFailure Manifest)
+grownAt matches bytes settings path = do
+  node <- openBlocksFolder btcRegTest path
+  taken <- newIORef Nothing
+  let grow event = when (matches event) (readIORef taken >>= maybe (held bytes >>= writeIORef taken . Just) (const (pure ())))
+  FirstBuild.firstBuild settings node grow `finally` (readIORef taken >>= mapM_ free)
+
+-- | This count of bytes of the C heap, every byte of it written, so
+-- that the system gives them pages: memory that the process holds.
+held :: Int -> IO (Ptr Word8)
+held bytes = do
+  memory <- mallocBytes bytes
+  fillBytes memory 1 bytes
+  pure memory
 
 -- | A whole build that is stopped, as by a signal, at the first event
 -- that matches: from inside a step when the event is in one. Fails the

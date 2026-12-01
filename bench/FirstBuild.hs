@@ -25,10 +25,10 @@
 -- in the node's files, and the best chain of the map when not
 -- ("Haskoin.Indexer.Build.Tip.buildChain").
 --
--- @--memory@ is what the whole program may use: the steps get it less
--- the resident memory after the map. Without it, they get half of the
--- memory that the system has available after the map
--- ("Haskoin.Indexer.Build.Machine").
+-- @--memory@ is what the whole build may use, as @--build-memory@ of
+-- the indexer: the steps get it less what the process grew by during
+-- the map. Without it, they get half of the memory that the system has
+-- available after the map ("Haskoin.Indexer.Build.Machine").
 --
 -- @--files@ scans some block files only, for a measure of step 2 alone:
 -- the step then writes no marker, the flat files still have the size of
@@ -208,11 +208,12 @@ oneStep :: Options -> BlocksFolder -> ScanFolders -> Int -> IO ()
 oneStep options folder folders step = do
   processors <- getNumCapabilities
   marker <- readMarker folders
+  beforeMap <- statusBytes "VmRSS"
   (survey, mapTime) <- timed (either (die . show) pure =<< surveyFolder processors folder)
   printMap survey (buildChain marker survey.tree survey.pairing) mapTime
   afterMap <- statusBytes "VmRSS"
   line "map: resident bytes after the map" afterMap
-  machine <- readMachine Nothing options.memoryLimit
+  machine <- readMachine Nothing options.memoryLimit (afterMap - beforeMap)
   printMachine machine
   let bench = Bench {options, folder, survey, folders, machine}
   writeFile "/proc/self/clear_refs" "5"
@@ -496,7 +497,7 @@ usage =
   \                   which needs steps 3 and 5, or 5, the transaction ids. Without it, the whole build.\n\
   \  --build          the folder of the temporary files, instead of the index folder\n\
   \  --network        btc (the default), btctest, btctest4, btcreg, bch, ...\n\
-  \  --memory         the memory that the whole program may use: bytes, or with M or G for MiB or GiB\n\
+  \  --memory         the memory that the whole build may use, its map included: bytes, or with M or G for MiB or GiB\n\
   \  --keep           the whole build keeps its temporary files\n\
   \  --unsettled      the blocks at the top of the chain that the whole build leaves out: 100 by default\n\
   \  --best           the hash of the block that ends the chain, instead of the one with the most work\n\

@@ -166,6 +166,8 @@ Read a file before any work on what its line names.
   read hex (`Hash256` in the order of the hash, `TxHash` reversed).
 - hspec: data loaded inside `ioProperty` is loaded for every case. Load it
   once with `beforeAll`.
+- CI runs all the specs in one process, `haskell-dev test` in 8: a spec that
+  depends on what others left fails on CI only. Check: `spec +RTS -N4 -H3g`.
 - Before a helper is written in a spec, look in `test/Haskoin/Indexer`:
   `RegtestData` loads the regtest data without the code under test,
   `RegtestReads` gives it through the readers, `Hex` decodes hex.

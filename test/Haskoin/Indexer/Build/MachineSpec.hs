@@ -11,10 +11,12 @@ spec = do
   describe "budgetOf" $ do
     it "gives half of the memory that the system has available, without a setting" $
       budgetOf Nothing 1000 8000 `shouldBe` 4000
-    it "gives the memory of the setting less the resident memory of the process" $
+    it "gives the memory of the setting less what the build holds after its map" $
       -- 5,000 − 1,200
       budgetOf (Just 5000) 1200 8000 `shouldBe` 3800
-    it "gives no memory when the process holds more than the setting" $
+    it "gives the whole setting when the process gave memory back during the map" $
+      budgetOf (Just 5000) (-300) 8000 `shouldBe` 5000
+    it "gives no memory when the map holds more than the setting" $
       budgetOf (Just 1000) 1200 8000 `shouldBe` 0
 
   describe "kibField" $ do

@@ -20,7 +20,10 @@
 -- address file, with one budget of memory and one count of processors
 -- for all of them: a step gets the budget less what the process holds
 -- beyond what it held when the budget was read, which a step before it
--- can leave. It writes the manifest of the index last, then
+-- can leave, but no less than it needs at least when the budget holds
+-- that ('stepMemory'). A setting of memory is for the whole build, its
+-- map included, and a setting that the map takes whole stops the build
+-- before any step. It writes the manifest of the index last, then
 -- deletes the build folder. It tells its caller what happens through
 -- typed t'Event's, and has no text of its own: the caller shows them.
 --
@@ -97,6 +100,9 @@ module Haskoin.Indexer.Build.FirstBuild
     chooseChain,
     tipFile,
 
+    -- * The memory of a step
+    stepMemory,
+
     -- * The manifest
     manifestOf,
   )
@@ -114,6 +120,7 @@ import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Build.Addresses qualified as Addresses
 import Haskoin.Indexer.Build.AddressesFiles (AddressesMarker (..), addressKeysFile, addressesFile)
+import Haskoin.Indexer.Build.AddressesPlan (leastMemory, recordsRoom)
 import Haskoin.Indexer.Build.Drive (readDecoded, removeIfThere, sizesDiffer, timed, writeDurably)
 import Haskoin.Indexer.Build.Machine (readMachine, residentBytes)
 import Haskoin.Indexer.Build.Scan qualified as Scan
@@ -136,6 +143,7 @@ import Haskoin.Indexer.Scan.BuildRecord (TxPlace)
 import Haskoin.Indexer.Scan.Plan (filesOfChain)
 import System.Directory (createDirectoryIfMissing, removeDirectory, removePathForcibly)
 import System.FilePath (equalFilePath, takeFileName, (</>))
+import Text.Printf (printf)
 
 -- | What a first build is given besides the node's files.
 data Settings = Settings
@@ -145,9 +153,10 @@ data Settings = Settings
     -- | the processors that the steps may use, instead of those of the
     -- runtime
     processors :: !(Maybe Int),
-    -- | The memory, in bytes, that the whole process may use, instead of
-    -- half of what the system has available: see
-    -- "Haskoin.Indexer.Build.Machine".
+    -- | The memory, in bytes, that the whole build may use, its map
+    -- included, instead of half of what the system has available after
+    -- the map. What the process held before the build is not counted:
+    -- see "Haskoin.Indexer.Build.Machine".
     memory :: !(Maybe Int),
     -- | what becomes of the temporary files
     temporaryFiles :: !TemporaryFiles,
@@ -194,7 +203,7 @@ data Event
     ScanAgain !Rescan
   | -- | A step starts, or finds its marker, with what it may use: the
     -- machine of the build, with its memory less what the process holds
-    -- beyond what it held when the machine was read.
+    -- beyond what it held when the machine was read ('stepMemory').
     Started !Step !Machine
   | -- | A step did one more of its parts, of this many: the block files
     -- for step 2, the ranges of heights for step 3, the buckets for
@@ -233,6 +242,10 @@ data BuildFailure
     SurveyFailed !SurveyError
   | -- | the node's files have no chain to build
     NoChain !MapError
+  | -- | The memory that the settings give the build, and the bytes that
+    -- its map took of it, which leave nothing to the steps: the build
+    -- stops before any step.
+    MemoryTaken !Int !Int
   | ScanFailed !Scan.ScanFailure
   | SpendersFailed !Spenders.SpendersFailure
   | TxidsFailed !Txids.TxidsFailure
@@ -248,6 +261,8 @@ describeBuildFailure :: BuildFailure -> String
 describeBuildFailure = \case
   SurveyFailed failure -> show failure
   NoChain failure -> show failure
+  MemoryTaken setting mapped ->
+    printf "The build may use %d bytes of memory, and the map of the node's files took %d bytes of them, which leaves nothing to the steps. Give the build more memory." setting mapped
   ScanFailed failure -> Scan.describeFailure failure
   SpendersFailed failure -> Spenders.describeSpendersFailure failure
   TxidsFailed failure -> Txids.describeTxidsFailure failure
@@ -296,6 +311,7 @@ data Stop
 fromMarkers :: Settings -> BlocksFolder -> (Event -> IO ()) -> ExceptT BuildFailure IO Manifest
 fromMarkers settings node tell = do
   readers <- lift (maybe getNumCapabilities pure settings.processors)
+  started <- lift residentBytes
   (surveyed, mapping) <- lift (timed (surveyFolder readers node))
   survey <- either (throwE . SurveyFailed) pure surveyed
   marker <- lift (readMarker folders)
@@ -303,7 +319,9 @@ fromMarkers settings node tell = do
   (chain, rescan) <- either (throwE . NoChain) pure (chooseChain settings.unsettledBlocks settings.bestBlock marker recorded survey.tree survey.pairing)
   lift (tell (Mapped survey chain mapping))
   resident <- lift residentBytes
-  machine <- lift (readMachine settings.processors settings.memory)
+  let mapped = max 0 (resident - started)
+  forM_ settings.memory $ \setting -> when (setting <= mapped) (throwE (MemoryTaken setting mapped))
+  machine <- lift (readMachine settings.processors settings.memory mapped)
   lift (tell (MachineRead machine))
   let tip = (chainTip chain).block.hash
       run = Run {settings, node, survey, chain, step = Step.Settings {folders, machine}, resident, tell}
@@ -357,18 +375,18 @@ stepsOnce :: Run -> ExceptT Stop IO Manifest
 stepsOnce run = do
   scanned <-
     (.marker)
-      <$> runStep run ScanStep (const (length (filesOfChain run.chain))) (\step -> Scan.scanToFiles step run.node run.chain run.survey.pairing.doubts) (Failed . ScanFailed) ScanDone
+      <$> runStep run ScanStep 0 (const (length (filesOfChain run.chain))) (\step -> Scan.scanToFiles step run.node run.chain run.survey.pairing.doubts) (Failed . ScanFailed) ScanDone
   spent <-
     (.marker)
-      <$> runStep run SpendersStep (const (VU.length scanned.spendCounts)) (\step -> Spenders.spendersToFiles step run.node run.survey.tree run.survey.pairing) spendersStop SpendersDone
+      <$> runStep run SpendersStep 0 (const (VU.length scanned.spendCounts)) (\step -> Spenders.spendersToFiles step run.node run.survey.tree run.survey.pairing) spendersStop SpendersDone
   release run SpendRecords
   ids <-
     (.marker)
-      <$> runStep run TxidsStep (\machine -> (planTxids machine scanned.transactions).buckets) Txids.buildTxids txidsStop TxidsDone
+      <$> runStep run TxidsStep 0 (\machine -> (planTxids machine scanned.transactions).buckets) Txids.buildTxids txidsStop TxidsDone
   release run IdStarts
   written <-
     (.marker)
-      <$> runStep run AddressesStep (const (VU.length scanned.fundingCounts)) (`Addresses.addressesToFiles` run.node) (Failed . AddressesFailed) AddressesDone
+      <$> runStep run AddressesStep (addressesLeast scanned) (const (VU.length scanned.fundingCounts)) (`Addresses.addressesToFiles` run.node) (Failed . AddressesFailed) AddressesDone
   manifest <- either (throwE . Failed . IndexDiffers) pure (manifestOf run.step.folders scanned spent ids written)
   lift (sizesDiffer (indexSizes run.step.folders scanned spent ids written)) >>= mapM_ (throwE . Failed . IndexDiffers)
   lift (writeDurably (manifestPath run.step.folders.index) (encodeManifest manifest))
@@ -382,12 +400,12 @@ stepsOnce run = do
       failure@(Txids.InputDeleted part) -> Rescan (InputGone TxidsStep part) (TxidsFailed failure)
       failure -> Failed (TxidsFailed failure)
 
--- | Runs a step that reports this many parts with the machine that it
--- is given ('stepSettings'), and tells when it starts, each part that it
--- did, and when it is complete.
-runStep :: Run -> Step -> (Machine -> Int) -> (Step.Settings -> (Int -> IO ()) -> IO (Either failure done)) -> (failure -> Stop) -> (done -> Outcome) -> ExceptT Stop IO done
-runStep run step parts action stop outcome = do
-  given <- lift (stepSettings run)
+-- | Runs a step that needs this memory at least, and reports this many
+-- parts, with the machine that it is given ('stepSettings'), and tells
+-- when it starts, each part that it did, and when it is complete.
+runStep :: Run -> Step -> Int -> (Machine -> Int) -> (Step.Settings -> (Int -> IO ()) -> IO (Either failure done)) -> (failure -> Stop) -> (done -> Outcome) -> ExceptT Stop IO done
+runStep run step least parts action stop outcome = do
+  given <- lift (stepSettings run least)
   lift (run.tell (Started step given.machine))
   count <- lift (newIORef (0 :: Int))
   let report _ = atomicModifyIORef' count (\n -> (n + 1, n + 1)) >>= \n -> run.tell (Progress step n (parts given.machine))
@@ -396,19 +414,41 @@ runStep run step parts action stop outcome = do
   lift (run.tell (Complete step time (outcome done)))
   pure done
 
--- | What a step is given: the machine of the build, with its memory
--- less what the process holds now beyond what it held when the machine
--- was read. A step before can leave memory in the process that neither
--- the collector nor the C library gave back to the system: on mainnet
--- with 4 processors and 5 GB, step 5 held 5.5 GB when it was given the
--- whole budget after steps 2 and 3.
-stepSettings :: Run -> IO Step.Settings
-stepSettings run = do
+-- | What a step that needs this memory at least is given: the machine
+-- of the build, with the memory of 'stepMemory'.
+stepSettings :: Run -> Int -> IO Step.Settings
+stepSettings run least = do
   resident <- residentBytes
   let whole = run.step.machine
-      held = max 0 (resident - run.resident)
-      machine = Machine {processors = whole.processors, memory = max 0 (whole.memory - held), openFiles = whole.openFiles}
+      machine = Machine {processors = whole.processors, memory = stepMemory whole.memory (resident - run.resident) least, openFiles = whole.openFiles}
   pure Step.Settings {folders = run.step.folders, machine}
+
+-- | The memory of a step, from the budget of the build, what the process
+-- grew by since the build read the machine, and the least memory that
+-- the step runs with: the budget less what the process grew by, but no
+-- less than that least when the budget holds it.
+--
+-- A step before can leave memory in the process that neither the
+-- collector nor the C library gave back to the system, and that the
+-- next step reuses in part only: on mainnet inside 4 cores and 8 GB,
+-- with a budget of 4.84 GB, the process held 0.84 to 1.05 GB more at
+-- the start of steps 3, 5 and 4, and step 5 held 5.5 GB when it was
+-- given the whole budget. So that is taken out. But a step that is then
+-- left less than it needs would refuse to run on a machine that has the
+-- memory: step 4, whose largest bucket must fit
+-- ("Haskoin.Indexer.Build.AddressesPlan"), is given that bucket at
+-- least, and the process can then be above the budget by what it grew
+-- by, at most. A step that needs more than the whole budget is given
+-- the whole budget, so that its refusal says what the budget lacks.
+-- Steps 2, 3 and 5 need nothing at least: they run above a budget that
+-- is too small for them.
+stepMemory :: Int -> Int -> Int -> Int
+stepMemory budget grown least = max (min budget least) (budget - max 0 grown)
+
+-- | The least memory of step 4 on the files of a scan: its largest
+-- bucket, alone ('Haskoin.Indexer.Build.AddressesPlan.leastMemory').
+addressesLeast :: Marker -> Int
+addressesLeast scanned = leastMemory recordsRoom scanned.outputs (fromIntegral scanned.tipHeight + 1) scanned.fundingCounts scanned.historyCounts
 
 -- | Deletes a part of the files of step 2, when the settings say so,
 -- and tells it when it was there.

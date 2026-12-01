@@ -13,8 +13,9 @@ build". The formats of the settled files have their own note.
   folders and what a start does with each: `architecture.md`, "The build
   as one run".
 - The specs drive it through `Runs.hs`: `wholeBuild`, `stoppedAt` (throws
-  from the callback at a matching event), `milestones`, `worked`, and the
-  matchers `startOf`, `firstPartOf`, `endOf`, `releaseOf`.
+  from the callback at a matching event), `milestones`, `worked`, the
+  matchers `startOf`, `firstPartOf`, `endOf`, `releaseOf`, and `holding`
+  and `grownAt` for a process that holds memory before or during a build.
 - A step checks its inputs before `Step.startOver`, which deletes the
   manifest and the markers of the later steps first. A new input check
   goes before that call, or a stuck build follows.
@@ -96,17 +97,16 @@ build". The formats of the settled files have their own note.
   numbers of the plan are for `--step 2`. To run a step alone again,
   delete only its marker, `complete` in its folder under `BUILD`. Build
   it as `claude-notes/scanner.md` says, "Measuring".
-- A run inside a memory limit reads a file from the pages that an earlier
-  run outside the limit left: drop them first with `dd if=FILE
-  iflag=nocache count=0`, which changes nothing in the file.
-- Inside `systemd-run ... taskset -c 0-3`, the decryption of the drive
-  runs outside the 4 cores: more tasks than cores look faster than they are.
-- The bench resets the peak (`/proc/self/clear_refs`) at each step of the
-  whole build: the maximum of `/usr/bin/time -v` is then the last step's
-  only. The peak of the build is the largest `step N: peak` line.
-- In a whole build a step holds what the steps before it left in the
-  process. `FirstBuild.stepSettings` takes it out of the budget; without
-  it, step 5 held 5.5 GB on a 5 GB budget inside 4 cores and 8 GB.
+- Inside `systemd-run ... taskset -c 0-3`: drop the pages of the files
+  first (`dd if=FILE iflag=nocache count=0` changes nothing in them), and
+  the decryption of the drive runs outside the 4 cores, so more tasks than
+  cores look faster than they are.
+- The bench resets the peak at each step: the peak of the build is the
+  largest `step N: peak` line, not the maximum of `/usr/bin/time -v`.
+- A step starts with what the steps before left in the process, about 1
+  GB inside 4 cores. `FirstBuild.stepMemory` takes it out of the budget
+  but leaves step 4 its largest bucket. glibc keeps what threads free in
+  its arenas: `malloc_trim` gave none of 860 MB back in a test program.
 - A number bound without `!` in an IO loop becomes a heap value. Find it
   with `ghc -ticky -ticky-allocd`, `+RTS -rFILE` and `-ddump-stg-final`.
 - `/tmp` is memory: the output of a run goes to a drive, deleted after.
@@ -116,5 +116,5 @@ build". The formats of the settled files have their own note.
 
 ## Not checked
 
-- A hard limit of open files of 1,024, a budget too small for one scan,
-  and a full drive in the middle of the step were not run.
+- A hard limit of 1,024 open files was run on the specs only. A budget
+  too small for one scan and a full drive inside a step were not run.

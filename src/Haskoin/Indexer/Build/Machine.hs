@@ -18,7 +18,7 @@
 -- with the memory less what the process holds beyond what it held then
 -- ('residentBytes'): a step can leave memory in the process that neither
 -- the collector nor the C library gives back to the system, and the
--- budget is for the whole process.
+-- budget is for the whole build.
 --
 -- == The memory
 --
@@ -37,9 +37,17 @@
 -- Only version 2 of the control groups is read, the one of the systemd
 -- of today.
 --
--- A setting can give the memory that the whole process may use instead.
--- The budget is then that less the resident memory of the process after
--- the map (@VmRSS@ of @\/proc\/self\/status@).
+-- A setting can give the memory of the whole build instead, the map
+-- included. The budget is then that less what the process grew by
+-- during the map: its resident memory (@VmRSS@ of
+-- @\/proc\/self\/status@, 'residentBytes') after the map, less the one
+-- before. What the process held before the build is not the build's.
+-- The program builds at its start and holds little then, but a process
+-- that runs other things holds memory that the build cannot use, as a
+-- test process holds what the specs before it left. Rejected: the
+-- setting as the memory of the whole process, which it was. In a
+-- process that held more than the setting, the budget was nothing, and
+-- step 4 refused a bucket of a few kilobytes.
 --
 -- == The processors and the open files
 --
@@ -71,27 +79,27 @@ import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), 
 import Text.Read (readMaybe)
 
 -- | What the machine gives a build that has its map, with the processors
--- and the memory of the whole process that the settings give, if they
--- do. Raises the limit of the open files.
-readMachine :: Maybe Int -> Maybe Int -> IO Machine
-readMachine processors memory = do
+-- and the memory of the whole build that the settings give, if they do,
+-- and the bytes that the build holds already: what the process grew by
+-- during the map. Raises the limit of the open files.
+readMachine :: Maybe Int -> Maybe Int -> Int -> IO Machine
+readMachine processors memory held = do
   capabilities <- getNumCapabilities
-  resident <- residentBytes
   available <- availableMemory
   limit <- raiseOpenFiles
   open <- length <$> listDirectory "/proc/self/fd"
   pure
     Machine
       { processors = max 1 (fromMaybe capabilities processors),
-        memory = budgetOf memory resident available,
+        memory = budgetOf memory held available,
         openFiles = max 0 (limit - open)
       }
 
 -- | The memory budget of the steps, from the memory that a setting gives
--- the whole process, the resident memory of the process and the memory
--- that the system has available, in bytes: see the head of the module.
+-- the whole build, what the build holds already, and the memory that
+-- the system has available, in bytes: see the head of the module.
 budgetOf :: Maybe Int -> Int -> Int -> Int
-budgetOf setting resident available = max 0 (maybe (available `div` 2) (subtract resident) setting)
+budgetOf setting held available = max 0 (maybe (available `div` 2) (subtract (max 0 held)) setting)
 
 -- | The memory that the system can give the process now, in bytes.
 availableMemory :: IO Int
