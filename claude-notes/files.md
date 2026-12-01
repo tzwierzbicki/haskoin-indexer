@@ -22,6 +22,19 @@ What to know before work on a file of the index or on the modules of
   sorted part in memory, and `concatKeys` joins the tables of the parts.
 - The records of one key are never in two blocks of a sorted file.
 
+## Speed of the address records
+
+- A record is written with `Record.Sized` (pokes, no builder) and read
+  with `Vlq.vlqAt`. A loop over its numbers allocates nothing only when
+  a step returns through a continuation or a strict record (`Record.Block`):
+  a pair or an `Either` is a heap value per number. Look for `I#` in it.
+- The layout is written in three places: `encodeRecord`, the join's
+  `splitBase` and `encodeParts`, and `recentAsBase`. Properties of
+  `JoinSpec` and `RecordSpec` compare the last two with `encodeRecord`.
+- Cost of one call: a throwaway program with `setAllocationCounter`, a
+  loop of calls on inputs that vary, built with `-fno-full-laziness`:
+  else GHC computes the call once.
+
 ## Tests
 
 - Hand-written address records are in `test/.../Files/Address/Cases.hs`.
@@ -30,8 +43,6 @@ What to know before work on a file of the index or on the modules of
 
 ## Not checked
 
-- The size of the address file (50 to 55 GB) is an estimate from counts,
-  not a measure: no address file of mainnet was written yet.
 - haskoin-store orders the unspent outputs of one transaction by the bytes
   of the output index, least significant first. The record gives them by
   rising position. The routes must decide which order they answer.

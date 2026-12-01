@@ -980,15 +980,20 @@ that a question holds open. In this order:
    transactions alone, and the table of first keys starts a block at each
    bucket. The records of a bucket in base and recent merge, and the place
    of a bucket in the new file is the sum of its places in the two files,
-   so four buckets merge at once.
+   so the buckets merge at once, one for each thread of the join
+   (`joinThreads`, "The threads of a join" below).
 3. It writes the new address file by parts of 64 MiB that start at
    blocks of the base or of the recent file. A part of the base and the
    recent records of the same keys join into one part: the base records
    that the recent file does not touch, nearly all of them, are copied
    without being decoded, and a record of both files becomes the record of
-   a base (`Files.Address.Join`). Four parts join at once, and take their
-   turn to add their entries to the table and to learn their place in the
-   file, as the buckets of step 4 do.
+   a base (`Files.Address.Join`). Of that record, only the newest block of
+   the base history is decoded, which the new transactions fill: the older
+   blocks and the unspent outputs that the recent blocks did not spend are
+   copied as bytes (`Files.Address.Record.Parts`). The parts join at once,
+   one for each thread of the join, and take their turn to add their
+   entries to the table and to learn their place in the file, as the
+   buckets of step 4 do.
 4. It replaces the manifest, which names the new base files and no recent
    file, in one rename.
 5. The follower opens the new index, publishes it, and deletes the base
@@ -1014,7 +1019,7 @@ the join keeps them, and the files before, until it ends.
 No fold runs while a join writes: a fold writes new recent files, which
 the join reads. The join runs in the thread of the folds, after a fold,
 so a fold that falls due during a join waits for its end, and the tip
-layer holds the new blocks meanwhile. A join takes about 4 minutes on
+layer holds the new blocks meanwhile. A join takes under 3 minutes on
 mainnet on the 4 cores of a server ("Measured"), less than a block. Rejected: a fold during the join, whose blocks the
 next join would take. The recent files of that fold would then hold
 blocks that the new base holds too, and each kind of record would need a
@@ -1197,32 +1202,50 @@ copy also held the bytes of the first build. The answers kept their speed:
 Copies of index D after its 69 folds joined 1.54 GB of recent files
 into a base of 65.6 GB. Each then held the same bytes as index A, which
 the first build made at 978,084. The records that both files hold are
-decoded and joined, which makes this join longer:
+joined, which makes this join longer. A join first decoded each of these
+records whole, and wrote it again number by number. It now decodes only
+the newest block of the base history, and copies the older blocks and
+the unspent outputs as bytes (`Files.Address.Record.Parts`). On
+2026-12-01 the two were timed in turn, A B B A, with the pages of the
+index dropped before each run. On 24 cores the join has 4 threads; inside
+4 cores and 8 GB it has 1, while the questions of the wallet below run
+beside it ("The threads of a join" below):
 
-| Measure | 24 cores | 4 cores, 8 GB |
+| Measure | Records decoded whole | Bytes copied |
 |---|---|---|
-| Load average before | 2.0 | 1.9 |
-| The file of ids and its table | 15.5 s | 17.6 s |
-| The address file and its table | 93.0 s | 72.7 s |
-| The whole join | 109.8 s | 91.2 s |
-| Largest resident memory during the join | 3.0 GB | 2.7 GB |
-| Resident memory before the join | 2.1 GB | 1.9 GB |
+| 24 cores: the file of ids and its table | 12.8 and 19.7 s | 20.3 and 19.3 s |
+| 24 cores: the address file and its table | 87.0 and 94.8 s | 51.9 and 49.9 s |
+| 24 cores: the whole join | 100.5 and 115.0 s | 72.9 and 70.0 s |
+| 24 cores: bytes allocated | 730 GB | 278 GB |
+| 24 cores: the collector, of the time of the run | 32 s | 10 s |
+| 24 cores: largest resident memory during the join | 2.9 and 3.1 GB | 2.8 and 2.8 GB |
+| 4 cores and 8 GB: the whole join | 199 and 198 s | 156 and 164 s |
+| 4 cores and 8 GB: the whole wallet during the join, median | 0.49 and 0.48 s | 0.45 and 0.41 s |
+| 4 cores and 8 GB: the whole wallet during the join, most | 0.67 and 0.62 s | 0.54 and 0.53 s |
 
-The join worked in 4 threads then, on 24 cores and on 4 ("The threads
-of a join" below), but each collection of the runtime stops all the
-cores of the program: on 24 cores the collector took 35 s of
-the run, and 18 s on 4. The most room on the drive was 67.39 GB on 24
-cores: the address file is created at the size of base and recent,
-0.42 GB more than it ends with, and the check asked 68.5 GB.
+The file of ids is not changed. The copies of the join that copies bytes
+held the same bytes as index A too (`cmp`). Each collection of the
+runtime stops all the cores of the program, and the join allocated a
+value of the heap for each number of a record that it decoded or wrote:
+each byte of these records cost about 500 bytes of the heap. What it
+still allocates is mostly the buffers of the bytes that it reads and
+writes. With 1 thread, the join reads a part, joins it, then writes
+it: it does not read the next part while it joins one.
 
-From these two joins, a join takes about 61 s and 32 s more for each GB
-of recent files on 24 cores, and 72 s and 13 s more on 4 cores: about
-130 s and 100 s at the 2 GiB of a join, and about 220 s and 140 s after
-8 months without one, with about 5 GB of recent files.
+The most room on the drive was 67.39 GB on 24 cores: the address file is
+created at the size of base and recent, 0.42 GB more than it ends with,
+and the check asked 68.5 GB.
 
-During the join of another copy inside 4 cores and 8 GB (load 1.9),
-which took 102 s, the questions of the same wallet shared the 4 cores
-with it:
+From the joins of index A and of index D on 24 cores, a join takes about
+61 s and 7 s more for each GB of recent files: about 76 s at the 2 GiB
+of a join, and about 100 s after 8 months without one, with about 5 GB
+of recent files. The two were measured on two days, and a drive that
+works for a long time slows down: this is an estimate.
+
+Before the threads of a join were bounded, the join of another copy
+inside 4 cores and 8 GB (load 1.9) had 4 threads, decoded the records of
+both files whole, and took 102 s. The questions of the same wallet
+shared the 4 cores with it:
 
 | By 100 addresses | Before | During the join, 14 times | After |
 |---|---|---|---|
@@ -1250,8 +1273,10 @@ the index dropped first, two runs for each count of threads:
 The wallet took 0.40 to 0.46 s before the join, and 0.33 s after it. A
 join comes once in about 3 months, and questions come all day: so a join
 takes one thread for each 4 cores of the program, at least 1 and at most
-4. On the 4 cores of a server by default, it takes 1 thread and 3.5
-minutes in place of 2, and the questions stay within 0.3 s of their time
+4. These joins decoded the records of both files whole. Since the join
+copies their bytes (above), 1 thread takes 156 and 164 s in place of
+213. On the 4 cores of a server by default, the join takes 1 thread and
+under 3 minutes, and the questions stay within 0.15 s of their time
 before the join.
 
 ## The mempool and the node
@@ -2245,7 +2270,10 @@ afterwards.
 A larger limit of large objects (`-AL`) changed nothing but the start, by
 0.6 s. A larger allocation area cut the collections of a join from 71,000
 to 2,000, but the join held 5.2 GB in place of 2.8, and the questions
-slowed inside 4 cores. Fewer threads of collection (`-qn4`), or one
+slowed inside 4 cores. These joins decoded the records of both files
+whole: the join of today makes 19,000 collections with the defaults, and
+its collector takes 10 s of the run in place of 32 ("A join of base and
+recent" above). Fewer threads of collection (`-qn4`), or one
 (`-qg`), made the folds, the joins and the start faster on 24 cores,
 where each collection stops 24 threads: a run of the bench that folds
 spent 13.7 s in the collector on 24 cores, and 5.6 to 5.8 s on 4. But

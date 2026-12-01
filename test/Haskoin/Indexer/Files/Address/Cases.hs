@@ -25,10 +25,18 @@ module Haskoin.Indexer.Files.Address.Cases
     joined,
     joinedBytes,
 
+    -- * Histories of more than one block
+    countdown,
+    oneBlockBytes,
+    twoBlocksBytes,
+    threeNewer,
+    threeNewerBytes,
+
     -- * Generated records
     addressDatas,
     histories,
     outputLists,
+    joinCases,
 
     -- * The records of a bucket of the first build
     fundingRecord,
@@ -62,7 +70,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..))
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
-import Test.QuickCheck (Gen, arbitrary, choose, chooseInt, elements, frequency, listOf, vectorOf)
+import Test.QuickCheck (Gen, arbitrary, choose, chooseInt, elements, frequency, listOf, sublistOf, vectorOf)
 
 -- | An address that transaction 200 paid 150,000 satoshis, and that
 -- transaction 300 spent: the most common kind.
@@ -188,6 +196,76 @@ joinedBytes =
       "000007d0" <> "8768" <> "64" <> "867f"
     ]
 
+-- | An address that received 1 satoshi, with this many transactions: the
+-- numbers from this count down to 1.
+countdown :: Int -> AddressData
+countdown count =
+  AddressData {key = "111111111111111111111111", received = 1, history = VU.fromList (reverse [1 .. fromIntegral count]), unspent = VU.empty, spent = VU.empty}
+
+-- | The bytes of @countdown 1024@: one block, and no table.
+oneBlockBytes :: ByteString
+oneBlockBytes =
+  foldMap
+    hex
+    [ "111111111111111111111111",
+      -- 1,031 = 8 × 128 + 7 bytes follow: 4 of numbers, and the block
+      "8807",
+      -- 1,024 = 8 × 128 transactions, no unspent output, 1 received
+      "8800" <> "00" <> "01",
+      -- the newest number, 1,024 = 0x400
+      "00000400"
+    ]
+    -- then 1,023 times 1 less
+    <> BS.replicate 1023 1
+
+-- | The bytes of @countdown 1025@: a table of two blocks, the block of
+-- the newest transaction, and the block of the 1,024 oldest.
+twoBlocksBytes :: ByteString
+twoBlocksBytes =
+  foldMap
+    hex
+    [ "111111111111111111111111",
+      -- 1,047 = 8 × 128 + 23 bytes follow: 4 of numbers, 12 of table, 4
+      -- of the first block and 1,027 of the second
+      "8817",
+      -- 1,025 = 8 × 128 + 1 transactions
+      "8801" <> "00" <> "01",
+      -- the table: the block that starts with 1,025 = 0x401 has 4 bytes,
+      -- and the one that starts with 1,024 has 1,027 = 0x403
+      "00000401" <> "0004",
+      "00000400" <> "0403",
+      -- the two blocks
+      "00000401",
+      "00000400"
+    ]
+    <> BS.replicate 1023 1
+
+-- | The transactions of @countdown 1024@, and three newer ones: 4,000,
+-- 4,990 and 5,000.
+threeNewer :: AddressData
+threeNewer =
+  AddressData {key = "111111111111111111111111", received = 1, history = VU.fromList ([5000, 4990, 4000] <> reverse [1 .. 1024]), unspent = VU.empty, spent = VU.empty}
+
+-- | The bytes of 'threeNewer': the three newest transactions are a block.
+threeNewerBytes :: ByteString
+threeNewerBytes =
+  foldMap
+    hex
+    [ "111111111111111111111111",
+      -- 1,050 = 8 × 128 + 26 bytes follow: 4 of numbers, 12 of table, 7
+      -- of the first block and 1,027 of the second
+      "881a",
+      -- 1,027 = 8 × 128 + 3 transactions
+      "8803" <> "00" <> "01",
+      -- the table: the block that starts with 5,000 = 0x1388 has 7 bytes
+      "00001388" <> "0007",
+      "00000400" <> "0403",
+      -- 5,000, then 10 less, then 990 = 7 × 128 + 94 less
+      "00001388" <> "0a" <> "875e",
+      "00000400"
+    ]
+    <> BS.replicate 1023 1
+
 -- | Records of a kind of file: a history of a few transactions, or of up
 -- to 3,000, which is three blocks, and outputs in their order. A record
 -- of the base has no spent output.
@@ -215,6 +293,30 @@ outputLists = do
   places <- Set.toList . Set.fromList <$> listOf ((,) <$> choose (0, 50) <*> choose (0, 5))
   amounts <- vectorOf (length places) (choose (0, 2100000000000000))
   pure (VU.fromList [Output tx position amount | ((tx, position), amount) <- zip (sortOn (\(tx, position) -> (Down tx, position)) places) amounts])
+
+-- | A record of the base and a record of the recent file of the same
+-- address, which a join takes: the recent transactions are above those of
+-- the base, a few or enough to fill one or two blocks; the recent outputs
+-- are above those of the base, whose transactions are 50 at most; and the
+-- recent record spends some of the unspent outputs of the base.
+joinCases :: Gen (AddressData, AddressData)
+joinCases = do
+  base <- addressDatas Base
+  let top = VU.head base.history
+  count <- frequency [(4, chooseInt (1, 5)), (1, chooseInt (1000, 2100))]
+  steps <- vectorOf count (choose (1, 1000))
+  unspent <- outputLists
+  spent <- sublistOf (VU.toList base.unspent)
+  received <- choose (0, 2100000000000000)
+  let recent =
+        AddressData
+          { key = base.key,
+            received,
+            history = VU.fromList (reverse (drop 1 (scanl (+) top steps))),
+            unspent = VU.map (\output -> Output (output.tx + top + 51) output.position output.amount) unspent,
+            spent = VU.fromList spent
+          }
+  pure (base, recent)
 
 -- | A funding record of a bucket, 28 bytes: the key in hex, the
 -- transaction number, the position of the output in its block, and the

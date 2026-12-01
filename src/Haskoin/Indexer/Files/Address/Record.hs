@@ -147,6 +147,12 @@ module Haskoin.Indexer.Files.Address.Record
     -- * The whole record
     encodeRecord,
     decodeRecord,
+    recentAsBase,
+
+    -- * A base record in parts
+    Parts (..),
+    splitBase,
+    encodeParts,
 
     -- * The start of a record
     Start (..),
@@ -158,6 +164,7 @@ module Haskoin.Indexer.Files.Address.Record
     -- * The lists of outputs
     outputSize,
     decodeOutputs,
+    outputAt,
 
     -- * The history
     historyBlockLength,
@@ -178,21 +185,26 @@ module Haskoin.Indexer.Files.Address.Record
   )
 where
 
-import Control.Monad (replicateM, unless, when)
-import Data.Bits (shiftL, (.&.), (.|.))
+import Control.Monad (replicateM, unless, when, (>=>))
+import Control.Monad.ST (runST)
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Builder (Builder, shortByteString, word16BE, word32BE, word64BE)
+import Data.ByteString.Internal (unsafeCreate)
+import Data.ByteString.Short (fromShort, toShort)
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.ByteString.Unsafe qualified as BS (unsafeIndex)
-import Data.ByteString.Builder.Extra (toLazyByteStringWith, untrimmedStrategy)
-import Data.ByteString.Lazy qualified as BL
-import Data.ByteString.Short (toShort)
-import Data.Serialize.Get (Get, getBytes, getWord16be, getWord32be, getWord64be, remaining, runGet, runGetState)
+import Data.Maybe (listToMaybe)
+import Data.Serialize.Get (getWord16be, getWord32be, runGet)
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as VGM
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word32, Word64)
-import Haskoin.Indexer.Files.Vlq (getVlq, putVlq, vlqSize)
+import Data.Vector.Unboxed.Mutable qualified as VUM
+import Data.Word (Word32, Word64, Word8)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
+import Foreign.Storable (pokeByteOff)
+import Haskoin.Indexer.Files.Vlq (pokeVlq, vlqAt, vlqSize)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 
 -- $unboxed
@@ -262,22 +274,57 @@ data AddressData = AddressData
   deriving (Eq, Show)
 
 -- | Bytes with their count, so that a record knows its size before it is
--- written: the size is one of its first fields.
-data Sized = Sized !Int Builder
+-- written: the size is one of its first fields. The bytes are an action
+-- that writes them at a place of memory with room for them, and gives
+-- the place after them.
+--
+-- A record is written into one string of its size, field by field and
+-- number by number, with no value of the heap for a number: a history
+-- has up to millions of them. With a builder of "Data.ByteString.Builder",
+-- each number was a few values: the record of 1,186 bytes of an address
+-- of 1,001 transactions allocated 322 kB and took 26 µs to write, and now
+-- 7 kB and 4.4 µs. A small record takes 130 ns in place of 370.
+data Sized = Sized !Int (Ptr Word8 -> IO (Ptr Word8))
 
 instance Semigroup Sized where
-  Sized a x <> Sized b y = Sized (a + b) (x <> y)
+  Sized a x <> Sized b y = Sized (a + b) (x >=> y)
 
 instance Monoid Sized where
-  mempty = Sized 0 mempty
+  mempty = Sized 0 pure
 
 -- | A number of variable length.
 vlq :: Word64 -> Sized
-vlq n = Sized (vlqSize n) (putVlq n)
+vlq n = Sized (vlqSize n) (`pokeVlq` n)
+
+-- | A number in this many bytes, the most significant first.
+fixed :: Int -> Word64 -> Sized
+fixed size n = Sized size (pokeBig size n)
+
+-- | Writes a number in this many bytes at a place, the most significant
+-- first, and gives the place after them.
+pokeBig :: Int -> Word64 -> Ptr Word8 -> IO (Ptr Word8)
+pokeBig size n at = do
+  mapM_ (\rank -> pokeByteOff at rank (fromIntegral (n `shiftR` (8 * (size - 1 - rank))) :: Word8)) [0 .. size - 1]
+  pure (at `plusPtr` size)
+
+-- | Bytes as they are.
+copied :: ByteString -> Sized
+copied bytes = Sized (BS.length bytes) $ \at ->
+  unsafeUseAsCStringLen bytes $ \(from, size) -> copyBytes at (castPtr from) size >> pure (at `plusPtr` size)
 
 -- | The bytes, in one string of exactly their count.
 bytesOf :: Sized -> ByteString
-bytesOf (Sized size builder) = BL.toStrict (toLazyByteStringWith (untrimmedStrategy size size) BL.empty builder)
+bytesOf (Sized size write) = unsafeCreate size $ \at -> do
+  end <- write at
+  -- Each piece writes the bytes that it counts: a piece that did not
+  -- would have written past the string
+  when (end `minusPtr` at /= size) (error "an address record was not written in the bytes that it counts")
+
+-- | The bytes of a record: the key, the count of the bytes after that
+-- count, then those bytes.
+framed :: AddressKey -> Sized -> ByteString
+framed (AddressKey keyBytes) body@(Sized bodySize _) =
+  bytesOf (copied (fromShort keyBytes) <> vlq (fromIntegral bodySize) <> body)
 
 -- | The bytes of the record of an address, of a kind of file.
 --
@@ -290,44 +337,193 @@ encodeRecord kind address = do
   unless (falling address.history) (Left "the history of an address record does not fall")
   unless (inOrder address.unspent && inOrder address.spent) (Left "the outputs of an address record are not in their order")
   when (kind == Base && not (VU.null address.spent)) (Left "an address record of the base has spent outputs")
-  pure (bytesOf (Sized addressKeySize (shortByteString keyBytes) <> vlq (fromIntegral bodySize) <> body))
+  pure . framed address.key $
+    count address.history
+      <> count address.unspent
+      <> vlq address.received
+      <> ifAny address.unspent (vlq (sumOf address.unspent))
+      <> (if kind == Recent then count address.spent <> ifAny address.spent (vlq (sumOf address.spent)) else mempty)
+      <> outputs address.unspent
+      <> outputs address.spent
+      <> historyOf (newBlocks address.history)
   where
-    AddressKey keyBytes = address.key
-    body@(Sized bodySize _) =
-      count address.history
-        <> count address.unspent
-        <> vlq address.received
-        <> ifAny address.unspent (vlq (sumOf address.unspent))
-        <> (if kind == Recent then count address.spent <> ifAny address.spent (vlq (sumOf address.spent)) else mempty)
-        <> outputs address.unspent
-        <> outputs address.spent
-        <> directory blocks
-        <> foldMap snd blocks
-    blocks = map (\numbers -> (VU.head numbers, historyBlock numbers)) (cutHistory address.history)
     count :: (VU.Unbox a) => VU.Vector a -> Sized
     count = vlq . fromIntegral . VU.length
     ifAny list sized = if VU.null list then mempty else sized
-    sumOf = VU.foldl' (\total output -> total + output.amount) 0
-    falling numbers = VU.and (VU.zipWith (>) numbers (VU.drop 1 numbers))
-    inOrder list = VU.and (VU.zipWith before list (VU.drop 1 list))
-    before a b = a.tx > b.tx || (a.tx == b.tx && a.position < b.position)
+
+-- | Whether numbers fall, each below the one before it.
+falling :: VU.Vector Word32 -> Bool
+falling = pairwise (>)
+
+-- | Whether outputs are in the order of a record.
+inOrder :: VU.Vector Output -> Bool
+inOrder = pairwise before
+
+-- | Whether each entry of a vector and the one after it are in an order.
+-- A loop over the ranks: a zip of the vector with its tail made a value
+-- of the heap for each entry.
+pairwise :: (VU.Unbox a) => (a -> a -> Bool) -> VU.Vector a -> Bool
+pairwise ordered list = go 1
+  where
+    go !rank = rank >= VU.length list || (ordered (VU.unsafeIndex list (rank - 1)) (VU.unsafeIndex list rank) && go (rank + 1))
+{-# INLINE pairwise #-}
+
+-- | Whether an output comes before another in a list of a record: by
+-- falling transaction number, then by rising position.
+before :: Output -> Output -> Bool
+before a b = a.tx > b.tx || (a.tx == b.tx && a.position < b.position)
+
+-- | The sum of the amounts of outputs.
+sumOf :: VU.Vector Output -> Word64
+sumOf = VU.foldl' (\total output -> total + output.amount) 0
+
+-- | A base record whose lists are each in two parts: the newest entries
+-- as values, and the older entries as the bytes of a record, which are
+-- written again as they are.
+--
+-- A join of base and recent ("Haskoin.Indexer.Files.Address.Join")
+-- writes the record of an address of both files this way. What the
+-- recent blocks add comes first in each list, so the base record keeps
+-- its bytes but for the newest block of its history, which the new
+-- transactions fill, and the outputs that they spend. A record of an
+-- address of mainnet can have millions of transactions, which a join
+-- decoded number by number, to write the same numbers back. The join of
+-- 1.54 GB of recent files into the base of mainnet then allocated 730 GB
+-- and took 100 to 115 s on 24 cores. This way, and with the loops of this
+-- module, which make no value of the heap for a number, it allocates
+-- 278 GB and takes 70 to 73 s.
+--
+-- The older blocks of a history must each have 'historyBlockLength'
+-- numbers, as every block of a record but the newest has: the blocks
+-- are counted from the oldest transaction, so the new numbers are then
+-- cut into blocks as the whole history would be.
+data Parts = Parts
+  { key :: !AddressKey,
+    -- | the total that the address received, in satoshis
+    received :: !Word64,
+    -- | its newest unspent outputs
+    newOutputs :: !(VU.Vector Output),
+    -- | the bytes of its unspent outputs after those, in their order, in
+    -- pieces of whole outputs
+    oldOutputs :: ![ByteString],
+    -- | the sum of the outputs of 'oldOutputs', in satoshis
+    oldBalance :: !Word64,
+    -- | the newest numbers of its history, newest first
+    newHistory :: !(VU.Vector Word32),
+    -- | the blocks of its history after those, newest first: the
+    -- newest number of each block, and its bytes
+    oldBlocks :: ![(Word32, ByteString)]
+  }
+  deriving (Eq, Show)
+
+-- | A base record in t'Parts', from bytes that start with it: the
+-- numbers of the newest block of its history as values, and all the
+-- rest as bytes. This is all that a join decodes of a base record.
+--
+-- Refused, beside what 'decodeStart' refuses: bytes that end inside the
+-- record, a newest block that does not decode, and a table of blocks
+-- that does not say where the blocks are and what their newest numbers
+-- are.
+splitBase :: ByteString -> Either String Parts
+splitBase bytes = do
+  start <- decodeStart Base bytes
+  when (BS.length bytes < start.size) (Left "an address record is cut short")
+  listed <- decodeDirectory (part start.directoryAt start.historyAt)
+  let newestLength = (start.txCount - 1) `mod` historyBlockLength + 1
+      -- A history of one block has no table: the block is all of it
+      newestEnd = start.historyAt + maybe (start.size - start.historyAt) snd (listToMaybe listed)
+  newest <- decodeHistoryBlocks [newestLength] (part start.historyAt newestEnd)
+  newHistory <- case newest of
+    [(size, numbers)]
+      | start.historyAt + size == newestEnd && all ((== VU.head numbers) . fst) (listToMaybe listed) -> Right numbers
+    _ -> Left "the newest block of the history of an address record is not what its table says"
+  oldBlocks <- blocksFrom start.size newestEnd (drop 1 listed)
+  pure
+    Parts
+      { key = start.key,
+        received = start.received,
+        newOutputs = VU.empty,
+        oldOutputs = [part start.unspentAt start.spentAt],
+        oldBalance = start.balance,
+        newHistory,
+        oldBlocks
+      }
+  where
+    part from to = BS.take (to - from) (BS.drop from bytes)
+    -- The blocks of the table from an offset on, up to the end of the
+    -- record, each with its newest number, which its first 4 bytes are
+    blocksFrom :: Int -> Int -> [(Word32, Int)] -> Either String [(Word32, ByteString)]
+    blocksFrom end at = \case
+      [] | at == end -> Right []
+      (newest, size) : rest
+        | at + size <= end && size >= 4 && bigEndian (part at (at + 4)) == fromIntegral newest ->
+            ((newest, part at (at + size)) :) <$> blocksFrom end (at + size) rest
+      _ -> Left "the table of the blocks of an address record does not say what the blocks are"
+
+-- | The bytes of a base record from its t'Parts'.
+--
+-- Refused, as by 'encodeRecord': no transaction, a history that does not
+-- fall from the new numbers to the older blocks, outputs that are not in
+-- their order from the new ones to the older ones, and pieces of bytes
+-- that are not whole outputs.
+encodeParts :: Parts -> Either String ByteString
+encodeParts parts = do
+  when (txCount == 0) (Left "an address record has no transaction")
+  unless (falling parts.newHistory && aboveOld) (Left "the history of an address record does not fall")
+  unless (inOrder parts.newOutputs && beforeOld) (Left "the outputs of an address record are not in their order")
+  unless (all (\piece -> BS.length piece `mod` outputSize == 0) parts.oldOutputs) (Left "a list of outputs of an address record does not end with an output")
+  pure . framed parts.key $
+    vlq (fromIntegral txCount)
+      <> vlq (fromIntegral unspentCount)
+      <> vlq parts.received
+      <> (if unspentCount > 0 then vlq (sumOf parts.newOutputs + parts.oldBalance) else mempty)
+      <> outputs parts.newOutputs
+      <> foldMap copied parts.oldOutputs
+      <> historyOf (newBlocks parts.newHistory <> map (fmap copied) parts.oldBlocks)
+  where
+    txCount = VU.length parts.newHistory + historyBlockLength * length parts.oldBlocks
+    unspentCount = VU.length parts.newOutputs + sum (map BS.length parts.oldOutputs) `div` outputSize
+    -- The last new number is above the first old one, and the last new
+    -- output before the first old one
+    aboveOld = case parts.oldBlocks of
+      (newest, _) : _ | not (VU.null parts.newHistory) -> VU.last parts.newHistory > newest
+      _ -> True
+    beforeOld = case filter (not . BS.null) parts.oldOutputs of
+      first : _ | not (VU.null parts.newOutputs) -> before (VU.last parts.newOutputs) (outputAt first 0)
+      _ -> True
 
 -- | Bytes of an output in a list of a record.
 outputSize :: Int
 outputSize = 16
 
+-- | The output at a rank of the bytes of a list of outputs, from 0. The
+-- list must have it.
+outputAt :: ByteString -> Int -> Output
+outputAt bytes rank =
+  Output
+    { tx = fromIntegral (bigEndian (field 0 4)),
+      position = fromIntegral (bigEndian (field 4 4)),
+      amount = bigEndian (field 8 8)
+    }
+  where
+    field at size = BS.take size (BS.drop (rank * outputSize + at) bytes)
+
+-- | The number of bytes with the most significant first.
+bigEndian :: ByteString -> Word64
+bigEndian = BS.foldl' (\n byte -> n `shiftL` 8 .|. fromIntegral byte) 0
+
 -- | The bytes of a list of outputs.
 outputs :: VU.Vector Output -> Sized
-outputs list = Sized (outputSize * VU.length list) (VU.foldr (\output rest -> one output <> rest) mempty list)
+outputs list = Sized (outputSize * VU.length list) (\at -> VU.foldM' write at list)
   where
-    one output = word32BE output.tx <> word32BE output.position <> word64BE output.amount
+    write place output = pokeBig 4 (fromIntegral output.tx) place >>= pokeBig 4 (fromIntegral output.position) >>= pokeBig 8 output.amount
 
 -- | The outputs of a list, from its bytes. Bytes that are not whole
 -- outputs are refused.
 decodeOutputs :: ByteString -> Either String (VU.Vector Output)
 decodeOutputs bytes
   | size /= 0 = Left "a list of outputs of an address record does not end with an output"
-  | otherwise = VU.fromListN count <$> runGet (replicateM count (Output <$> getWord32be <*> getWord32be <*> getWord64be)) bytes
+  | otherwise = Right (VU.generate count (outputAt bytes))
   where
     (count, size) = BS.length bytes `divMod` outputSize
 
@@ -366,6 +562,15 @@ directorySize txCount = case historyBlockCount txCount of
   1 -> 0
   blocks -> directoryEntrySize * blocks
 
+-- | The blocks of a history, newest first, each with its newest number.
+newBlocks :: VU.Vector Word32 -> [(Word32, Sized)]
+newBlocks numbers = map (\block -> (VU.head block, historyBlock block)) (cutHistory numbers)
+
+-- | A history from its blocks, newest first: the table of the blocks,
+-- then the blocks.
+historyOf :: [(Word32, Sized)] -> Sized
+historyOf blocks = directory blocks <> foldMap snd blocks
+
 -- | A history, newest first, cut in its blocks.
 cutHistory :: VU.Vector Word32 -> [VU.Vector Word32]
 cutHistory history = go (historyBlockLengths (VU.length history)) history
@@ -378,7 +583,7 @@ historyBlock :: VU.Vector Word32 -> Sized
 historyBlock numbers =
   Sized
     (4 + VU.foldl' (\size step -> size + vlqSize (fromIntegral step)) 0 steps)
-    (word32BE (VU.head numbers) <> VU.foldr (\step rest -> putVlq (fromIntegral step) <> rest) mempty steps)
+    (pokeBig 4 (fromIntegral (VU.head numbers)) >=> \at -> VU.foldM' (\place step -> pokeVlq place (fromIntegral step)) at steps)
   where
     steps = VU.zipWith (-) numbers (VU.drop 1 numbers)
 
@@ -386,7 +591,7 @@ historyBlock numbers =
 -- number and the bytes of each block.
 directory :: [(Word32, Sized)] -> Sized
 directory [_] = mempty
-directory blocks = foldMap (\(newest, Sized size _) -> Sized directoryEntrySize (word32BE newest <> word16BE (fromIntegral size))) blocks
+directory blocks = foldMap (\(newest, Sized size _) -> fixed 4 (fromIntegral newest) <> fixed 2 (fromIntegral size)) blocks
 
 -- | The table of the blocks of a history, from its bytes or from the
 -- bytes of its first entries: the newest number and the size in bytes of
@@ -404,25 +609,44 @@ decodeDirectory bytes
 --
 -- Refused: bytes that end inside a block, and a difference of 0 or one
 -- that passes below 0, which no history has.
-decodeHistoryBlocks :: [Int] -> ByteString -> Either String [(Int, [Word32])]
-decodeHistoryBlocks [] _ = Right []
-decodeHistoryBlocks (count : counts) bytes = do
-  (numbers, rest) <- runGetState (getHistoryBlock count) bytes 0
-  ((BS.length bytes - BS.length rest, numbers) :) <$> decodeHistoryBlocks counts rest
-
--- | Reads a block of a history of this many numbers.
-getHistoryBlock :: Int -> Get [Word32]
-getHistoryBlock count = do
-  newest <- getWord32be
-  (newest :) <$> older newest (count - 1)
+decodeHistoryBlocks :: [Int] -> ByteString -> Either String [(Int, VU.Vector Word32)]
+decodeHistoryBlocks counts bytes = go counts 0
   where
-    older :: Word32 -> Int -> Get [Word32]
-    older _ 0 = pure []
-    older above left = do
-      step <- getVlq
-      when (step < 1 || step > fromIntegral above) (fail "a difference of a history is 0 or passes below 0")
-      let number = above - fromIntegral step
-      (number :) <$> older number (left - 1)
+    go [] _ = Right []
+    go (count : rest) at = do
+      Block numbers after <- historyBlockAt count bytes at
+      ((after - at, numbers) :) <$> go rest after
+
+-- | A block of a history that was read: its numbers, newest first, and
+-- the offset after it. The offset is a strict field, and not a member of
+-- a pair, so that the loop that reads the block keeps it in a register:
+-- in a pair it was a value of the heap for each number.
+data Block = Block !(VU.Vector Word32) !Int
+
+-- | Reads the block of a history of this many numbers at an offset of
+-- bytes. The numbers go straight into the vector, with no value of the
+-- heap for each.
+historyBlockAt :: Int -> ByteString -> Int -> Either String Block
+historyBlockAt count bytes at
+  | count < 1 = Left "a block of a history has no number"
+  | at < 0 || at + 4 > BS.length bytes = Left "the bytes end inside a block of a history"
+  | otherwise = runST $ do
+      numbers <- VUM.unsafeNew count
+      VUM.unsafeWrite numbers 0 newest
+      -- The rank of the next number, the number before it, and the
+      -- offset of its difference
+      let fill !rank !above !offset
+            | rank >= count = Right . (`Block` offset) <$> VU.unsafeFreeze numbers
+            | otherwise = vlqAt bytes offset (pure . Left) $ \step next ->
+                if step < 1 || step > fromIntegral above
+                  then pure (Left "a difference of a history is 0 or passes below 0")
+                  else do
+                    let number = above - fromIntegral step
+                    VUM.unsafeWrite numbers rank number
+                    fill (rank + 1) number next
+      fill 1 newest (at + 4)
+  where
+    newest = fromIntegral (bigEndian (BS.take 4 (BS.drop at bytes)))
 
 -- | The start of a record: what answers the question of the balance, and
 -- where each list of the record is. Every offset is from the first byte
@@ -465,8 +689,9 @@ maxStartSize = addressKeySize + 7 * 10
 -- whole record: what a reader needs to step over it.
 recordFrame :: ByteString -> Either String (ByteString, Int)
 recordFrame bytes = do
-  ((key, body), rest) <- runGetState ((,) <$> getBytes addressKeySize <*> getCount) bytes 0
-  pure (key, BS.length bytes - BS.length rest + body)
+  when (BS.length bytes < addressKeySize) (Left "the bytes end inside the key of an address record")
+  (body, afterSize) <- countAt bytes addressKeySize
+  pure (BS.take addressKeySize bytes, afterSize + body)
 
 -- | The size in bytes of the record that starts at an offset of these
 -- bytes: the size that 'recordFrame' gives, with no value made on the
@@ -491,13 +716,20 @@ recordSizeAt bytes at = go (at + addressKeySize) 0
         more = count `shiftL` 7 .|. fromIntegral (byte .&. 0x7f)
 {-# INLINE recordSizeAt #-}
 
--- | Reads a count or a size, which must fit a number of the machine with
--- room to add a few of them.
-getCount :: Get Int
-getCount = do
-  n <- getVlq
-  when (n > 0x3fffffffffff) (fail "a count of an address record is not a count")
-  pure (fromIntegral n)
+-- | The number of variable length at an offset of bytes, and the offset
+-- after it.
+numberAt :: ByteString -> Int -> Either String (Word64, Int)
+numberAt bytes at = vlqAt bytes at Left (\n next -> Right (n, next))
+{-# INLINE numberAt #-}
+
+-- | A count or a size at an offset of bytes, which must fit a number of
+-- the machine with room to add a few of them, and the offset after it.
+countAt :: ByteString -> Int -> Either String (Int, Int)
+countAt bytes at = do
+  (n, next) <- numberAt bytes at
+  when (n > 0x3fffffffffff) (Left "a count of an address record is not a count")
+  pure (fromIntegral n, next)
+{-# INLINE countAt #-}
 
 -- | The start of a record of a kind of file, from the first bytes of the
 -- record: 'maxStartSize' of them are enough, and more do no harm.
@@ -507,27 +739,56 @@ getCount = do
 -- record.
 decodeStart :: Kind -> ByteString -> Either String Start
 decodeStart kind bytes = do
-  (start, rest) <- runGetState getFields bytes 0
-  let unspentAt = BS.length bytes - BS.length rest
-      spentAt = unspentAt + outputSize * start.unspentCount
-      directoryAt = spentAt + outputSize * start.spentCount
-      historyAt = directoryAt + directorySize start.txCount
-  when (start.txCount < 1) (Left "an address record has no transaction")
+  when (BS.length bytes < addressKeySize) (Left "the bytes end inside the key of an address record")
+  (body, afterSize) <- countAt bytes addressKeySize
+  (txCount, afterTxs) <- countAt bytes afterSize
+  (unspentCount, afterUnspent) <- countAt bytes afterTxs
+  (received, afterReceived) <- numberAt bytes afterUnspent
+  (balance, afterBalance) <- if unspentCount > 0 then numberAt bytes afterReceived else pure (0, afterReceived)
+  (spentCount, afterSpent) <- if kind == Recent then countAt bytes afterBalance else pure (0, afterBalance)
+  (spentAmount, unspentAt) <- if spentCount > 0 then numberAt bytes afterSpent else pure (0, afterSpent)
+  let size = afterSize + body
+      spentAt = unspentAt + outputSize * unspentCount
+      directoryAt = spentAt + outputSize * spentCount
+      historyAt = directoryAt + directorySize txCount
+  when (txCount < 1) (Left "an address record has no transaction")
   -- A history takes one byte at least for each of its transactions
-  unless (historyAt + start.txCount <= start.size) (Left "the lists of an address record do not fit in its size")
-  pure start {unspentAt, spentAt, directoryAt, historyAt}
+  unless (historyAt + txCount <= size) (Left "the lists of an address record do not fit in its size")
+  pure
+    Start
+      { key = AddressKey (toShort (BS.take addressKeySize bytes)),
+        size,
+        txCount,
+        unspentCount,
+        received,
+        balance,
+        spentCount,
+        spentAmount,
+        unspentAt,
+        spentAt,
+        directoryAt,
+        historyAt
+      }
+
+-- | The base record of an address that the base file does not have,
+-- from its record of the recent file: the same bytes, but for the count
+-- of the spent outputs of the base, which is 0, and the size before it.
+-- A join writes the record of each address that is new since the base
+-- this way, without reading its lists.
+--
+-- Refused, beside what 'decodeStart' refuses: bytes that end inside the
+-- record, and a record that spends outputs of the base.
+recentAsBase :: ByteString -> Either String ByteString
+recentAsBase bytes = do
+  start <- decodeStart Recent bytes
+  when (BS.length bytes < start.size) (Left "an address record is cut short")
+  unless (start.spentCount == 0) (Left "a recent address record spends an output, and the base has no record of its address")
+  (_, afterSize) <- countAt bytes addressKeySize
+  -- The count of the spent outputs, 0, is the last byte of the start:
+  -- no amount follows it
+  pure (framed start.key (copied (part afterSize (start.unspentAt - 1)) <> copied (part start.unspentAt start.size)))
   where
-    getFields = do
-      key <- AddressKey . toShort <$> getBytes addressKeySize
-      body <- getCount
-      afterSize <- (BS.length bytes -) <$> remaining
-      txCount <- getCount
-      unspentCount <- getCount
-      received <- getVlq
-      balance <- if unspentCount > 0 then getVlq else pure 0
-      spentCount <- if kind == Recent then getCount else pure 0
-      spentAmount <- if spentCount > 0 then getVlq else pure 0
-      pure Start {key, size = afterSize + body, txCount, unspentCount, received, balance, spentCount, spentAmount, unspentAt = 0, spentAt = 0, directoryAt = 0, historyAt = 0}
+    part from to = BS.take (to - from) (BS.drop from bytes)
 
 -- | The whole of the record that starts these bytes, and the bytes after
 -- it: for a join of two files, and for tests. A lookup reads a record by
@@ -546,8 +807,8 @@ decodeRecord kind bytes = do
   listed <- decodeDirectory (part start.directoryAt start.historyAt)
   blocks <- decodeHistoryBlocks (historyBlockLengths start.txCount) (part start.historyAt start.size)
   unless (start.historyAt + sum (map fst blocks) == start.size) (Left "the history of an address record does not end with the record")
-  unless (null listed || listed == [(newest, size) | (size, newest : _) <- blocks]) (Left "the table of the blocks of an address record does not say what the blocks are")
+  unless (null listed || listed == [(VU.head numbers, size) | (size, numbers) <- blocks]) (Left "the table of the blocks of an address record does not say what the blocks are")
   pure
-    ( AddressData {key = start.key, received = start.received, history = VU.fromListN start.txCount (concatMap snd blocks), unspent, spent},
+    ( AddressData {key = start.key, received = start.received, history = VU.concat (map snd blocks), unspent, spent},
       BS.drop start.size bytes
     )

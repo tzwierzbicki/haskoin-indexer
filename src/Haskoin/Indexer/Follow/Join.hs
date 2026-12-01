@@ -20,7 +20,7 @@
 -- base that holds them both makes the recent files empty again. It must
 -- be written beside the calls, while every question still reads the
 -- files before: 67 GB of base files on mainnet, read and written in
--- about 4 minutes on the 4 cores of a server ('joinThreads').
+-- under 3 minutes on the 4 cores of a server ('joinThreads').
 --
 -- == The design
 --
@@ -49,7 +49,10 @@
 --    @partBytes@ of the follower): a part of the base and the recent
 --    records of the same keys join into one part ('joinPart'), which
 --    copies the base records that the recent file does not touch, nearly
---    all of them, without decoding them. The parts
+--    all of them, without decoding them. Of a record of both files, it
+--    decodes only the newest block of the base history, and copies the
+--    bytes of the older blocks and of the outputs that are still unspent
+--    ("Haskoin.Indexer.Files.Address.Join"). The parts
 --    join a few at a time, and take their turn to add their entries to
 --    the table and to learn their place in the file, in the order of the
 --    file, as the buckets of step 4 of the first build do: the table of
@@ -241,6 +244,9 @@ joinFiles folder index partSize margin tell = do
 -- addresses ran beside it. Those questions took 0.40 to 0.46 s before
 -- the join, and during it a median of 1.05 to 1.07 s with 4 threads,
 -- 0.54 s with 2 and 0.46 s with 1, and at most 2.4 s, 2.0 s and 0.67 s.
+-- These joins decoded the records of both files whole. Since the join
+-- copies their bytes, 1 thread takes 156 to 164 s, and the questions a
+-- median of 0.41 to 0.45 s and 0.54 s at most.
 -- The server has 4 cores by default, so a join there takes 1 thread.
 joinThreads :: Int -> Int
 joinThreads cores = max 1 (min 4 (cores `div` 4))

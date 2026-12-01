@@ -69,6 +69,10 @@ the chain"; each module header says why it is built as it is.
 - Recent files near 2 GiB: a first build 9,936 blocks below the best block
   (`--unsettled`), then `follow` without `--join`: 69 folds, 31 minutes on
   24 cores, 1.5 GB of recent files. Copy that index before each join.
+- Where a join allocates (278 GB on index D): per quarter of the address
+  parts, the reads 12 GB, `BS.concat` of each part in `joinPart` 12, the
+  joined records 7, the new ones 5, the walk 3; `mergeFixed` of the ids
+  9 GB per quarter of buckets. Most is buffers of what it reads and writes.
 - A join or a fold on 24 cores is slower than on 4: each collection of
   the runtime stops every core (`+RTS -qn4` takes most of it back, see
   "Why the runtime keeps its default options" of `architecture.md`).

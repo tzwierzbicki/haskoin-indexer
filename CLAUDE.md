@@ -197,6 +197,8 @@ Read a file before any work on what its line names.
 - `pkill -f` and `pgrep -f` match the shell that runs them: stop a program
   by the pid of `$!`, kept in a file. `(cd X && cmd) &` gives the subshell's.
 - `+RTS -hT` gives a census of the heap by type without a profiling build.
+- What a piece of code allocates: `GHC.Conc.getAllocationCounter` of the
+  thread, exact. `getRTSStats` counts `allocated_bytes` only at collections.
 - A strict `Map` whose values look up the map loops: use `Data.Map.Lazy`.
   Under `-threaded` the spec then hangs with an idle processor, silently.
 - An output that pays to a public key has no address: `outputAddress` of

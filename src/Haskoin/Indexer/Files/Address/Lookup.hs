@@ -239,7 +239,7 @@ historyNumbers file found page = runExceptT $ case page.from of
     -- block, though not the most bytes that it could take.
     blocks from to offset size =
       let counts = take (to - from + 1) (drop from lengths)
-          decode = fmap (concatMap snd) . decodeHistoryBlocks counts
+          decode = fmap (concatMap (VU.toList . snd)) . decodeHistoryBlocks counts
           at = start.historyAt + offset
        in case decode (BS.take size (BS.drop at found.loaded)) of
             Right numbers | at < BS.length found.loaded -> pure numbers

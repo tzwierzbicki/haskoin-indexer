@@ -601,8 +601,12 @@ blockOf keys key
 -- the block plus these bytes is that place in the file.
 --
 -- The function gives the size of the record that starts at an offset of
--- the bytes, as for 'partKeys'. Refused: a record of no byte, or shorter
--- than its key, or one that passes the end of the bytes.
+-- the bytes, as for 'partKeys', and is inlined with it, so that a size
+-- is a number of the machine and not a value of the heap: the walks of a
+-- join of base and recent on mainnet allocated 44 GB without it, and
+-- 12 GB with it.
+-- Refused: a record of no byte, or shorter than its key, or one that
+-- passes the end of the bytes.
 bytesBelow ::
   -- | the size of a key
   Int ->
@@ -614,13 +618,14 @@ bytesBelow ::
   Either String Int
 bytesBelow keySize sizeAt key records = go 0
   where
-    go at
+    go !at
       | at >= BS.length records = Right at
       | size < max 1 keySize || at + size > BS.length records = Left ("the record at offset " <> show at <> " of a block of a sorted file is not whole")
       | BS.take keySize (BS.drop at records) >= key = Right at
       | otherwise = go (at + size)
       where
         size = sizeAt records at
+{-# INLINE bytesBelow #-}
 
 -- | Where a file is cut into parts of so many bytes at least, the last
 -- one shorter: the offset and the first key of the block that starts

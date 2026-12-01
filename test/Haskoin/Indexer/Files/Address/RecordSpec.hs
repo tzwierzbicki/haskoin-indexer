@@ -6,7 +6,6 @@
 -- records that are refused, and generated records.
 module Haskoin.Indexer.Files.Address.RecordSpec (spec) where
 
-import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Either (isLeft)
 import Data.Vector.Unboxed qualified as VU
@@ -122,6 +121,24 @@ spec = do
       -- 10 bytes follow the size, and one output takes 16
       decodeStart Base (foldMap hex ["aabbccddeeff001122334455", "0a", "02" <> "01", "899370", "01", "0000012c" <> "64"]) `shouldSatisfy` isLeft
 
+  describe "recentAsBase" $ do
+    it "writes the base record of an address that the base does not have: its recent record without the count of spent outputs" $
+      -- The record of 23 bytes, as a recent file has it: one more byte 00
+      -- for the count of spent outputs, so 11 bytes follow the size
+      recentAsBase (foldMap hex ["aabbccddeeff001122334455", "0b", "02" <> "00", "899370", "00", "0000012c" <> "64"])
+        `shouldBe` Right spentOnceBytes
+    it "writes the size in one byte when the recent record needs two" $
+      -- 121 = 0x79 transactions, from 121 down to 1, and 1 received. The
+      -- recent record has 128 bytes after its size, 8100: 4 of numbers
+      -- and 124 of history. The base record has 127, 7f.
+      recentAsBase (foldMap hex ["111111111111111111111111", "8100", "79" <> "00" <> "01" <> "00", "00000079"] <> BS.replicate 120 1)
+        `shouldBe` Right (foldMap hex ["111111111111111111111111", "7f", "79" <> "00" <> "01", "00000079"] <> BS.replicate 120 1)
+    it "refuses a recent record that spends an output of the base" $
+      recentAsBase recentSpendBytes `shouldSatisfy` isLeft
+    prop "writes the bytes that a first build writes for the address, whatever its lists" $
+      forAll (addressDatas Recent) $ \address ->
+        (recentAsBase =<< encodeRecord Recent address {spent = VU.empty}) === encodeRecord Base address {spent = VU.empty}
+
   describe "recordFrame" $
     it "gives the key and the size of the record, to step over it" $
       recordFrame (twoUnspentBytes <> spentOnceBytes) `shouldBe` Right (hex "0102030405060708090a0b0c", 60)
@@ -150,73 +167,3 @@ spec = do
   where
     withHistory numbers = AddressData {key = "aabbccddeeff001122334455", received = 150000, history = VU.fromList numbers, unspent = VU.empty, spent = VU.empty}
     withUnspent outputs = AddressData {key = "0102030405060708090a0b0c", received = 100000, history = VU.fromList [1000, 900, 5], unspent = VU.fromList outputs, spent = VU.empty}
-
--- | An address that received 1 satoshi, with this many transactions: the
--- numbers from this count down to 1.
-countdown :: Int -> AddressData
-countdown count =
-  AddressData {key = "111111111111111111111111", received = 1, history = VU.fromList (reverse [1 .. fromIntegral count]), unspent = VU.empty, spent = VU.empty}
-
--- | The bytes of @countdown 1024@: one block, and no table.
-oneBlockBytes :: ByteString
-oneBlockBytes =
-  foldMap
-    hex
-    [ "111111111111111111111111",
-      -- 1,031 = 8 × 128 + 7 bytes follow: 4 of numbers, and the block
-      "8807",
-      -- 1,024 = 8 × 128 transactions, no unspent output, 1 received
-      "8800" <> "00" <> "01",
-      -- the newest number, 1,024 = 0x400
-      "00000400"
-    ]
-    -- then 1,023 times 1 less
-    <> BS.replicate 1023 1
-
--- | The bytes of @countdown 1025@: a table of two blocks, the block of
--- the newest transaction, and the block of the 1,024 oldest.
-twoBlocksBytes :: ByteString
-twoBlocksBytes =
-  foldMap
-    hex
-    [ "111111111111111111111111",
-      -- 1,047 = 8 × 128 + 23 bytes follow: 4 of numbers, 12 of table, 4
-      -- of the first block and 1,027 of the second
-      "8817",
-      -- 1,025 = 8 × 128 + 1 transactions
-      "8801" <> "00" <> "01",
-      -- the table: the block that starts with 1,025 = 0x401 has 4 bytes,
-      -- and the one that starts with 1,024 has 1,027 = 0x403
-      "00000401" <> "0004",
-      "00000400" <> "0403",
-      -- the two blocks
-      "00000401",
-      "00000400"
-    ]
-    <> BS.replicate 1023 1
-
--- | The transactions of @countdown 1024@, and three newer ones: 4,000,
--- 4,990 and 5,000.
-threeNewer :: AddressData
-threeNewer =
-  AddressData {key = "111111111111111111111111", received = 1, history = VU.fromList ([5000, 4990, 4000] <> reverse [1 .. 1024]), unspent = VU.empty, spent = VU.empty}
-
--- | The bytes of 'threeNewer': the three newest transactions are a block.
-threeNewerBytes :: ByteString
-threeNewerBytes =
-  foldMap
-    hex
-    [ "111111111111111111111111",
-      -- 1,050 = 8 × 128 + 26 bytes follow: 4 of numbers, 12 of table, 7
-      -- of the first block and 1,027 of the second
-      "881a",
-      -- 1,027 = 8 × 128 + 3 transactions
-      "8803" <> "00" <> "01",
-      -- the table: the block that starts with 5,000 = 0x1388 has 7 bytes
-      "00001388" <> "0007",
-      "00000400" <> "0403",
-      -- 5,000, then 10 less, then 990 = 7 × 128 + 94 less
-      "00001388" <> "0a" <> "875e",
-      "00000400"
-    ]
-    <> BS.replicate 1023 1
