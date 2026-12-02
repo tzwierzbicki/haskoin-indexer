@@ -24,7 +24,8 @@
 --
 -- 'application' reads a request, finds its question
 -- ("Haskoin.Indexer.Web.Routes"), asks the answers of one state of the
--- chain, and encodes the answer with the encoders of haskoin-store-data.
+-- chain, and encodes the answer in the JSON of haskoin-store
+-- ("Haskoin.Indexer.Web.Json").
 -- It holds no state of its own besides the turns of the t'Gate', and
 -- takes the answers from a t'Source', so that a test runs it on a
 -- request that it makes, with no socket, and on answers of its own, and
@@ -68,7 +69,8 @@ import Control.Exception (SomeAsyncException, SomeException, catch, evaluate, fi
 import Control.Monad ((<=<))
 import Data.Aeson (ToJSON (..), encode)
 import Data.Aeson qualified as A
-import Data.Aeson.Encoding (Encoding, encodingToLazyByteString, list)
+import Data.Aeson.Encoding (encodingToLazyByteString, fromEncoding)
+import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -76,13 +78,13 @@ import Data.ByteString.Lazy qualified as L
 import Haskoin.Indexer.Answers (Limits (..))
 import Haskoin.Indexer.Settled.Index (Failure, describeFailure)
 import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Source (..), withAnswers)
+import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, transactionsJson, txRefsJson, unspentsJson)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), askedOf, isPublish, question)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (Except (..), HealthCheck, Healthy (..), RawResultList (..), TxId (..))
 import Haskoin.Transaction.Common (txHash, txHashToHex)
 import Haskoin.Transaction.Judge (maxTxSize)
-import Haskoin.Util.Marshal (MarshalJSON, marshalEncoding)
 import Network.HTTP.Types (ResponseHeaders, Status, hContentType, status200, status202, status413, status429, status500, status503)
 import Network.HTTP.Types qualified as Http
 import Network.Wai (Application, RequestBodyLength (..), Response, getRequestBodyChunk, rawPathInfo, rawQueryString, requestBodyLength, requestMethod, responseLBS)
@@ -160,21 +162,21 @@ inTurn limits (Gate busy) action = mask $ \restore -> do
 -- failure of the files.
 reply :: Network -> Answers -> Question -> IO (Either Failure (Response, Maybe String))
 reply network answers = \case
-  BestBlock txs -> traverse (ok . one) =<< answers.bestBlock txs
-  BlocksAtHeights txs heights -> traverse (ok . many) =<< answers.blocksAtHeights txs heights
-  LatestBlocks txs -> traverse (ok . many) =<< answers.latestBlocks txs
-  BlockTransactions hash -> traverse (maybe (pure (errorResponse ThingNotFound, Nothing)) (ok . many)) =<< answers.blockTransactions hash
-  Transactions txids -> traverse (ok . many) =<< answers.transactions txids
-  RawTransactions txids -> traverse (ok . toEncoding . RawResultList) =<< answers.rawTransactions txids
-  Balances addresses -> traverse (ok . many) =<< answers.balances addresses
-  AddressTxs address paging -> withLimits paging (traverse (ok . toEncoding) <=< answers.addressTxs address)
-  Unspents addresses paging -> withLimits paging (traverse (ok . many) <=< answers.unspents addresses)
+  BestBlock txs -> traverse (ok . blockJson network) =<< answers.bestBlock txs
+  BlocksAtHeights txs heights -> traverse (ok . blocksJson network) =<< answers.blocksAtHeights txs heights
+  LatestBlocks txs -> traverse (ok . blocksJson network) =<< answers.latestBlocks txs
+  BlockTransactions hash -> traverse (maybe (pure (errorResponse ThingNotFound, Nothing)) (ok . transactionsJson network)) =<< answers.blockTransactions hash
+  Transactions txids -> traverse (ok . transactionsJson network) =<< answers.transactions txids
+  RawTransactions txids -> traverse (ok . fromEncoding . toEncoding . RawResultList) =<< answers.rawTransactions txids
+  Balances addresses -> traverse (ok . balancesJson network) =<< answers.balances addresses
+  AddressTxs address paging -> withLimits paging (traverse (ok . txRefsJson) <=< answers.addressTxs address)
+  Unspents addresses paging -> withLimits paging (traverse (ok . unspentsJson network) <=< answers.unspents addresses)
   Publish tx -> traverse (published tx) =<< answers.publish tx
   Health -> Right . (,Nothing) . healthResponse <$> answers.health
   where
     -- The answers of haskoin-store with a node to hand transactions to
     published tx = \case
-      InBlock -> ok (toEncoding (TxId (txHash tx)))
+      InBlock -> ok (fromEncoding (toEncoding (TxId (txHash tx))))
       Published -> pure (jsonResponse status202 [] (encodingToLazyByteString (A.pairs ("txid" A..= txHash tx <> "message" A..= ("A full node took the transaction." :: T.Text)))), Nothing)
       Refused why -> pure (errorResponse (UserError ("A node refused the transaction: " <> T.unpack why)), Nothing)
       NoNode why -> pure (errorResponse ServerError, Just ("cannot publish transaction " <> T.unpack (txHashToHex (txHash tx)) <> ": " <> why))
@@ -184,14 +186,10 @@ reply network answers = \case
     -- Warp sends the body, it would take no turn, fail with no line in
     -- the log, and could read what the files of a state that a fold
     -- replaced no longer give.
-    ok encoding = do
-      let body = encodingToLazyByteString encoding
+    ok json = do
+      let body = toLazyByteString json
       _ <- evaluate (L.length body)
       pure (jsonResponse status200 [] body, Nothing)
-    one :: (MarshalJSON Network a) => a -> Encoding
-    one = marshalEncoding network
-    many :: (MarshalJSON Network a) => [a] -> Encoding
-    many = list one
     withLimits paging answer =
       maybe (pure (Right Nothing)) answers.startOf paging.start >>= \case
         Left failure -> pure (Left failure)

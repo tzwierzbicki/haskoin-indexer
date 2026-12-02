@@ -126,3 +126,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   files of the index are now in version 2 of their format: an index
   that an older indexer built is refused with a message that asks to
   build it again.
+- The large answers are written in JSON by the indexer itself, with the
+  same bytes as haskoin-store: the transactions, the unspent outputs,
+  the balances and the histories of addresses 3.6 to 9 times as fast as
+  with the encoders of haskoin-store-data, with the text of the
+  addresses in Base58 and Bech32 written 4 to 7 times as fast. On
+  mainnet inside 4 cores and 8 GB, the transactions of a block take 39
+  to 53 ms through HTTP instead of 82 to 94, and 200,000 unspent outputs
+  of an address 1.49 s instead of 1.77; on 24 cores 1.19 s instead of
+  1.99.

@@ -152,6 +152,8 @@ Read a file before any work on what its line names.
 - How haskoin-store listens to its node: `NodeZmq.hs`, a ZeroMQ subscriber
   written without a library, and `NodeRpc.hs`, in
   `../haskoin-store/src/Haskoin/Store`.
+- `../haskoin-core` is its master, not the 3.0.0 that Stack builds: read
+  the sources in use from `stack unpack haskoin-core-3.0.0`.
 
 ### Traps
 

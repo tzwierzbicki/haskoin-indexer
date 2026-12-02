@@ -2131,12 +2131,93 @@ pages of 200,000 items of `1HckjUpRGcrrRAtFaaCAUaGjsPx9oYmLaZ` in 1.2 to
 2.1 s. Its largest resident memory was 1.8 GB, most of it from the walk
 of the node's files at the start ("Following the chain").
 
+#### The JSON of the indexer
+
+The table above is of the encoders of haskoin-store-data. In them, the
+text of the addresses took 70 to 80% of the encoding of the large
+answers: 1.6 µs for each address in haskoin-core, which hashes the
+checksum of Base58 with `crypton` and divides an `Integer` for its
+digits. Since 2026-12-02 the indexer writes the JSON of the large
+answers itself (`Haskoin.Indexer.Web.Json`), and the text of the
+addresses in Base58 and Bech32 with the SHA-256 of the processor
+(`Haskoin.Indexer.Web.AddressText`): 0.36 µs for an address in Base58
+and 0.23 µs in Bech32, on the 20,476 addresses of the 6 latest blocks.
+The bytes are those of haskoin-store-data: the tests compare them on
+generated values of every network, `bench/check/store_compare.py`
+against a real haskoin-store, and 739 questions on mainnet gave the
+same 349 MB from both encoders: those of the table, the transactions of
+71 blocks from the whole chain, 2,000 of them in full, and errors.
+
+The encoders alone, on the same values of mainnet, warm, in one
+program that runs both in turn:
+
+| Answer | haskoin-store-data | The indexer |
+|---|---|---|
+| Transactions of the 6 latest blocks: 37,586 transactions, 46 MB | 315 ms | 49 ms |
+| 1,000 full transactions of the wallet: 27 MB | 190 ms | 47 ms |
+| Balances of the 5,000 addresses of the wallet | 9.8 ms | 1.1 ms |
+| 200,000 unspent outputs of `1HckjUpRGcrrRAtFaaCAUaGjsPx9oYmLaZ`: 50 MB | 464 ms | 84 ms |
+| 200,000 transactions of the same address: 23 MB | 39 ms | 11 ms |
+| 100 blocks with the ids of their transactions: 8 MB | 4.7 ms | 4.7 ms |
+
+Through HTTP, a server of the routes on the settled files alone (a
+program of the measure, with no follower, so that no fold changes the
+index between runs) asked the questions of `bench/http_load.py` with
+the old encoders and with the new ones, in turn: old, new, new, old,
+twice, warm, at a load average of 1.2 to 1.8 on 4 cores, and 0.6 to
+4.9 on 24 cores, where the runs raise it themselves. A cell is the
+median of the four runs of a side; MB/s is the size of the answer over
+its median.
+
+| Question | 4 cores, old | 4 cores, new | 24 cores, old | 24 cores, new |
+|---|---|---|---|---|
+| The balances of the wallet, by 100 | 55 ms | 45 ms | 95 ms | 76 ms |
+| 1,000 of its transactions in full, by 100: 27 MB | 554 ms (49 MB/s) | 414 ms (66 MB/s) | 617 ms (44 MB/s) | 339 ms (81 MB/s) |
+| The transactions of a block (978,079 to 978,084): 6.9 to 8.3 MB | 82 to 94 ms | 39 to 53 ms | 160 to 221 ms | 90 to 150 ms |
+| 100 blocks at random heights with the ids of their transactions: 10.8 MB | 50 ms | 50 ms | 62 ms | 51 ms |
+| `1HckjUpRGcrrRAtFaaCAUaGjsPx9oYmLaZ`: newest 10,000 unspent outputs, 2.5 MB | 63 ms (40 MB/s) | 45 ms (55 MB/s) | 91 ms (28 MB/s) | 63 ms (39 MB/s) |
+| Its newest 200,000 unspent outputs: 50 MB | 1.77 s (28 MB/s) | 1.49 s (34 MB/s) | 1.99 s (25 MB/s) | 1.19 s (42 MB/s) |
+| Its newest 200,000 transactions: 23 MB | 1.21 s | 1.15 s | 0.87 s | 0.79 s |
+| `bc1pfeessrawgf`: newest 200,000 transactions: 24 MB | 1.08 s | 1.06 s | 0.84 s | 0.76 s |
+
+One request asked again and again on one connection, 40 times (20 for
+the largest), on the same servers, in turn as above, once each: a cell
+gives the median and the 95th percentile of the time of a request, each
+the mean of the two runs of a side, and the MB/s of the median.
+
+| Request | 4 cores, old | 4 cores, new | 24 cores, old | 24 cores, new |
+|---|---|---|---|---|
+| Balances of 100 addresses | 0.9 and 1.3 ms | 0.8 and 1.0 ms | 1.5 and 3.4 ms | 1.1 and 2.9 ms |
+| 100 full transactions of the wallet: 1.3 MB | 40 and 46 ms | 34 and 37 ms | 41 and 48 ms | 26 and 37 ms |
+| Transactions of block 978,082: 8.3 MB | 88 and 107 ms (95 MB/s) | 53 and 61 ms (158 MB/s) | 215 and 260 ms (39 MB/s) | 153 and 228 ms (54 MB/s) |
+| 10,000 unspent outputs of `1HckjUpRGcrrRAtFaaCAUaGjsPx9oYmLaZ`: 2.5 MB | 66 and 84 ms (38 MB/s) | 45 and 66 ms (56 MB/s) | 88 and 97 ms (28 MB/s) | 42 and 49 ms (59 MB/s) |
+| 200,000 unspent outputs of the same address: 50 MB | 1.83 and 1.92 s (27 MB/s) | 1.39 and 1.52 s (36 MB/s) | 1.98 and 2.14 s (25 MB/s) | 1.01 and 1.25 s (49 MB/s) |
+
+The other questions of `bench/http_load.py`, small or made of ids, took
+the same time with both: haskoin-core already wrote an id at once. The
+pages of 200,000 transactions gain little: their time is in the reads,
+and their JSON was already the cheapest. The gain of the large answers
+is larger on 24 cores than on 4.
+
+The largest resident memory of the server was 1.12 to 1.13 GB with the
+old encoders and 1.15 to 1.16 GB with the new ones on 4 cores, and 1.20
+to 1.28 GB against 1.17 to 1.19 GB on 24 cores, through the questions
+of `bench/http_load.py`; 1.19 to 1.26 GB against 1.25 to 1.26 GB on 4
+cores, and 1.31 GB against 1.29 GB on 24 cores, through the repeated
+requests. In one run of the questions with the statistics of the
+runtime, the new encoders allocated 18% less (38.6 GB against 47.3 GB)
+and held 526 MB at most against 537.
+
 ## The code
 
 The indexer is a Haskell package that uses haskoin-core for the types of the
-chain and haskoin-store-data for the JSON of the answers. It reuses the
-encoders of haskoin-store-data, so its answers cannot differ in form from
-those of haskoin-store.
+chain and haskoin-store-data for the values of the answers, the
+parameters, the errors and the report of `/health`. The JSON of the large
+answers is written by the indexer itself, straight into bytes
+(`Web/Json`): the bytes of the encoders of haskoin-store-data, which the
+tests compare on generated values, in a fraction of their time
+("Through HTTP"). The small answers keep the encoders of
+haskoin-store-data.
 
 ```
 src/Haskoin/Indexer/
@@ -2230,6 +2311,8 @@ src/Haskoin/Indexer/
     Routes       pure: the question of a request, or the error of haskoin-store
     Answers      the answers as a record of functions, those of one value of the layers, and their source
     Health       pure: the report of /health from the layers and what the indexer knows of its node
+    Json         pure: the JSON of the large answers, the bytes of haskoin-store-data written at once
+    AddressText  pure: the text of an address in Base58 or Bech32, without haskoin-core's slow path
     Application  the application of WAI: turns, bodies, encoding, failures to the log
 app/           the program: the first build with its progress, the follower, the node, the server
 cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache
@@ -2875,9 +2958,23 @@ transactions, can take `+RTS -qn4`.
    same routes, parameters, JSON, errors and status codes as haskoin-store,
    for the 11 routes above, so that `hw` needs no change.
    `Haskoin.Indexer.Web.Routes` follows the router of haskoin-store step
-   by step, and the answers use the encoders of haskoin-store-data. The
-   alternative was a new binary interface, which is faster to encode but
-   needs a second client in `hw`.
+   by step. The large answers are written by `Haskoin.Indexer.Web.Json`
+   in the bytes of the encoders of haskoin-store-data, which a property
+   of the tests compares on generated values of every network, in a
+   fraction of their time ("Through HTTP"); the small ones use those
+   encoders. The alternative was a new binary interface, which is faster
+   to encode but needs a second client in `hw`.
+
+   The library keeps haskoin-store-data. It still takes from it the
+   records of the answers, which the readers of the files, the layers
+   and the routes share, the fee and the replacement flag of a
+   transaction (`toTransactionWithId`), the parsing of the parameters,
+   the errors with their messages, and the report of `/health`: 30 names
+   in 10 modules. Without it, the program would build 39 packages fewer
+   (146 instead of 185), lens, wreq, tls and http-client-tls among them,
+   but the tests would still need it as the reference of the bytes, and
+   the indexer would keep its own copy of these parts, whose bytes must
+   stay those of haskoin-store, for no gain of speed.
 2. **The dependency on the node's undo files. Made on 2026-12-01: Bitcoin
    Core 32.1, and a warning for any other node.** The undo files make the
    first build parallel. Their format, and those of the block files and

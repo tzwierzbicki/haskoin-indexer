@@ -149,9 +149,11 @@ library
       Haskoin.Indexer.Settled.Confirmed
       Haskoin.Indexer.Settled.Index
       Haskoin.Indexer.Settled.Txs
+      Haskoin.Indexer.Web.AddressText
       Haskoin.Indexer.Web.Answers
       Haskoin.Indexer.Web.Application
       Haskoin.Indexer.Web.Health
+      Haskoin.Indexer.Web.Json
       Haskoin.Indexer.Web.Limits
       Haskoin.Indexer.Web.Routes
   other-modules:
@@ -334,6 +336,9 @@ test-suite spec
       Haskoin.Indexer.Settled.BlocksSpec
       Haskoin.Indexer.Settled.ConfirmedSpec
       Haskoin.Indexer.Settled.IndexSpec
+      Haskoin.Indexer.StoreValues
+      Haskoin.Indexer.Web.AddressTextSpec
+      Haskoin.Indexer.Web.JsonSpec
       Haskoin.Indexer.WebCalls
       Haskoin.Indexer.WebSpec
       Paths_haskoin_indexer

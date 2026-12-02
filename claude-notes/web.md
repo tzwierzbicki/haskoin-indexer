@@ -46,6 +46,19 @@ HTTP", and "The calls of the program" in "Following the chain".
   answers of blocks at once took 7 GB, and an error in it had no log line.
 - Inside 4 cores and 8 GB, the server held 4.6 GB after 100 to 200 large
   answers at once, and gave it back only when the next questions came.
+- The program folds into its index once its tip layer holds 244 blocks:
+  to time HTTP on a shared index, serve `application` with `fixedSource`
+  of `layerAnswers (noNode ...)` over `settledLayers` of `withIndex`,
+  under Warp, in a throwaway program: it writes nothing.
+
+## The JSON of the answers
+
+- A literal of a `Builder` (`OverloadedStrings`) goes through `cstring`
+  of bytestring, one byte and one check at a time. `byteString` of a
+  literal of a `ByteString` (`lit` in `Web.Json`) wrote objects 2.4
+  times as fast; a list of hashes was 3.7 times as fast with `char7`.
+- A property of `JsonSpec` whose values hold lists of lists made with
+  `listOf` took 134 s: `fewOf` of `StoreValues` bounds each list to 6.
 
 ## haskoin-wallet against the indexer
 

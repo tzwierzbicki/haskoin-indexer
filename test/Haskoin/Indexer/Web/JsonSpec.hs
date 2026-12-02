@@ -1,0 +1,214 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The JSON of the answers: an example of each case that the JSON writes
+-- apart, written out, and the bytes of the encoders of haskoin-store-data,
+-- which give the JSON of haskoin-store, on generated values of each
+-- network.
+--
+-- The examples take the coinbase of block 240 and the block itself from
+-- the regtest chain (@test\/data\/regtest\/chain.json@), with inputs and
+-- outputs of their own, and the address of the tests of haskoin-core:
+-- the hash 76a04053bda0a88bda5177b86a15c3b29f559873 is
+-- 1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu on mainnet.
+module Haskoin.Indexer.Web.JsonSpec (spec) where
+
+import Data.Aeson (toEncoding)
+import Data.Aeson.Encoding (Encoding, encodingToLazyByteString, list)
+import Data.ByteString (ByteString)
+import Data.ByteString.Builder (Builder, toLazyByteString)
+import Data.ByteString.Lazy qualified as L
+import Data.Serialize (decode)
+import Haskoin.Address (Address, pubKeyAddress)
+import Haskoin.Block.Common (BlockHeader (..))
+import Haskoin.Indexer.Hex (blockHash, hex, txHash)
+import Haskoin.Indexer.StoreValues
+import Haskoin.Indexer.Web.Json
+import Haskoin.Network.Constants (bch, btc, btcRegTest)
+import Haskoin.Network.Data (Network)
+import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
+import Haskoin.Transaction.Common (OutPoint (..), TxHash (..))
+import Haskoin.Util.Marshal (marshalEncoding)
+import Test.Hspec
+import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.QuickCheck (Gen, elements, forAll, (===))
+
+spec :: Spec
+spec = do
+  describe "transactionsJson" $ do
+    it "writes a coinbase input with null for the script, the amount and the address of the output it spends" $
+      json (transactionsJson btc [coinbase240 [coinbase] []])
+        `shouldBe` "[{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"size\":171,\"version\":2,\"locktime\":239,\"fee\":0,\"inputs\":[{\"coinbase\":true,\"txid\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"output\":4294967295,\"sigscript\":\"02f000\",\"sequence\":4294967294,\"pkscript\":null,\"value\":null,\"address\":null,\"witness\":[\"00\"]}],\"outputs\":[],\"block\":{\"height\":240,\"position\":0},\"deleted\":false,\"time\":1750149400,\"rbf\":false,\"weight\":576}]"
+    it "writes an input with the output that it spends, its address and each item of its witness" $
+      json (transactionsJson btc [coinbase240 [spending] []])
+        `shouldBe` "[{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"size\":171,\"version\":2,\"locktime\":239,\"fee\":0,\"inputs\":[{\"coinbase\":false,\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"output\":1,\"sigscript\":\"\",\"sequence\":4294967295,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000,\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"witness\":[\"3044\",\"\"]}],\"outputs\":[],\"block\":{\"height\":240,\"position\":0},\"deleted\":false,\"time\":1750149400,\"rbf\":false,\"weight\":576}]"
+    it "writes an output that an input spends with that input" $
+      json (transactionsJson btc [coinbase240 [] [spent]])
+        `shouldBe` "[{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"size\":171,\"version\":2,\"locktime\":239,\"fee\":0,\"inputs\":[],\"outputs\":[{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000,\"spent\":true,\"spender\":{\"txid\":\"831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b\",\"input\":3}}],\"block\":{\"height\":240,\"position\":0},\"deleted\":false,\"time\":1750149400,\"rbf\":false,\"weight\":576}]"
+    it "writes an output of OP_RETURN, which has no address, with null for its address and its spender" $
+      json (transactionsJson btc [coinbase240 [] [opReturn]])
+        `shouldBe` "[{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"size\":171,\"version\":2,\"locktime\":239,\"fee\":0,\"inputs\":[],\"outputs\":[{\"address\":null,\"pkscript\":\"6a0161\",\"value\":0,\"spent\":false,\"spender\":null}],\"block\":{\"height\":240,\"position\":0},\"deleted\":false,\"time\":1750149400,\"rbf\":false,\"weight\":576}]"
+    it "writes a transaction of the mempool with the second it came, and its flag of replacement" $
+      json (transactionsJson btc [inMempool])
+        `shouldBe` "[{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"size\":171,\"version\":2,\"locktime\":239,\"fee\":0,\"inputs\":[],\"outputs\":[],\"block\":{\"mempool\":1750149401},\"deleted\":false,\"time\":1750149400,\"rbf\":true,\"weight\":576}]"
+    it "writes a field of tokens on a network of Bitcoin Cash: null for an output without them" $
+      json (transactionsJson bch [coinbase240 [] [opReturn]])
+        `shouldBe` "[{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"size\":171,\"version\":2,\"locktime\":239,\"fee\":0,\"inputs\":[],\"outputs\":[{\"address\":null,\"pkscript\":\"6a0161\",\"value\":0,\"spent\":false,\"spender\":null,\"token\":null}],\"block\":{\"height\":240,\"position\":0},\"deleted\":false,\"time\":1750149400,\"rbf\":false,\"weight\":576}]"
+    it "writes no transaction as an empty list" $
+      json (transactionsJson btc []) `shouldBe` "[]"
+    sameAsStore "list . marshalEncoding" transactionOf transactionsJson (list . marshalEncoding)
+
+  describe "unspentsJson" $ do
+    it "writes an unspent output with its address, its place and its amount" $
+      -- 21,000,000 coins of 100,000,000 satoshis = 2,100,000,000,000,000
+      json (unspentsJson btc [Unspent {block = BlockRef 209 1, outpoint = OutPoint (txHash "d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1") 256, value = 2100000000000000, script = p2pkhScript, address = Just p2pkh}])
+        `shouldBe` "[{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":256,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":2100000000000000}]"
+    it "writes the largest amount, 2^64 - 1, in full, and null for a script without an address" $
+      json (unspentsJson btc [Unspent {block = MemRef 0, outpoint = OutPoint (txHash "d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1") 0, value = maxBound, script = "", address = Nothing}])
+        `shouldBe` "[{\"address\":null,\"block\":{\"mempool\":0},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":0,\"pkscript\":\"\",\"value\":18446744073709551615}]"
+    sameAsStore "list . marshalEncoding" unspentOf unspentsJson (list . marshalEncoding)
+
+  describe "txRefsJson" $ do
+    it "writes each transaction with its place" $
+      json (txRefsJson [TxRef (BlockRef 209 1) (txHash "d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1"), TxRef (MemRef 7) (txHash "831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b")])
+        `shouldBe` "[{\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"block\":{\"height\":209,\"position\":1}},{\"txid\":\"831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b\",\"block\":{\"mempool\":7}}]"
+    sameAsStore "toEncoding" (const txRefOf) (const txRefsJson) (const toEncoding)
+
+  describe "balancesJson" $ do
+    it "writes the address and the amounts of a balance" $
+      json (balancesJson btc [Balance {address = p2pkh, confirmed = 1, unconfirmed = 2, utxo = 3, txs = 4, received = 5}])
+        `shouldBe` "[{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"confirmed\":1,\"unconfirmed\":2,\"utxo\":3,\"txs\":4,\"received\":5}]"
+    sameAsStore "list . marshalEncoding" balanceOf balancesJson (list . marshalEncoding)
+
+  describe "blockJson" $ do
+    it "writes a block with its weight on a network with SegWit" $
+      -- The answer of /block/best that WebSpec checks: 241 blocks of
+      -- work 2 = 482, and a subsidy of 50 coins halved once = 25 coins
+      json (blockJson btcRegTest block240)
+        `shouldBe` "{\"hash\":\"612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\",\"height\":240,\"mainchain\":true,\"previous\":\"11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2\",\"time\":1750149400,\"version\":805306368,\"bits\":545259519,\"nonce\":0,\"size\":252,\"tx\":[\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\"],\"merkle\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"subsidy\":2500000000,\"fees\":0,\"outputs\":0,\"work\":482,\"weight\":900}"
+    it "leaves the weight of a block out on a network without SegWit" $
+      json (blockJson bch block240)
+        `shouldBe` "{\"hash\":\"612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\",\"height\":240,\"mainchain\":true,\"previous\":\"11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2\",\"time\":1750149400,\"version\":805306368,\"bits\":545259519,\"nonce\":0,\"size\":252,\"tx\":[\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\"],\"merkle\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"subsidy\":2500000000,\"fees\":0,\"outputs\":0,\"work\":482}"
+    modifyMaxSuccess (const 300) . prop "gives the bytes of marshalEncoding of haskoin-store-data, for any block on any network" $
+      forAll (elements networks) $ \network ->
+        forAll blockDataOf $ \b ->
+          json (blockJson network b) === encodingToLazyByteString (marshalEncoding network b)
+
+  describe "blocksJson" $
+    sameAsStore "list . marshalEncoding" (const blockDataOf) blocksJson (list . marshalEncoding)
+
+-- | The bytes of a builder.
+json :: Builder -> L.ByteString
+json = toLazyByteString
+
+-- | The property that an encoder gives the bytes of the encoder of
+-- haskoin-store-data, on lists of generated values of each network.
+sameAsStore :: (Show a) => String -> (Network -> Gen a) -> (Network -> [a] -> Builder) -> (Network -> [a] -> Encoding) -> Spec
+sameAsStore name values ours theirs =
+  modifyMaxSuccess (const 300) . prop ("gives the bytes of " <> name <> " of haskoin-store-data, for any list on any network") $
+    forAll (elements networks) $ \network ->
+      forAll (fewOf (values network)) $ \items ->
+        json (ours network items) === encodingToLazyByteString (theirs network items)
+
+-- | The coinbase of block 240 of the regtest chain, with the inputs and
+-- the outputs of an example.
+coinbase240 :: [StoreInput] -> [StoreOutput] -> Transaction
+coinbase240 inputs outputs =
+  Transaction
+    { block = BlockRef 240 0,
+      version = 2,
+      locktime = 239,
+      inputs,
+      outputs,
+      deleted = False,
+      rbf = False,
+      timestamp = 1750149400,
+      txid = txHash "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0",
+      size = 171,
+      weight = 576,
+      fee = 0
+    }
+
+-- | The same transaction, without inputs and outputs, in the mempool and
+-- replaceable.
+inMempool :: Transaction
+inMempool =
+  Transaction
+    { block = MemRef 1750149401,
+      version = 2,
+      locktime = 239,
+      inputs = [],
+      outputs = [],
+      deleted = False,
+      rbf = True,
+      timestamp = 1750149400,
+      txid = txHash "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0",
+      size = 171,
+      weight = 576,
+      fee = 0
+    }
+
+-- | The input of a coinbase: it spends the null output point.
+coinbase :: StoreInput
+coinbase =
+  StoreCoinbase
+    { outpoint = OutPoint (txHash "0000000000000000000000000000000000000000000000000000000000000000") 4294967295,
+      sequence = 4294967294,
+      script = hex "02f000",
+      witness = [hex "00"]
+    }
+
+-- | An input that spends an output of 'p2pkh', with a witness of two
+-- items, the second one empty.
+spending :: StoreInput
+spending =
+  StoreInput
+    { outpoint = OutPoint (txHash "d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1") 1,
+      sequence = 4294967295,
+      script = "",
+      pkscript = p2pkhScript,
+      value = 5000,
+      witness = [hex "3044", ""],
+      address = Just p2pkh
+    }
+
+-- | An output to 'p2pkh' that input 3 of a transaction spends.
+spent :: StoreOutput
+spent = StoreOutput {value = 5000, script = p2pkhScript, spender = Just (Spender (txHash "831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b") 3), address = Just p2pkh}
+
+-- | An output of OP_RETURN with the byte 61.
+opReturn :: StoreOutput
+opReturn = StoreOutput {value = 0, script = hex "6a0161", spender = Nothing, address = Nothing}
+
+-- | The address of the tests of haskoin-core, and its script.
+p2pkh :: Address
+p2pkh = pubKeyAddress (either error id (decode (hex "76a04053bda0a88bda5177b86a15c3b29f559873")))
+
+p2pkhScript :: ByteString
+p2pkhScript = hex "76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac"
+
+-- | Block 240 of the regtest chain: its header in @chain.json@, and the
+-- answer of @\/block\/best@ that WebSpec checks.
+block240 :: BlockData
+block240 =
+  BlockData
+    { height = 240,
+      main = True,
+      work = 482,
+      header =
+        BlockHeader
+          { version = 805306368,
+            prev = blockHash "11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2",
+            merkle = (txHash "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0").get,
+            timestamp = 1750149400,
+            bits = 545259519,
+            nonce = 0
+          },
+      size = 252,
+      weight = 900,
+      txs = [txHash "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0"],
+      outputs = 0,
+      fee = 0,
+      subsidy = 2500000000
+    }
