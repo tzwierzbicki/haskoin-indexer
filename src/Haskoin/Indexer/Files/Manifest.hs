@@ -30,7 +30,7 @@
 -- one space between them. A number is in decimal. The hash of the block
 -- is hex as the node prints it.
 --
--- > haskoin-indexer-manifest 2
+-- > haskoin-indexer-manifest 1
 -- > height 978060
 -- > block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6
 -- > transactions 1489211034
@@ -46,14 +46,14 @@
 -- > end
 --
 -- The first line names the format and its version, which is the version
--- of the format of all the files of the index: a change to one of them
--- changes the number. An index of another version is refused with a
--- reason that asks to build it again: version 1 had no file of undo
--- groups. The lines of the recent files are there when the files are.
--- The last line is @end@: a manifest that was cut short, which a rename
--- without a sync to disk can leave after a loss of power, is refused,
--- and not read as a shorter one. A line that this version does not know
--- is refused too.
+-- of the format of all the files of the index. Until the first release,
+-- a change of format keeps the number; after it, each change of format
+-- changes it. An index of another version is refused with a reason that
+-- asks to build it again. The lines of the recent files are there when
+-- the files are. The last line is @end@: a manifest that was cut short,
+-- which a rename without a sync to disk can leave after a loss of power,
+-- is refused, and not read as a shorter one. A line that this version
+-- does not know is refused too.
 --
 -- A sorted file has three values: the name of the file of its records,
 -- the name of the file of its table of first keys
@@ -188,9 +188,10 @@ formatName :: ByteString
 formatName = "haskoin-indexer-manifest"
 
 -- | The version of the format of the index that this version of the
--- indexer reads and writes.
+-- indexer reads and writes. Until the first release, a change of format
+-- keeps this number; after it, each change of format changes it.
 version :: Int
-version = 2
+version = 1
 
 -- | Why the bytes of a manifest of another version of the format are
 -- refused, or 'Nothing' for bytes that are not such a manifest. The

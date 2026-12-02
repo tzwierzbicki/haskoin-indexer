@@ -42,7 +42,7 @@ spec = do
 -- | The manifest of the index of the 241 blocks, as the file holds it.
 manifest240 :: ByteString
 manifest240 =
-  "haskoin-indexer-manifest 2\n\
+  "haskoin-indexer-manifest 1\n\
   \height 240\n\
   \block 612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\n\
   \transactions 530\n\
@@ -87,16 +87,16 @@ indexSpec = describe "firstBuild" $ do
     builtIndex id blocksFolder $ \out _ -> do
       (result, events) <- wholeBuild (buildSettings out) blocksFolder
       (fmap (const ()) result, milestones events) `shouldBe` (Right (), [])
-  it "refuses an index of version 1 of the format, runs no step over it, and asks to build it again" $
+  it "refuses an index of version 2 of the format, which a later indexer built, runs no step over it, and asks to build it again" $
     builtIndex id blocksFolder $ \out _ -> do
       let path = manifestPath (out </> "index")
       manifest <- BS.readFile path
-      -- The first line of a manifest of version 1, then the lines of
+      -- The first line of a manifest of version 2, then the lines of
       -- this one
-      BS.writeFile path ("haskoin-indexer-manifest 1" <> BS.drop 26 manifest)
+      BS.writeFile path ("haskoin-indexer-manifest 2" <> BS.drop 26 manifest)
       (result, events) <- wholeBuild (buildSettings out) blocksFolder
       (either describeBuildFailure (const "built") result, milestones events)
-        `shouldBe` ("The manifest of the index is refused: the index is in version 1 of the format of its files, and this indexer reads version 2 only. Build the index again.", [])
+        `shouldBe` ("The manifest of the index is refused: the index is in version 2 of the format of its files, and this indexer reads version 1 only. Build the index again.", [])
   it "writes the same index into the folder of the index as its build folder" $
     withFolderOf [] $ \out -> do
       (result, _) <- wholeBuild (buildSettings out) {folders = ScanFolders out out} blocksFolder
@@ -225,10 +225,10 @@ chainSpec = describe "the chain of a firstBuild that starts again" $ do
         -- The first start sees block 127 as the best block of the node
         stoppedAt matches (buildSettings out) {bestBlock = Just block127} blocksFolder
         _ <- wholeBuild (buildSettings out) blocksFolder
-        BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 2\nheight 127"
+        BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 1\nheight 127"
   it "leaves out the last blocks of the chain of the node when it starts: 100 below block 240 is block 140" $
     builtIndex (\settings -> settings {unsettledBlocks = 100}) blocksFolder $ \out _ ->
-      BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 2\nheight 140"
+      BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 1\nheight 140"
   it "is the chain of now, and every step runs again, when the node's files do not hold the chain of the marker of step 2" $
     withFolderOf ["xor.dat", "blk00000.dat", "rev00000.dat"] $ \short ->
       withFolderOf [] $ \out -> do

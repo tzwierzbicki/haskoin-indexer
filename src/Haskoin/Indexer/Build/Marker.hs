@@ -15,12 +15,13 @@
 --
 -- == The versions
 --
--- One rule for every step: the version of a marker changes when its
--- layout changes, or when the files that it describes change in a way
--- that the marker alone would not show. A marker of another version
--- does not decode, and a marker that does not decode counts as no
--- marker: the step runs again. A step that runs again first deletes the
--- markers of the steps that read its files
+-- One rule for every step, after the first release: the version of a
+-- marker changes when its layout changes, or when the files that it
+-- describes change in a way that the marker alone would not show. Until
+-- that release, a change of layout keeps the version. A marker of
+-- another version does not decode, and a marker that does not decode
+-- counts as no marker: the step runs again. A step that runs again
+-- first deletes the markers of the steps that read its files
 -- ("Haskoin.Indexer.Build.Step.startOver"), so that no later step
 -- trusts files that an older version left.
 --

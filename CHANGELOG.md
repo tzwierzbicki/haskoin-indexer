@@ -122,10 +122,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   they are not. A new file of the index, `undo-groups.dat` (0.75 GB on
   mainnet), holds where each group starts and its CRC-32C, which the
   first build computes from the undo data that the node's checksum
-  proved, with the instruction of the processor when it has one. The
-  files of the index are now in version 2 of their format: an index
-  that an older indexer built is refused with a message that asks to
-  build it again.
+  proved, with the instruction of the processor when it has one.
 - The large answers are written in JSON by the indexer itself, with the
   same bytes as haskoin-store: the transactions, the unspent outputs,
   the balances and the histories of addresses 3.6 to 9 times as fast as

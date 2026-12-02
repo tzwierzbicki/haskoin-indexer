@@ -22,12 +22,12 @@ What to know before work on a file of the index or on the modules of
 - The table of first keys of a sorted file: `Sorted.fixedKeys` takes one
   sorted part in memory, and `concatKeys` joins the tables of the parts.
 - The records of one key are never in two blocks of a sorted file.
-- A new file of the index touches: `Manifest` (line, `version`), the step
-  that writes it and its marker, `Settled.Index` (open, count checked),
+- A new file of the index touches: `Manifest` (its line), the step that
+  writes it and its marker, `Settled.Index` (open, count checked),
   `Follow.Fold` (append, and the cut of `undoStoppedFold`), and the
   literals of `FirstBuildSpec`, `FollowSpec` (`flatFiles`) and `IndexSpec`.
 - To time a new file on mainnet without a build: a folder of links to the
-  files of an index, the new file, and a manifest of the new version.
+  files of an index, the new file, and a manifest with its line.
 
 ## Speed of the address records
 

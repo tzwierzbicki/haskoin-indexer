@@ -461,11 +461,12 @@ can mend. When WHY ends with `Build the index again.`, the node
 reorganised deeper than the 100 blocks that the indexer keeps in memory,
 or the node's files no longer hold the blocks of the index, as after a
 reindex. `The build stopped: The manifest of the index is refused: the
-index is in version 1 of the format of its files, and this indexer reads
-version 2 only. Build the index again.` says that an older indexer built
-the index, whose files this one cannot read. The indexer does not delete
-its index by itself: to build it again, delete the folder of the index,
-or give another with `--dir`, and start the indexer. For other reasons, such as files of the node that were
+index is in version N of the format of its files, and this indexer reads
+version 1 only. Build the index again.` says that another version of the
+indexer built the index, whose files this one cannot read. The indexer
+does not delete its index by itself: to build it again, delete the
+folder of the index, or give another with `--dir`, and start the
+indexer. For other reasons, such as files of the node that were
 replaced, a new start checks the files again.
 
 While it serves, it writes these lines on its standard error:

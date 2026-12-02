@@ -56,10 +56,10 @@ openSpec = aroundAll withRegtestIndex . describe "withIndex" $ do
     opened <- withChangedCopy regtest.folder (manifestLine "undo-groups undo-groups.dat 16 37" "undo-groups undo-groups.dat 16 36") noChange (\_ -> pure ())
     either describeOpenFailure (const "opened") opened
       `shouldBe` "The manifest of the index is refused: it counts 36 undo groups, and the table of blocks gives 37"
-  it "refuses an index of version 1 of the format, and asks to build it again" $ \regtest -> do
-    opened <- withChangedCopy regtest.folder (manifestLine "haskoin-indexer-manifest 2" "haskoin-indexer-manifest 1") noChange (\_ -> pure ())
+  it "refuses an index of version 2 of the format, which a later indexer built, and asks to build it again" $ \regtest -> do
+    opened <- withChangedCopy regtest.folder (manifestLine "haskoin-indexer-manifest 1" "haskoin-indexer-manifest 2") noChange (\_ -> pure ())
     either describeOpenFailure (const "opened") opened
-      `shouldBe` "The manifest of the index is refused: the index is in version 1 of the format of its files, and this indexer reads version 2 only. Build the index again."
+      `shouldBe` "The manifest of the index is refused: the index is in version 2 of the format of its files, and this indexer reads version 1 only. Build the index again."
   it "refuses an address file of another size than the 4,647 bytes of the manifest" $ \regtest -> do
     opened <- withChangedCopy regtest.folder (\index -> cutFile (index </> "addresses") 4646) noChange (\_ -> pure ())
     differs "addresses" opened `shouldBe` True

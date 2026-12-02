@@ -292,7 +292,8 @@ firstBuild settings node tell = do
     timed $
       readDecoded known (manifestPath settings.folders.index) >>= \case
         Just (Right manifest) -> Right manifest <$ tidy settings
-        -- An index that an older indexer built is the user's to delete
+        -- An index that another version of the indexer built is the
+        -- user's to delete
         Just (Left why) -> pure (Left (OtherVersion why))
         -- The program serves after the build, and would keep what the
         -- steps freed

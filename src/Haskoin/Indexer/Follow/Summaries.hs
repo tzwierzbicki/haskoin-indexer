@@ -154,17 +154,16 @@ removeQuietly :: FilePath -> IO ()
 removeQuietly path = either (\(_ :: IOException) -> ()) id <$> try (removeFile path)
 
 -- | The first 8 bytes of the file of a summary: its format and its
--- version. Change the version with any change of what a summary holds:
--- a start would otherwise read the files of the version before as this
--- one.
+-- version. Until the first release, a change of what a summary holds
+-- keeps the version; after it, each such change changes the version.
 summaryMagic :: ByteString
-summaryMagic = "HIXSUMM2"
+summaryMagic = "HIXSUMM1"
 
 -- | The bytes of the summary of a block with its key, without the
 -- checksum that the file adds; 'Nothing' when its entry does not encode.
 -- Every number has its least significant byte first:
 --
--- * the 8 bytes @HIXSUMM2@;
+-- * the 8 bytes @HIXSUMM1@;
 -- * the key: the hash of the block, 32 bytes, its place, then the count
 --   of its undo places, 4 bytes, and these places, then the count of
 --   undo entries of a group, 4 bytes. A place is its file, 4 bytes, its

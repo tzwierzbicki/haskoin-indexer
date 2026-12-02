@@ -246,7 +246,8 @@ writeRemembered :: FilePath -> Remembered -> IO ()
 writeRemembered index = writeChecked (walkPath index) . encodeRemembered
 
 -- | The first 8 bytes of the file of a remembered walk: its format and
--- its version. Change the version with any change of what a walk keeps.
+-- its version. Until the first release, the version stays when what a
+-- walk keeps changes; after it, each such change changes the version.
 walkMagic :: ByteString
 walkMagic = "HIXWALK1"
 

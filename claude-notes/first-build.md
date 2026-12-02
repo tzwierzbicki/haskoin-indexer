@@ -19,8 +19,8 @@ build". The formats of the settled files have their own note.
 - A step checks its inputs before `Step.startOver`, which deletes the
   manifest and the markers of the later steps first. A new input check
   goes before that call, or a stuck build follows.
-- A marker codec uses `Build.Marker` (`markerBytes`, `markerFields`). A
-  change of layout or of meaning bumps the version in its first line.
+- A marker codec uses `Build.Marker` (`markerBytes`, `markerFields`).
+  Its header says when the version in its first line changes.
 - A large temporary file is read past the cache by `Drive.withPartReader`
   and `readPart`, which gives where the bytes are; plans count its memory
   with `partReaderMemory`. `txs.dat` and `blocks.dat` go through the cache.

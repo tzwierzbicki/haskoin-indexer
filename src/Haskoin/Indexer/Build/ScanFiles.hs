@@ -367,12 +367,10 @@ data Marker = Marker
   deriving (Eq, Show)
 
 -- | The first bytes of a marker: what the file is, and the version of
--- its layout. Version 2 has the places of the chain and the parts that
--- were deleted, and comes with the file of the settled undo records.
--- Version 3 has the groups of undo entries, and comes with their file. A
--- build folder of an older version is scanned again.
+-- its layout. Until the first release, a change of layout keeps this
+-- number; after it, each change of layout changes it.
 magic :: ByteString
-magic = "haskoin-indexer scan 3\n"
+magic = "haskoin-indexer scan 2\n"
 
 -- | The bytes of a marker: the name and the version of the file, as a
 -- line of text, then each field in its order. A number is 8 bytes and a

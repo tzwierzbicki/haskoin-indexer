@@ -61,7 +61,7 @@
 -- nothing. Any other run starts step 2 from nothing: it deletes the
 -- manifest of the index and the markers of the later steps, then its
 -- own marker, then the folder @scan@ of the build folder with all that
--- is in it, and @txs.dat@ of the index folder
+-- is in it, and @txs.dat@ and @undo-groups.dat@ of the index folder
 -- ('Haskoin.Indexer.Build.Step.startOver'). Nothing of a run that
 -- stopped is used again: a file that was half written has no record of
 -- where it stopped, and the step is a few minutes.

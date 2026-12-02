@@ -34,14 +34,14 @@ spec = do
       decodeManifest (BC.init (BC.unlines baseOnlyLines)) `shouldSatisfy` isLeft
     it "refuses a file without a byte" $
       decodeManifest "" `shouldSatisfy` isLeft
-    it "refuses version 1 of the format, which had no file of undo groups, and asks to build the index again" $
-      decodeManifest (BC.unlines ("haskoin-indexer-manifest 1" : drop 1 baseOnlyLines))
-        `shouldBe` Left "the index is in version 1 of the format of its files, and this indexer reads version 2 only. Build the index again."
-    it "refuses a later version of the format, and asks to build the index again" $
+    it "refuses version 2 of the format, the next one, which a later indexer writes, and asks to build the index again" $
+      decodeManifest (BC.unlines ("haskoin-indexer-manifest 2" : drop 1 baseOnlyLines))
+        `shouldBe` Left "the index is in version 2 of the format of its files, and this indexer reads version 1 only. Build the index again."
+    it "refuses any other version, such as 3, with the same message" $
       decodeManifest (BC.unlines ("haskoin-indexer-manifest 3" : drop 1 baseOnlyLines))
-        `shouldBe` Left "the index is in version 3 of the format of its files, and this indexer reads version 2 only. Build the index again."
+        `shouldBe` Left "the index is in version 3 of the format of its files, and this indexer reads version 1 only. Build the index again."
     it "refuses a first line that is not the one of a manifest" $
-      decodeManifest (BC.unlines ("haskoin-indexer-manifesto 2" : drop 1 baseOnlyLines)) `shouldBe` Left "not a manifest of this version"
+      decodeManifest (BC.unlines ("haskoin-indexer-manifesto 1" : drop 1 baseOnlyLines)) `shouldBe` Left "not a manifest of this version"
     it "refuses a line that this version does not know" $
       decodeManifest (BC.unlines (init baseOnlyLines <> ["colour blue", "end"])) `shouldSatisfy` isLeft
     it "refuses a line that is there twice" $
@@ -107,7 +107,7 @@ baseOnly =
 -- | The lines of 'baseOnly'.
 baseOnlyLines :: [ByteString]
 baseOnlyLines =
-  [ "haskoin-indexer-manifest 2",
+  [ "haskoin-indexer-manifest 1",
     "height 978060",
     "block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
     "transactions 1489211034",
@@ -140,7 +140,7 @@ withRecent =
 -- | The lines of 'withRecent'.
 withRecentLines :: [ByteString]
 withRecentLines =
-  [ "haskoin-indexer-manifest 2",
+  [ "haskoin-indexer-manifest 1",
     "height 978060",
     "block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
     "transactions 1489211034",

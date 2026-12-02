@@ -40,7 +40,7 @@ spec = do
     it "writes the name and the version of the file, then each number with its least significant byte first, and each list after its count" $
       encodeMarker marker
         `shouldBe` BS.concat
-          [ "haskoin-indexer scan 3\n",
+          [ "haskoin-indexer scan 2\n",
             -- The height of the tip, and its hash in the byte order of
             -- a header, which is the reverse of the hex
             hex "02000000",
@@ -71,7 +71,7 @@ spec = do
     it "refuses bytes after the marker" $
       decodeMarker (encodeMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses a file of another version" $
-      decodeMarker ("haskoin-indexer scan 2\n" <> BS.drop 23 (encodeMarker marker))
+      decodeMarker ("haskoin-indexer scan 1\n" <> BS.drop 23 (encodeMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 2 of this version\nEmpty call stack\n"
     it "refuses a part of the files that is not one" $
       -- The last byte names the part: 2 is none

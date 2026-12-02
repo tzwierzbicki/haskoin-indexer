@@ -747,9 +747,10 @@ Four rules make every state of the folders one of these:
 A marker starts with a line that names its step and the version of its
 layout (`Build.Marker`). A marker of another version counts as no
 marker, so the step runs again, and rule 2 deletes the markers of the
-steps after it. The alternative, code that reads older markers, would keep
-every older layout alive for files that a build deletes when it is
-complete.
+steps after it. Until the first release, a change of layout keeps the
+version (edge case 21). The alternative, code that reads older markers,
+would keep every older layout alive for files that a build deletes when
+it is complete.
 
 **The reindex check.** A reindex writes the blocks again, in an order that
 the node chooses, so a block can be at another place with the same hash.
@@ -2830,12 +2831,13 @@ afterwards.
     by their height and never by their time, so it takes them as they
     come. `/health` then gives the best block a negative age, as
     haskoin-store does, and counts it as new.
-21. An older indexer built the index, in a version of the format that
-    this one cannot read, such as one without `undo-groups.dat`. The
-    first line of the manifest gives the version. The first build leaves
-    such an index as it is, and the program stops with a reason that
-    asks to build it again: it never builds over the user's files, nor
-    answers from files that it reads wrongly.
+21. Another version of the indexer built the index, in another version
+    of the format of its files. The first line of the manifest gives the
+    version. The first build leaves such an index as it is, and the
+    program stops with a reason that asks to build it again: it never
+    builds over the user's files, nor answers from files that it reads
+    wrongly. Until the first release, a change of format keeps the
+    version; after it, each change of format changes it.
 22. The node's undo files change under the index, by a reindex or a
     damaged drive, at a byte that a full transaction reads. The settled
     path reads only the group of its entry, which the checksum of the
