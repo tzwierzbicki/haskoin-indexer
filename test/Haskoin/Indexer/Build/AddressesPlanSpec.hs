@@ -10,17 +10,20 @@ import Test.Hspec
 
 spec :: Spec
 spec = do
+  -- A reader of N bytes holds N + 4,095 bytes rounded up to 4,096: 8,192
+  -- for every file of these tests
   describe "heldOnce" $
-    it "is 3,068 bytes for 1,343 outputs and 241 blocks" $
-      -- 168 bytes of bits, 12 × 241 for the blocks, and 8
-      heldOnce 1343 241 `shouldBe` 3068
+    it "is 11,092 bytes for 1,343 outputs and 241 blocks" $
+      -- The reader of 168 bytes of bits, 8,192, 12 × 241 for the
+      -- blocks, and 8
+      heldOnce 1343 241 `shouldBe` 11092
 
   describe "sharedMemory" $ do
     it "is the memory of the machine, less what the step holds once" $
-      -- 10,000 - 3,068
-      sharedMemory (Machine 4 10000 1024) 1343 241 `shouldBe` 6932
+      -- 20,000 - 11,092
+      sharedMemory (Machine 4 20000 1024) 1343 241 `shouldBe` 8908
     it "is nothing when the machine has less than the step holds once" $
-      sharedMemory (Machine 4 3000 1024) 1343 241 `shouldBe` 0
+      sharedMemory (Machine 4 10000 1024) 1343 241 `shouldBe` 0
 
   describe "the memory of a bucket" $ do
     it "has 116 bytes of files for 3 funding records and 2 history records" $
@@ -28,11 +31,12 @@ spec = do
       bucketInputs 3 2 `shouldBe` 116
     it "keeps room for records of half the bytes of the files" $
       recordsRoom 116 `shouldBe` 58
-    it "takes the bytes of the files and the room of the records: 174 bytes" $
-      bucketNeed recordsRoom 3 2 `shouldBe` 174
+    it "takes the readers of its two files and the room of the records: 16,442 bytes" $
+      -- 8,192 for the reader of 84 bytes, 8,192 for that of 32, and 58
+      bucketNeed recordsRoom 3 2 `shouldBe` 16442
     it "takes the room that another function gives" $
-      -- 116 + 1
-      bucketNeed (const 1) 3 2 `shouldBe` 117
+      -- 8,192 + 8,192 + 1
+      bucketNeed (const 1) 3 2 `shouldBe` 16385
 
   describe "grownRoom" $ do
     it "is twice the room when no record is written yet" $
@@ -47,19 +51,20 @@ spec = do
       grownRoom 0 0 0 10 `shouldBe` 2
 
   describe "leastMemory" $ do
-    it "is what the step holds once and what its largest bucket takes: 3,662 bytes" $
-      -- The third bucket: 9 × 28 + 9 × 16 = 396 bytes of files, and 198.
-      -- 3,068 + 594
-      leastMemory recordsRoom 1343 241 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` 3662
+    it "is what the step holds once and what its largest bucket takes: 27,674 bytes" $
+      -- The third bucket: 9 × 28 + 9 × 16 = 396 bytes of files, which
+      -- take 8,192 + 8,192, and 198 of room: 16,582. 11,092 + 16,582
+      leastMemory recordsRoom 1343 241 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` 27674
     it "is what the step holds once when there is no bucket" $
-      leastMemory recordsRoom 1343 241 VU.empty VU.empty `shouldBe` 3068
+      leastMemory recordsRoom 1343 241 VU.empty VU.empty `shouldBe` 11092
 
   describe "tooLarge" $ do
     it "names the first bucket that needs more than the shared memory, with what it needs" $
-      -- The second bucket: 3 × 28 + 3 × 16 = 132 bytes of files, and 66
-      tooLarge recordsRoom 174 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` Just (1, 198)
+      -- The first bucket needs 16,442 and fits. The second: 3 × 28 + 3 ×
+      -- 16 = 132 bytes of files, in 8,192 + 8,192, and 66 of room
+      tooLarge recordsRoom 16442 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` Just (1, 16450)
     it "names no bucket when each one fits alone" $
-      tooLarge recordsRoom 198 (VU.fromList [3, 3]) (VU.fromList [2, 3]) `shouldBe` Nothing
+      tooLarge recordsRoom 16450 (VU.fromList [3, 3]) (VU.fromList [2, 3]) `shouldBe` Nothing
     it "names no bucket when there is none" $
       tooLarge recordsRoom 0 VU.empty VU.empty `shouldBe` Nothing
 

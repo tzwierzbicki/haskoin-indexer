@@ -1,3 +1,6 @@
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
 -- |
 -- Module      : Haskoin.Indexer.Build.Drive
 -- Copyright   : (c) Haskoin Developers
@@ -37,8 +40,15 @@
 --
 -- Step 2 reads every file of the node once, whole, and never again. It
 -- reads them past the cache of the system ('readFileStart'), so that the
--- system copies nothing and the cache keeps the files that the later
--- steps read: @cbits\/haskoin_indexer_read.h@ says what this saves.
+-- system copies nothing: @cbits\/haskoin_indexer_read.h@ says what this
+-- saves. Steps 3, 4 and 5 read the large files that step 2 wrote the
+-- same way, by parts, each with a t'PartReader'. Each part is read once
+-- in a pass, and the one file that step 5 reads in several passes, 12
+-- GB on mainnet, does not stay in the cache of a machine of 8 GB from
+-- one pass to the next. The steps took 9% to 28% less time inside 4
+-- cores, and as much or less on 24 (@architecture.md@, "Steps 3, 4 and
+-- 5 past the cache"). The files of the index, such as @txs.dat@, are
+-- read through the cache.
 --
 -- The join of the base and recent files, which writes a second copy of
 -- them, asks the room on the drive first ('freeBytes').
@@ -61,9 +71,13 @@ module Haskoin.Indexer.Build.Drive
     readAhead,
     pageRanges,
 
-    -- * Files read once
+    -- * Reads past the cache of the system
     readFileStart,
     mallocForReads,
+    PartReader (..),
+    withPartReader,
+    readPart,
+    partReaderMemory,
 
     -- * Room
     freeBytes,
@@ -94,11 +108,11 @@ import System.FilePath (takeDirectory)
 import System.IO (Handle, IOMode (WriteMode), SeekMode (AbsoluteSeek), withBinaryFile)
 import System.IO.Error (isFullError)
 import System.Posix.Fcntl (Advice (AdviceWillNeed), fileAdvise, fileAllocate)
-import System.Posix.Files (FileStatus, fileSize, getFileStatus, setFdSize)
+import System.Posix.Files (FileStatus, fileSize, getFdStatus, getFileStatus, setFdSize)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, fdWriteBuf, openFd)
 import System.Posix.IO qualified as Posix (OpenMode)
 import System.Posix.Internals (withFilePath)
-import System.Posix.Types (Fd)
+import System.Posix.Types (Fd (..))
 import System.Posix.Unistd (fileSynchronise)
 import Text.Printf (printf)
 
@@ -198,9 +212,17 @@ readAt path descriptor at memory size = do
         | got >= size = pure ()
         | otherwise =
             fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (min largestCall (size - got))) >>= \case
-              0 -> ioError . userError $ path <> ": the file ends at byte " <> show (at + got) <> ", before the " <> show size <> " bytes that were to be read at byte " <> show at
+              0 -> endsBefore path descriptor at size
               more -> fill (got + fromIntegral more)
   fill 0
+
+-- | Throws the error of a read of this count of bytes at a place of a
+-- file that ends before, with where it ends, which the descriptor gives:
+-- a place past the end gives no byte at all.
+endsBefore :: FilePath -> Fd -> Int -> Int -> IO a
+endsBefore path descriptor at size = do
+  end <- fileSize <$> getFdStatus descriptor
+  ioError . userError $ path <> ": the file ends at byte " <> show end <> ", before the " <> show size <> " bytes that were to be read at byte " <> show at
 
 -- | Writes this count of bytes at a place of a flat file, through a
 -- descriptor that no other thread uses. Throws an 'IOError' when the
@@ -294,7 +316,59 @@ mallocForReads size = alloca $ \place -> do
     then peek place
     else throwIO (errnoToIOError "posix_memalign" (Errno code) Nothing Nothing)
   where
-    rounded = (size + fromIntegral readAlignment - 1) `div` fromIntegral readAlignment * fromIntegral readAlignment
+    rounded = roundedToReads size
+
+-- | A file open to be read past the cache of the system, by parts, with
+-- memory of the C heap for its largest part: for a file that a step
+-- reads in large pieces that nothing reads again soon. A reader is for
+-- one thread: a read that the file system refuses past the cache turns
+-- its descriptor into one that reads through the cache.
+data PartReader = PartReader
+  { -- | the path of the file, for the messages of a failure
+    path :: !FilePath,
+    descriptor :: !Fd,
+    -- | the memory of the parts, aligned to 4,096 bytes, of
+    -- 'partReaderMemory' bytes for parts of @largest@ bytes at most
+    memory :: !(Ptr Word8),
+    largest :: !Int
+  }
+
+-- | Runs an action with a reader of a file for parts of this count of
+-- bytes at most, and closes the file and frees the memory when the
+-- action ends.
+withPartReader :: FilePath -> Int -> (PartReader -> IO a) -> IO a
+withPartReader path largest action =
+  bracket open closeFd $ \descriptor ->
+    bracket (mallocForReads (partReaderMemory largest)) free $ \memory ->
+      action PartReader {path, descriptor, memory, largest}
+  where
+    open = withFilePath path $ \name -> Fd <$> throwErrnoPathIfMinus1 "open" path (c_readOpen name 1)
+
+-- | Reads this count of bytes at this place of the file of a reader into
+-- the memory of the reader, and gives where they start there. A read
+-- past the cache starts at the place rounded down to a multiple of 4,096
+-- bytes, so the bytes asked start that far into the memory. They stay
+-- there until the next read of the reader. Throws an 'IOError' when the
+-- file ends before.
+readPart :: PartReader -> Int -> Int -> IO (Ptr Word8)
+readPart reader at size = do
+  when (size > reader.largest) . ioError . userError $
+    reader.path <> ": a part of " <> show size <> " bytes is more than the " <> show reader.largest <> " that its reader has room for"
+  got <- fromIntegral <$> throwErrnoPathIfMinus1 "read" reader.path (c_readAt reader.descriptor reader.memory (fromIntegral at) (fromIntegral size))
+  when (got < size) (endsBefore reader.path reader.descriptor at size)
+  pure (reader.memory `plusPtr` (at `mod` fromIntegral readAlignment))
+
+-- | The bytes of memory of a reader for parts of this count of bytes at
+-- most: room for the bytes before a part, down to a multiple of 4,096,
+-- and for the part, rounded up to 4,096. So a part may be at any place.
+partReaderMemory :: Int -> Int
+partReaderMemory largest = roundedToReads (largest + fromIntegral readAlignment - 1)
+
+-- | A count of bytes rounded up to 'readAlignment'.
+roundedToReads :: Int -> Int
+roundedToReads size = (size + alignment - 1) `div` alignment * alignment
+  where
+    alignment = fromIntegral readAlignment
 
 -- | @HASKOIN_INDEXER_READ_ALIGN@ of @cbits\/haskoin_indexer_read.h@.
 readAlignment :: CSize
@@ -303,6 +377,14 @@ readAlignment = 4096
 -- | @haskoin_indexer_read_start@ of @cbits\/haskoin_indexer_read.h@.
 foreign import ccall safe "haskoin_indexer_read_start"
   c_readStart :: CString -> Ptr Word8 -> CSize -> CInt -> IO Int64
+
+-- | @haskoin_indexer_read_open@ of @cbits\/haskoin_indexer_read.h@.
+foreign import ccall safe "haskoin_indexer_read_open"
+  c_readOpen :: CString -> CInt -> IO CInt
+
+-- | @haskoin_indexer_read_at@ of @cbits\/haskoin_indexer_read.h@.
+foreign import ccall safe "haskoin_indexer_read_at"
+  c_readAt :: Fd -> Ptr Word8 -> Word64 -> CSize -> IO Int64
 
 -- | @posix_memalign@ of the C library.
 foreign import ccall unsafe "stdlib.h posix_memalign"

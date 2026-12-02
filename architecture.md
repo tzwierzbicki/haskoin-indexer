@@ -14,12 +14,10 @@ This document proposes the design of an indexer that answers every question
   that are written once, one flat file that is updated in place, a small
   journal while a fold writes, and the last blocks in memory.
 - The **first build** reads every block once, in parallel on all cores, and
-  never writes at a random place. I expect 15 to 30 minutes on the machine
-  it is developed on (24 cores, 60 GB of memory, NVMe). This is an estimate.
-  The part that exists is measured: that machine reads every block of the
-  chain and computes every transaction id in 3.3 minutes, and in 4 to 6
-  minutes when it may use 4 cores and 8 GB only. The indexer is not made
-  for that machine (principle 7).
+  never writes at a random place. On mainnet it took 7 to 7.5 minutes on
+  the machine it is developed on (24 cores, 60 GB of memory, NVMe), and 11
+  minutes when it may use 4 cores and 8 GB only ("Expected cost of the
+  first build"). The indexer is not made for that machine (principle 7).
 - A **question of the wallet** costs a fixed, small number of disk reads:
   2 for the balance of an address, about 10 for a full transaction.
 - The indexer serves **the same HTTP routes and the same JSON as
@@ -571,7 +569,8 @@ block file, its undo file and 13 MB of arrays.
 
 Steps 3, 4 and 5 were measured alone on the files that step 2 left for the
 whole chain, with the machine idle and those files not in the memory of the
-system. Both machines wrote the same bytes.
+system, before they read these files past the cache (below). Both machines
+wrote the same bytes.
 
 | | 24 cores | 4 cores, 8 GB allowed |
 |---|---|---|
@@ -600,6 +599,61 @@ reads and 13 to 18% in the encoding. A program in C that shares no code
 with the indexer (`bench/check/addresses_check.c`) compared every record
 of the file with the records of step 2 and the bits of step 3: the counts,
 the sums, the unspent outputs and the whole history of each address.
+
+**Steps 3, 4 and 5 past the cache.** Since 2026-12-02, steps 3, 4 and 5
+read the large files that step 2 wrote past the cache of the system too,
+by parts (`Build.Drive.withPartReader` and `readPart`): step 3 the spend
+records of a range, in pieces of 2.6 MB, and the starts of its ids; step
+5 the chunks of 32 MiB of `txids.dat`, in each pass; step 4 the two files
+of a bucket, whole, and the bits of the unspent outputs. A read starts at the place asked rounded down to 4
+kB and ends at a multiple of 4 kB, so a reader holds 4 kB more than its
+largest part, and the plans count it. The reads of `txs.dat` and
+`blocks.dat`, files of the index, go through the cache. The steps were
+timed alone, with and without the change, in turn, A B B A, on the
+files that a build of the chain to height 978,084 kept, with the pages
+of every file of the build dropped before each step and the nodes
+stopped. The load average was 3 to 31 before the runs, from the runs
+before them.
+
+| | Through the cache | Past the cache |
+|---|---|---|
+| 24 cores: step 3 | 44.3 and 47.2 seconds | 39.0 and 40.7 seconds |
+| 24 cores: step 5 | 12.6 and 15.4 seconds | 11.6 and 17.5 seconds |
+| 24 cores: step 4 | 59.6 and 72.1 seconds | 64.6 and 65.6 seconds |
+| 4 cores, 8 GB allowed: step 3 | 65.1 and 62.4 seconds | 50.6 and 50.7 seconds |
+| 4 cores: step 5 | 39.9 and 38.2 seconds | 29.1 and 27.4 seconds |
+| 4 cores: step 4 | 174.9 and 179.3 seconds | 160.2 and 161.3 seconds |
+
+Inside 4 cores the threads spent less than half as long in the reads:
+93 to 104 seconds summed in step 3 before, 42 after; 66 before and 21
+after in step 5; 152 to 161 before and 75 to 78 after in step 4. The
+system time of the processors fell by 22% to 39%. On 24 cores the drive
+limits steps 4 and 5, and their time stayed within the spread of the
+runs: step 4 took half the system time, 92 and 96 seconds against 188
+and 196, and step 5, whose one group reads `txids.dat` twice, found it
+in the cache for the second pass before the change, so its threads read
+for 90 seconds in place of 55. The most memory of each step stayed
+within 0.5 GB of what it was. With the starts of the ids read through
+the cache and the spend records past it, step 3 took 40.1 and 42.9
+seconds on 24 cores, and 57.6 and 56.9 inside 4 cores, where reading
+both past the cache took 38.9 and 41.0, and 54.5 and 56.6, in a series
+that ran after the one above, where it had taken 50.6 and 50.7 inside 4
+cores.
+
+A whole build on 24 cores with the change, to height 978,084, wrote the
+same bytes as the index of 2026-11-30, in 425.9 seconds: map 3.8, step
+2 299.2, step 3 39.2, step 5 16.8, step 4 63.3. The build of the same
+chain without the change, an hour before with a load average of 0.4,
+took 428.4 seconds: map 1.5, step 2 291.4, step 3 44.8, step 5 16.5,
+step 4 71.5. Steps 3, 5 and 4 took 119.3 seconds in place of 132.8;
+step 2, which the change does not touch, read the same files 8 seconds
+slower, and both builds were slower than the 402 seconds above in step
+2 alone (265 seconds then). A whole build inside 4 cores and 8 GB, with
+a budget of 5 GB and the node's files dropped from the cache first,
+wrote the same bytes in 654.0 seconds: map 3.9, step 2 405.4, step 3
+54.8, step 5 32.6, step 4 155.8, with 4.64 GB at most, in step 5. The
+builds of 2026-11-30 and 2026-12-01 below, which read every file through
+the cache, took 782 and 864 seconds on a drive that received no TRIM.
 
 This is a bucket sort on disk. The usual way to build such an index is to
 write sorted runs and merge them. Here the keys are hashes, so buckets of
@@ -837,8 +891,10 @@ to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
 busy. No build does that all the time, hence my estimate of 15 to 30 minutes
 for the whole build. The measure is 7 to 7.5 minutes with 24 cores on a
 drive that receives TRIM, up to 12 minutes on the same drive after a
-night of builds without TRIM, and 13 to 14.5 minutes inside 4 cores and
-8 GB without TRIM ("The build as one run"). A slower drive or fewer cores make the build longer in
+night of builds without TRIM, and 11 minutes inside 4 cores and 8 GB
+with TRIM ("Steps 3, 4 and 5 past the cache"), where the builds without
+TRIM that read every file through the cache took 13 to 14.5 minutes ("The
+build as one run"). A slower drive or fewer cores make the build longer in
 proportion, and an encrypted drive can lower the rate. The rate of the reads
 is measured: on the development machine, whose drive is encrypted, the scan
 of ids read the 787 GB of the block files at 4.0 GB a second, with 24 tasks.

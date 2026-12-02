@@ -62,6 +62,15 @@
 -- @same-starts@ ("Haskoin.Indexer.Build.TxidsFiles" says why): one more
 -- look at each record of a bucket, while its table is made.
 --
+-- Every pass reads @txids.dat@ past the cache of the system
+-- ('Haskoin.Indexer.Build.Drive.readPart'). With 8 GB, the cache holds
+-- no pass for the next one, and the copies into it cost the threads:
+-- inside 4 cores, the step took 29.1 and 27.4 seconds on mainnet, where
+-- the reads through the cache took 39.9 and 38.2. On 24 cores, with one
+-- group, the cache held the file for the second pass, and the step took
+-- as long either way, 11.6 and 17.5 seconds against 12.6 and 15.4
+-- (@architecture.md@, "Steps 3, 4 and 5 past the cache").
+--
 -- Rejected: one thread that writes the buckets in their order while the
 -- others sort. With 24 cores it was the limit of the step: 8.5 seconds
 -- for the sorts and the writes of mainnet, where the threads that write
@@ -119,8 +128,7 @@ import Haskoin.Indexer.Files.Txids (sameStarts, txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Kernel.Ids (Window (..), countStarts, spreadStarts)
 import Haskoin.Indexer.Kernel.Sort (Layout (..), sortBuffer)
 import System.Directory (doesFileExist, getFileSize)
-import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
-import System.Posix.Types (Fd)
+import System.Posix.IO (OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
 import Text.Printf (printf)
 
 -- | A step 5 that is complete.
@@ -357,8 +365,8 @@ countChunks :: Input -> Int -> Int -> Int -> IO (VS.Vector Word64, Work)
 countChunks input tasks buckets chunks = do
   counts <- VSM.replicate (chunks * buckets) 0
   work <- inThreads tasks [0 .. chunks - 1] unordered (withReader input) $ \reader chunk -> do
-    (starts, reading) <- readChunk input reader chunk
-    (counted, counting) <- timed (countStarts (snd reader) starts (VSM.slice (chunk * buckets) buckets counts))
+    ((memory, starts), reading) <- readChunk input reader chunk
+    (counted, counting) <- timed (countStarts memory starts (VSM.slice (chunk * buckets) buckets counts))
     either (throwIO . FilesDiffer . printf "the id kernel refused to count: %s" . show) pure counted
     pure mempty {readTime = reading, countTime = counting}
   (,work) <$> VS.freeze counts
@@ -386,13 +394,13 @@ groupPlaces run (first, end) = VU.prescanl (+) 0 (VU.slice first (end - first) r
 spreadGroup :: Run -> Ptr Word8 -> (Int, Int) -> IO Work
 spreadGroup run memory (first, end) =
   inThreads run.tasks [0 .. run.chunks - 1] unordered (withReader run.input) $ \reader chunk -> do
-    (starts, reading) <- readChunk run.input reader chunk
+    ((chunkMemory, starts), reading) <- readChunk run.input reader chunk
     let at bucket = chunk * run.buckets + bucket
         cursorsFrom = VS.generate (end - first) (\i -> fromIntegral (places VU.! i) + run.before VS.! at (first + i))
         limits = VS.generate (end - first) (\i -> cursorsFrom VS.! i + run.counts VS.! at (first + i))
         window = Window {buckets = run.buckets, firstBucket = first, endBucket = end}
     cursors <- VS.thaw cursorsFrom
-    (spread, spreading) <- timed (spreadStarts window (snd reader) starts (fromIntegral (chunk * run.input.chunkStarts)) memory cursors limits)
+    (spread, spreading) <- timed (spreadStarts window chunkMemory starts (fromIntegral (chunk * run.input.chunkStarts)) memory cursors limits)
     either (throwIO . FilesDiffer . printf "the id kernel refused to spread chunk %d: %s" chunk . show) pure spread
     reached <- VS.freeze cursors
     unless (reached == limits) . throwIO . FilesDiffer $
@@ -446,23 +454,20 @@ sortGroup run memory output (first, end) = do
 unordered :: job -> IO ()
 unordered = const (pure ())
 
--- | Runs an action with a descriptor of the input of its own and the
--- memory of one chunk.
-withReader :: Input -> ((Fd, Ptr Word8) -> IO a) -> IO a
-withReader input action =
-  bracket (openFd input.path ReadOnly defaultFileFlags) closeFd $ \descriptor ->
-    bracket (mallocBytes (8 * max 1 (min input.chunkStarts input.transactions))) free $ \memory ->
-      action (descriptor, memory)
+-- | Runs an action with a reader of the input of its own, past the
+-- cache of the system, with the memory of one chunk.
+withReader :: Input -> (PartReader -> IO a) -> IO a
+withReader input = withPartReader input.path (chunkBytes input.chunkStarts input.transactions)
 
--- | Reads a chunk of the input into the memory of a reader: the count of
--- its starts, and the time of the read.
-readChunk :: Input -> (Fd, Ptr Word8) -> Int -> IO (Int, Double)
-readChunk input (descriptor, memory) chunk = do
+-- | Reads a chunk of the input into the memory of a reader: where its
+-- starts are in that memory and their count, and the time of the read.
+readChunk :: Input -> PartReader -> Int -> IO ((Ptr Word8, Int), Double)
+readChunk input reader chunk = do
   let starts = min input.chunkStarts (input.transactions - chunk * input.chunkStarts)
-  ((), reading) <- timed (handle changed (readAt input.path descriptor (8 * chunk * input.chunkStarts) memory (8 * starts)))
-  pure (starts, reading)
+  (memory, reading) <- timed (handle changed (readPart reader (8 * chunk * input.chunkStarts) (8 * starts)))
+  pure ((memory, starts), reading)
   where
     -- The size was right when the step started, so a file that ends
     -- inside a chunk was changed since
-    changed :: IOException -> IO ()
+    changed :: IOException -> IO a
     changed failure = throwIO . FilesDiffer $ printf "%s (chunk %d): did the file change?" (displayException failure) chunk

@@ -188,17 +188,20 @@ plansSpec = describe "addressesToFiles, with other buckets, tasks and memory" $ 
   it "writes the same file when the tasks share no more memory than the largest of 4 buckets needs, which is three times an even share for 3 tasks" $
     addressed inOrder 1 ample $ \one _ ->
       -- The buckets have 507, 95, 250 and 70 funding records and 422,
-      -- 49, 200 and 34 history records. The first one has 507 × 28 +
-      -- 422 × 16 = 20,948 bytes of files, and takes half as much again
-      -- for its records: 31,422. The step holds once 168 bytes of bits
-      -- for 1,343 outputs and 12 × 241 + 8 bytes for 241 blocks: 3,068.
-      addressed plain 3 (3068 + 31422) $ \tight written -> do
-        fmap (\cost -> (cost.shared, cost.largestBucket)) written.cost `shouldBe` Just (31422, 31422)
+      -- 49, 200 and 34 history records. The first one has 507 × 28 =
+      -- 14,196 and 422 × 16 = 6,752 bytes of files, whose readers take
+      -- 14,196 + 4,095 and 6,752 + 4,095 rounded up to 4,096: 20,480 and
+      -- 12,288. With half of the 20,948 bytes for its records, it takes
+      -- 43,242. The step holds once the reader of 168 bytes of bits for
+      -- 1,343 outputs, 8,192, and 12 × 241 + 8 bytes for 241 blocks:
+      -- 11,092.
+      addressed plain 3 (11092 + 43242) $ \tight written -> do
+        fmap (\cost -> (cost.shared, cost.largestBucket)) written.cost `shouldBe` Just (43242, 43242)
         indexOf tight `shouldReturnSame` indexOf one
   it "refuses a bucket that needs one byte more than the tasks share, before it writes a file" $
     withFolderOf [] $ \out -> do
       beforeAddresses plain out
-      fmap (.marker) <$> addressesInto out 3 (3068 + 31421) `shouldReturn` Left (BucketTooLarge 0 31422 31421)
+      fmap (.marker) <$> addressesInto out 3 (11092 + 43241) `shouldReturn` Left (BucketTooLarge 0 43242 43241)
       doesFileExist (addressesFile (foldersIn out)) `shouldReturn` False
   it "writes the same file when each task starts with room for one byte of records, and borrows the rest" $
     addressed inOrder 1 ample $ \one _ ->

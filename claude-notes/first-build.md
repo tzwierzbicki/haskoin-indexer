@@ -21,6 +21,9 @@ build". The formats of the settled files have their own note.
   goes before that call, or a stuck build follows.
 - A marker codec uses `Build.Marker` (`markerBytes`, `markerFields`). A
   change of layout or of meaning bumps the version in its first line.
+- A large temporary file is read past the cache by `Drive.withPartReader`
+  and `readPart`, which gives where the bytes are; plans count its memory
+  with `partReaderMemory`. `txs.dat` and `blocks.dat` go through the cache.
 
 ## Using step 2
 
@@ -51,7 +54,6 @@ build". The formats of the settled files have their own note.
 - The specs of the steps share `test/Haskoin/Indexer/Build/Runs.hs`
   (`scanned`, `spent`, `overwriteAt`). Its plan `plain` has ranges 0, 100,
   200: the regtest chain of 128 blocks has an empty range past its end.
-- A new kernel needs its line under `c-sources` in `package.yaml`.
 
 ## Using step 5
 
@@ -73,8 +75,6 @@ build". The formats of the settled files have their own note.
 - `bench/check/totals_check.c` checks the unspent outputs of an index
   against `gettxoutsetinfo none HEIGHT` of the node, by the rules of
   `index/coinstatsindex.cpp` (`CustomAppend`) of Bitcoin Core 32.1.
-- `Build/Tasks.hs` holds what the steps share: threads, and a `Room` of
-  memory that tasks take from.
 
 ## Traps
 
@@ -92,24 +92,24 @@ build". The formats of the settled files have their own note.
 ## Measuring
 
 - Benchmark `first-build BLOCKS INDEX [--build F] [--memory S] [--keep]
-  [--unsettled N]` runs the whole build; `--step N` runs one step alone,
-  which deletes nothing of the steps before it. `--files A-B` and the
-  numbers of the plan are for `--step 2`. To run a step alone again,
+  [--best HASH]` runs the whole build; `--step N` one step alone, which
+  deletes nothing of the steps before it. To run a step alone again,
   delete only its marker, `complete` in its folder under `BUILD`. Build
   it as `claude-notes/scanner.md` says, "Measuring".
-- Inside `systemd-run ... taskset -c 0-3`: drop the pages of the files
-  first (`dd if=FILE iflag=nocache count=0` changes nothing in them), and
-  the decryption of the drive runs outside the 4 cores, so more tasks than
-  cores look faster than they are.
+- Before a timed run: `sync`, then `posix_fadvise(DONTNEED)` on each file
+  (`os.posix_fadvise` of Python); `dd iflag=nocache count=0` changes
+  nothing. Inside `taskset -c 0-3` the decryption of the drive runs
+  outside the 4 cores: more tasks than cores look faster than they are.
 - The bench resets the peak at each step: the peak of the build is the
   largest `step N: peak` line, not the maximum of `/usr/bin/time -v`.
-- A step starts with what the steps before left: about 1 GB inside 4
-  cores on mainnet, with an arena for each thread. `FirstBuild.stepMemory`
-  takes it out but leaves step 4 its largest bucket. `malloc_trim` never
-  shrinks the arena of a thread: one arena (`cbits/haskoin_indexer_memory.h`).
+- A step starts with what the steps before left (about 1 GB inside 4 cores
+  on mainnet): `FirstBuild.stepMemory` takes it out but leaves step 4 its
+  largest bucket. Hence one arena (`cbits/haskoin_indexer_memory.h`).
 - A number bound without `!` in an IO loop becomes a heap value. Find it
   with `ghc -ticky -ticky-allocd`, `+RTS -rFILE` and `-ddump-stg-final`.
-- `/tmp` is memory: the output of a run goes to a drive, deleted after.
+- `/tmp` is tmpfs, which takes `O_DIRECT` with no check of alignment: a
+  run writes to a drive, and the reads past the cache are tested with
+  `TMPDIR` on a drive too (`haskell-dev test Drive`, `cbits/check/run.sh`).
 - The cores of a build: `--build-cores N`, and `/proc/PID/stat` sampled
   every 0.5 s. A kernel called `safe` runs beside the runtime's N cores:
   bound how many run at once, as `Txids.sortGroup` does.

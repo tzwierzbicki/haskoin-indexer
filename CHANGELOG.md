@@ -111,3 +111,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   changed, and summarises only the blocks whose file is missing or wrong.
   A file that cannot be read, or that belongs to another node folder or
   another index, costs one slow start, never an error.
+- The first build reads the node's files and its own large temporary
+  files past the page cache of the system, where the file system allows
+  it, so that the system copies no byte through its cache: on mainnet,
+  steps 3, 4 and 5 took 9% to 28% less time inside 4 cores and 8 GB.

@@ -8,10 +8,11 @@
 -- What every plan of mainnet counts: 12 × 1,489,207,759 =
 -- 17,870,493,108 bytes of records, 267 buckets of 64 MiB (17,870,493,108
 -- / 67,108,864 = 266.3), chunks of 4,194,304 starts, 33,554,432 bytes,
--- of which there are 356 (1,489,207,759 / 4,194,304 = 355.1), a table of
--- 14 bytes for each of 4,367,179 blocks of 341 records, 61,140,506
--- bytes, counted twice, and counts of 2 × 8 × 267 × 356 = 1,520,832
--- bytes.
+-- of which there are 356 (1,489,207,759 / 4,194,304 = 355.1), each read
+-- by a reader of 33,558,528 bytes (33,554,432 + 4,095 rounded up to
+-- 4,096), a table of 14 bytes for each of 4,367,179 blocks of 341
+-- records, 61,140,506 bytes, counted twice, and counts of 2 × 8 × 267 ×
+-- 356 = 1,520,832 bytes.
 module Haskoin.Indexer.Build.TxidsPlanSpec (spec) where
 
 import Data.Vector.Unboxed qualified as VU
@@ -23,25 +24,25 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "planTxids" $ do
-    it "gives 4 processors with 8 GiB 4 threads, 267 buckets and groups of 7,258,173,196 bytes: three passes" $
-      -- 8,589,934,592 less an eighth, 1,073,741,824, less 4 chunks of
-      -- 33,554,432, twice 61,140,506 and 1,520,832
+    it "gives 4 processors with 8 GiB 4 threads, 267 buckets and groups of 7,258,156,812 bytes: three passes" $
+      -- 8,589,934,592 less an eighth, 1,073,741,824, less 4 readers of
+      -- 33,558,528, twice 61,140,506 and 1,520,832
       planTxids (Machine 4 (8 * gib) 1024) mainnet
-        `shouldBe` Plan {tasks = 4, buckets = 267, chunkStarts = 4194304, groupBytes = 7258173196}
+        `shouldBe` Plan {tasks = 4, buckets = 267, chunkStarts = 4194304, groupBytes = 7258156812}
     it "says that this plan holds 7 GiB: all the memory but the eighth that it leaves" $
-      -- 4 × 33,554,432 + 7,258,173,196 + 2 × 61,140,506 + 1,520,832
+      -- 4 × 33,558,528 + 7,258,156,812 + 2 × 61,140,506 + 1,520,832
       planMemory (planTxids (Machine 4 (8 * gib) 1024) mainnet) mainnet `shouldBe` 7516192768
     it "gives 24 processors with 32 GiB groups larger than all the records: one pass" $
-      -- 34,359,738,368 less 4,294,967,296, less 24 chunks of
-      -- 33,554,432, twice 61,140,506 and 1,520,832
+      -- 34,359,738,368 less 4,294,967,296, less 24 readers of
+      -- 33,558,528, twice 61,140,506 and 1,520,832
       planTxids (Machine 24 (32 * gib) 1024) mainnet
-        `shouldBe` Plan {tasks = 24, buckets = 267, chunkStarts = 4194304, groupBytes = 29135662860}
-    it "says that this plan holds the chunks, all the records, the tables and the counts" $
-      -- 24 × 33,554,432 + 17,870,493,108 + 2 × 61,140,506 + 1,520,832
-      planMemory (planTxids (Machine 24 (32 * gib) 1024) mainnet) mainnet `shouldBe` 18799601320
+        `shouldBe` Plan {tasks = 24, buckets = 267, chunkStarts = 4194304, groupBytes = 29135564556}
+    it "says that this plan holds the readers of the chunks, all the records, the tables and the counts" $
+      -- 24 × 33,558,528 + 17,870,493,108 + 2 × 61,140,506 + 1,520,832
+      planMemory (planTxids (Machine 24 (32 * gib) 1024) mainnet) mainnet `shouldBe` 18799699624
     it "keeps buckets of 64 MiB, two to a group, with a memory too small for two of them" $
-      -- 268,435,456 less 33,554,432, less 2 chunks, twice 61,140,506 and
-      -- 1,520,832 leaves 43,970,316 bytes, below 2 × 67,108,864
+      -- 268,435,456 less 33,554,432, less 2 readers, twice 61,140,506
+      -- and 1,520,832 leaves 43,962,124 bytes, below 2 × 67,108,864
       planTxids (Machine 2 (256 * mib) 1024) mainnet
         `shouldBe` Plan {tasks = 2, buckets = 267, chunkStarts = 4194304, groupBytes = 134217728}
     it "gives a budget of no memory one thread, 267 buckets and groups of two buckets" $
@@ -51,13 +52,14 @@ spec = do
       -- 4 chunks of 33,554,432 are a quarter of 512 MiB
       (planTxids (Machine 24 (512 * mib) 1024) mainnet).tasks `shouldBe` 4
     it "gives the 530 transactions of the regtest chain one bucket and chunks of their size" $
-      -- 530 × 12 = 6,360 bytes. A chunk of 530 × 8 = 4,240 bytes. 1 GiB
-      -- less 134,217,728, less 4 × 4,240, twice 2 × 14 and 2 × 8
+      -- 530 × 12 = 6,360 bytes. A chunk of 530 × 8 = 4,240 bytes, whose
+      -- reader holds 4,240 + 4,095 rounded up to 4,096: 12,288. 1 GiB
+      -- less 134,217,728, less 4 × 12,288, twice 2 × 14 and 2 × 8
       planTxids (Machine 4 gib 1024) 530
-        `shouldBe` Plan {tasks = 4, buckets = 1, chunkStarts = 4194304, groupBytes = 939507064}
-    it "says that the regtest plan holds 23,392 bytes" $
-      -- 4 × 4,240 + 6,360 + 2 × 28 + 2 × 8 × 1 × 1
-      planMemory (planTxids (Machine 4 gib 1024) 530) 530 `shouldBe` 23392
+        `shouldBe` Plan {tasks = 4, buckets = 1, chunkStarts = 4194304, groupBytes = 939474872}
+    it "says that the regtest plan holds 55,584 bytes" $
+      -- 4 × 12,288 + 6,360 + 2 × 28 + 2 × 8 × 1 × 1
+      planMemory (planTxids (Machine 4 gib 1024) 530) 530 `shouldBe` 55584
     it "gives a chain of no transaction one bucket" $
       (planTxids (Machine 1 gib 1024) 0).buckets `shouldBe` 1
 

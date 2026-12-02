@@ -26,8 +26,10 @@
 -- of the unspent outputs of the chain and two numbers for each block
 -- ('heldOnce'). The rest of the budget is shared by the tasks
 -- ('sharedMemory'). The task of a bucket takes the bytes of its two
--- files, which the marker of step 2 gives exactly, and room for its
--- address records ('bucketNeed'). So as many buckets run at once as fit
+-- files, which the marker of step 2 gives exactly, in the memory of
+-- their readers past the cache of the system
+-- ('Haskoin.Indexer.Build.Drive.partReaderMemory', a few kB more), and
+-- room for its address records ('bucketNeed'). So as many buckets run at once as fit
 -- by their true sizes, up to the processors. A bucket that needs more
 -- than an even share of the memory runs with fewer others beside it,
 -- and one that needs nearly all of it runs alone.
@@ -87,21 +89,23 @@ module Haskoin.Indexer.Build.AddressesPlan
 where
 
 import Data.Vector.Unboxed qualified as VU
+import Haskoin.Indexer.Build.Drive (partReaderMemory)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.SpendersFiles (unspentBytes)
 import Haskoin.Indexer.Files.Address.Build (fundingSize, historySize)
 
 -- | The memory, in bytes, that the step holds for all its time: the
--- bits of the unspent outputs of the chain, and for each block the
--- number of its first transaction, 4 bytes, and of its first output, 8
--- bytes, with one more number of 8 bytes for the end.
+-- bits of the unspent outputs of the chain, in the memory of their
+-- reader, and for each block the number of its first transaction, 4
+-- bytes, and of its first output, 8 bytes, with one more number of 8
+-- bytes for the end.
 heldOnce ::
   -- | the outputs of the chain
   Int ->
   -- | the blocks of the chain
   Int ->
   Int
-heldOnce outputs chainBlocks = unspentBytes outputs + 12 * chainBlocks + 8
+heldOnce outputs chainBlocks = partReaderMemory (unspentBytes outputs) + 12 * chainBlocks + 8
 
 -- | The memory, in bytes, that the tasks of the step share: what the
 -- machine gives the build, less what the step holds once, and not below
@@ -120,14 +124,15 @@ recordsRoom :: Int -> Int
 recordsRoom inputs = inputs `div` 2
 
 -- | What the task of a bucket takes of the shared memory, from the
--- counts of its funding records and of its history records: its files
--- and the room of its address records, which the function gives from
--- the bytes of the files. The step gives 'recordsRoom', and a test
--- another room.
+-- counts of its funding records and of its history records: the readers
+-- of its two files, and the room of its address records, which the
+-- function gives from the bytes of the files. The step gives
+-- 'recordsRoom', and a test another room.
 bucketNeed :: (Int -> Int) -> Int -> Int -> Int
-bucketNeed room fundings histories = inputs + room inputs
-  where
-    inputs = bucketInputs fundings histories
+bucketNeed room fundings histories =
+  partReaderMemory (fundingSize * fundings)
+    + partReaderMemory (historySize * histories)
+    + room (bucketInputs fundings histories)
 
 -- | The room for the address records of a bucket whose room was too
 -- small: from the room that it had, the bytes that are written, and the

@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The reads and the writes of the steps of the first build: files
@@ -12,7 +13,7 @@ import Data.Either (isLeft)
 import Data.Word (Word8)
 import Foreign.Marshal.Alloc (free)
 import Foreign.Marshal.Array (allocaArray, peekArray)
-import Foreign.Ptr (castPtr, ptrToWordPtr)
+import Foreign.Ptr (castPtr, plusPtr, ptrToWordPtr)
 import Haskoin.Indexer.Build.Drive
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import System.Directory (doesFileExist, listDirectory)
@@ -112,6 +113,11 @@ spec = do
         BS.writeFile (out </> "flat") "0123456789"
         read' <- readBytes (out </> "flat") 8 4
         read' `shouldBe` Left (out </> "flat" <> ": the file ends at byte 10, before the 4 bytes that were to be read at byte 8")
+    it "says where a file of 10 bytes ends when 4 bytes are asked at byte 20, past its end" $
+      withFolderOf [] $ \out -> do
+        BS.writeFile (out </> "flat") "0123456789"
+        read' <- readBytes (out </> "flat") 20 4
+        read' `shouldBe` Left (out </> "flat" <> ": the file ends at byte 10, before the 4 bytes that were to be read at byte 20")
 
   describe "readFileStart" $ do
     it "reads the whole of a file of 10 bytes when 4,096 are asked" $
@@ -136,6 +142,57 @@ spec = do
   describe "mallocForReads" $
     it "gives memory at a multiple of 4,096 bytes" $
       bracket (mallocForReads 10) free (\memory -> pure (ptrToWordPtr memory `mod` 4096)) `shouldReturn` 0
+
+  -- The file of these tests has 5,000 bytes, more than one unit of 4,096
+  -- and not a multiple of it, and its byte N is N mod 251
+  describe "readPart" $ do
+    it "reads the first bytes of a file" $
+      withPattern $ \path -> partsOf path 8 [(0, 4)] `shouldReturn` Right [[0, 1, 2, 3]]
+    it "reads the bytes at a place that is not a multiple of 4,096" $
+      -- 4,100 = 16 × 251 + 84
+      withPattern $ \path -> partsOf path 8 [(4100, 4)] `shouldReturn` Right [[84, 85, 86, 87]]
+    it "reads bytes on both sides of byte 4,096" $
+      -- 4,094 = 16 × 251 + 78
+      withPattern $ \path -> partsOf path 8 [(4094, 4)] `shouldReturn` Right [[78, 79, 80, 81]]
+    it "reads the last bytes of a file whose size is not a multiple of 4,096" $
+      -- 4,996 = 19 × 251 + 227, and the file ends at 4,996 + 4 = 5,000
+      withPattern $ \path -> partsOf path 8 [(4996, 4)] `shouldReturn` Right [[227, 228, 229, 230]]
+    it "reads the whole of a file of 5,000 bytes" $
+      withPattern $ \path -> do
+        parts <- partsOf path 5000 [(0, 5000)]
+        -- byte 4,999 = 19 × 251 + 230
+        fmap (map (\part -> (length part, take 2 part, drop 4998 part))) parts `shouldBe` Right [(5000, [0, 1], [229, 230])]
+    it "reads parts one after the other with one reader" $
+      withPattern $ \path -> partsOf path 4 [(4996, 4), (0, 4), (4100, 4)] `shouldReturn` Right [[227, 228, 229, 230], [0, 1, 2, 3], [84, 85, 86, 87]]
+    it "says where the file ends when a part runs past its end" $
+      withPattern $ \path ->
+        partsOf path 8 [(4996, 8)] `shouldReturn` Left (path <> ": the file ends at byte 5000, before the 8 bytes that were to be read at byte 4996")
+    it "says where the file ends when a part is past its end" $
+      withPattern $ \path ->
+        partsOf path 8 [(6000, 4)] `shouldReturn` Left (path <> ": the file ends at byte 5000, before the 4 bytes that were to be read at byte 6000")
+    it "refuses a part larger than its reader has room for" $
+      withPattern $ \path ->
+        partsOf path 4 [(0, 5)] `shouldReturn` Left (path <> ": a part of 5 bytes is more than the 4 that its reader has room for")
+    it "reads the same bytes through the cache when the file system refuses to read past it" $
+      -- Memory one byte past a multiple of 4,096: a drive refuses it past
+      -- the cache (EINVAL), and the reader reads through the cache
+      withPattern $ \path ->
+        withPartReader path 8 $ \reader -> do
+          let unaligned = reader {memory = reader.memory `plusPtr` 1}
+          part <- readPart unaligned 4100 4
+          peekArray 4 part `shouldReturn` [84, 85, 86, 87]
+    it "fails with the path of a file that is not there" $
+      withFolderOf [] $ \out -> do
+        failed <- try (withPartReader (out </> "missing") 8 (const (pure ())))
+        either (\e -> (isDoesNotExistError e, ioeGetFileName e)) (const (False, Nothing)) failed
+          `shouldBe` (True, Just (out </> "missing"))
+
+  describe "partReaderMemory" $ do
+    it "has room for a part of 4,096 bytes at a place one byte before a multiple of 4,096" $
+      -- 4,095 bytes before the part and 4,096 of the part: 8,191, rounded up to 8,192
+      partReaderMemory 4096 `shouldBe` 8192
+    it "has a unit of 4,096 bytes for a reader of no byte" $
+      partReaderMemory 0 `shouldBe` 4096
   where
     -- The count of bytes that 'readFileStart' read, and these bytes
     readStartOf :: FilePath -> Int -> IO (Int, BS.ByteString)
@@ -143,6 +200,22 @@ spec = do
       bracket (mallocForReads size) free $ \memory -> do
         got <- readFileStart path memory size
         (got,) . BS.pack <$> peekArray got memory
+
+    -- Runs an action with the path of a file of 5,000 bytes whose byte N
+    -- is N mod 251, in a folder that is removed after
+    withPattern :: (FilePath -> IO a) -> IO a
+    withPattern action =
+      withFolderOf [] $ \out -> do
+        BS.writeFile (out </> "pattern") (BS.pack [fromIntegral (n `mod` 251) | n <- [0 .. 4999 :: Int]])
+        action (out </> "pattern")
+
+    -- The parts of a file, each a place and a count of bytes, read one
+    -- after the other by a reader for parts of so many bytes at most, or
+    -- the message of the first failure
+    partsOf :: FilePath -> Int -> [(Int, Int)] -> IO (Either String [[Word8]])
+    partsOf path largest parts =
+      fmap (either (Left . ioeGetErrorString) Right) . try . withPartReader path largest $ \reader ->
+        mapM (\(at, size) -> readPart reader at size >>= peekArray size) parts
 
     -- The bytes of a file at a place, or the message of the failure
     readBytes :: FilePath -> Int -> Int -> IO (Either String [Word8])

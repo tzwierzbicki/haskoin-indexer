@@ -60,16 +60,19 @@ spec = do
         `shouldBe` RangeBlocks 2 (VS.fromList [0, 3, 4]) (VS.fromList [0, 4, 5])
 
   describe "rangeMemory" $ do
-    it "counts the index, the part of the file of spenders with one piece of records, and the arrays of the blocks: 2,657,632 bytes for 1,000 transactions with 3,000 outputs in 10 blocks" $
-      -- Index: 16 × (1,000 + 500 + 1) = 24,016. Part and piece: 4 ×
-      -- 3,000 + 20 × 131,072 = 2,633,440, above the 16 × 1,000 of the
-      -- ids and the places. Blocks: 16 × 11 = 176.
-      rangeMemory (work 10 1000 3000) `shouldBe` 2657632
-    it "counts the ids and the places when they are larger than the part and the piece: 40,001,632 bytes for 1,000,000 transactions with 1,000,000 outputs in 100 blocks" $
-      -- Index: 16 × 1,500,001 = 24,000,016. Ids and places: 16 ×
-      -- 1,000,000, above 4 × 1,000,000 + 2,621,440. Blocks: 16 × 101 =
-      -- 1,616.
-      rangeMemory (work 100 1000000 1000000) `shouldBe` 40001632
+    it "counts the index, the part of the file of spenders with the reader of one piece of records, and the arrays of the blocks: 2,661,728 bytes for 1,000 transactions with 3,000 outputs in 10 blocks" $
+      -- Index: 16 × (1,000 + 500 + 1) = 24,016. Part and reader: 4 ×
+      -- 3,000 + 2,625,536 = 2,637,536, where the reader holds 20 ×
+      -- 131,072 = 2,621,440 bytes and 4,095 more, rounded up to 4,096 ×
+      -- 641. It is above the 8 × 1,000 places and the reader of the
+      -- 8 × 1,000 bytes of ids, 12,288. Blocks: 16 × 11 = 176.
+      rangeMemory (work 10 1000 3000) `shouldBe` 2661728
+    it "counts the ids and the places when they are larger than the part and the piece: 40,009,312 bytes for 1,000,000 transactions with 1,000,000 outputs in 100 blocks" $
+      -- Index: 16 × 1,500,001 = 24,000,016. Ids and places: 8 ×
+      -- 1,000,000 places, and the reader of the 8,000,000 bytes of ids
+      -- and 4,095 more, rounded up to 4,096 × 1,955 = 8,007,680: above 4
+      -- × 1,000,000 + 2,625,536. Blocks: 16 × 101 = 1,616.
+      rangeMemory (work 100 1000000 1000000) `shouldBe` 40009312
 
   describe "heldOnce" $
     it "is one bit for each output and 16 bytes for each block and one more: 520,556,455 bytes for mainnet at block 978,169" $
@@ -86,7 +89,7 @@ spec = do
 
   describe "taskShare" $ do
     it "is the memory of the task when the shared memory holds it" $
-      taskShare 3000000 (work 10 1000 3000) `shouldBe` 2657632
+      taskShare 3000000 (work 10 1000 3000) `shouldBe` 2661728
     it "is the whole shared memory for a task that needs more, which then runs alone" $
       taskShare 1000000 (work 10 1000 3000) `shouldBe` 1000000
   where

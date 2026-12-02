@@ -77,6 +77,7 @@ module Haskoin.Indexer.Build.TxidsPlan
   ( Plan (..),
     planTxids,
     planMemory,
+    chunkBytes,
     groupsOf,
     chunkCount,
     bucketTarget,
@@ -88,6 +89,7 @@ where
 
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
+import Haskoin.Indexer.Build.Drive (partReaderMemory)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 
 -- | The plan of step 5.
@@ -122,7 +124,9 @@ chunkTarget = 4 * 1024 * 1024
 --
 -- Each processor gets a thread, with a chunk of 'chunkTarget' starts,
 -- unless the chunks would take more than a quarter of the memory. A
--- group gets the memory that is left after the chunks, the table of
+-- thread reads its chunks past the cache of the system, into the memory
+-- of its reader ('Haskoin.Indexer.Build.Drive.partReaderMemory'). A
+-- group gets the memory that is left after the readers, the table of
 -- first keys (twice: the tables of the buckets, and the table that joins
 -- them) and the counts of each chunk, less one part in 8, which is left
 -- to the runtime and to the pages of the files that the system writes.
@@ -136,16 +140,16 @@ planTxids machine transactions =
     chunk = chunkBytes chunkTarget transactions
     tasks = max 1 (min machine.processors (machine.memory `div` (4 * chunk)))
     buckets = txidBuckets transactions
-    held = tasks * chunk + 2 * tableBytes transactions + countsBytes transactions chunkTarget buckets
+    held = tasks * partReaderMemory chunk + 2 * tableBytes transactions + countsBytes transactions chunkTarget buckets
     groupBytes = max (2 * bucketTarget) (machine.memory - machine.memory `div` 8 - held)
 
 -- | The memory, in bytes, that step 5 holds with a plan for a count of
--- transactions: the chunks of the threads, the largest group, the tables
--- of first keys and the counts. The largest group is the smaller of
--- 'groupBytes' and all the records.
+-- transactions: the readers of the chunks of the threads, the largest
+-- group, the tables of first keys and the counts. The largest group is
+-- the smaller of 'groupBytes' and all the records.
 planMemory :: Plan -> Int -> Int
 planMemory plan transactions =
-  plan.tasks * chunkBytes plan.chunkStarts transactions
+  plan.tasks * partReaderMemory (chunkBytes plan.chunkStarts transactions)
     + min plan.groupBytes (12 * transactions)
     + 2 * tableBytes transactions
     + countsBytes transactions plan.chunkStarts plan.buckets

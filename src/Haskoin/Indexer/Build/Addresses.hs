@@ -32,7 +32,13 @@
 --
 -- == The work of a bucket
 --
--- The task of a bucket reads its two files into memory, whole. Then:
+-- The task of a bucket reads its two files into memory, whole, past the
+-- cache of the system ('Haskoin.Indexer.Build.Drive.readPart'): nothing
+-- reads them again. Inside 4 cores this took the step from 175 and 179
+-- seconds to 160 and 161 on mainnet. On 24 cores the drive limits the
+-- step, which took as long either way, with half the system time of the
+-- processors (@architecture.md@, "Steps 3, 4 and 5 past the cache").
+-- Then:
 --
 -- 1. The mark kernel marks each funding record whose output is unspent
 --    ("Haskoin.Indexer.Kernel.Mark"). A funding record names its output
@@ -188,7 +194,7 @@ import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.AddressesFiles
 import Haskoin.Indexer.Build.AddressesPlan (bucketNeed, grownRoom, recordsRoom, sharedMemory, taskCount, tooLarge)
-import Haskoin.Indexer.Build.Drive (createFlat, readAt, sizesDiffer, syncFile, syncFolder, timed, withFd, withMemory, writeAt, writeDurably, writeDurablyWith)
+import Haskoin.Indexer.Build.Drive (PartReader (..), createFlat, readPart, sizesDiffer, syncFile, syncFolder, timed, withFd, withPartReader, writeAt, writeDurably, writeDurablyWith)
 import Haskoin.Indexer.Build.Replaced (ChainTx (..), nodeTx, replacedTxs)
 import Haskoin.Indexer.Build.ScanFiles (Marker (..), RecordKind (..), ScanFolders (..), bucketFile, bucketFileSizes, readMarker)
 import Haskoin.Indexer.Build.Step (Settings (..), Step (AddressesStep), startOver)
@@ -208,7 +214,7 @@ import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Transaction.Common (TxHash)
 import System.IO (Handle)
 import System.Posix.Files (fileSize, getFdStatus)
-import System.Posix.IO (OpenMode (ReadOnly, WriteOnly))
+import System.Posix.IO (OpenMode (WriteOnly))
 import System.Posix.Types (Fd)
 import Text.Printf (printf)
 
@@ -458,10 +464,10 @@ fromNothing custom settings node scanned ids report = do
   unless (VU.length scanned.historyCounts == bucketCount) (differ "the marker of the scan has not as many buckets of history records as of funding records")
   forM_ (tooLarge custom.room shared scanned.fundingCounts scanned.historyCounts) $ \(bucket, need) ->
     throwIO (BucketTooLarge bucket need shared)
-  withMemory (unspentBytes scanned.outputs) $ \bits -> do
-    ((replaced, idsRead), replacing) <- timed $ do
-      loadWhole (unspentFile folders) bits (unspentBytes scanned.outputs)
-      clearReplaced custom node folders blocks ids bits
+  withPartReader (unspentFile folders) (unspentBytes scanned.outputs) $ \unspent -> do
+    ((bits, (replaced, idsRead)), replacing) <- timed $ do
+      bits <- loadWhole unspent (unspentBytes scanned.outputs)
+      (bits,) <$> clearReplaced custom node folders blocks ids bits
     createFlat (addressesFile folders) 0
     room <- newRoom shared
     turn <- newTVarIO (Turn 0 fileStart 0)
@@ -530,12 +536,13 @@ inputFiles folders scanned =
 same :: FilePath -> Int -> Int -> IO ()
 same path found size = unless (found == size) . differ $ printf "%s has %d bytes, and the markers of the build say %d" path found size
 
--- | Reads a file of exactly this count of bytes into memory.
-loadWhole :: FilePath -> Ptr Word8 -> Int -> IO ()
-loadWhole path memory size = withFd path ReadOnly $ \descriptor -> do
-  found <- fromIntegral . fileSize <$> getFdStatus descriptor
-  same path found size
-  readAt path descriptor 0 memory size
+-- | Reads the file of a reader, which must have exactly this count of
+-- bytes, into the memory of the reader: where its bytes are there.
+loadWhole :: PartReader -> Int -> IO (Ptr Word8)
+loadWhole reader size = do
+  found <- fromIntegral . fileSize <$> getFdStatus reader.descriptor
+  same reader.path found size
+  readPart reader 0 size
 
 -- | Takes the outputs of the replaced transactions out of the bits:
 -- "Haskoin.Indexer.Build.Replaced". Gives the count of the outputs that
@@ -603,27 +610,27 @@ bucketTask run output bucket = do
 -- than was kept for them.
 encodeBucket :: Run -> Int -> (Int -> IO ()) -> IO (Ptr Word8, Packed, AddressesCost)
 encodeBucket run bucket borrow =
-  withMemory fundingBytes $ \fundings -> withMemory historyBytes $ \histories -> do
-    ((), reading) <- timed $ do
-      loadWhole (bucketFile run.folders Fundings bucket) fundings fundingBytes
-      loadWhole (bucketFile run.folders Histories bucket) histories historyBytes
-    ((marked, stop), marking) <- timed (markUnspent run.chain run.bits fundings fundingCount)
-    forM_ stop $ \(rank, refusal) -> wrong (printf "its funding record %d %s" rank (refused refusal))
-    ((), sorting) <- timed $ do
-      sorted (Layout fundingSize 0 (addressKeySize + 8)) fundings fundingBytes
-      sorted (Layout historySize 0 historySize) histories historyBytes
-    grown <- newIORef (0 :: Int)
-    let larger had packed = do
-          let more = grownRoom had packed.bytes packed.fundingsDone fundingCount
-          borrow (more - had)
-          atomicModifyIORef' grown (const (1, ()))
-          pure more
-    (result, packing) <- timed (packWhole (Bucket fundings fundingCount histories historyCount) (run.recordsRoom (fundingBytes + historyBytes)) larger)
-    (buffer, packed) <- either wrong pure result
-    unless (packed.unspent == marked) . (`onException` free buffer) . wrong $
-      printf "%d funding records have the mark of an unspent output, and its address records have %d unspent outputs" marked packed.unspent
-    grew <- readIORef grown
-    pure (buffer, packed, mempty {bytesRead = fundingBytes + historyBytes, reading, marking, sorting, packing, grown = grew})
+  withPartReader (bucketFile run.folders Fundings bucket) fundingBytes $ \fundingFile ->
+    withPartReader (bucketFile run.folders Histories bucket) historyBytes $ \historyFile -> do
+      ((fundings, histories), reading) <- timed $
+        (,) <$> loadWhole fundingFile fundingBytes <*> loadWhole historyFile historyBytes
+      ((marked, stop), marking) <- timed (markUnspent run.chain run.bits fundings fundingCount)
+      forM_ stop $ \(rank, refusal) -> wrong (printf "its funding record %d %s" rank (refused refusal))
+      ((), sorting) <- timed $ do
+        sorted (Layout fundingSize 0 (addressKeySize + 8)) fundings fundingBytes
+        sorted (Layout historySize 0 historySize) histories historyBytes
+      grown <- newIORef (0 :: Int)
+      let larger had packed = do
+            let more = grownRoom had packed.bytes packed.fundingsDone fundingCount
+            borrow (more - had)
+            atomicModifyIORef' grown (const (1, ()))
+            pure more
+      (result, packing) <- timed (packWhole (Bucket fundings fundingCount histories historyCount) (run.recordsRoom (fundingBytes + historyBytes)) larger)
+      (buffer, packed) <- either wrong pure result
+      unless (packed.unspent == marked) . (`onException` free buffer) . wrong $
+        printf "%d funding records have the mark of an unspent output, and its address records have %d unspent outputs" marked packed.unspent
+      grew <- readIORef grown
+      pure (buffer, packed, mempty {bytesRead = fundingBytes + historyBytes, reading, marking, sorting, packing, grown = grew})
   where
     fundingCount = run.fundingCounts VU.! bucket
     historyCount = run.historyCounts VU.! bucket
