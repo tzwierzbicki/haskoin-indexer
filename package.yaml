@@ -96,6 +96,7 @@ library:
     - cbits/haskoin_indexer_ids.c
     - cbits/haskoin_indexer_mark.c
     - cbits/haskoin_indexer_memory.c
+    - cbits/haskoin_indexer_read.c
     - cbits/haskoin_indexer_room.c
     - cbits/haskoin_indexer_route.c
     - cbits/haskoin_indexer_scan.c

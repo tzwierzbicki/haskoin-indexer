@@ -126,14 +126,14 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
-import Foreign.Marshal.Alloc (free, mallocBytes)
+import Foreign.Marshal.Alloc (free)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable, sizeOf)
 import Data.Serialize (decode)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Build.BucketFiles
 import Haskoin.Indexer.Build.Doubt (Claim (..), Settled (..), claims, holdsClaims, settleUndo)
-import Haskoin.Indexer.Build.Drive (createFlat, syncFile, syncFolder, timed, writeAt, writeDurably)
+import Haskoin.Indexer.Build.Drive (createFlat, mallocForReads, readFileStart, syncFile, syncFolder, timed, writeAt, writeDurably)
 import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Build.ScanPlan
 import Haskoin.Indexer.Build.Step (Settings (..), Step (ScanStep), startOver)
@@ -150,8 +150,8 @@ import Haskoin.Indexer.Scan.Plan (FileBlocks (..), fileBlocks, fileJobs, filesOf
 import Haskoin.Indexer.Scan.Totals (FailedBlock (..), Failure (..))
 import System.Directory (removePathForcibly)
 import System.FilePath ((</>))
-import System.Posix.Files (fileSize, getFdStatus)
-import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, openFd)
+import System.Posix.Files (fileSize, getFileStatus)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
 import Text.Printf (printf)
@@ -703,10 +703,10 @@ newtype Arena = Arena (IORef (Set.Set (Ptr Word8)))
 withArena :: (Arena -> IO a) -> IO a
 withArena = bracket (Arena <$> newIORef Set.empty) (\(Arena live) -> readIORef live >>= mapM_ free)
 
--- | This count of bytes of an arena.
+-- | This count of bytes of an arena, for 'readFileStart'.
 allocate :: Arena -> Int -> IO (Ptr Word8)
 allocate (Arena live) size = mask_ $ do
-  memory <- mallocBytes (max 1 size)
+  memory <- mallocForReads size
   atomicModifyIORef' live (\held -> (Set.insert memory held, ()))
   pure memory
 
@@ -717,28 +717,16 @@ release (Arena live) memory = mask_ $ do
   when held (free memory)
 
 -- | Reads the first bytes of a file, this count at most, into memory of
--- an arena: the memory and the count of the bytes read. A file that
--- nothing is wanted from is not opened: a chain of one block has no undo
--- record, and its folder may have no undo file.
---
--- The file is read through its descriptor, with calls that leave the
--- other threads of the program free: a read through a
--- 'System.IO.Handle' holds one of the few threads of the runtime for as
--- long as the drive takes.
+-- an arena, past the cache of the system ('readFileStart'): the memory
+-- and the count of the bytes read. A file that nothing is wanted from is
+-- not opened: a chain of one block has no undo record, and its folder may
+-- have no undo file.
 readStart :: Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
 readStart arena path wanted
   | wanted <= 0 = (,0) <$> allocate arena 0
-  | otherwise =
-      bracket (openFd path ReadOnly defaultFileFlags) closeFd $ \descriptor -> do
-        size <- min wanted . fromIntegral . fileSize <$> getFdStatus descriptor
-        memory <- allocate arena size
-        -- A read may give fewer bytes than it was asked for before the
-        -- end of the file: only a read that gives none says that the
-        -- file ends
-        let fill got
-              | got >= size = pure got
-              | otherwise =
-                  fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (size - got)) >>= \case
-                    0 -> pure got
-                    more -> fill (got + fromIntegral more)
-        (memory,) <$> fill 0
+  | otherwise = do
+      -- The node may add to its last file meanwhile: what is read is what
+      -- the file holds now, as far as wanted
+      size <- min wanted . fromIntegral . fileSize <$> getFileStatus path
+      memory <- allocate arena size
+      (memory,) <$> readFileStart path memory size

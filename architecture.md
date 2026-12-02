@@ -466,7 +466,7 @@ tasks, so that a thread that writes leaves its core to another sort, but
 only as many sorts as its tasks run at once: the sort kernel runs outside
 the cores of the runtime. Step 2 reads up to as many files ahead of its
 scans as it scans at once, and these reads are not bounded: they wait for
-the drive, or copy from the cache of the system. A build of the first 300
+the drive, which they read past the cache of the system (below). A build of the first 300
 block files of mainnet (blocks 0 to 365,123, 43 GB) with 4, its cores
 sampled each half second, used 3.7, 4.0 and 3.5 cores at most in steps
 3, 4 and 5, and 1.8 at the median and 6.5 at most in step 2.
@@ -514,6 +514,36 @@ the garbage collector: 1.46 GB at most. In the whole build of today, with
 the same machine and budget, the collector held 0.65 GB at most during
 step 2, the map included, and the step held 86 MB more than its plan and
 the map. The plan now counts 256 MiB for the collector.
+
+**Reads past the cache of the system.** Since 2026-12-02, step 2 reads
+each file of the node with `O_DIRECT`, in calls of 8 MiB into memory
+aligned to 4 kB (`Build.Drive.readFileStart`,
+`cbits/haskoin_indexer_read.h`). It reads each file once, so the cache
+gains nothing, and the system no longer copies each byte into it and out
+of it. A file system that refuses these reads is read through the cache,
+with the same bytes. The scan of the blocks and undo data of block files
+5,000 to 5,499 (77 GB) with their records (`scan-chain --records`, which
+writes nothing), with the pages of these files dropped before each run,
+was timed with and without the change, in turn, A B B A, with the nodes
+stopped:
+
+| | Through the cache | Past the cache |
+|---|---|---|
+| 4 cores, 8 GB allowed: time | 36.7 and 36.3 seconds | 24.7 and 26.2 seconds |
+| 4 cores: speed | 2.1 GB a second | 2.9 to 3.1 GB a second |
+| 4 cores: system time of the processors | 41 and 34 seconds | 22 and 17 seconds |
+| 24 cores: time | 18.0 and 17.7 seconds | 13.5 and 13.5 seconds |
+| 24 cores: speed | 4.3 GB a second | 5.7 GB a second |
+| 24 cores: system time of the processors | 51 and 106 seconds | 22 and 19 seconds |
+
+The load average was 0.6 to 4 before the runs inside 4 cores, and 4 to
+12 before those on 24, from the runs before them. A whole build on 24
+cores with the change, at height 978,084, wrote the same bytes as the
+index of 2026-11-30: step 2 took 265 seconds at 3.4 GB a second, and the
+whole build 402 seconds, against 279 and 426 seconds for the fastest
+build before, after TRIM ("The drive decides step 2" below). It started
+at a load average of 23, right after the scans; the two builds are one
+run each.
 
 The chain gave 3.58 billion spend records, 3.74 billion funding records
 (92.5% of the outputs have an address) and 3.58 billion history records.
@@ -1828,7 +1858,7 @@ src/Haskoin/Indexer/
     Health       pure: the report of /health from the layers and what the indexer knows of its node
     Application  the application of WAI: turns, bodies, encoding, failures to the log
 app/           the program: the first build with its progress, the follower, the node, the server
-cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark; the room on a drive
+cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
 

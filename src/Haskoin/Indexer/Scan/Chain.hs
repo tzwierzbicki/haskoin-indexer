@@ -76,16 +76,17 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Vector.Unboxed qualified as VU
-import Foreign.Marshal.Alloc (free, mallocBytes)
+import Foreign.Marshal.Alloc (free)
 import Foreign.Ptr (castPtr)
 import GHC.Clock (getMonotonicTime)
+import Haskoin.Indexer.Build.Drive (mallocForReads, readFileStart)
 import Haskoin.Indexer.Kernel.Scan (unmaskInPlace, withBlockScans)
 import Haskoin.Indexer.Kernel.ScanRecords (Batch (..), addressKinds, withRecordScans)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName)
 import Haskoin.Indexer.Scan.Plan
 import Haskoin.Indexer.Scan.Totals
 import System.FilePath ((</>))
-import System.IO (BufferMode (NoBuffering), IOMode (ReadMode), hFileSize, hGetBuf, hSetBuffering, withBinaryFile)
+import System.Posix.Files (fileSize, getFileStatus)
 
 -- | The scan of one or more block files: what they hold, and what the
 -- scan cost. The totals are t'Totals' for the scan of the ids, and
@@ -170,7 +171,7 @@ scanFileRecords folder firstTxs blocks sink =
       pure (FileScan totals (Cost got undoGot (reading + undoReading) (unmasking + undoUnmasking) scanning))
 
 -- | Reads the first bytes of a file of the node, this count at most, into
--- one buffer of the C heap, takes the mask off in place, and runs an
+-- one buffer of the C heap, past the cache of the system, takes the mask off in place, and runs an
 -- action on the bytes: with the count of the bytes read, the time of the
 -- read and the time of the unmasking, in seconds. The bytes are freed
 -- when the action ends, which must keep nothing of them.
@@ -180,19 +181,18 @@ scanFileRecords folder firstTxs blocks sink =
 withFileStart :: BlocksFolder -> Kind -> Int -> Int -> (ByteString -> Int -> Double -> Double -> IO a) -> IO a
 withFileStart folder kind number wanted action
   | wanted <= 0 = action BS.empty 0 0 0
-  | otherwise =
-      withBinaryFile (folder.path </> fileName kind number) ReadMode $ \handle -> do
-        -- One read of the whole part: a buffer of the handle would only
-        -- be one more copy
-        hSetBuffering handle NoBuffering
-        size <- min wanted . fromIntegral <$> hFileSize handle
-        bracket (mallocBytes size) free $ \buffer -> do
-          (got, reading) <- timed (hGetBuf handle buffer size)
-          ((), unmasking) <- timed (unmaskInPlace folder.key 0 buffer got)
-          -- No copy: the bytes stay in the buffer, which outlives the
-          -- action
-          bytes <- unsafePackCStringLen (castPtr buffer, got)
-          action bytes got reading unmasking
+  | otherwise = do
+      let path = folder.path </> fileName kind number
+      size <- min wanted . fromIntegral . fileSize <$> getFileStatus path
+      -- One read of the whole part, past the cache of the system, as
+      -- step 2 of the first build reads
+      bracket (mallocForReads size) free $ \buffer -> do
+        (got, reading) <- timed (readFileStart path buffer size)
+        ((), unmasking) <- timed (unmaskInPlace folder.key 0 buffer got)
+        -- No copy: the bytes stay in the buffer, which outlives the
+        -- action
+        bytes <- unsafePackCStringLen (castPtr buffer, got)
+        action bytes got reading unmasking
 
 -- | Scans the blocks of the chain in each of these files, with this count
 -- of workers, and gives the scan of all of them.

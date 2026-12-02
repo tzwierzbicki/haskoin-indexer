@@ -35,6 +35,11 @@
 -- 'System.IO.Handle' holds one of the few threads of the runtime for as
 -- long as the drive takes.
 --
+-- Step 2 reads every file of the node once, whole, and never again. It
+-- reads them past the cache of the system ('readFileStart'), so that the
+-- system copies nothing and the cache keeps the files that the later
+-- steps read: @cbits\/haskoin_indexer_read.h@ says what this saves.
+--
 -- The join of the base and recent files, which writes a second copy of
 -- them, asks the room on the drive first ('freeBytes').
 module Haskoin.Indexer.Build.Drive
@@ -56,6 +61,10 @@ module Haskoin.Indexer.Build.Drive
     readAhead,
     pageRanges,
 
+    -- * Files read once
+    readFileStart,
+    mallocForReads,
+
     -- * Room
     freeBytes,
 
@@ -72,9 +81,10 @@ import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Word (Word64, Word8)
-import Foreign.C.Error (throwErrnoPathIfMinus1_)
+import Data.Int (Int64)
+import Foreign.C.Error (Errno (..), errnoToIOError, throwErrnoPathIfMinus1, throwErrnoPathIfMinus1_)
 import Foreign.C.String (CString, withCString)
-import Foreign.C.Types (CInt (..))
+import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Marshal.Alloc (alloca, free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (peek)
@@ -87,6 +97,7 @@ import System.Posix.Fcntl (Advice (AdviceWillNeed), fileAdvise, fileAllocate)
 import System.Posix.Files (FileStatus, fileSize, getFileStatus, setFdSize)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, fdWriteBuf, openFd)
 import System.Posix.IO qualified as Posix (OpenMode)
+import System.Posix.Internals (withFilePath)
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
 import Text.Printf (printf)
@@ -261,6 +272,41 @@ freeBytes path = withCString path $ \name -> alloca $ \bytes -> do
 -- | @haskoin_indexer_free_bytes@ of @cbits\/haskoin_indexer_room.h@.
 foreign import ccall safe "haskoin_indexer_free_bytes"
   c_freeBytes :: CString -> Ptr Word64 -> IO CInt
+
+-- | Reads at most this count of bytes from the start of a file into
+-- memory of 'mallocForReads', past the cache of the system when the file
+-- system allows it: the count of bytes read, which is less only when the
+-- file is shorter. For a file that the program reads once whole, as step
+-- 2 reads those of the node. The call is @safe@: the other threads of the
+-- runtime go on while the drive reads.
+readFileStart :: FilePath -> Ptr Word8 -> Int -> IO Int
+readFileStart path memory size =
+  withFilePath path $ \name ->
+    fromIntegral <$> throwErrnoPathIfMinus1 "read" path (c_readStart name memory (fromIntegral size) 1)
+
+-- | Memory of the C heap that 'readFileStart' reads this count of bytes
+-- into: the count rounded up to 4,096 bytes, at a place that is a
+-- multiple of 4,096. Free it with 'free'.
+mallocForReads :: Int -> IO (Ptr Word8)
+mallocForReads size = alloca $ \place -> do
+  code <- c_posixMemalign place readAlignment (fromIntegral (max 1 rounded))
+  if code == 0
+    then peek place
+    else throwIO (errnoToIOError "posix_memalign" (Errno code) Nothing Nothing)
+  where
+    rounded = (size + fromIntegral readAlignment - 1) `div` fromIntegral readAlignment * fromIntegral readAlignment
+
+-- | @HASKOIN_INDEXER_READ_ALIGN@ of @cbits\/haskoin_indexer_read.h@.
+readAlignment :: CSize
+readAlignment = 4096
+
+-- | @haskoin_indexer_read_start@ of @cbits\/haskoin_indexer_read.h@.
+foreign import ccall safe "haskoin_indexer_read_start"
+  c_readStart :: CString -> Ptr Word8 -> CSize -> CInt -> IO Int64
+
+-- | @posix_memalign@ of the C library.
+foreign import ccall unsafe "stdlib.h posix_memalign"
+  c_posixMemalign :: Ptr (Ptr Word8) -> CSize -> CSize -> IO CInt
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

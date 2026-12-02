@@ -23,6 +23,7 @@ extra-source-files:
     cbits/haskoin_indexer_ids.h
     cbits/haskoin_indexer_mark.h
     cbits/haskoin_indexer_memory.h
+    cbits/haskoin_indexer_read.h
     cbits/haskoin_indexer_room.h
     cbits/haskoin_indexer_route.h
     cbits/haskoin_indexer_scan.h
@@ -160,6 +161,7 @@ library
       cbits/haskoin_indexer_ids.c
       cbits/haskoin_indexer_mark.c
       cbits/haskoin_indexer_memory.c
+      cbits/haskoin_indexer_read.c
       cbits/haskoin_indexer_room.c
       cbits/haskoin_indexer_route.c
       cbits/haskoin_indexer_scan.c

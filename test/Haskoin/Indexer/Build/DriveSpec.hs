@@ -10,13 +10,14 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Either (isLeft)
 import Data.Word (Word8)
+import Foreign.Marshal.Alloc (free)
 import Foreign.Marshal.Array (allocaArray, peekArray)
-import Foreign.Ptr (castPtr)
+import Foreign.Ptr (castPtr, ptrToWordPtr)
 import Haskoin.Indexer.Build.Drive
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
-import System.IO.Error (ioeGetErrorString)
+import System.IO.Error (ioeGetErrorString, ioeGetFileName, isDoesNotExistError)
 import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
@@ -111,7 +112,38 @@ spec = do
         BS.writeFile (out </> "flat") "0123456789"
         read' <- readBytes (out </> "flat") 8 4
         read' `shouldBe` Left (out </> "flat" <> ": the file ends at byte 10, before the 4 bytes that were to be read at byte 8")
+
+  describe "readFileStart" $ do
+    it "reads the whole of a file of 10 bytes when 4,096 are asked" $
+      withFolderOf [] $ \out -> do
+        BS.writeFile (out </> "blocks") "0123456789"
+        readStartOf (out </> "blocks") 4096 `shouldReturn` (10, "0123456789")
+    it "reads the first 4 bytes of a file of 10 bytes when 4 are asked" $
+      withFolderOf [] $ \out -> do
+        BS.writeFile (out </> "blocks") "0123456789"
+        readStartOf (out </> "blocks") 4 `shouldReturn` (4, "0123")
+    it "reads a file of 5,000 bytes whole, more than one unit of 4,096" $
+      withFolderOf [] $ \out -> do
+        let bytes = BS.pack (take 5000 (cycle [0 .. 250]))
+        BS.writeFile (out </> "blocks") bytes
+        readStartOf (out </> "blocks") 5000 `shouldReturn` (5000, bytes)
+    it "fails with the path of a file that is not there" $
+      withFolderOf [] $ \out -> do
+        failed <- try (readStartOf (out </> "blocks") 10)
+        either (\e -> (isDoesNotExistError e, ioeGetFileName e)) (const (False, Nothing)) failed
+          `shouldBe` (True, Just (out </> "blocks"))
+
+  describe "mallocForReads" $
+    it "gives memory at a multiple of 4,096 bytes" $
+      bracket (mallocForReads 10) free (\memory -> pure (ptrToWordPtr memory `mod` 4096)) `shouldReturn` 0
   where
+    -- The count of bytes that 'readFileStart' read, and these bytes
+    readStartOf :: FilePath -> Int -> IO (Int, BS.ByteString)
+    readStartOf path size =
+      bracket (mallocForReads size) free $ \memory -> do
+        got <- readFileStart path memory size
+        (got,) . BS.pack <$> peekArray got memory
+
     -- The bytes of a file at a place, or the message of the failure
     readBytes :: FilePath -> Int -> Int -> IO (Either String [Word8])
     readBytes path at size =
