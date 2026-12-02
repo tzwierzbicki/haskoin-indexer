@@ -22,6 +22,19 @@
  *
  * Haskoin.Indexer.Kernel.Sha256 is the Haskell binding. The scanner of
  * blocks, in C, calls these functions directly.
+ *
+ * Measured and rejected on 2026-12-02, on a performance core of the
+ * development machine: a kernel compiled once for each implementation,
+ * with no context and one call for each hash, and a hash of one block
+ * whose state stays in registers. Most hashes of the scanner are of one
+ * to five blocks. The compression of one block takes 14 ns, and two
+ * independent blocks take 28.5 ns: the SHA instructions of this processor
+ * leave no room to interleave two messages. A hash of 25 bytes took 33.5
+ * ns with the context, 38.5 ns without it, and 30 ns with the state in
+ * registers, and the scan of 77 GB of the node's files inside 4 cores
+ * spent 4% more time in the scanner without the context. So the kernel
+ * keeps its context. A processor whose SHA instructions run two blocks at
+ * once might gain from interleaving; none was measured.
  */
 
 #ifndef HASKOIN_INDEXER_SHA256_H

@@ -1877,7 +1877,10 @@ haskoin-store does for its own.
 - **SHA-256.** The `crypton` library that haskoin-core uses has no code for
   the SHA instructions of the processor. I checked its compiled code. The
   kernel asks the processor once, at run time, whether it has them, and
-  uses plain C when it has not.
+  uses plain C when it has not. A hash of a message of one block, such as
+  an output script, takes about 33 ns on the development machine, of which
+  14 ns are the instructions of the compression. The header of the kernel
+  says what was tried to make it shorter, and why it was not kept.
 - **The scanner of step 2.** It takes one block file and its undo file in
   memory, and fills arrays with the records of step 2: the place and the
   start of the id of each transaction, the spend records, the funding and
