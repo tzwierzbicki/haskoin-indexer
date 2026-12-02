@@ -69,6 +69,8 @@ module Haskoin.Indexer.Scan.Summary
     summaryOf,
 
     -- * Its records
+    storedBytes,
+    storedRecords,
     spenderSize,
     spenderRecord,
     decodeSpenderRecord,
@@ -275,6 +277,15 @@ storedBytes :: forall a. (Storable a) => VS.Vector a -> ByteString
 storedBytes records = BS.copy (BI.fromForeignPtr0 (castForeignPtr pointer) (count * sizeOf (undefined :: a)))
   where
     (pointer, count) = VS.unsafeToForeignPtr0 records
+
+-- | A storable vector of records from their bytes, as 'storedBytes'
+-- gives them: a copy, which keeps nothing of the bytes that it was cut
+-- from. Bytes after the last whole record are left out. The records of
+-- this library have an alignment of 1.
+storedRecords :: forall a. (Storable a) => ByteString -> VS.Vector a
+storedRecords bytes = VS.unsafeFromForeignPtr0 (castForeignPtr pointer) (size `div` sizeOf (undefined :: a))
+  where
+    (pointer, size) = BI.toForeignPtr0 (BS.copy bytes)
 
 -- | Bytes of a spender record.
 spenderSize :: Int

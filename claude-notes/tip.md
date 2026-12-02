@@ -34,6 +34,9 @@ the chain"; each module header says why it is built as it is.
   ids: a wrong choice of file passes the follower runs. `FollowSpec`
   (`inEachPart`) asks a transaction of each part by its height.
 - The whole spec takes about 20 s; `haskell-dev test Follow`.
+- A restart: `RememberedSpec.twoStarts`; `onStart` tells the files walked
+  and the summaries read. Files that a test copied are younger than the
+  trust window: with the default `trustAfter`, nothing is remembered.
 - The recent files of regtest fit in one block of their table: a fold
   there writes one part, whatever `partBytes`. Parts of a fold are tested
   in `Follow.FoldSpec`, on `writeRecent` with reads from memory.
@@ -49,6 +52,9 @@ the chain"; each module header says why it is built as it is.
   hash of a height.
 - The node may run and add blocks: name the best block (`--best`,
   `--then`), or the follower follows the newest block and may fold.
+- A start writes the folder `follower` into the index: delete it to time
+  a first start. `follow --start` skips the open and walk alone, which
+  fill the cache: needed for a cold start.
 - A fold while the program serves: build with `--unsettled 242` below
   the best block, start the program, and the second new block folds.
   `follow A --best HASH --compare B` on two indexes at other heights

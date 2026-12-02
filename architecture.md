@@ -214,6 +214,16 @@ spender of each old output that the folded blocks spend. A fold that stops
 before its manifest undoes this write at the next start, from a journal
 (see "A crash").
 
+**The folder `follower`** beside these files holds what the follower
+remembers from one start to the next (see "Following the chain", "A
+start"): `walk`, its walk of the node's files, and one file for each
+block above the settled ones, named after its hash, with the summary of
+the block (`.summary`). They are not part of the index, and the manifest
+does not name them: a start makes again what is missing or wrong in them,
+and the folder can be deleted, at the cost of one slow start. Each file
+ends with its SHA-256, and each is written into a new file that is then
+renamed.
+
 ## The three layers of an answer
 
 An answer joins three layers, oldest first:
@@ -921,6 +931,53 @@ none of their pages in the cache, at about 978,280, it took 15.7 s with 8
 files at once and 4.0 s with 64 on 24 cores, and 14.4 s and 4.4 s inside
 4 cores and 8 GB, two runs each.
 
+**The walk remembered** (`Follow.Remembered`). The node writes only its
+last files, so a start a day later walked again 11,800 files of which a
+handful changed. A start now writes what its walk found into the file
+`follower/walk` of the index: for each file of the node, its stamp (its
+device, its inode, its size, and the times of the last change of its
+bytes and of its last change of any kind, to the nanosecond), where its
+walk ended, and the blocks and undo records that it kept; and for each
+of these blocks, the undo records that fit it. The next start stamps
+every file, which takes 0.01 to 0.02 s, and walks again only the files
+whose stamp is not the remembered one, and those that are not in the
+file. It takes the records of the others from the file and sorts them
+as records that it walked, with the table of blocks of this start: a
+block that a fold settled since is found among them, and checked at its
+place. A settled block in a file whose stamp did not change is where
+the walk before found it. Three rules keep this as safe as a walk:
+
+- A file that changed in the minute before its stamp is not
+  remembered. The system takes the times of a file from a clock that
+  ticks every few milliseconds, or every second or two on some file
+  systems, and the node reserves the room of its files ahead, so a
+  write may change neither the size nor the time that the stamp holds,
+  as git's "racily clean" files. These are the last files, which the
+  next start walks anyway.
+- The file holds for one folder of the node, by its device and inode,
+  the magic bytes of its network and the key that masks its files, and
+  for one table of blocks: a SHA-256 of the places of the blocks that
+  the walk checked and of the hash of the last of them, which commits to
+  every header below it. A table that starts with the same blocks at the
+  same places, as after a fold, takes it. Another folder, a first build
+  at a lower height, or another index, does not: the start walks every
+  file.
+- A `-reindex` of a node that is not pruned writes its undo files
+  again from their start, in the order in which it connects the blocks
+  (`FindUndoPos` of Bitcoin Core 32.1 starts at the undo size of the
+  wiped table of files, 0), into room that the files already have: their
+  size may stay, but their times change. The start walks them, and
+  refuses an index whose undo records moved, as before. A pruned node
+  deletes them first (`CleanupBlockRevFiles`), and is not supported.
+
+A file that is missing, cut short, of another version or whose SHA-256
+does not hold is the same as none: the start walks every file. Only a
+start writes the file, after its walk: a later call would have to stamp
+and write again 0.7 MB for each new block, and a restart walks only the
+files that the node wrote since the last start, about two of each kind
+a day. After three months, 160 files of each kind, that walk adds 0.1 s
+to a restart ("Measured").
+
 **Which chain** (`Follow.Chain`). Each block that the walk keeps links to
 a settled block through its parents, which gives its height and the work
 of its chain. The best block is the one that the node names, or else the
@@ -1080,18 +1137,48 @@ deletes what it wrote, and the index goes on with its recent files. A
 test stops a join after each of its steps.
 
 **A start.** The follower reads the manifest, undoes a fold that stopped,
-walks the node's files, and computes the summaries of the blocks above the
-last settled block again. This is 100 to 243 blocks. On mainnet a start
-takes 8 to 19 s with 99 blocks above the settled ones, and 26 to 29 s with
-243: the walk of the node's files, then about 50 ms for the summary of
-each block. A follower that was stopped
-for a week, 1,108 blocks, starts in 138 s on 24 cores and 151 s on 4
-cores, with its 7 folds. Since each spend reads only the one file of ids
-that holds the block it spends (see "A new block"), a start with 201
-blocks above the settled ones of index D (978,084 to 978,285, no fold)
-takes 11.7 s instead of 12.8 s on 24 cores, and 10.0 s instead of 13.1 s
-on 4 cores (two runs of each, nothing else on the machine, the node
-stopped). A fold of 144 blocks writes the same files as before.
+walks the node's files, and makes the tip layer of the blocks above the
+last settled block again: 100 to 243 blocks. The first start after a
+build walks every file and computes the summary of each block, about
+50 ms each: on mainnet 5 to 8.5 s with 99 blocks above the settled
+ones, and 10 to 15 s with 243 ("Measured" below).
+
+It writes the summary of each block that it computes into the folder
+`follower` of the index (`Follow.Summaries`), as every later call does,
+and its walk (above). A later start takes both. It walks only the files
+that changed, and reads the summary of each block from its file, which
+holds the summary with what it is made from: the hash of the block,
+which names the chain below it and so the numbers of its transactions,
+of its outputs and of the outputs that it spends; its place, which holds
+the bytes that this hash names; and the places of the undo records that
+fit it, in their order. The node writes its undo files again only at a
+`-reindex`, with the undo data of the blocks of its chain, which is the
+same for the same block. A summary is read only for a block of the chain
+whose key it holds, and whose first transaction, first output and work
+follow those of the block below it. Any other block is summarised again,
+and its file written again. The summaries are read only while the
+mempool layer is empty, as at a start: a block that joins the chain
+then takes its transactions out of the mempool, which needs the bytes
+of the block. A restart then takes 0.8 to 1.6 s on mainnet, of which
+about 0.6 s opens the index, and 1.2 to 1.8 s with 3 new blocks to
+summarise.
+
+A summary file holds 0.63 MB on average and 1.07 MB at most, so the
+folder holds 64 to 154 MB. A fold deletes the files of the blocks that
+it settles, a call the files of the blocks that left the chain, and a
+start the files of the blocks outside its tip layer, which a stop may
+have left. Rejected: one file for all the summaries, which each new block
+would write again whole, and a file that only grows, which a fold would
+have to cut. A file for each block is written once, and deleted once.
+
+Before the start remembered, a follower that was stopped for a week,
+1,108 blocks, started in 138 s on 24 cores and 151 s on 4 cores, with
+its 7 folds. Since each spend reads only the one file of ids that holds
+the block it spends (see "A new block"), a start with 201 blocks above
+the settled ones of index D (978,084 to 978,285, no fold) takes 11.7 s
+instead of 12.8 s on 24 cores, and 10.0 s instead of 13.1 s on 4 cores
+(two runs of each, nothing else on the machine, the node stopped). A
+fold of 144 blocks writes the same files as before.
 
 **A crash.** The manifest is the only commit point. Before the rename, the
 old manifest names complete files, and the records added at the end of the
@@ -1151,8 +1238,8 @@ from an earlier build, with the processors 95% idle.
 |---|---|---|
 | Open the index | 0.6 to 1.0 s | 0.7 to 0.9 s |
 | Walk all the node's files once, alone | 4 s from the cache, 16 to 19 s | 10 to 14 s |
-| Start of A: 99 blocks above the settled ones | 8.1 s (load 11) | 19.0 s (load 4) |
-| Start of B: 243 blocks above the settled ones | 28.6 s (load 8) | 25.9 s (load 6) |
+| First start of A: 99 blocks above the settled ones | 8.1 s (load 11) | 19.0 s (load 4) |
+| First start of B: 243 blocks above the settled ones | 28.6 s (load 8) | 25.9 s (load 6) |
 | A call with one new block | 0.18 s | 0.16 s |
 | A call with no new block | 0.04 s | 0.02 s |
 | The call with the new block of B that folds 144 blocks | 13.3 s | 10.4 s |
@@ -1168,6 +1255,80 @@ The start of A on 24 cores walked the node's files from the cache, after
 the walk alone: the start is mostly that walk. The largest resident
 memory comes from the walk, which reads the start of every record of the
 node's files: its live data stays under 1.05 GB.
+
+**The start remembered** ("A start" above) was measured on 2026-12-02,
+with the node stopped and nothing else on the machine: the load before
+each series, 2 to 15, was that of the series before it. On a copy of
+index A, with 99 blocks above the settled ones (`--best` 978,183) and
+with 243 (978,327). `follow --start` times the start alone, without the
+walk alone before it. Before each cold run, the node's files and the
+folder `follower` were dropped from the cache (`sync`, then
+`posix_fadvise` `DONTNEED` on each file). The program before the change
+(old), the first start of the new program, with no folder `follower`
+(first), and its restart, with the folder of the start before (restart),
+ran in the order old, first, restart, restart, first, old; each cell
+gives the two runs:
+
+| Start | Blocks | Cache | 24 cores | 4 cores, 8 GB |
+|---|---|---|---|---|
+| old | 99 | warm | 6.09 s, 5.85 s | 5.08 s, 5.15 s |
+| first | 99 | warm | 5.81 s, 5.60 s | 4.87 s, 4.98 s |
+| restart | 99 | warm | 1.04 s, 1.04 s | 0.83 s, 0.83 s |
+| old | 99 | cold | 8.13 s, 8.17 s | 8.04 s, 7.94 s |
+| first | 99 | cold | 7.80 s, 7.83 s | 7.75 s, 7.76 s |
+| restart | 99 | cold | 1.10 s, 1.11 s | 0.88 s, 0.87 s |
+| old | 243 | warm | 12.70 s, 12.20 s | 10.44 s, 10.50 s |
+| first | 243 | warm | 12.33 s, 12.28 s | 10.53 s, 10.24 s |
+| restart | 243 | warm | 1.33 s, 1.35 s | 1.09 s, 1.10 s |
+| old | 243 | cold | 14.62 s, 14.67 s | 13.39 s, 13.22 s |
+| first | 243 | cold | 14.11 s, 14.46 s | 13.28 s, 13.21 s |
+| restart | 243 | cold | 1.49 s, 1.48 s | 1.26 s, 1.22 s |
+
+A first round of the same runs, half an hour before, gave 7.7 to 8.8 s
+for the old and first starts with 99 blocks, 14.5 to 15.7 s with 243,
+and 0.8 to 1.6 s for the restarts: the starts that walk every file
+drift from one round to the next, the restarts do not.
+
+The largest resident memory (`/usr/bin/time -v`), on 24 cores, then on
+4: old 1.93 to 2.03 GB, then 1.83 to 1.86; first 1.75 to 2.01 GB, then
+1.53 to 1.90; restart 0.82 to 0.84 GB with 99 blocks and 1.11 to 1.14
+with 243, then 0.77 and 1.06 to 1.07. A restart walks no file, and holds
+a third to a half less. On 4 cores the restart is faster than on 24: a
+collection of the runtime stops every core.
+
+Each part alone, by deleting the files of the other part before the
+start: the walk remembered alone summarises every block, and also writes
+the summaries; the summaries alone walk every file.
+
+| Blocks, cores, cache | Walk remembered alone | Summaries alone | Both |
+|---|---|---|---|
+| 99, 24, warm | 4.43 s, 4.45 s | 2.32 s, 2.37 s | 1.04 s |
+| 243, 24, warm | 11.00 s, 10.82 s | 2.55 s, 2.60 s | 1.33 s, 1.35 s |
+| 243, 4, cold | 9.38 s, 9.29 s | 5.32 s, 5.31 s | 1.22 s, 1.26 s |
+
+A restart after the node wrote new blocks, in the order start before,
+restart, start before, restart. With 3 new blocks to summarise: the
+start before at 978,180, then the restart at 978,183, 1.19 s and 1.34 s
+on 24 cores, warm; the start before at 978,324, then the restart at
+978,327, 1.76 s and 1.77 s on 24 cores, warm, and 1.55 s and 1.59 s
+inside 4 cores, cold. With new files of the node: the last files of each
+kind dropped from the remembered walk, as if the node had written them
+since, in the order 2, 13, 160, 160, 13, 2. 2 files of each kind are a
+day of blocks, 13 a week, 160 about three months (13,166 blocks):
+
+| Files of each kind walked again | 24 cores, warm | 4 cores, 8 GB, cold |
+|---|---|---|
+| 2 | 1.45 s, 1.35 s | 1.32 s, 1.32 s |
+| 13 | 1.47 s, 1.42 s | 1.40 s, 1.38 s |
+| 160 | 1.52 s, 1.51 s | 1.40 s, 1.45 s |
+
+So the walk is written at a start only: a restart after three months of
+service walks 0.1 s more. The answers of a restart at 978,327, which
+read every summary and walked no file, were those of a start of another
+copy of the index with no folder `follower`, to all 4,295 questions of
+`follow --compare`, with the tip layer and on the settled files alone.
+On mainnet `walk` holds 0.7 MB, and a summary 0.63 MB on average and
+1.07 MB at most: 154 MB for the folder with 243 blocks.
 
 Index C folded 7 times at its start, one day of blocks each time: the
 recent files grow by about 7 MB of ids and 20 MB of addresses a day, and
@@ -1857,6 +2018,8 @@ src/Haskoin/Indexer/
   Follow       input/output: the layers kept up to date with the node's files
   Follow/
     Watch        input/output: the blocks and undo records that the files hold beside the settled ones
+    Remembered   input/output: the walk of the node's files that the next start takes, and the stamps that vouch for it
+    Summaries    input/output: the summaries of the blocks of the tip layer, kept in files for the next start
     Chain        pure: the chain above the last settled block, a reorganisation too deep
     Fold         input/output: the lowest blocks of the tip layer written into the settled files
     Join         input/output: the base and recent files joined into a new base
@@ -2027,8 +2190,21 @@ shows that it limits the build.
   that index but for the names of the base files, and the flat files do
   not change. A join stopped after each of its steps, a join without
   room and a join that fails leave an index that answers as before, and
-  the next start leaves only the files of the manifest. A question that
-  took the layers before the join answers from the files before.
+  the next start leaves only the files of the manifest and the folder
+  `follower`. A question that took the layers before the join answers
+  from the files before.
+- **Restart against start** (`Follow.RememberedSpec`): on the regtest
+  chain, a restart that takes the walk and the summaries of the start
+  before walks no file and summarises no block, and answers every
+  question as that start. A file of the node that grew, or that was
+  written again with its time of change set back, is walked again; so
+  is every file that changed within the window before the stamp. A
+  remembered walk cut short, with a changed byte, of another folder of
+  the node or of another table of blocks, gives a walk of every file,
+  and a table whose places changed is still refused. A summary file with
+  a changed byte is summarised again and written again as it was. On
+  mainnet, a restart at 978,327 answered 4,295 questions as a start with
+  no folder `follower` ("Measured" of "Following the chain").
 - **Answers against haskoin-store** (step 3): `bench/check/store_compare.py`
   makes a regtest chain, serves it with a real haskoin-store and with the
   indexer, and asks both the same requests; "Decisions for you", decision

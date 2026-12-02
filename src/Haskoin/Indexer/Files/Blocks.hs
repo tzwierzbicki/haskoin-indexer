@@ -112,6 +112,9 @@ module Haskoin.Indexer.Files.Blocks
     blocksTable,
     blockCount,
     blockAt,
+    placesAt,
+    placeFilesAt,
+    placesDigest,
     heightOfHash,
     heightOfTx,
     outputNumber,
@@ -126,6 +129,7 @@ import Control.Monad (guard, unless)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Unsafe qualified as BU
 import Data.ByteString.Builder (byteString, toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
 import Data.Serialize (decode, encode)
@@ -134,9 +138,9 @@ import Data.Serialize.Put (Put, putByteString, putWord32le, putWord64le, putWord
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
-import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
+import Haskoin.Indexer.Kernel.Sha256 (doubleSha256, sha256Pieces)
 import Haskoin.Indexer.Node.BlockFiles (Place (..), headerSize)
-import Haskoin.Indexer.Node.HashIndex (HashIndex, firstRow, indexHashes)
+import Haskoin.Indexer.Node.HashIndex (HashIndex, firstRow, hashAt, indexHashes)
 import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..))
 
 -- | A settled block of the main chain: what the table of blocks keeps of
@@ -339,6 +343,56 @@ blockAt :: Blocks -> BlockHeight -> Maybe BlockEntry
 blockAt blocks height = do
   guard (fromIntegral height < blocks.count)
   either (const Nothing) Just (decodeEntry (entryBytes blocks (fromIntegral height)))
+
+-- | The places of the block at a height that the table has, and of its
+-- undo data, read from the bytes of its record without the rest: the
+-- start of the follower checks those of every settled block
+-- ("Haskoin.Indexer.Follow.Watch"), and 'blockAt' would decode a million
+-- records for it, 0.75 s on mainnet.
+placesAt :: Blocks -> Int -> (Place, Maybe Place)
+placesAt blocks height = (block, if undo.size == 0 then Nothing else Just undo)
+  where
+    block = placeAt blocks height placesStart
+    undo = placeAt blocks height (placesStart + 12)
+
+-- | The numbers of the block file and of the undo file of the block at a
+-- height that the table has, and whether it has undo data: the part of
+-- 'placesAt' that a start needs for each settled block, read with no
+-- allocation.
+placeFilesAt :: Blocks -> Int -> (Int, Int, Bool)
+placeFilesAt blocks height = (numberAt blocks height placesStart, numberAt blocks height (placesStart + 12), numberAt blocks height (placesStart + 20) /= 0)
+
+-- | Where the places start in a record: after the header.
+placesStart :: Int
+placesStart = headerSize
+
+-- | A place of the record at a height: its file, its offset and its size.
+placeAt :: Blocks -> Int -> Int -> Place
+placeAt blocks height at = Place {file = numberAt blocks height at, offset = numberAt blocks height (at + 4), size = numberAt blocks height (at + 8)}
+
+-- | The number of 4 bytes, least significant first, at an offset of the
+-- record at a height that the table has.
+numberAt :: Blocks -> Int -> Int -> Int
+numberAt blocks height at = byte 0 .|. byte 1 `shiftL` 8 .|. byte 2 `shiftL` 16 .|. byte 3 `shiftL` 24
+  where
+    start = height * entrySize + at
+    byte n = fromIntegral (BU.unsafeIndex blocks.entries (start + n))
+
+-- | The SHA-256 of the places of the first so many blocks of the table,
+-- in their order, then of the hash of the last of them: what a walk of
+-- the node's files checked of these blocks. The hash of a block commits
+-- to the header of every block below it, through the hash of its parent,
+-- so two tables whose first blocks have the same digest give these blocks
+-- the same headers and the same places. The places alone are hashed, 24
+-- bytes of each record of 180: without the SHA instructions of the
+-- processor, the whole table of mainnet takes 0.38 s and its places
+-- 0.08 s. 'Nothing' for a count that the table does not have.
+placesDigest :: Blocks -> Int -> Maybe ByteString
+placesDigest blocks count
+  | count < 0 || count > blocks.count = Nothing
+  | otherwise = Just (sha256Pieces ([BU.unsafeTake 24 (BU.unsafeDrop (height * entrySize + placesStart) blocks.entries) | height <- [0 .. count - 1]] <> lastHash))
+  where
+    lastHash = [hashAt blocks.hashes (count - 1) | count > 0]
 
 -- | The height of the settled block of the main chain with this hash, if
 -- there is one. A block that left the main chain is not in the table.

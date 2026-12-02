@@ -247,10 +247,13 @@ inside 4 cores and 8 GB of the same machine. A drive of flash that
 receives no TRIM, such as one under disk encryption without discards,
 gets slower from one build to the next: up to 12 minutes on 24 cores.
 The index holds the blocks up to 100 below
-the best block of the node. Each start then opens the index, and reads
+the best block of the node. The program then opens the index, and reads
 the blocks of the node's files above it into memory: on mainnet, 8 to 30
 seconds, and up to 40 when it writes blocks into its files at the same
-time. Then the program answers requests, and reads the node's whole
+time. It keeps what it read in the folder `follower` of the index, 64 to
+154 MB on mainnet, and keeps it up to date: a later start reads only
+what the node wrote since, and takes 0.8 to 1.8 seconds on mainnet. Then
+the program answers requests, and reads the node's whole
 mempool: on mainnet, 32,000 transactions in 2 seconds. It follows the node
 until it gets SIGINT (Ctrl-C) or SIGTERM. When the node cannot be reached,
 the program says so, looks at the node's files every 5 seconds for new
@@ -321,7 +324,7 @@ of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
 |---|---|---|
 | `--net NAME` | `btc` | The network of the node: `btc`, `btctest4` or `btcreg`, the names of haskoin-store |
 | `--node DIR` | `~/.bitcoin` | The data folder of the node, or its `-blocksdir`. The block files are in `DIR/blocks` for `btc`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others |
-| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 95 GB for mainnet in November 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files |
+| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 95 GB for mainnet in November 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |

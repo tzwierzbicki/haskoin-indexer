@@ -67,9 +67,9 @@ spec = aroundAll withBuilds $ do
       written <- onWholeChain builds (\folder _ -> mapM (BS.readFile . (folder </>)) flatFiles)
       direct <- mapM (BS.readFile . ((builds.at224 </> "index") </>)) flatFiles
       written `shouldBe` Right direct
-    it "leaves in the folder of the index the files of its manifest only" $ \builds -> do
+    it "leaves in the folder of the index the files of its manifest and the folder of the follower only" $ \builds -> do
       names <- onWholeChain builds (\folder _ -> sort <$> listDirectory folder)
-      names `shouldBe` Right ["addresses", "addresses-recent-224", "addresses-recent-224.keys", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids-recent-224", "txids-recent-224.keys", "txids.keys", "txs.dat"]
+      names `shouldBe` Right foldedNames
     it "refuses a best block whose chain leaves the settled blocks below the last one" $ \builds -> do
       refused <- onWholeChain builds (\_ follower -> followChain follower (Just (blockHash stale212)))
       -- Stale block 212 extends block 211, and the files settle 224
@@ -156,7 +156,7 @@ spec = aroundAll withBuilds $ do
       run.flatAfter `shouldBe` run.flat224
     it "writes the manifest of the first build at that height, with the names of the new base files" $ \run ->
       run.manifest `shouldBe` renamedBases run.manifest224
-    it "leaves in the folder of the index the files of its manifest only" $ \run ->
+    it "leaves in the folder of the index the files of its manifest and the folder of the follower only" $ \run ->
       run.names `shouldBe` joinedNames
     it "leaves a follower that answers every question as the index that the first build made at the best block" $ \run ->
       differences run.answers run.builds.answers240 `shouldBe` []
@@ -207,7 +207,7 @@ spec = aroundAll withBuilds $ do
           stopJoinAt step indexCopy node
           withFollower (followerSettings indexCopy) node Nothing (\follower -> withLayers follower everyAnswer)
         fmap (`differences` builds.answers240) answers `shouldBe` Right []
-      it ("after the step " <> show step <> " leaves, after the next start, the files of its manifest only") $ \builds -> do
+      it ("after the step " <> show step <> " leaves, after the next start, the files of its manifest and the folder of the follower only") $ \builds -> do
         names <- onCopy builds $ \indexCopy node -> do
           stopJoinAt step indexCopy node
           _ <- withFollower (followerSettings indexCopy) node Nothing (\_ -> pure ())
@@ -309,9 +309,10 @@ stopJoinAt step indexCopy node = do
   stopped <- try (withFollower settings node Nothing joinBeside)
   either (\Stopped -> pure ()) (\_ -> expectationFailure "the join ended before it stopped") stopped
 
--- | The files of the index after the folds to 224, before a join.
+-- | The files of the index after the folds to 224, before a join, and
+-- the folder of what the follower remembers.
 foldedNames :: [FilePath]
-foldedNames = ["addresses", "addresses-recent-224", "addresses-recent-224.keys", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids-recent-224", "txids-recent-224.keys", "txids.keys", "txs.dat"]
+foldedNames = ["addresses", "addresses-recent-224", "addresses-recent-224.keys", "addresses.keys", "blocks.dat", "follower", "manifest", "spenders.dat", "txids", "txids-recent-224", "txids-recent-224.keys", "txids.keys", "txs.dat"]
 
 -- | The files of the index of the first build.
 builtNames :: [FilePath]
@@ -331,9 +332,10 @@ sortedLeftovers =
     ("txids-recent-212.keys", False)
   ]
 
--- | The files of the index after a join at 224.
+-- | The files of the index after a join at 224, and the folder of what
+-- the follower remembers.
 joinedNames :: [FilePath]
-joinedNames = ["addresses-base-224", "addresses-base-224.keys", "blocks.dat", "manifest", "spenders.dat", "txids-base-224", "txids-base-224.keys", "txs.dat"]
+joinedNames = ["addresses-base-224", "addresses-base-224.keys", "blocks.dat", "follower", "manifest", "spenders.dat", "txids-base-224", "txids-base-224.keys", "txs.dat"]
 
 -- | A manifest of the first build, with the names that a join at 224
 -- gives its base files.

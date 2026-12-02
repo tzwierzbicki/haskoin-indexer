@@ -76,6 +76,9 @@ dependencies:
   - stm ^>= 2.5.3.1
   # The hash of a block as hex, in the manifest of the index
   - text ^>= 2.1.4
+  # The time of the system, to tell a file of the node that changed just
+  # before its stamp
+  - time ^>= 1.14
   - transformers ^>= 0.6.3.0
   # The reads of the node's files at a place, without the buffers of a
   # Handle. In the tests, a temporary folder.

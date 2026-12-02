@@ -17,19 +17,23 @@
 --
 -- 'withFollower' opens the index, repairs a fold that stopped
 -- ("Haskoin.Indexer.Follow.Fold"), walks the node's files once
--- ("Haskoin.Indexer.Follow.Watch"), and makes the summaries of the blocks
--- above the last settled block again: the tip layer lives in memory
--- only. 'followChain' then brings the layers up to date with the chain
--- that the node's files hold now: it reads the new records at the end of
--- the files, chooses the best chain ("Haskoin.Indexer.Follow.Chain"),
--- drops the blocks of the tip layer that left it, summarises the blocks
--- that joined it, and folds the lowest blocks into the settled files when
--- the tip layer holds 'foldSize' blocks more than the 'keep' that it
--- keeps. The blocks that join the chain take their transactions out of
--- the mempool layer, and the transactions that spend what they spend, in
--- the same publication: no answer counts a transaction in a block and in
--- the mempool. 'changeMempool' changes the mempool layer, in turn with
--- the calls.
+-- ("Haskoin.Indexer.Follow.Watch"), and makes the tip layer of the blocks
+-- above the last settled block again, which lives in memory only. What the
+-- start before remembered in the folder @follower@ of the index spares
+-- most of this work: the walk of the files of the node that kept their
+-- stamps ("Haskoin.Indexer.Follow.Remembered"), and the summaries of the
+-- blocks ("Haskoin.Indexer.Follow.Summaries"), which each call writes as
+-- it makes them. 'followChain' then brings the layers up to date with the
+-- chain that the node's files hold now: it reads the new records at the
+-- end of the files, chooses the best chain
+-- ("Haskoin.Indexer.Follow.Chain"), drops the blocks of the tip layer that
+-- left it, summarises the blocks that joined it, and folds the lowest
+-- blocks into the settled files when the tip layer holds 'foldSize' blocks
+-- more than the 'keep' that it keeps. The blocks that join the chain take
+-- their transactions out of the mempool layer, and the transactions that
+-- spend what they spend, in the same publication: no answer counts a
+-- transaction in a block and in the mempool. 'changeMempool' changes the
+-- mempool layer, in turn with the calls.
 --
 -- == Folds beside the calls
 --
@@ -105,6 +109,7 @@ module Haskoin.Indexer.Follow
     Joining (..),
     changeMempool,
     Followed (..),
+    Started (..),
 
     -- * Failures
     FollowFailure (..),
@@ -121,19 +126,24 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (first)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Int (Int64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..), Link (..), chainAbove, describeChainProblem)
 import Haskoin.Indexer.Follow.Fold (FoldStep, foldBlocks, removeUnnamed, undoStoppedFold)
 import Haskoin.Indexer.Follow.Join (DriveRoom, JoinStep (..), joinFiles, recentBytes, roomMargin)
-import Haskoin.Indexer.Follow.Watch (Seen (..), Watch, WatchFailure (..), describeWatchFailure, settleWatch, startWatch, updateWatch)
+import Haskoin.Indexer.Follow.Remembered (readRemembered, trustWindow, writeRemembered)
+import Haskoin.Indexer.Follow.Summaries (SummaryKey (..), keepSummaries, readSummary, removeSummaries, summaryPath, writeSummary)
+import Haskoin.Indexer.Follow.Watch (FirstWalk (..), Seen (..), Watch, WatchFailure (..), describeWatchFailure, settleWatch, startWatch, updateWatch)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
 import Haskoin.Indexer.Layers (Layers (..), NewBlock (..), blockTxsOf, indexBelow, settledLayers, summarise)
 import Haskoin.Indexer.Layers.Mempool (Mempool, afterBlock, mempoolSize)
-import Haskoin.Indexer.Layers.Tip (Below (..), Taken (..), Tip, TipBlock (..), addSummaries, dropAbove, takeOldest, tipBelow, tipBlocks)
+import Haskoin.Indexer.Layers.Tip (Below (..), Taken (..), Tip, TipBlock (..), addSummaries, dropAbove, takeOldest, tipBelow, tipBlocks, tipOutputCount, tipTxCount)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo, walksAtOnce)
-import Haskoin.Indexer.Scan.Summary (Summary)
+import Haskoin.Indexer.Scan.Summary (Summary (..))
 import Haskoin.Indexer.Settled.Index (Failure (..), Index (..), OpenFailure, Settings (..), describeFailure, describeOpenFailure, openIndex, reopenIndex)
+import System.Directory (doesFileExist)
 
 -- | How the follower works.
 data FollowSettings = FollowSettings
@@ -167,14 +177,22 @@ data FollowSettings = FollowSettings
     -- | the bytes that a join leaves free on the drive, beyond its files
     joinMargin :: !Int,
     -- | told each step of a join when it is done, as 'onFoldStep'
-    onJoinStep :: JoinStep -> IO ()
+    onJoinStep :: JoinStep -> IO (),
+    -- | The nanoseconds that the last change of a file of the node must be
+    -- older than its stamp for the next start to take it from the
+    -- remembered walk: 'trustWindow'.
+    trustAfter :: !Int64,
+    -- | Told what the start took from the folder @follower@ of the index
+    -- and what it made again: for a test, or a log.
+    onStart :: Started -> IO ()
   }
 
 -- | The settings of the follower of an index: a tip layer of 100 blocks,
 -- folds of 144 blocks, 16 blocks summarised together, 64 files of the
 -- node walked at once ('walksAtOnce'), a join when the recent files hold
--- 2 GiB, parts of 64 MiB in a join and a fold, and 1 GiB left free on the
--- drive.
+-- 2 GiB, parts of 64 MiB in a join and a fold, 1 GiB left free on the
+-- drive, and files of the node that changed in the last minute walked
+-- again at the next start.
 followSettings :: Settings -> FollowSettings
 followSettings index =
   FollowSettings
@@ -187,7 +205,9 @@ followSettings index =
       joinAt = 2 * 1024 * 1024 * 1024,
       partBytes = 64 * 1024 * 1024,
       joinMargin = roomMargin,
-      onJoinStep = \_ -> pure ()
+      onJoinStep = \_ -> pure (),
+      trustAfter = trustWindow,
+      onStart = \_ -> pure ()
     }
 
 -- | Why the follower stopped.
@@ -227,6 +247,19 @@ data Followed = Followed
     connected :: ![BlockHash],
     -- | the height of the last settled block after each fold
     folded :: ![BlockHeight]
+  }
+  deriving (Eq, Show)
+
+-- | What a start took from the folder @follower@ of the index, and what
+-- it made again.
+data Started = Started
+  { -- | the names of the node's files that it walked: all of them, but
+    -- those of the remembered walk whose stamp did not change
+    walked :: ![FilePath],
+    -- | the blocks whose summary it read from their file
+    summariesRead :: !Int,
+    -- | the blocks that it summarised
+    summarised :: !Int
   }
   deriving (Eq, Show)
 
@@ -276,7 +309,8 @@ withFollower settings node named action =
     stop follower = withMVar follower.lock $ \_ -> retire . (\now -> now.generation) =<< readTVarIO follower.current
 
 -- | Opens the index, repairs a fold that stopped, walks the node's files
--- and makes the tip layer.
+-- and makes the tip layer, with what the start before remembered, and
+-- remembers its walk for the next one.
 --
 -- 'withFollower' runs it as the start of a bracket, where a stop would
 -- otherwise wait for its end, the threads of its walks included: so what
@@ -297,14 +331,19 @@ start settings node named =
     prepare index current = do
       repaired <- lift (tryIO (undoStoppedFold settings.index.folder index.manifest))
       either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) repaired
-      watch <- withExceptT FilesRefused (ExceptT (startWatch settings.walkers node index.blocks))
+      memory <- lift (readRemembered settings.index.folder)
+      walk <- withExceptT FilesRefused (ExceptT (startWatch settings.walkers settings.trustAfter node index.blocks memory))
+      lift (writeRemembered settings.index.folder walk.remembered)
       follower <- lift $ do
-        watchRef <- newIORef watch
+        watchRef <- newIORef walk.watch
         lock <- newMVar ()
         folding <- newTVarIO 0
         joining <- newTVarIO False
         pure Follower {settings, node, kinds = addressKinds node.network, current, watch = watchRef, lock, folding, joining}
-      _ <- ExceptT (follow follower FoldInCall named)
+      (followed, fromFiles) <- ExceptT (followCounted follower FoldInCall named)
+      lift $ do
+        keepTipSummaries follower
+        settings.onStart Started {walked = walk.walked, summariesRead = fromFiles, summarised = length followed.connected - fromFiles}
       pure follower
 
 -- | Brings the layers up to date with the chain that the node's files hold
@@ -382,7 +421,16 @@ retire generation = do
 -- each fold and at the end. A chain that leaves a block that a fold
 -- beside writes is refused.
 follow :: Follower -> Folds -> Maybe BlockHash -> IO (Either FollowFailure Followed)
-follow follower folds named = runExceptT $ do
+follow follower folds named = fmap fst <$> followCounted follower folds named
+
+-- | 'follow', and the count of the blocks that joined the chain whose
+-- summary was read from its file ("Haskoin.Indexer.Follow.Summaries").
+-- A block takes the summary of its file only while each block before it
+-- took one, or was summarised, so that its numbers can be checked
+-- against those of the block below it; the others are summarised in
+-- batches, which stop before a block whose summary has a file.
+followCounted :: Follower -> Folds -> Maybe BlockHash -> IO (Either FollowFailure (Followed, Int))
+followCounted follower folds named = runExceptT $ do
   layers <- lift (readLayers follower)
   watch <- lift (readIORef follower.watch)
   links <- except (first ChainRefused (chainAbove layers.settled.blocks watch named))
@@ -397,18 +445,88 @@ follow follower folds named = runExceptT $ do
   -- Evaluated before the batches, which would otherwise hold the tip
   -- layer before them
   disconnected <- lift (evaluate (force (reverse (drop common held))))
-  final <- foldlM' addBatch (Progress kept []) (chunks follower.settings.batch added)
-  lift (publish follower final.layers)
-  pure Followed {disconnected, connected = [link.block.hash | link <- added], folded = final.folded}
+  final <- addLinks (Progress kept [] 0) added
+  lift (publish follower final.layers >> removeSummaries index disconnected)
+  pure (Followed {disconnected, connected = [link.block.hash | link <- added], folded = final.folded}, final.fromFiles)
   where
+    index = follower.settings.index.folder
+    addLinks now [] = pure now
+    addLinks now links = do
+      (stored, rest) <- lift (storedSummaries index now.layers links)
+      withStored <- if null stored then pure now else grow now now.layers.mempool stored (length stored)
+      (part, later) <- lift (nextBatch follower (mempoolSize withStored.layers.mempool == 0) rest)
+      summarised <- if null part then pure withStored else addBatch withStored part
+      addLinks summarised later
     addBatch now part = do
       blocks <- readBlocks follower part
       summaries <- withExceptT BlockRefused (summarise now.layers follower.kinds blocks)
+      lift (mapM_ (\(link, summary) -> writeSummary index (summaryKey link) summary) (zip part summaries))
       mempool <- except (first BlockRefused (mempoolAfter now.layers.mempool (zip blocks summaries)))
-      let grown = Layers {settled = now.layers.settled, tip = addSummaries (zip [link.block.hash | link <- part] summaries) now.layers.tip, mempool}
+      grow now mempool (zip part summaries) 0
+    -- The layers with blocks that joined the chain, each with its summary,
+    -- so many of them read from their file, and the folds that fall due
+    grow now mempool added fromFiles = do
+      let tip = addSummaries [(link.block.hash, summary) | (link, summary) <- added] now.layers.tip
+          grown = Progress {layers = Layers {settled = now.layers.settled, tip, mempool}, folded = now.folded, fromFiles = now.fromFiles + fromFiles}
       case folds of
-        FoldInCall -> foldDue follower (Progress grown now.folded)
-        FoldBeside -> pure (Progress grown now.folded)
+        FoldInCall -> foldDue follower grown
+        FoldBeside -> pure grown
+
+-- | The summaries that the files of the follower hold for the first
+-- links, in their order, while each holds the key of its link and
+-- follows the block below it; and the links after them. None while the
+-- mempool layer has a transaction: a block that joins the chain then
+-- takes its transactions out of the mempool, which needs its bytes.
+storedSummaries :: FilePath -> Layers -> [Link] -> IO ([(Link, Summary)], [Link])
+storedSummaries index layers links
+  | mempoolSize layers.mempool > 0 = pure ([], links)
+  | otherwise = go (tipTxCount layers.tip) (tipOutputCount layers.tip) links
+  where
+    go _ _ [] = pure ([], [])
+    go firstTx firstOutput (link : rest) =
+      readSummary index (summaryKey link) >>= \case
+        Just summary
+          | follows summary.entry ->
+              first ((link, summary) :) <$> go (firstTx + summary.entry.txCount) (firstOutput + fromIntegral summary.entry.outputCount) rest
+          where
+            follows entry =
+              entry.header == link.block.header
+                && entry.firstTx == firstTx
+                && entry.firstOutput == firstOutput
+                && fromIntegral entry.txCount == link.block.txCount
+                && entry.work == link.work
+        _ -> pure ([], link : rest)
+
+-- | The links of the next batch to summarise, and those after it: the
+-- first link, and the links after it up to the size of a batch, but not
+-- from one whose summary has a file, when the summaries of the files are
+-- read.
+nextBatch :: Follower -> Bool -> [Link] -> IO ([Link], [Link])
+nextBatch follower reading links = case links of
+  [] -> pure ([], [])
+  link : rest
+    | reading -> do
+        present <- mapM (\later -> doesFileExist (summaryPath follower.settings.index.folder later.block.hash)) (take (size - 1) rest)
+        let more = length (takeWhile not present)
+        pure (link : take more rest, drop more rest)
+    | otherwise -> pure (splitAt size links)
+  where
+    size = max 1 follower.settings.batch
+
+-- | What the summary of the block of a link is a function of.
+summaryKey :: Link -> SummaryKey
+summaryKey link = SummaryKey {hash = link.block.hash, block = link.block.place, undo = link.undo}
+
+-- | Deletes the files of the summaries of the blocks that are not in the
+-- tip layer, at the end of a start: those that a stop left.
+keepTipSummaries :: Follower -> IO ()
+keepTipSummaries follower = do
+  layers <- readLayers follower
+  keepSummaries follower.settings.index.folder [block.hash | block <- tipBlocks layers.tip]
+
+-- | Deletes the files of the summaries of the blocks that a fold settled.
+removeSettled :: Follower -> Taken -> IO ()
+removeSettled follower taken = removeSummaries follower.settings.index.folder [block.hash | block <- taken.blocks]
 
 -- | The mempool after blocks joined the chain, in their order: without
 -- their transactions, nor those that spend what they spend. The blocks
@@ -420,24 +538,13 @@ mempoolAfter mempool blocks
   where
     afterOne pool (block, summary) = either (Left . NodeDefect block.place) (\txs -> Right (afterBlock txs pool)) (blockTxsOf block summary)
 
--- | The layers so far, and the heights of the folds made.
+-- | The layers so far, the heights of the folds made, and the count of
+-- the blocks whose summary was read from its file.
 data Progress = Progress
   { layers :: !Layers,
-    folded :: ![BlockHeight]
+    folded :: ![BlockHeight],
+    fromFiles :: !Int
   }
-
--- | A fold left of a list, in a monad.
-foldlM' :: (Monad m) => (b -> a -> m b) -> b -> [a] -> m b
-foldlM' step = go
-  where
-    go acc [] = pure acc
-    go acc (x : xs) = step acc x >>= \next -> next `seq` go next xs
-
--- | Lists of so many items, the last one shorter.
-chunks :: Int -> [a] -> [[a]]
-chunks size items = case splitAt (max 1 size) items of
-  ([], _) -> []
-  (part, rest) -> part : chunks size rest
 
 -- | The blocks of links, with their undo records, read from the node's
 -- files.
@@ -467,8 +574,8 @@ foldDue follower progress
       written <- lift (tryIO (foldBlocks settings.index.folder layers.settled.manifest settings.partBytes taken settings.onFoldStep))
       manifest <- either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) written
       folded <- ExceptT (switchIndex follower layers.settled manifest left layers.mempool)
-      lift (settleWatchOf follower folded)
-      foldDue follower (Progress folded (progress.folded <> [manifest.height]))
+      lift (settleWatchOf follower folded >> removeSettled follower taken)
+      foldDue follower (Progress folded (progress.folded <> [manifest.height]) progress.fromFiles)
 
 -- | The watch after a fold, with the blocks that the fold settled.
 -- Evaluated now: a fold of the start would otherwise hold the table of
@@ -504,7 +611,7 @@ foldBeside follower = (begin >>= maybe (pure (Right Nothing)) write) `finally` a
         unless (map hashOf still.blocks == map hashOf taken.blocks) $
           throwE (FoldRefused "the blocks that the fold wrote are no longer the lowest blocks of the tip layer")
         folded <- ExceptT (switchIndex follower now.settled manifest left now.mempool)
-        lift (atomically (writeTVar follower.folding 0) >> settleWatchOf follower folded)
+        lift (atomically (writeTVar follower.folding 0) >> settleWatchOf follower folded >> removeSettled follower taken)
         pure (Just manifest.height)
     hashOf :: TipBlock -> BlockHash
     hashOf block = block.hash

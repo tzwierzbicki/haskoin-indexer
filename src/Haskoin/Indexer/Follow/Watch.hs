@@ -34,6 +34,18 @@
 -- files were replaced, is refused there (edge case 12 of
 -- @architecture.md@), and the index must be built again.
 --
+-- With the walk that the start before remembered
+-- ("Haskoin.Indexer.Follow.Remembered"), 'startWatch' walks only the
+-- files whose stamp changed, and takes the records of the others from
+-- the remembered walk, as if it had walked them: the same rules choose
+-- the records that it keeps and the settled blocks that it finds. A
+-- settled block that the remembered walk checked, in a file whose stamp
+-- did not change, is where it was. The blocks that a fold settled since
+-- are among the records of the remembered walk, and are checked as those
+-- of a walk. The undo records that fit a block of a file whose block
+-- file and undo file both kept their stamps are those that the
+-- remembered walk found: their checksums are not computed again.
+--
 -- 'updateWatch' walks again, from where the last walk ended, the last
 -- block file and the files after it, the last undo file and the files
 -- after it, and the undo files of the blocks that have no undo record yet:
@@ -59,6 +71,7 @@ module Haskoin.Indexer.Follow.Watch
     Watch (..),
     WatchFailure (..),
     describeWatchFailure,
+    FirstWalk (..),
     startWatch,
     updateWatch,
     settleWatch,
@@ -72,23 +85,26 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Bifunctor (first)
 import Data.Bits (shiftL, (.|.))
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
-import Data.IntSet qualified as IntSet
-import Data.Map.Strict (Map)
-import Data.Map.Strict qualified as Map
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (isRight)
+import Data.Int (Int64)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.List (sortOn)
-import Data.Maybe (fromMaybe, isJust, isNothing)
-import Data.Vector.Unboxed qualified as VU
-import Data.Set qualified as Set
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, isNothing)
 import Data.Serialize (decode)
+import Data.Set qualified as Set
+import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight)
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, heightOfHash)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, heightOfHash, placeFilesAt, placesAt, placesDigest)
+import Haskoin.Indexer.Follow.Remembered (NodeKey, Remembered (..), RememberedFile (..), forgotten, nodeKeyOf, trusted, usableFor)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Node.BlockFiles (BlockRecord (..), End (..), File (..), FileError (..), Place (..), Walk (..), blockRecordsFrom)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, fileNumbers, pooled, readUndo, withNodeFile)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), FileStamp, Kind (..), fileName, fileNumbers, fileStamps, pooled, readUndo, withNodeFile)
 import Haskoin.Indexer.Node.UndoFiles (UndoRecord (..), checkUndo, checksumSize, undoRecordsFrom)
 import Text.Printf (printf)
 
@@ -140,50 +156,196 @@ describeWatchFailure = \case
   FileShrank path -> path <> " is shorter than when it was read: the node's files were replaced."
   NodeUnreadable why -> "The node's files cannot be read: " <> why
 
--- | The first walk of every file: see the head of the module. The table
--- of blocks gives the settled blocks, which are checked and not kept.
-startWatch :: Int -> BlocksFolder -> Blocks -> IO (Either WatchFailure Watch)
-startWatch readers folder blocks = runExceptT $ do
-  -- The place of each settled block and of its undo record, by height,
-  -- each record of the table decoded once; an undo place of no byte for
-  -- the first block, which has none
-  let (blockPlaces, undoPlaces) = VU.unzip (VU.generate (blockCount blocks) placesAt)
-      placesAt height = maybe (nowhere, nowhere) (\entry -> (entry.block, fromMaybe nowhere entry.undo)) (blockAt blocks (fromIntegral height))
-      nowhere = Place {file = 0, offset = 0, size = 0}
-      -- The settled block of each undo place
-      owners = IntMap.fromList [(placeKey place, height) | (height, place) <- zip [0 ..] (VU.toList undoPlaces), place.size > 0]
-      ownedBy record = IntMap.lookup (placeKey record.place) owners
-      -- Of the undo records of a file: the settled blocks whose place
-      -- they are at, and the others
-      sortUndo walked = (IntSet.fromList [height | record <- walked, Just height <- [ownedBy record], undoPlaces VU.! height == record.place], [record | record <- walked, isNothing (ownedBy record)])
-      -- Of the blocks of a file: the settled blocks at their place, and
-      -- the others
-      sortBlocks walked =
-        let settled = [(record, heightOfHash blocks (hashOf record)) | record <- walked]
-         in ( IntSet.fromList [fromIntegral height | (record, Just height) <- settled, blockPlaces VU.! fromIntegral height == record.place],
-              [record | (record, Nothing) <- settled]
-            )
-  undoWalks <- walkFiles readers folder UndoFile (undoWalk folder) undoEnd sortUndo . map (,0) =<< lift (fileNumbers folder UndoFile)
-  blockWalks <- walkFiles readers folder BlockFile (blockWalk folder) blockEnd sortBlocks . map (,0) =<< lift (fileNumbers folder BlockFile)
-  let placed = IntSet.unions [found | (_, (found, _), _) <- blockWalks]
-      undoPlaced = IntSet.unions [found | (_, (found, _), _) <- undoWalks]
-      moved =
-        [(height, blockPlaces VU.! height) | height <- heights, not (IntSet.member height placed)]
-          <> [(height, place) | height <- heights, let place = undoPlaces VU.! height, place.size > 0, not (IntSet.member height undoPlaced)]
-  case moved of
-    (height, place) : _ -> throwE (SettledMoved (fromIntegral height) place)
-    [] -> pure ()
-  let started =
-        Watch
-          { blockEnds = IntMap.fromList [(number, end) | (number, _, end) <- blockWalks],
-            undoEnds = IntMap.fromList [(number, end) | (number, _, end) <- undoWalks],
-            seen = Map.empty,
-            undo = Map.empty,
-            records = IntMap.empty
-          }
-  addRecords folder (concat [fresh | (_, (_, fresh), _) <- blockWalks]) (concat [fresh | (_, (_, fresh), _) <- undoWalks]) started
+-- | What the first walk of a start found.
+data FirstWalk = FirstWalk
+  { watch :: !Watch,
+    -- | what the next start may take from this walk
+    remembered :: !Remembered,
+    -- | the names of the files that the start walked: every file of the
+    -- node when it had no remembered walk
+    walked :: ![FilePath]
+  }
+
+-- | The first walk of every file, with the walk that the start before
+-- remembered, if any: see the head of the module. The table of blocks
+-- gives the settled blocks, which are checked and not kept. The window
+-- is the one of 'Haskoin.Indexer.Follow.Remembered.trusted', in
+-- nanoseconds.
+startWatch :: Int -> Int64 -> BlocksFolder -> Blocks -> Maybe Remembered -> IO (Either WatchFailure FirstWalk)
+startWatch readers window folder blocks memory = runExceptT $ do
+  node <- lift (nodeKeyOf folder)
+  let past = case memory of
+        Just usable | usableFor node blocks usable -> usable
+        _ -> forgotten node
+  (undoTime, undoStamps) <- lift (fileStamps readers folder UndoFile)
+  let undoKept = keptFiles past.undoFiles undoStamps
+      owners = ownersOf blocks past undoKept
+  undoWalks <- walkFiles readers folder UndoFile (undoWalk folder) undoEnd (sortUndo blocks owners) (toWalk undoStamps undoKept)
+  -- Evaluated before the walks of the block files, so that these do not
+  -- hold the owners of the settled undo records: 60 MB on mainnet
+  undoFiles <- lift (evaluate (joinWalks (sortUndo blocks owners) undoKept undoWalks))
+  -- Listed after the walks of the undo files: see the head of the module
+  (blockTime, blockStamps) <- lift (fileStamps readers folder BlockFile)
+  let blockKept = keptFiles past.blockFiles blockStamps
+  blockWalks <- walkFiles readers folder BlockFile (blockWalk folder) blockEnd (sortBlocks blocks) (toWalk blockStamps blockKept)
+  let blockFiles = joinWalks (sortBlocks blocks) blockKept blockWalks
+      vouched = Vouched {below = past.settled, blockFiles = fileSet blockKept, undoFiles = fileSet undoKept}
+  mapM_ (throwE . uncurry SettledMoved) (firstMoved blocks vouched (foundIn blockFiles) (foundIn undoFiles))
+  watch <- firstWatch folder past (IntMap.keysSet (IntMap.intersection blockKept undoKept)) blockFiles undoFiles
+  let stored stamps time = IntMap.fromList [(number, stamp) | (number, Just stamp) <- stamps, trusted window time stamp]
+      remembered = rememberWalk node blocks past watch (stored blockStamps blockTime) (stored undoStamps undoTime) blockFiles undoFiles
+  pure
+    FirstWalk
+      { watch,
+        remembered,
+        walked = [fileName UndoFile number | (number, _, _) <- undoWalks] <> [fileName BlockFile number | (number, _, _) <- blockWalks]
+      }
   where
-    heights = [0 .. blockCount blocks - 1]
+    toWalk stamps kept = [(number, 0) | (number, _) <- stamps, IntMap.notMember number kept]
+    fileSet kept = VU.generate (maybe 0 ((+ 1) . fst) (IntMap.lookupMax kept)) (`IntMap.member` kept)
+    foundIn files = IntSet.unions [walked.found | walked <- IntMap.elems files]
+
+-- | The files of a kind that a remembered walk holds and whose stamp is
+-- the one that it remembers: their records are those of the remembered
+-- walk.
+keptFiles :: IntMap (RememberedFile record) -> [(Int, Maybe FileStamp)] -> IntMap (RememberedFile record)
+keptFiles remembered stamps = IntMap.fromList [(number, file) | (number, Just stamp) <- stamps, Just file <- [IntMap.lookup number remembered], file.stamp == stamp]
+
+-- | The settled blocks whose undo record a file that the start reads may
+-- hold, by the key of the place of the record: those of the undo files
+-- that it walks, and those that the remembered walk did not check. On a
+-- start without a remembered walk, every settled block with undo data.
+ownersOf :: Blocks -> Remembered -> IntMap (RememberedFile UndoRecord) -> IntMap Int
+ownersOf blocks past kept =
+  IntMap.fromList
+    [ (placeKey place, height)
+    | height <- [0 .. blockCount blocks - 1],
+      let (_, undoFile, hasUndo) = placeFilesAt blocks height,
+      hasUndo && (height >= past.settled || IntMap.notMember undoFile kept),
+      Just place <- [snd (placesAt blocks height)]
+    ]
+
+-- | What the walk of a file gave, or the remembered walk gives of it.
+data Walked record = Walked
+  { -- | the settled blocks whose block or undo record is at its place in
+    -- the file, by height
+    found :: !IntSet,
+    -- | the other records, in the order of the file
+    kept :: ![record],
+    -- | where its next record starts
+    end :: !Int
+  }
+
+-- | Of the undo records of a file: the settled blocks whose place they
+-- are at, and the others, which no settled block has. The owners are
+-- those of 'ownersOf'.
+sortUndo :: Blocks -> IntMap Int -> [UndoRecord] -> (IntSet, [UndoRecord])
+sortUndo blocks owners walked =
+  ( IntSet.fromList [height | record <- walked, Just height <- [ownedBy record], snd (placesAt blocks height) == Just record.place],
+    [record | record <- walked, isNothing (ownedBy record)]
+  )
+  where
+    ownedBy record = IntMap.lookup (placeKey record.place) owners
+
+-- | Of the blocks of a file: the settled blocks at their place, and the
+-- others, which the table of blocks does not hold.
+sortBlocks :: Blocks -> [BlockRecord] -> (IntSet, [BlockRecord])
+sortBlocks blocks walked =
+  ( IntSet.fromList [fromIntegral height | (record, Just height) <- settled, fst (placesAt blocks (fromIntegral height)) == record.place],
+    [record | (record, Nothing) <- settled]
+  )
+  where
+    settled = [(record, heightOfHash blocks (hashOf record)) | record <- walked]
+
+-- | The files of a kind, by number: those that the start walked, and the
+-- others from the remembered walk, sorted as the start sorts a walk.
+-- Evaluated whole with the map: the records kept hold nothing of the
+-- sorting.
+joinWalks :: (NFData record) => ([record] -> (IntSet, [record])) -> IntMap (RememberedFile record) -> [(Int, (IntSet, [record]), Int)] -> IntMap (Walked record)
+joinWalks sortRecords kept walks =
+  IntMap.union
+    (IntMap.fromList [(number, Walked {found, kept = force records, end}) | (number, (found, records), end) <- walks])
+    (IntMap.map (\file -> let (found, records) = sortRecords file.records in Walked {found, kept = force records, end = file.end}) kept)
+
+-- | What a remembered walk vouches for: the settled blocks below a height
+-- whose block file, or undo file, kept its stamp, by the number of the
+-- file.
+data Vouched = Vouched
+  { below :: !Int,
+    blockFiles :: !(VU.Vector Bool),
+    undoFiles :: !(VU.Vector Bool)
+  }
+
+-- | The first settled block, from the lowest, that is not where the table
+-- of blocks says, with its place or the place of its undo record: neither
+-- vouched for, nor found by the start at that place. Each block of the
+-- table is looked at, from the numbers of its files only when a
+-- remembered walk vouches for it: 0.01 s on mainnet.
+firstMoved :: Blocks -> Vouched -> IntSet -> IntSet -> Maybe (BlockHeight, Place)
+firstMoved blocks vouched blocksFound undoFound = go 0
+  where
+    go height
+      | height >= blockCount blocks = Nothing
+      | not blockThere = Just (fromIntegral height, block)
+      | not undoThere = Just (fromIntegral height, maybe block id undo)
+      | otherwise = go (height + 1)
+      where
+        (blockFile, undoFile, hasUndo) = placeFilesAt blocks height
+        old = height < vouched.below
+        blockThere = (old && vouchedFor vouched.blockFiles blockFile) || IntSet.member height blocksFound
+        undoThere = not hasUndo || (old && vouchedFor vouched.undoFiles undoFile) || IntSet.member height undoFound
+        (block, undo) = placesAt blocks height
+    vouchedFor files number = maybe False id (files VU.!? number)
+
+-- | The watch of the first walk: the blocks of every file that the table
+-- does not hold, in the order of the files, the undo records that no
+-- settled block has, and the undo records that fit each block. These
+-- are the ones of the remembered walk for a block whose block file and
+-- undo file kept their stamps, as the walk paired every record of these
+-- files; the checksums of the others are computed.
+firstWatch :: BlocksFolder -> Remembered -> IntSet -> IntMap (Walked BlockRecord) -> IntMap (Walked UndoRecord) -> ExceptT WatchFailure IO Watch
+firstWatch folder past unchanged blockFiles undoFiles = do
+  let seen = Map.fromList [(hashOf record, seenOf record) | record <- reverse (concatMap (\file -> file.kept) (IntMap.elems blockFiles)), Right _ <- [headerOf record]]
+      records = [record | file <- IntMap.elems undoFiles, record <- file.kept]
+      held = Set.fromList [record.place | record <- records]
+      -- The blocks whose pairings the remembered walk has, with these
+      reused = Map.fromList [(block.hash, places) | block <- Map.elems seen, IntSet.member block.place.file unchanged, Just places <- [Map.lookup block.place past.pairings]]
+      fresh = Map.withoutKeys seen (Map.keysSet reused)
+      index = blocksByFile fresh
+  paired <- pairRecords folder [(record, candidatesIn index record) | record <- records]
+  pure
+    Watch
+      { blockEnds = IntMap.map (\file -> file.end) blockFiles,
+        undoEnds = IntMap.map (\file -> file.end) undoFiles,
+        seen,
+        undo = undoPlaces (Map.toList (Map.map (filter (`Set.member` held)) reused) <> paired),
+        records = IntMap.fromListWith (<>) [(record.place.file, [record]) | record <- records]
+      }
+
+-- | What the next start may take from this one: the files whose stamp
+-- vouches for their bytes, with their records, and the undo records that
+-- fit the blocks of those of them whose block file and undo file are
+-- both there. The table that it checked is the table of the start.
+rememberWalk :: NodeKey -> Blocks -> Remembered -> Watch -> IntMap FileStamp -> IntMap FileStamp -> IntMap (Walked BlockRecord) -> IntMap (Walked UndoRecord) -> Remembered
+rememberWalk node blocks past watch blockStamps undoStamps blockFiles undoFiles =
+  Remembered
+    { node,
+      settled = blockCount blocks,
+      -- The digest that made the remembered walk usable, when the table
+      -- did not grow since
+      digest = if past.settled == blockCount blocks && past.settled > 0 then past.digest else maybe mempty id (placesDigest blocks (blockCount blocks)),
+      blockFiles = IntMap.intersectionWith remembered blockStamps blockFiles,
+      undoFiles = IntMap.intersectionWith remembered undoStamps undoFiles,
+      pairings =
+        Map.fromList
+          [ (block.place, Map.findWithDefault [] block.hash watch.undo)
+          | block <- Map.elems watch.seen,
+            IntMap.member block.place.file blockStamps,
+            IntMap.member block.place.file undoStamps
+          ]
+    }
+  where
+    remembered stamp file = RememberedFile {stamp, end = file.end, records = file.kept}
 
 -- | A walk again of the files where the node writes: see the head of the
 -- module. The table of blocks gives the settled blocks, which are not
@@ -232,26 +394,53 @@ addRecords :: BlocksFolder -> [BlockRecord] -> [UndoRecord] -> Watch -> ExceptT 
 addRecords folder fresh new watch = do
   let newBlocks = Map.fromList [(hashOf record, seenOf record) | record <- reverse fresh, Right _ <- [headerOf record]]
       allBlocks = Map.union watch.seen newBlocks
-      byFile blocks = Map.fromListWith (<>) [((block.place.file, block.txCount), [block]) | block <- Map.elems blocks]
-      candidates blocks record = Map.findWithDefault [] (record.place.file, record.txCount + 1) (byFile blocks)
-      trials = [(record, candidates allBlocks record) | record <- new] <> [(record, candidates newBlocks record) | record <- concat (IntMap.elems watch.records)]
-  paired <- forM [trial | trial@(_, blocks) <- trials, not (null blocks)] $ \(record, blocks) -> do
-    bytes <- ExceptT (first (NodeUnreadable . show) <$> tryIO (readUndo folder record.place))
-    pure [(block.hash, [record.place]) | block <- blocks, isRight (checkUndo block.header.prev bytes)]
+      everyBlock = blocksByFile allBlocks
+      newOnes = blocksByFile newBlocks
+      trials = [(record, candidatesIn everyBlock record) | record <- new] <> [(record, candidatesIn newOnes record) | record <- concat (IntMap.elems watch.records)]
+  paired <- pairRecords folder trials
   pure
     Watch
       { blockEnds = watch.blockEnds,
         undoEnds = watch.undoEnds,
         seen = allBlocks,
-        undo = Map.map (sortOn (\place -> place.offset) . nubOrd) (Map.unionWith (<>) watch.undo (Map.fromListWith (<>) (concat paired))),
+        undo = Map.unionWith (\before more -> sortOn (\place -> place.offset) (nubOrd (before <> more))) watch.undo (undoPlaces paired),
         records = IntMap.unionWith (<>) watch.records (IntMap.fromListWith (<>) [(record.place.file, [record]) | record <- new])
       }
-  where
-    seenOf record = case headerOf record of
-      Right header -> Seen {hash = hashOf record, header, place = record.place, txCount = record.txCount}
-      -- Never: only records whose header decodes are kept
-      Left _ -> error "a block header that does not decode"
-    headerOf record = decode record.header :: Either String BlockHeader
+
+-- | The blocks by the number of their file and the count of their
+-- transactions: an undo record can fit only those of the file of its
+-- number with one transaction more than its entries ('candidatesIn').
+blocksByFile :: Map BlockHash Seen -> Map (Int, Int) [Seen]
+blocksByFile blocks = Map.fromListWith (<>) [((block.place.file, block.txCount), [block]) | block <- Map.elems blocks]
+
+-- | The blocks that an undo record can fit.
+candidatesIn :: Map (Int, Int) [Seen] -> UndoRecord -> [Seen]
+candidatesIn byFile record = Map.findWithDefault [] (record.place.file, record.txCount + 1) byFile
+
+-- | Each block that an undo record fits, by its checksum, with the place
+-- of the record: each record that has a candidate is read once.
+pairRecords :: BlocksFolder -> [(UndoRecord, [Seen])] -> ExceptT WatchFailure IO [(BlockHash, [Place])]
+pairRecords folder trials =
+  fmap concat . forM [trial | trial@(_, blocks) <- trials, not (null blocks)] $ \(record, blocks) -> do
+    bytes <- ExceptT (first (NodeUnreadable . show) <$> tryIO (readUndo folder record.place))
+    pure [(block.hash, [record.place]) | block <- blocks, isRight (checkUndo block.header.prev bytes)]
+
+-- | The undo places of each block that has some, in the order of their
+-- file, once each.
+undoPlaces :: [(BlockHash, [Place])] -> Map BlockHash [Place]
+undoPlaces paired = Map.map (sortOn (\place -> place.offset) . nubOrd) (Map.filter (not . null) (Map.fromListWith (<>) paired))
+
+-- | A block of a walk, as the watch keeps it. Only records whose header
+-- decodes are kept.
+seenOf :: BlockRecord -> Seen
+seenOf record = case headerOf record of
+  Right header -> Seen {hash = hashOf record, header, place = record.place, txCount = record.txCount}
+  -- Never: only records whose header decodes are kept
+  Left _ -> error "a block header that does not decode"
+
+-- | The header of a block of a walk.
+headerOf :: BlockRecord -> Either String BlockHeader
+headerOf record = decode record.header
 
 -- | The hash of a block of a walk, from its header, with the kernel.
 hashOf :: BlockRecord -> BlockHash

@@ -48,6 +48,10 @@ formats themselves are in the module headers and in
   allocates 2 kB at each `hSeek` and `hGet`.
 - A test that writes bytes as a Haskell string: `"\x00f"` is one
   character, not two. Write hex and decode it.
+- A `-reindex` of a node that is not pruned writes each undo file again
+  from offset 0, in place (`FindUndoPos` starts at the wiped undo size):
+  the size may stay, only the times change. `CleanupBlockRevFiles`
+  deletes them only with `-prune` (Bitcoin Core 32.1, `blockstorage.cpp`).
 
 ## Not checked
 

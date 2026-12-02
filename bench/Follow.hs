@@ -5,7 +5,7 @@
 -- a node's blocks folder and an index: a tool of the developers. It
 -- prints one fact a line, as @name: value@.
 --
--- > follow BLOCKS INDEX [--best HASH] [--then HASH]... [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]
+-- > follow BLOCKS INDEX [--best HASH] [--then HASH]... [--start] [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]
 --
 -- It opens the index alone, then walks the node's files alone, then
 -- starts the follower, which repairs a fold that stopped, walks the
@@ -13,7 +13,12 @@
 -- when the tip layer is long enough: the time of each, the time of each
 -- step of a fold, and the memory that the tip layer adds to the open
 -- index, and the sizes of the files that a fold writes whole: its journal
--- and the recent files. @--best@ names the best block of the start, which is the one
+-- and the recent files. The start prints how many files of the node it
+-- walked, and how many summaries it read from the folder @follower@ of
+-- the index and made again: a second run on the same index times a
+-- restart, which takes what the first one remembered. @--start@ times the
+-- start alone: without the index opened alone and the walk alone before
+-- it, which fill the cache of the system. @--best@ names the best block of the start, which is the one
 -- with the most work without it. Each @--then@ is a call of the follower
 -- with the best block of this hash, timed: a hash one block above the
 -- best block of the start measures a new block, and the same hash an
@@ -92,14 +97,18 @@ main = do
       defaults = followSettings index
       settings = defaults {keep = run.tipKeep, foldSize = run.tipFold, joinAt = 1, partBytes = maybe defaults.partBytes id run.parts}
   -- The index alone, and the walk of the node's files alone
-  opening <- getMonotonicTime
-  alone <- orOpenFailure . withIndex index node $ \opened -> do
-    seconds "index opened alone (s)" . subtract opening =<< getMonotonicTime
-    live <- liveBytes
-    (walked, walkTime) <- timed (startWatch settings.walkers node opened.blocks)
-    either (die . describeWatchFailure) (const (pure ())) walked
-    seconds "first walk of the node's files (s)" walkTime
-    pure (live, opened.manifest.height)
+  alone <-
+    if run.startOnly
+      then pure (0, 0)
+      else do
+        opening <- getMonotonicTime
+        orOpenFailure . withIndex index node $ \opened -> do
+          seconds "index opened alone (s)" . subtract opening =<< getMonotonicTime
+          live <- liveBytes
+          (walked, walkTime) <- timed (startWatch settings.walkers settings.trustAfter node opened.blocks Nothing)
+          either (die . describeWatchFailure) (const (pure ())) walked
+          seconds "first walk of the node's files (s)" walkTime
+          pure (live, opened.manifest.height)
   line "settled height" (snd alone)
   line "memory of the open index alone: live data (bytes)" (fst alone)
   -- The start of the follower, with the time of each step of its folds
@@ -129,7 +138,12 @@ main = do
         from <- readIORef joinFrom
         printf "join step %s done at (s): %.2f\n" (show step) (now - from)
         line "  free on the drive (bytes)" =<< freeBytes run.folder
-  result <- withFollower settings {onFoldStep = noted, onJoinStep = joinStep} node run.best $ \follower -> do
+  let started :: Started -> IO ()
+      started facts = do
+        line "files of the node walked at the start" (length facts.walked)
+        line "summaries read from their files at the start" facts.summariesRead
+        line "blocks summarised at the start" facts.summarised
+  result <- withFollower settings {onFoldStep = noted, onJoinStep = joinStep, onStart = started} node run.best $ \follower -> do
     seconds "start of the follower (s)" . subtract began =<< getMonotonicTime
     foldSteps began
     describeLayers follower
@@ -153,7 +167,7 @@ main = do
     line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
   either (die . describeFollowFailure) pure result
   where
-    usage = "follow BLOCKS INDEX [--best HASH] [--then HASH]... [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]"
+    usage = "follow BLOCKS INDEX [--best HASH] [--then HASH]... [--start] [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]"
     orOpenFailure action = action >>= either (die . describeOpenFailure) pure
 
 -- | The calls of @--then@ with the fold beside them: see the head of the
@@ -302,13 +316,14 @@ data Run = Run
     hashAt :: Maybe BlockHeight,
     compare :: Maybe FilePath,
     beside :: Bool,
+    startOnly :: Bool,
     join :: Bool,
     parts :: Maybe Int
   }
 
 -- | The run of a command line.
 options :: [String] -> Maybe Run
-options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing, beside = False, join = False, parts = Nothing} rest
+options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing, beside = False, startOnly = False, join = False, parts = Nothing} rest
   where
     go run = \case
       [] -> Just run {thens = reverse run.thens}
@@ -318,6 +333,7 @@ options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens
       "--fold" : n : more -> go run {tipFold = read n} more
       "--compare" : other : more -> go run {compare = Just other} more
       "--beside" : more -> go run {beside = True} more
+      "--start" : more -> go run {startOnly = True} more
       "--join" : more -> go run {join = True} more
       "--parts" : n : more -> go run {parts = Just (read n)} more
       "--hash-at" : height : more -> go run {hashAt = Just (read height)} more

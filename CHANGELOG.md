@@ -104,3 +104,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   goes on, when the node is another release or not Bitcoin Core. The
   README says how to configure the node, with one network or two on one
   machine.
+- A restart in 0.8 to 1.8 seconds on mainnet, instead of 5 to 16: the
+  indexer keeps, in the folder `follower` of the index, its walk of the
+  node's files with the stamp of each file, and the summary of each block
+  above the settled ones. A start walks again only the files that
+  changed, and summarises only the blocks whose file is missing or wrong.
+  A file that cannot be read, or that belongs to another node folder or
+  another index, costs one slow start, never an error.

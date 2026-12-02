@@ -53,6 +53,14 @@
 -- survey of a mainnet node of 913,000 blocks took 3.3 GB when it kept
 -- lists and maps.
 --
+-- == Whether a file changed
+--
+-- 'fileStamps' gives what the system says of each file of a kind: its
+-- device, its inode, its size and the times of its last changes. The
+-- follower of the chain remembers them with what its walk found
+-- ("Haskoin.Indexer.Follow.Remembered"), and walks again at its next
+-- start only the files whose stamp changed.
+--
 -- == What is refused
 --
 -- A file that ends inside a record stops the survey ('Damaged'), and so
@@ -68,6 +76,11 @@ module Haskoin.Indexer.Node.BlocksFolder
     fileName,
     fileNumbers,
     withNodeFile,
+
+    -- * Whether a file changed
+    FileStamp (..),
+    fileStamps,
+    folderStamp,
 
     -- * A block and its undo record
     readBlock,
@@ -88,7 +101,7 @@ where
 
 import Control.Concurrent.Async (replicateConcurrently)
 import Control.DeepSeq (force)
-import Control.Exception (bracket, evaluate)
+import Control.Exception (IOException, bracket, evaluate, try)
 import Control.Monad (guard, unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
@@ -97,11 +110,14 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Internal (createAndTrim)
 import Data.Char (isDigit)
 import Data.IORef (atomicModifyIORef', newIORef)
+import Data.Int (Int64)
 import Data.List (sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
+import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word64)
 import Foreign.Ptr (plusPtr)
 import Haskoin.Indexer.Kernel.Scan (unmask)
 import Haskoin.Indexer.Node.BlockFiles hiding (unmask)
@@ -112,7 +128,7 @@ import Haskoin.Network.Data (Network)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
 import System.IO (SeekMode (AbsoluteSeek))
-import System.Posix.Files (fileSize, getFdStatus)
+import System.Posix.Files (FileStatus, deviceID, fileID, fileSize, getFdStatus, getFileStatus, modificationTimeHiRes, statusChangeTimeHiRes)
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, openFd)
 import System.Posix.Types (Fd)
 import Text.Printf (printf)
@@ -188,6 +204,58 @@ withNodeFile folder kind number action =
         { size = fromIntegral . fileSize <$> getFdStatus descriptor,
           range = readRange descriptor
         }
+
+-- | What the system says of a file, which changes with its bytes: if a
+-- file has the same stamp at two moments, and it was not changed shortly
+-- before the first, it has the same bytes ("Haskoin.Indexer.Follow.Remembered"
+-- says why "shortly before" matters). A file replaced by another has
+-- another inode, or another device; a write changes the time of the
+-- last change of its bytes, and always the time of its last change of
+-- any kind, which no program can set back.
+data FileStamp = FileStamp
+  { device :: !Word64,
+    inode :: !Word64,
+    size :: !Int,
+    -- | the time of the last change of its bytes, in nanoseconds since
+    -- 1970
+    modified :: !Int64,
+    -- | the time of its last change of any kind, of its bytes or of what
+    -- the system says of it, in nanoseconds since 1970
+    changed :: !Int64
+  }
+  deriving (Eq, Show)
+
+-- | The stamp of each file of a kind in the folder, by number, so many at
+-- once, and the time just before the first stamp, in nanoseconds since
+-- 1970. A file that the system cannot stamp has none: its walk says why.
+fileStamps :: Int -> BlocksFolder -> Kind -> IO (Int64, [(Int, Maybe FileStamp)])
+fileStamps readers folder kind = do
+  now <- nanoseconds <$> getPOSIXTime
+  numbers <- fileNumbers folder kind
+  stamps <- pooled readers numbers $ \number ->
+    either (\(_ :: IOException) -> Nothing) (Just . stampOf) <$> try (getFileStatus (folder.path </> fileName kind number))
+  pure (now, zip numbers stamps)
+
+-- | The device and the inode of the folder: another folder, or a copy of
+-- it, has others.
+folderStamp :: BlocksFolder -> IO (Word64, Word64)
+folderStamp folder = (\status -> (fromIntegral (deviceID status), fromIntegral (fileID status))) <$> getFileStatus folder.path
+
+-- | The stamp of a file from what the system says of it.
+stampOf :: FileStatus -> FileStamp
+stampOf status =
+  FileStamp
+    { device = fromIntegral (deviceID status),
+      inode = fromIntegral (fileID status),
+      size = fromIntegral (fileSize status),
+      modified = nanoseconds (modificationTimeHiRes status),
+      changed = nanoseconds (statusChangeTimeHiRes status)
+    }
+
+-- | A time of the system in whole nanoseconds since 1970, exactly: the
+-- system gives the times of a file to the nanosecond.
+nanoseconds :: POSIXTime -> Int64
+nanoseconds time = floor (toRational time * 1000000000)
 
 -- | At most this count of bytes of an open file from this offset: fewer
 -- at the end of the file, and none past it.
