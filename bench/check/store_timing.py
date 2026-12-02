@@ -1,0 +1,645 @@
+# The time of each route of the indexer against the same route of a real
+# haskoin-store: the same requests to both servers, one at a time, with
+# the median and the 95th percentile of each server, the size and the
+# status of the answers, and whether both gave the same bytes.
+#
+#   python3 -I bench/check/store_timing.py OUT --store URL --indexer URL
+#       --rpc URL [--cookie FILE] [--inputs FILE] [--address ADDRESS...]
+#       [--repeat N] [--clients N] [--publish WALLET] [--pid NAME=PID...]
+#       [--max-load LOAD] [--only WORD...] [--label TEXT] [--gzip]
+#       [--cold DIR...] [--depth N]
+#
+# OUT is a folder for the results. --store and --indexer are the two
+# servers, such as http://127.0.0.1:3000, which follow the same node.
+# --rpc is the RPC of that node, http://[USER:PASSWORD@]HOST:PORT; without
+# a user, --cookie names its cookie file.
+#
+# Why this script: store_compare.py checks that both servers give the same
+# bytes; this one measures how long each takes, on a chain with real data
+# or on the chain of store_compare.py. bench/http_load.py times the
+# indexer alone, on the questions of a wallet.
+#
+# The inputs come from the node, and the indexer's balances, unless
+# --inputs gives the file inputs.json of an earlier run, to ask the same
+# again (in another setting of cores, say). The blocks and transactions
+# are taken from the blocks N or more below the best block (--depth, 100
+# by default: those that the indexer holds in its files; 0 for the chain
+# of store_compare.py, whose deeper blocks are empty):
+#
+# - blocks: the newest with the coinbase alone, the one with the most
+#   transactions, and one in between, whose count of transactions is the
+#   nearest to the square root of the most;
+# - transactions: 100 at random among all, and the one with the most
+#   inputs and outputs among those of 100 random blocks;
+# - addresses: those of the outputs of these 100 blocks, which the
+#   indexer gives 1,000 transactions or fewer: one with 1 transaction,
+#   the one nearest to 1,000, and 100 at random; 100 more that were never
+#   used, made at random in Bech32 with the prefix of the network; and the
+#   busy addresses of --address, or else the one with the most
+#   transactions among those of the blocks.
+#
+# Each case is a route and an input, such as the transactions of the
+# block with the most. For each case, the script waits until both
+# servers have the same best block, and until the load average of the
+# machine is below --max-load (6 by default: another program runs), then
+# asks each server the request 3 times, and keeps the first answer of
+# each to compare their bytes. It then times the request N times on each
+# server (--repeat, 40 by default; 20 for an answer over 1 MB, 10 over
+# 10 MB), in four series, servers in turn A B B A, A being the store in
+# one case and the indexer in the next. Each series is one curl on one
+# connection, whose first request is not counted, so that no counted
+# request opens a connection; a time is the one that curl gives for a
+# request, from its start to the end of the answer, without the start of
+# curl. The best blocks of both servers are recorded before and after the
+# series; a case during which they moved is asked again, twice at most.
+#
+# With --cold DIR..., the run times instead a few questions with nothing
+# in the caches: before each request, the pages of every file under each
+# DIR (the files of both servers: the index, the node's blocks folder,
+# the database of haskoin-store) are dropped from the memory of the
+# system (posix_fadvise, which changes no file; a file written in the last
+# 5 minutes is left alone), and each request asks an input that no
+# earlier request asked, so that no cache of a server holds it either:
+# 20 transactions, 10 blocks with about as many transactions as the one
+# in between, the newest 100 transactions of 20 addresses, and the
+# balances and unspent outputs of 10 lists of 100 addresses, each on a
+# new connection, servers in turn A B B A. Valkey keeps its data in
+# memory whatever is dropped: it holds the mempool and the tip.
+#
+# With --clients N, the questions of a wallet's sync (balances, unspent
+# outputs and lists of transactions of 100 addresses, and 100
+# transactions) are then asked by N clients at once, as curl --parallel
+# does, of each server in turn A B B A. With --publish WALLET, a new
+# transaction of the node's wallet WALLET, signed by it, is published at
+# each request of the case "POST /transactions, a new transaction": for a
+# regtest node, whose wallet has coins. Each transaction spends a
+# confirmed coin of 0.001 or more, 6 + 4 × (N/2 + 1) in a case (90 for the
+# default N), which the script checks before the first case. --pid names a process of a server
+# whose resident memory is recorded at the start and at the end, such as
+# --pid indexer=1234 store=5678 valkey=9012; the processor time that the
+# processes of a server spend in its timed series is then given per
+# request (the process named indexer is the indexer's, the others are the
+# store's): it says how much work a request is, which the time of one
+# request at a time hides when a server answers it on several cores.
+# --only keeps the cases whose route or input holds one of the words.
+# --label names the setting in the files.
+#
+# Files of OUT: inputs.json; samples.csv, one line per timed request;
+# summary.csv, one line per case; differences.txt, the cases whose bytes
+# differ, with the first difference; concurrent.csv; memory.csv. A rerun
+# in the same OUT appends to the CSV files.
+#
+# The requests do not ask for compression, unless --gzip: then each says
+# Accept-Encoding: gzip, as http-client does by default, and so hw.
+# haskoin-store then compresses its answers, and the indexer never does;
+# a time is that of the bytes sent, without the client's decompression.
+import base64, bisect, csv, http.client, itertools, json, math, os, random, statistics, subprocess, sys, tempfile, time, urllib.parse
+
+args = sys.argv[1:]
+if not args or args[0].startswith("-"):
+    sys.exit("usage: store_timing.py OUT --store URL --indexer URL --rpc URL [...]: see the head of the script")
+OUT = os.path.abspath(args[0])
+
+
+def option(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def values(name):
+    """The values of an option that takes several, up to the next option;
+    the option may also come several times."""
+    found = []
+    for i, arg in enumerate(args):
+        if arg == name:
+            found += itertools.takewhile(lambda value: not value.startswith("--"), args[i + 1:])
+    return found
+
+
+STORE, INDEXER = (option("--store") or sys.exit("give --store URL")).rstrip("/"), (option("--indexer") or sys.exit("give --indexer URL")).rstrip("/")
+NAMES = {STORE: "store", INDEXER: "indexer"}
+RPC = urllib.parse.urlsplit(option("--rpc") or sys.exit("give --rpc URL"))
+COOKIE = option("--cookie")
+REPEAT = int(option("--repeat", "40"))
+CLIENTS = int(option("--clients", "0"))
+WALLET = option("--publish")
+MAX_LOAD = float(option("--max-load", "6"))
+ONLY = values("--only")
+LABEL = option("--label", "")
+PIDS = dict(v.split("=", 1) for v in values("--pid"))
+GZIP = "--gzip" in args
+COLD = values("--cold")
+DEPTH = int(option("--depth", "100"))
+WARM = 3
+SCRATCH = tempfile.mkdtemp(prefix="store-timing-")
+
+# ---------------------------------------------------------------- the node
+
+
+def rpc(method, *params, wallet=None):
+    return rpc_batch([(method, list(params))], wallet)[0]
+
+
+def rpc_batch(calls, wallet=None):
+    """The results of calls of the node's RPC, in one request."""
+    if RPC.username:
+        credentials = f"{urllib.parse.unquote(RPC.username)}:{urllib.parse.unquote(RPC.password or '')}"
+    else:
+        credentials = open(COOKIE or sys.exit("give --cookie FILE, or a user in --rpc")).read().strip()
+    connection = http.client.HTTPConnection(RPC.hostname, RPC.port, timeout=600)
+    body = json.dumps([{"jsonrpc": "2.0", "id": i, "method": m, "params": p} for i, (m, p) in enumerate(calls)])
+    connection.request("POST", f"/wallet/{wallet}" if wallet else "/", body,
+                       {"Authorization": "Basic " + base64.b64encode(credentials.encode()).decode(), "Content-Type": "application/json"})
+    answers = sorted(json.loads(connection.getresponse().read()), key=lambda a: a["id"])
+    connection.close()
+    for answer in answers:
+        if answer.get("error"):
+            raise RuntimeError(f"{calls[answer['id']][0]}: {answer['error']}")
+    return [a["result"] for a in answers]
+
+
+def in_batches(method, params, size=500):
+    return [r for i in range(0, len(params), size) for r in rpc_batch([(method, p) for p in params[i:i + size]])]
+
+
+# ---------------------------------------------------------------- the inputs
+
+BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def bech32_address(prefix, program):
+    """The Bech32 address of a witness program of version 0 (BIP 173)."""
+    def polymod(values):
+        check = 1
+        for value in values:
+            top = check >> 25
+            check = (check & 0x1ffffff) << 5 ^ value
+            for i, g in enumerate([0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]):
+                check ^= g if (top >> i) & 1 else 0
+        return check
+    bits = "".join(f"{byte:08b}" for byte in program)
+    data = [0] + [int(bits[i:i + 5].ljust(5, "0"), 2) for i in range(0, len(bits), 5)]
+    expanded = [ord(c) >> 5 for c in prefix] + [0] + [ord(c) & 31 for c in prefix]
+    check = polymod(expanded + data + [0] * 6) ^ 1
+    return prefix + "1" + "".join(BECH32[d] for d in data + [(check >> 5 * (5 - i)) & 31 for i in range(6)])
+
+
+def balances(addresses):
+    found = []
+    for i in range(0, len(addresses), 100):
+        status, body = fetch(INDEXER, "/address/balances?addresses=" + ",".join(addresses[i:i + 100]))
+        found += json.loads(body) if status == 200 else []
+    return found
+
+
+def choose_inputs():
+    """The inputs of the cases, from the node and the indexer's balances:
+    see the head of the script."""
+    rng = random.Random(1)
+    settled = rpc("getblockcount") - DEPTH
+    hashes = in_batches("getblockhash", [[h] for h in range(settled + 1)])
+    counts = [header["nTx"] for header in in_batches("getblockheader", [[h] for h in hashes])]
+    most = max(counts)
+    few = max(h for h in range(settled + 1) if counts[h] == 1)
+    many = counts.index(most)
+    middle = min((h for h in range(settled + 1) if counts[h] > 1), key=lambda h: (abs(math.log(counts[h]) - math.log(most) / 2), -h))
+    # 100 transactions at random among all: a number of a transaction, then
+    # its block and its place there
+    ends = list(itertools.accumulate(counts))
+    picks = sorted(rng.randrange(ends[-1]) for _ in range(120))
+    places = [(bisect.bisect_right(ends, n), n) for n in picks]
+    blocks = {h: b for h, b in zip(sorted({h for h, _ in places}), in_batches("getblock", [[hashes[h], 1] for h in sorted({h for h, _ in places})], 20))}
+    txids = [blocks[h]["tx"][n - (ends[h - 1] if h else 0)] for h, n in places]
+    rng.shuffle(txids)
+    # The addresses and the largest transaction of 100 random blocks
+    busy_blocks = [h for h in range(settled + 1) if counts[h] > 1]
+    sampled = rng.sample(busy_blocks, min(100, len(busy_blocks)))
+    seen, largest = {}, (0, None)
+    for block in in_batches("getblock", [[hashes[h], 2] for h in sampled], 5):
+        for tx in block["tx"]:
+            largest = max(largest, (len(tx["vin"]) + len(tx["vout"]), tx["txid"]))
+            for output in tx["vout"]:
+                address = output["scriptPubKey"].get("address")
+                if address:
+                    seen[address] = seen.get(address, 0) + 1
+    known = balances(sorted(seen))
+    typical = sorted((b for b in known if 1 <= b["txs"] <= 1000), key=lambda b: b["address"])
+    chosen = [b["address"] for b in rng.sample(typical, min(len(typical), 2120))]
+    near = sorted((h for h in range(settled + 1) if counts[h] > 1 and h != middle),
+                  key=lambda h: (abs(math.log(counts[h]) - math.log(counts[middle])), -h))[:10]
+    single = next(b["address"] for b in typical if b["txs"] == 1)
+    medium = min(typical, key=lambda b: (abs(math.log(b["txs"]) - math.log(1000)), b["address"]))["address"]
+    busy = values("--address") or [max(known, key=lambda b: b["txs"])["address"]]
+    prefix = next(a.split("1")[0] for a in seen if a.lower().startswith(("bc1", "tb1", "bcrt1")))
+    unused = [bech32_address(prefix, rng.randbytes(20)) for _ in range(100)]
+    return {"settled": settled, "few": [few, hashes[few], counts[few]], "middle": [middle, hashes[middle], counts[middle]],
+            "many": [many, hashes[many], most], "heights": rng.sample(range(settled + 1), 100), "txids": txids[:100],
+            "large tx": [largest[1], largest[0]], "single": single, "medium": medium,
+            "typical": chosen[:100], "unused": unused, "busy": busy,
+            "cold": {"txids": txids[100:], "blocks": [[h, hashes[h], counts[h]] for h in near], "addresses": chosen[100:120],
+                     "lists": [chosen[i:i + 100] for i in range(120, len(chosen) - 99, 100)]},
+            "balances": {b["address"]: b for b in balances([single, medium] + busy)}}
+
+
+# ---------------------------------------------------------------- the cases
+
+
+def cases(inputs):
+    """Every case: (route, input, method, target, form body, raw body)."""
+    out = []
+
+    def add(route, what, target, form=None, raw=None):
+        out.append((route, what, "GET" if form is None and raw is None else "POST", target, form, raw))
+
+    def count(address):
+        b = inputs["balances"][address]
+        return f"{b['txs']:,} transactions, {b['utxo']:,} unspent"
+
+    few, middle, many = inputs["few"], inputs["middle"], inputs["many"]
+    heights = [str(h) for h in inputs["heights"]]
+    txids, typical, unused = inputs["txids"], inputs["typical"], inputs["unused"]
+    add("GET /nowhere", "a path that no route has: 404", "/nowhere")
+    add("GET /health", "", "/health")
+    for notx, what in [("?notx=true", "notx"), ("", "with the ids")]:
+        add("GET /block/best", what, "/block/best" + notx)
+        add("GET /block/latest", what, "/block/latest" + notx)
+    for n in [1, 10, 100]:
+        add("GET /block/heights", f"{n} random heights, notx", "/block/heights?notx=true&heights=" + ",".join(heights[:n]))
+    for n in [1, 10, 100]:
+        add("GET /block/heights", f"{n} random heights, with the ids", "/block/heights?heights=" + ",".join(heights[:n]))
+    add("GET /block/heights", f"block {many[0]} of {many[2]:,} transactions, with the ids", f"/block/heights?heights={many[0]}")
+    add("POST /block/heights", "100 random heights, notx, form", "/block/heights", "notx=true&heights=" + ",".join(heights))
+    for name, (height, hash, n) in [("few", few), ("middle", middle), ("many", many)]:
+        add("GET /transactions/block/HASH", f"block {height}: {n:,} transactions", f"/transactions/block/{hash}")
+    for n in [1, 10, 100]:
+        add("GET /transactions", f"{n} random", "/transactions?txids=" + ",".join(txids[:n]))
+        add("GET /transactions/raw", f"{n} random", "/transactions/raw?txids=" + ",".join(txids[:n]))
+    large, size = inputs["large tx"]
+    add("GET /transactions", f"one of {size:,} inputs and outputs", f"/transactions?txids={large}")
+    add("GET /transactions/raw", f"one of {size:,} inputs and outputs", f"/transactions/raw?txids={large}")
+    add("POST /transactions/raw", "100 random, form", "/transactions/raw", "txids=" + ",".join(txids))
+    for n in [1, 10, 100]:
+        add("GET /address/balances", f"{n} used", "/address/balances?addresses=" + ",".join(typical[:n]))
+    add("GET /address/balances", "100 never used", "/address/balances?addresses=" + ",".join(unused))
+    add("POST /address/balances", "100 used, form", "/address/balances", "addresses=" + ",".join(typical))
+    add("GET /address/ADDRESS/transactions", f"{count(inputs['single'])}", f"/address/{inputs['single']}/transactions")
+    add("GET /address/ADDRESS/transactions", f"{count(inputs['medium'])}: newest 100", f"/address/{inputs['medium']}/transactions")
+    add("GET /address/ADDRESS/transactions", f"{count(inputs['medium'])}: limit=0", f"/address/{inputs['medium']}/transactions?limit=0")
+    for n in [1, 10, 100]:
+        add("GET /address/unspent", f"{n} used, limit=0", "/address/unspent?limit=0&addresses=" + ",".join(typical[:n]))
+    add("GET /address/unspent", "100 never used, limit=0", "/address/unspent?limit=0&addresses=" + ",".join(unused))
+    add("GET /address/unspent", f"{count(inputs['medium'])}: limit=0", f"/address/unspent?limit=0&addresses={inputs['medium']}")
+    add("POST /address/unspent", "100 used, limit=0, form", "/address/unspent", "limit=0&addresses=" + ",".join(typical))
+    for address in inputs["busy"]:
+        what = f"{address[:12]}… ({count(address)})"
+        add("GET /address/ADDRESS/transactions", f"{what}: newest 100", f"/address/{address}/transactions")
+        add("GET /address/ADDRESS/transactions", f"{what}: 100 after 50,000", f"/address/{address}/transactions?limit=100&offset=50000")
+        add("GET /address/ADDRESS/transactions", f"{what}: 100 from height {inputs['settled'] // 2}",
+            f"/address/{address}/transactions?limit=100&height={inputs['settled'] // 2}")
+        add("GET /address/ADDRESS/transactions", f"{what}: limit=0, 200,000", f"/address/{address}/transactions?limit=0")
+        add("GET /address/unspent", f"{what}: newest 100", f"/address/unspent?addresses={address}")
+        add("GET /address/unspent", f"{what}: 100 after 50,000", f"/address/unspent?addresses={address}&limit=100&offset=50000")
+        add("GET /address/unspent", f"{what}: limit=0, 200,000", f"/address/unspent?addresses={address}&limit=0")
+    in_block = json.loads(fetch(INDEXER, f"/transactions/raw?txids={txids[0]}")[1])[0]
+    add("POST /transactions", "a transaction that a block holds", "/transactions", raw=in_block)
+    if WALLET:
+        add("POST /transactions", NEW, "/transactions", raw="")
+    return [c for c in out if not ONLY or any(word in c[0] + " " + c[1] for word in ONLY)]
+
+
+def cold_cases(inputs):
+    """The cases of --cold: (route, input, targets), a new input for each
+    request. The balances and the unspent outputs ask other lists, as a
+    list's record would be in the caches after the first."""
+    cold = inputs["cold"]
+    counts = sorted(n for _, _, n in cold["blocks"])
+    out = [("GET /transactions", "1 random, cold", [f"/transactions?txids={t}" for t in cold["txids"]]),
+           ("GET /transactions/block/HASH", f"a block of {counts[0]:,} to {counts[-1]:,} transactions, cold",
+            [f"/transactions/block/{hash}" for _, hash, _ in cold["blocks"]]),
+           ("GET /address/ADDRESS/transactions", "1 to 1,000 transactions: newest 100, cold", [f"/address/{a}/transactions" for a in cold["addresses"]]),
+           ("GET /address/balances", "100 used, cold", ["/address/balances?addresses=" + ",".join(a) for a in cold["lists"][0::2]]),
+           ("GET /address/unspent", "100 used, limit=0, cold", ["/address/unspent?limit=0&addresses=" + ",".join(a) for a in cold["lists"][1::2]])]
+    return [c for c in out if not ONLY or any(word in c[0] + " " + c[1] for word in ONLY)]
+
+
+# ---------------------------------------------------------------- the requests
+
+
+def fetch(server, target, method="GET", body=None, headers=None):
+    """The status and body of one request, for the inputs and the tips."""
+    split = urllib.parse.urlsplit(server)
+    connection = http.client.HTTPConnection(split.hostname, split.port, timeout=600)
+    connection.request(method, target, body, headers or {})
+    response = connection.getresponse()
+    data = response.read()
+    connection.close()
+    return response.status, data
+
+
+def tips():
+    """The best block of each server, as (height, hash)."""
+    found = {}
+    for server in (STORE, INDEXER):
+        try:
+            status, body = fetch(server, "/block/best?notx=true")
+            best = json.loads(body)
+            found[NAMES[server]] = (best["height"], best["hash"])
+        except Exception as error:
+            found[NAMES[server]] = (None, str(error))
+    return found
+
+
+def curl(server, requests, keep=None, parallel=0):
+    """Asks the requests of a series with one curl, on one connection (or on
+    `parallel` connections at once), and gives (status, bytes, seconds) of
+    each, in the order they end, with their URL when `parallel`. Each
+    request is (method, target, form body, raw body); `keep` names a file
+    for the first answer."""
+    config = os.path.join(SCRATCH, "config")
+    with open(config, "w") as out:
+        out.write("globoff\n")
+        if parallel:
+            out.write(f"parallel\nparallel-immediate\nparallel-max = {parallel}\n")
+        for i, (method, target, form, raw) in enumerate(requests):
+            if i and not parallel:
+                out.write("next\n")
+            out.write(f'url = "{server}{target}"\n')
+            out.write(f'output = "{keep if keep and i == 0 else os.devnull}"\n')
+            out.write('write-out = "%{http_code} %{size_download} %{time_total} %{url_effective}\\n"\n')
+            if GZIP:
+                out.write('header = "Accept-Encoding: gzip"\n')
+            for body, kind in [(form, "application/x-www-form-urlencoded"), (raw, "text/plain")]:
+                if body is not None:
+                    path = os.path.join(SCRATCH, f"body{i}")
+                    open(path, "w").write(body)
+                    out.write(f'data-binary = "@{path}"\nheader = "Content-Type: {kind}"\n')
+    lines = subprocess.run(["curl", "-s", "-S", "--config", config], check=True, capture_output=True, text=True).stdout.split("\n")
+    found = [(int(s), int(b), float(t), url) for s, b, t, url in (line.split(" ", 3) for line in lines if line)]
+    return found if parallel else [r[:3] for r in found]
+
+
+def wait_until_ready():
+    """Waits until both servers have the same best block, and the load of
+    the machine is below --max-load; gives the tips and the load."""
+    for _ in range(180):
+        now = tips()
+        if now["store"] == now["indexer"] and os.getloadavg()[0] < MAX_LOAD:
+            break
+        time.sleep(5)
+    return now, os.getloadavg()[0]
+
+
+def percentile(times, p):
+    ordered = sorted(times)
+    return ordered[max(0, math.ceil(p / 100 * len(ordered)) - 1)]
+
+
+def first_difference(a, b):
+    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return i, a[max(0, i - 80):i + 160], b[max(0, i - 80):i + 160]
+
+
+def run_case(number, case, publishing=None):
+    """Times one case on both servers: see the head of the script."""
+    route, what, method, target, form, raw = case
+    request = lambda new=None: (method, target, form, new or raw)
+    order = [STORE, INDEXER] if number % 2 == 0 else [INDEXER, STORE]
+    for attempt in range(3):
+        before, _ = wait_until_ready()
+        kept, warm = {}, {}
+        for server in order:
+            path = os.path.join(SCRATCH, NAMES[server])
+            raws = publishing(WARM) if publishing else [None] * WARM
+            warm[server] = curl(server, [request(r) for r in raws], keep=path)
+            kept[server] = open(path, "rb").read()
+        size = max(len(body) for body in kept.values())
+        count = REPEAT if size <= 10**6 else min(REPEAT, 20) if size <= 10**7 else min(REPEAT, 10)
+        timed, spent = {STORE: [], INDEXER: []}, {STORE: 0.0, INDEXER: 0.0}
+        for half, server in enumerate(order + order[::-1]):
+            load = os.getloadavg()[0]
+            raws = publishing(count // 2 + 1) if publishing else [None] * (count // 2 + 1)
+            used = processor_seconds(server)
+            # the first request of a series opens the connection: not counted
+            timed[server] += [(half // 2 + 1, load) + r for r in curl(server, [request(r) for r in raws])[1:]]
+            spent[server] += processor_seconds(server) - used
+        after = tips()
+        if after == before and after["store"] == after["indexer"]:
+            break
+        print(f"  the best blocks moved during the case, asked again: {before} -> {after}", flush=True)
+    # each series asked one request more, which opened its connection
+    return kept, warm, timed, before, after, {server: spent[server] / (len(timed[server]) + 2) for server in timed}
+
+
+def drop_pages():
+    """Drops the pages of the files under the folders of --cold from the
+    memory of the system, but those of a file written in the last 5
+    minutes: a server may be writing it, and a drop would start the
+    writing of its pages."""
+    recent = time.time() - 300
+    for folder in COLD:
+        for root, _, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(root, name)
+                try:
+                    if os.path.getmtime(path) < recent:
+                        fd = os.open(path, os.O_RDONLY)
+                        try:
+                            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                        finally:
+                            os.close(fd)
+                except OSError:
+                    pass
+
+
+def run_cold(number, targets):
+    """Times a case of --cold: each target once on each server, after a
+    drop of the pages, on a new connection, servers in turn A B B A."""
+    order = [STORE, INDEXER] if number % 2 == 0 else [INDEXER, STORE]
+    before, _ = wait_until_ready()
+    kept, timed = {}, {STORE: [], INDEXER: []}
+    for i, target in enumerate(targets):
+        for server in order if i % 2 == 0 else order[::-1]:
+            load = os.getloadavg()[0]
+            drop_pages()
+            path = os.path.join(SCRATCH, NAMES[server])
+            timed[server] += [(i + 1, load) + r for r in curl(server, [("GET", target, None, None)], keep=path if i == 0 else None)]
+            if i == 0:
+                kept[server] = open(path, "rb").read()
+    return kept, {STORE: [], INDEXER: []}, timed, before, tips(), None
+
+
+def processor_seconds(server):
+    """The processor time of the processes of a server (--pid) so far: the
+    user and system time of /proc/PID/stat."""
+    ticks = os.sysconf("SC_CLK_TCK")
+    pids = [pid for name, pid in PIDS.items() if (name == "indexer") == (server == INDEXER)]
+    return sum(sum(int(field) for field in open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[11:13]) for pid in pids) / ticks
+
+
+def summarise(number, case, kept, warm, timed, before, after, cpu):
+    route, what = case[0], case[1]
+    row = {"label": LABEL, "case": number, "route": route, "input": what}
+    for server in (STORE, INDEXER):
+        name, times = NAMES[server], [t for *_, t in timed[server]]
+        statuses = sorted({s for _, _, s, _, _ in timed[server]} | {s for s, _, _ in warm[server]})
+        row |= {f"{name} median ms": round(statistics.median(times) * 1000, 3), f"{name} p95 ms": round(percentile(times, 95) * 1000, 3),
+                f"{name} bytes": len(kept[server]), f"{name} status": "/".join(map(str, statuses)), f"{name} n": len(times),
+                f"{name} cpu ms/request": round(cpu[server] * 1000, 3) if cpu and PIDS else ""}
+    row["ratio store/indexer"] = round(row["store median ms"] / row["indexer median ms"], 2) if row["indexer median ms"] else ""
+    # new transactions have new ids, and gzip changes the bytes
+    row["same bytes"] = kept[STORE] == kept[INDEXER] if what != NEW and not GZIP else ""
+    row["tip before"] = f"{before['store'][0]} {before['indexer'][0]}"
+    row["tip after"] = f"{after['store'][0]} {after['indexer'][0]}"
+    row["same tip"] = before == after and after["store"] == after["indexer"]
+    return row
+
+
+def append_csv(name, rows):
+    if not rows:
+        return
+    path = os.path.join(OUT, name)
+    new = not os.path.exists(path)
+    with open(path, "a", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=list(rows[0]))
+        if new:
+            writer.writeheader()
+        writer.writerows(rows)
+
+
+def memory(moment):
+    rows = []
+    for name, pid in PIDS.items():
+        fields = {}
+        for line in open(f"/proc/{pid}/status"):
+            key, _, value = line.partition(":")
+            if key in ("VmRSS", "VmHWM"):
+                fields[key] = int(value.split()[0]) // 1024
+        rows.append({"label": LABEL, "moment": moment, "process": name, "pid": pid, "rss MiB": fields.get("VmRSS"), "hwm MiB": fields.get("VmHWM")})
+        print(f"memory {moment}: {name} {fields.get('VmRSS')} MiB resident, {fields.get('VmHWM')} MiB at most", flush=True)
+    append_csv("memory.csv", rows)
+
+
+# ---------------------------------------------------------------- publishing
+
+
+def spendable_coins(count):
+    """At least count confirmed coins of the wallet WALLET that no earlier
+    transaction of the run spent, or the end of the run."""
+    coins = [c for c in rpc_wallet("listunspent", 1) if c["spendable"] and c["amount"] >= 0.001 and (c["txid"], c["vout"]) not in USED]
+    if len(coins) < count:
+        sys.exit(f"the wallet {WALLET} has {len(coins)} coins left, and {count} are needed")
+    return coins
+
+
+def new_transactions(count):
+    """Transactions of the node's wallet WALLET, each spending a coin of its
+    own to an address of its own, signed and not sent."""
+    out = []
+    for coin in spendable_coins(count)[:count]:
+        USED.add((coin["txid"], coin["vout"]))
+        address = rpc_wallet("getnewaddress", "", "bech32")
+        raw = rpc("createrawtransaction", [{"txid": coin["txid"], "vout": coin["vout"]}], [{address: f"{coin['amount'] - 0.0001:.8f}"}])
+        out.append(rpc_wallet("signrawtransactionwithwallet", raw)["hex"])
+    return out
+
+
+USED = set()
+# The input of the case that publishes a new transaction at each request
+NEW = "a new transaction"
+
+
+def rpc_wallet(method, *params):
+    return rpc_batch([(method, list(params))], WALLET)[0]
+
+
+# ---------------------------------------------------------------- at once
+
+
+def concurrent(inputs):
+    """The questions of a wallet's sync, asked by CLIENTS clients at once of
+    each server in turn, A B B A: of a wallet of 50 used and 50 unused
+    addresses, the balances and the unspent outputs, and 100 transactions,
+    each 10 times; the newest 100 transactions of 20 used addresses, each
+    5 times; all of it CLIENTS times. A line for each kind of request, and
+    one for all of them, with the requests a second of the whole."""
+    typical, unused, txids = inputs["typical"], inputs["unused"], inputs["txids"]
+    wallet = typical[:50] + unused[:50]
+    kinds = {"balances": ["/address/balances?addresses=" + ",".join(wallet)] * 10,
+             "unspent outputs": ["/address/unspent?limit=0&addresses=" + ",".join(wallet)] * 10,
+             "transactions": ["/transactions?txids=" + ",".join(txids)] * 10,
+             "newest 100 transactions of an address": [f"/address/{a}/transactions?limit=100" for a in typical[:20]] * 5}
+    kind_of = {target: kind for kind, targets in kinds.items() for target in targets}
+    requests = [("GET", target, None, None) for _ in range(CLIENTS) for targets in kinds.values() for target in targets]
+    random.Random(2).shuffle(requests)
+    rows = []
+    for server in (STORE, INDEXER):
+        curl(server, requests[:100], parallel=CLIENTS)
+    for half, server in enumerate([STORE, INDEXER, INDEXER, STORE]):
+        _, load = wait_until_ready()
+        used = processor_seconds(server) if PIDS else 0
+        start = time.perf_counter()
+        results = curl(server, requests, parallel=CLIENTS)
+        wall = time.perf_counter() - start
+        cpu = (processor_seconds(server) - used) / len(results) if PIDS else None
+        by_kind = {"all": results} | {kind: [r for r in results if kind_of[r[3][len(server):]] == kind] for kind in kinds}
+        for kind, found in by_kind.items():
+            times = [t for _, _, t, _ in found]
+            rows.append({"label": LABEL, "server": NAMES[server], "series": half + 1, "clients": CLIENTS, "kind": kind, "requests": len(found),
+                         "statuses": "/".join(map(str, sorted({s for s, _, _, _ in found}))), "median ms": round(statistics.median(times) * 1000, 2),
+                         "p95 ms": round(percentile(times, 95) * 1000, 2), "wall s": round(wall, 3),
+                         "requests/s": round(len(results) / wall, 1) if kind == "all" else "",
+                         "cpu ms/request": round(cpu * 1000, 3) if kind == "all" and cpu is not None else "", "load": round(load, 2)})
+            print(f"  at once, {NAMES[server]}, {kind}: {rows[-1]['requests']} requests, median {rows[-1]['median ms']} ms, "
+                  f"p95 {rows[-1]['p95 ms']} ms" + (f", {rows[-1]['requests/s']} a second, cpu {rows[-1]['cpu ms/request']} ms a request" if kind == "all" else ""), flush=True)
+    append_csv("concurrent.csv", rows)
+
+
+# ---------------------------------------------------------------- the run
+
+
+def report(number, case, result, differences):
+    """Writes the lines of a case to the files of OUT, and prints its line."""
+    kept, warm, timed, before, after, cpu = result
+    row = summarise(number, case, kept, warm, timed, before, after, cpu)
+    append_csv("summary.csv", [row])
+    append_csv("samples.csv", [{"label": LABEL, "case": number, "route": case[0], "input": case[1], "server": NAMES[server],
+                                "series": half, "load": round(load, 2), "status": status, "bytes": size, "ms": round(seconds * 1000, 3)}
+                               for server in (STORE, INDEXER) for half, load, status, size, seconds in timed[server]])
+    print(f"{case[0]} | {case[1]} | store {row['store median ms']} / {row['store p95 ms']} ms | indexer {row['indexer median ms']} / "
+          f"{row['indexer p95 ms']} ms | x{row['ratio store/indexer']} | {row['store bytes']:,} / {row['indexer bytes']:,} B | "
+          f"{row['store status']} / {row['indexer status']} | same bytes {row['same bytes']} | tip {row['tip after']} | "
+          f"cpu {row['store cpu ms/request']} / {row['indexer cpu ms/request']} ms", flush=True)
+    if row["same bytes"] is False:
+        offset, store, index = first_difference(kept[STORE], kept[INDEXER])
+        differences.write(f"## {LABEL} {case[0]} | {case[1]}\n{case[2]} {case[3][:300]}\n"
+                          f"  store {row['store status']} {len(kept[STORE]):,} B, indexer {row['indexer status']} {len(kept[INDEXER]):,} B, "
+                          f"first difference at byte {offset:,}\n  store:   {store!r}\n  indexer: {index!r}\n\n")
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    given = option("--inputs")
+    inputs = json.load(open(given)) if given else choose_inputs()
+    json.dump(inputs, open(os.path.join(OUT, "inputs.json"), "w"), indent=1)
+    print(f"inputs: settled {inputs['settled']}, blocks {inputs['few'][0]}, {inputs['middle'][0]}, {inputs['many'][0]}, busy {inputs['busy']}", flush=True)
+    memory("start")
+    with open(os.path.join(OUT, "differences.txt"), "a") as differences:
+        if COLD:
+            for number, (route, what, targets) in enumerate(cold_cases(inputs)):
+                report(number, (route, what, "GET", targets[0], None, None), run_cold(number, targets), differences)
+        else:
+            todo = cases(inputs)
+            if any(case[1] == NEW for case in todo):
+                # the coins of the case that publishes: 3 warm requests and 4
+                # series of N/2 + 1 for each server (more if the tips move)
+                spendable_coins(2 * WARM + 4 * (REPEAT // 2 + 1))
+            for number, case in enumerate(todo):
+                report(number, case, run_case(number, case, new_transactions if case[1] == NEW else None), differences)
+    if CLIENTS and not COLD:
+        concurrent(inputs)
+    memory("end")
+
+
+try:
+    main()
+finally:
+    subprocess.run(["rm", "-rf", SCRATCH])

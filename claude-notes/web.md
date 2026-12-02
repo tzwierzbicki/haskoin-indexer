@@ -2,9 +2,10 @@
 
 What to know before work on the modules of `Haskoin.Indexer.Web`, the
 program in `app/`, `Haskoin.Indexer.Follow.Loop`,
-`bench/check/store_compare.py` or `bench/http_load.py`. The design and
-the results are in `architecture.md`: decisions 1, 4, 6 and 8, "Through
-HTTP", and "The calls of the program" in "Following the chain".
+`bench/check/store_compare.py`, `bench/check/store_timing.py` or
+`bench/http_load.py`. The design and the results are in
+`architecture.md`: decisions 1, 4, 6 and 8, "Through HTTP" with "Against
+haskoin-store", and "The calls of the program" in "Following the chain".
 
 ## haskoin-store as the reference
 
@@ -17,16 +18,21 @@ HTTP", and "The calls of the program" in "Following the chain".
   Valkey are in the podman image `localhost/hw-regtest-services`. Run it
   with `--network=host` and `--entrypoint`; it ignores SIGTERM: `podman kill`.
 - Its defaults, from `haskoin-store --help` in the image: 200,000 items,
-  5,000 full items, an offset of 50,000, 100 items without a limit.
+  5,000 full items, an offset of 50,000, 100 items without a limit, a
+  cache of 1 GB of RocksDB blocks; its runtime `-N -T -A64m` (`+RTS
+  --info`). It gzips an answer when asked, and `hw` asks (http-client).
 
 ## The comparison
 
 - `python3 -I bench/check/store_compare.py WORK --indexer BIN --bitcoind
   DIR --keep` keeps the chain and the servers; `--reuse` then asks again
   without making the chain. After `--keep`, stop the node, the containers
-  `compare-store-39201` and `compare-valkey-39201`, and the pid in
+  `compare-store-PORT` and `compare-valkey-PORT`, and the pid in
   `WORK/indexer.pid`. The indexer's log of blocks and folds is
   `WORK/indexer.err`.
+- The default ports, 39201 on, lie in the range that Linux gives to
+  outgoing connections (32768 to 60999): a bind failed once. `--ports
+  29201` avoids it.
 - Bitcoin Core 32 wallets skip the blocks older than their birth: with
   mocked times, call `setmocktime` before `createwallet`.
 - Amounts go to the RPC as strings of 8 decimals: a float is refused.
@@ -50,6 +56,23 @@ HTTP", and "The calls of the program" in "Following the chain".
   to time HTTP on a shared index, serve `application` with `fixedSource`
   of `layerAnswers (noNode ...)` over `settledLayers` of `withIndex`,
   under Warp, in a throwaway program: it writes nothing.
+
+## Timing against haskoin-store
+
+- `store_timing.py` (its head says how) times both servers on a chain of
+  real data, or on a WORK of `store_compare.py --keep`: there give
+  `--depth 0`, whose deeper blocks are empty. `--publish WALLET` spends
+  90 confirmed coins a run: mine a block between two runs.
+- haskoin-store on testnet4 from a local node: one container with Valkey
+  inside, `--peer 127.0.0.1:48333 --node-rpc http://COOKIE@127.0.0.1:48332
+  --no-blockchain-info`. It synced in 15 minutes to 17 GB. Until it ends,
+  it answers from block 0: `/health` `blocks.blocks` gives its height.
+- Rootless podman has no cpuset controller: `--cpuset-cpus` fails. Pin
+  with `taskset -c CPUS podman run`, and limit with `--memory M
+  --memory-swap M`: the container inherits the affinity.
+- One request at a time hides the indexer's cost: it spreads a request
+  over its cores. Give `--pid` for the processor time per request, and
+  `--clients 8`: haskoin-store served 2.3 times as many requests a second.
 
 ## The JSON of the answers
 

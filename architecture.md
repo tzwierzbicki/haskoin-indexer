@@ -2209,6 +2209,157 @@ requests. In one run of the questions with the statistics of the
 runtime, the new encoders allocated 18% less (38.6 GB against 47.3 GB)
 and held 526 MB at most against 537.
 
+#### Against haskoin-store
+
+What does a user of `hw` gain or lose when the indexer answers in the
+place of haskoin-store? `bench/check/store_timing.py` asks the same
+requests of the indexer and of a real haskoin-store, and times them,
+route by route, with small and large inputs. It ran on testnet4 on
+2026-12-02, at heights 164,429 to 164,435: haskoin-store 2.0.0 with its
+Valkey in one container, synced from the local node (Bitcoin Core 32.1),
+and the indexer as a release build. Both had the same limits of items,
+which are the defaults of both: 200,000 items, 5,000 full transactions,
+an offset of 50,000, and 100 items when a request gives no limit. In the
+setting of 4 cores, each server ran on the same 4 performance cores with
+8 GB, and curl on 4 other cores. In the setting of 24 cores, each server
+had all the cores and 40 GB, and the indexer `--cores 24`. The load
+average was 0.9 to 3.9 on 4 cores and 2.5 to 7.1 on 24, where the
+servers raise it themselves.
+
+Each request goes to the two servers in turn, in four series A B B A, one
+request at a time on one connection: 40 times, 20 for an answer over
+1 MB and 10 over 10 MB. Three requests before each case warm the caches. A cell gives the
+median and the 95th percentile, in milliseconds. Both servers were at
+the same best block before and after each case, and gave the same bytes
+but for `/health`, whose facts are those of each server. The busiest
+address, `tb1p0nh8s5aplpeqx83emajqlrmztm6e90ce8kfhdly2galw39ygsx9snwrqzd`,
+has 2,227,769 transactions, all unspent.
+
+| Request | Answer | haskoin-store, 4 cores | Indexer, 4 cores | haskoin-store, 24 cores | Indexer, 24 cores |
+|---|---|---|---|---|---|
+| A path that no route has: 404 | 83 B | 0.04 and 0.41 | 0.03 and 0.34 | 0.13 and 0.40 | 0.18 and 0.52 |
+| `/health` | 1,395 B, 978 B | 0.07 and 0.37 | 0.25 and 0.48 | 0.24 and 0.55 | 0.16 and 0.49 |
+| `/block/best`, without the ids | 520 B | 0.20 and 0.46 | 0.21 and 0.55 | 0.31 and 0.53 | 0.14 and 0.50 |
+| `/block/latest`, 100 blocks, without the ids | 51 kB | 0.74 and 1.0 | 0.62 and 0.78 | 1.4 and 1.8 | 1.0 and 2.5 |
+| The same, with the ids | 114 kB | 0.81 and 1.3 | 0.81 and 1.0 | 1.6 and 2.0 | 1.9 and 3.6 |
+| `/block/heights`: 1 height, without the ids | 509 B | 0.21 and 0.47 | 0.46 and 0.75 | 0.18 and 0.51 | 0.17 and 0.74 |
+| 10 heights | 5,138 B | 0.23 and 0.52 | 0.12 and 0.31 | 0.38 and 0.85 | 0.59 and 1.4 |
+| 100 heights | 51 kB | 1.0 and 1.3 | 0.71 and 0.84 | 1.2 and 1.6 | 0.68 and 3.0 |
+| 100 heights, with the ids | 257 kB | 1.3 and 1.7 | 1.3 and 1.8 | 1.4 and 1.9 | 1.6 and 3.8 |
+| A block of 12,475 transactions, with the ids | 836 kB | 1.7 and 2.3 | 5.8 and 6.4 | 2.5 and 3.5 | 6.4 and 7.8 |
+| `/transactions/block`: a block of 1 transaction | 657 B | 0.31 and 0.76 | 0.05 and 0.20 | 0.65 and 1.0 | 0.36 and 0.79 |
+| A block of 112 transactions | 492 kB | 3.1 and 3.7 | 1.4 and 1.7 | 3.1 and 5.1 | 2.1 and 3.2 |
+| A block of 12,475 transactions | 9.5 MB | 64 and 70 | 60 and 63 | 45 and 48 | 118 and 121 |
+| `/transactions`: 1 transaction | 2,575 B | 0.57 and 0.83 | 0.12 and 0.61 | 0.53 and 1.0 | 0.44 and 1.0 |
+| 10 transactions | 21 kB | 0.87 and 1.4 | 0.45 and 0.54 | 0.88 and 1.4 | 0.92 and 2.4 |
+| 100 transactions | 178 kB | 3.2 and 4.3 | 3.2 and 4.0 | 3.3 and 3.7 | 3.0 and 6.8 |
+| 1 transaction of 7,608 inputs and outputs | 1.3 MB | 13 and 16 | 52 and 54 | 26 and 27 | 52 and 58 |
+| `/transactions/raw`: 1 transaction | 928 B | 0.55 and 0.83 | 0.43 and 0.70 | 0.53 and 0.86 | 0.41 and 0.70 |
+| 10 transactions | 8,743 B | 0.20 and 0.61 | 0.17 and 0.33 | 0.54 and 0.99 | 0.49 and 1.6 |
+| 100 transactions | 74 kB | 1.5 and 2.0 | 1.0 and 1.1 | 1.2 and 1.7 | 1.1 and 2.7 |
+| 1 transaction of 7,608 inputs and outputs | 198 kB | 1.2 and 1.6 | 2.8 and 3.2 | 0.97 and 1.6 | 4.5 and 5.3 |
+| `/address/balances`: 1 used address | 142 B | 0.09 and 0.66 | 0.05 and 0.46 | 0.52 and 0.86 | 0.36 and 0.64 |
+| 10 used addresses | 1,379 B | 0.46 and 0.96 | 0.14 and 0.45 | 0.63 and 1.2 | 0.38 and 1.0 |
+| 100 used addresses | 14 kB | 1.8 and 3.0 | 0.93 and 1.1 | 1.8 and 2.3 | 1.2 and 2.8 |
+| 100 addresses never used | 12 kB | 1.5 and 1.9 | 0.84 and 0.97 | 1.3 and 1.9 | 1.2 and 3.1 |
+| `/address/ADDRESS/transactions`: an address of 1 transaction | 117 B | 0.20 and 0.54 | 0.44 and 0.61 | 0.59 and 0.93 | 0.39 and 0.69 |
+| An address of 1,000 transactions: the newest 100 | 12 kB | 0.36 and 0.65 | 0.54 and 0.71 | 0.47 and 0.83 | 0.66 and 1.8 |
+| The same: all 1,000 | 117 kB | 1.6 and 2.1 | 3.0 and 4.9 | 1.3 and 2.1 | 1.4 and 3.8 |
+| `/address/unspent`, all: 1 used address | 297 B | 0.61 and 0.78 | 0.98 and 1.4 | 0.50 and 0.78 | 0.84 and 1.3 |
+| 10 used addresses | 4,260 B | 0.85 and 1.1 | 0.77 and 1.1 | 0.76 and 1.2 | 1.4 and 2.7 |
+| 100 used addresses | 557 kB | 11 and 13 | 11 and 12 | 10 and 12 | 9.1 and 13 |
+| 100 addresses never used | 2 B | 2.1 and 2.4 | 0.93 and 1.1 | 2.3 and 2.8 | 1.2 and 4.3 |
+| The busiest address: its newest 100 transactions | 12 kB | 0.41 and 1.0 | 0.49 and 0.68 | 0.54 and 1.0 | 0.64 and 2.3 |
+| 100 transactions after the first 50,000 | 12 kB | 22 and 30 | 0.49 and 0.64 | 22 and 27 | 1.0 and 2.2 |
+| 100 transactions from height 82,164 | 12 kB | 0.43 and 0.59 | 0.61 and 0.73 | 0.36 and 0.64 | 0.51 and 1.5 |
+| 200,000 transactions | 23.2 MB | 231 and 241 | 1,159 and 1,176 | 219 and 222 | 557 and 913 |
+| Its newest 100 unspent outputs | 30 kB | 1.1 and 1.4 | 0.68 and 1.1 | 0.96 and 1.3 | 0.58 and 2.4 |
+| 100 unspent outputs after the first 50,000 | 30 kB | 28 and 32 | 323 and 358 | 30 and 36 | 182 and 264 |
+| 200,000 unspent outputs | 59.4 MB | 835 and 861 | 1,529 and 1,592 | 853 and 880 | 1,252 and 1,386 |
+| `POST /transactions`: a transaction that a block holds | 75 B | 0.59 and 0.87 | 0.25 and 0.51 | 0.56 and 0.91 | 0.29 and 0.51 |
+
+A request with a form (`POST`) took the time of its `GET`. A second busy
+address, of 783,001 transactions, gave the same picture, but for its
+200,000 unspent outputs: 0.86 to 0.93 s on both servers. Below half a
+millisecond, a median changes from run to run by more than the gap
+between the servers. Above it:
+
+- The indexer is faster on the balances (1.2 to 3 times), on the
+  transactions of small and medium blocks (1.5 to 6 times), on the unspent
+  outputs of addresses never used, and on 100 transactions of an address
+  after an offset of 50,000: 0.5 ms against 22 ms, which haskoin-store
+  spends to pass the offset.
+- haskoin-store is faster where it keeps what the indexer works out:
+  - The pages of 200,000 transactions: 0.23 s against 1.2 s on 4 cores.
+    The indexer finds the id of each transaction from its number, in
+    `txs.dat` and the block file, and hashes it ("The cost of each
+    question"). haskoin-store keeps the ids.
+  - The ids of the transactions of a block of 12,475: 1.7 ms against
+    5.8 ms. The indexer reads the whole block and hashes each
+    transaction.
+  - A transaction of 7,607 outputs that 176 transactions spend: 13 ms
+    against 52 ms, and 13 ms of processor time against 150 (24 against
+    530 on 24 cores). For the spender of each output, the indexer reads
+    and decodes the 176 spenders, 15 MB (`spendersFrom` of
+    `Haskoin.Indexer.Settled.Txs`). haskoin-store keeps the spender of
+    each output.
+  - The same transaction raw, 198 kB: 1.2 ms against 2.8 ms. The
+    indexer decodes the transaction and encodes it again; haskoin-store
+    writes the bytes it keeps in hex.
+  - 100 unspent outputs after an offset of 50,000: 28 ms against 323 ms.
+    The indexer reads the first offset + limit outputs of the address,
+    sorts them and drops the offset (`unspents` of
+    `Haskoin.Indexer.Answers`).
+- On 24 cores, the transactions of the largest block took the indexer
+  118 ms, against 60 ms on 4 cores, as "Through HTTP" found on mainnet,
+  and haskoin-store 45 ms.
+
+Cold, with the pages of the files of both servers dropped before each
+request, each time on an input not asked before, on 4 cores: the
+balances of 100 addresses took 9.6 ms on haskoin-store and 2.2 ms on the
+indexer, the transactions of a block of 112 transactions 25 ms and
+4.3 ms, one full transaction 1.2 ms and 1.9 ms. The newest 100
+transactions of an address took 1.4 ms on both, and the unspent outputs
+of 100 addresses 27 to 34 ms, with a 95th percentile of 0.4 to 0.55 s on
+both. 24 cores gave the same picture. haskoin-store keeps 1 GB of its
+database in its own memory, which the drop does not empty.
+
+Eight clients at once, on 1,040 requests of a wallet's sync (balances
+and unspent outputs of 100 addresses, 100 full transactions, the newest
+100 transactions of an address), show what one request at a time hides.
+haskoin-store answered 2,500 to 2,600 requests a second on 4 cores and
+3,500 to 3,700 on 24; the indexer 1,090 to 1,100 and 1,590 to 1,630. A
+request cost 1.3 ms of processor time on haskoin-store and 3.0 ms on the
+indexer on 4 cores, 1.5 ms and 7.6 ms on 24. Alone, 100 full
+transactions take 3.2 ms on both servers, but the indexer spreads them
+over its cores: 9.5 ms of processor time, against 2.6 ms. The
+collections of the runtime are not the cause: they took 9 to 15% of the
+time of the indexer, which allocated 30 GB for 2,200 requests. On 24
+cores, 31% of its processor time was in the kernel, against 20% on 4; I
+have not looked for why.
+
+`hw` asks for gzip, as http-client does by default, and haskoin-store
+then compresses its answers; the indexer never does. With gzip, the
+answers of haskoin-store were 2.5 to 10 times smaller, in the same time
+for small answers and 90 to 110 ms more for the pages of 200,000
+transactions. The table is without gzip.
+
+Through the runs, the resident memory of the indexer grew from 89 to
+356 MiB on 4 cores, and from 116 to 449 MiB on 24. haskoin-store held
+1.1 GB on 4 cores (1.3 GB at most), and grew from 0.45 to 2.3 GB on 24:
+it keeps 1 GB of its database in memory, and its runtime has 64 MB to
+allocate in for each core (`-A64m`). Valkey held 8 to 10 MiB. On the
+drive, haskoin-store took 17 GB after a sync of 15 minutes from the
+local node. The index took 955 MB after a first build of 10 s, and the
+indexer needs the 13 GB of block files of the node on the same machine.
+
+On regtest, on the chain of `bench/check/store_compare.py`, every median
+was under 3.2 ms on both servers. Eight clients got 6,100 to 6,400
+answers a second from haskoin-store and 3,100 to 3,200 from the indexer,
+on 4 cores. Publishing a new transaction took 88 to 118 ms on
+haskoin-store and 88 to 145 ms on the indexer: the time of the node,
+whose `sendrawtransaction` took 88 to 96 ms when asked directly.
+
 ## The code
 
 The indexer is a Haskell package that uses haskoin-core for the types of the
