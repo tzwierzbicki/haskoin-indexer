@@ -1380,6 +1380,17 @@ copies their bytes (above), 1 thread takes 156 and 164 s in place of
 under 3 minutes, and the questions stay within 0.15 s of their time
 before the join.
 
+What a join of 1 thread waits for was measured on 2026-12-02, inside 4
+cores and 8 GB, on another copy of index D, with the pages of the index
+dropped first and the nodes stopped: the join took 139.5 s. The
+collector took 8.5 s of the 157 s of the run (`+RTS -s`), and the
+program used 0.76 of one core on average: the join waits for the drive,
+not for the collector. Buffers reused, in place of those that each part
+allocates, could save at most those 8.5 s, so they were not written. A
+join that reads the next part while it joins one would be faster, but
+it would take more of the drive and of the cores from the questions, for
+a run that comes once in about 3 months.
+
 ## The mempool and the node
 
 The indexer talks to the node in three ways:
