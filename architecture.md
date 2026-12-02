@@ -140,7 +140,7 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 - **Map of the chain**: the list of the blocks of the main chain, with the
   place of each block and of its undo data in the node's files. The indexer
   makes it from the node's files, as step 1 of the first build.
-- **Kernel**: one of the seven small parts of the indexer that are written
+- **Kernel**: one of the eight small parts of the indexer that are written
   in C, because they do almost all the processor work of the first build.
 
 ## The settled files
@@ -150,11 +150,12 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 | `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, counts of transactions, inputs and outputs, totals (weight, fees, output value), chain work (180 bytes) | 0.2 GB, held in memory |
 | `txs.dat` | transaction, by transaction number | offset of the transaction in its block (4 bytes), position of its first output in the block (4 bytes) | 11.9 GB |
 | `spenders.dat` | output, by output number | transaction number of the spender, or "none" (4 bytes) | 16.2 GB |
+| `undo-groups.dat` | group of 16 undo entries of a block, in the order of the blocks | offset of its first entry in the undo data of its block (4 bytes), CRC-32C of its bytes (4 bytes) | 0.75 GB |
 | `txids` (base and recent) | transaction, sorted by id | first 8 bytes of the id, transaction number (12 bytes) | 17.9 GB |
 | `addresses` (base and recent) | address, sorted by address key | see below | about 50 GB |
 | `manifest` | | names of the current files, last settled block, counts, as lines of text | 1 kB |
 
-The first three files are flat arrays: the place of a record is its number
+The first four files are flat arrays: the place of a record is its number
 times its size. A lookup is arithmetic, with no search. Their numbers have
 the least significant byte first.
 
@@ -211,6 +212,27 @@ old files until the new ones are complete.
 spender of each old output that the folded blocks spend. A fold that stops
 before its manifest undoes this write at the next start, from a journal
 (see "A crash").
+
+**The groups of undo entries.** A full transaction gives the script and
+the amount of the output that each of its inputs spends, which are in its
+entry of the undo data of its block, one entry for each transaction but
+the coinbase. `undo-groups.dat` cuts the entries of each block into groups
+of K entries from the first, K = 16, and holds for each group where it
+starts in the undo data and the CRC-32C of its bytes. A full transaction
+reads two records, its group's and the next, which says where the group
+ends; it reads the bytes of the group from the `rev` file, 1.2 kB on
+average on mainnet (an entry has 74 bytes on average), checks their CRC,
+and steps over the entries before its own.
+Without the file, it read the whole undo data of its block, 248 kB on
+average in the last weeks, checked its double SHA-256 and stepped over
+the entries before its own. The record of a group is found with no
+search: the groups of the blocks below a block are a sum over the table
+of blocks, which the index computes when it opens (4 bytes a block, 3.9
+MB), and the group of a transaction is its position less 1, divided by
+K. The end of the last group of a block is the end of its undo data,
+whose size the table of blocks holds. The manifest holds K and the count
+of groups: an index keeps the K that it was built with. "Why these
+choices" says why the CRC, why K = 16 and why a file of its own.
 
 **The folder `follower`** beside these files holds what the follower
 remembers from one start to the next (see "Following the chain", "A
@@ -329,7 +351,12 @@ a value for it, and computes its id. It writes:
   history record of 16 bytes: address key and transaction number. Both go
   to bucket files by the first bits of the address key;
 - the totals of each block, for `blocks.dat`, in a temporary flat file by
-  height.
+  height;
+- for each group of 16 undo entries of a block, where it starts and the
+  CRC-32C of its bytes, at its final place in `undo-groups.dat`. The
+  scanner computes the CRC as it steps over the entries, once the
+  checksum of the undo record is proven, so it covers bytes that the
+  node's checksum proved.
 
 The script and the amount of a spent output come from the undo record, in
 the order of the inputs. No lookup is needed, so each file is independent of
@@ -748,6 +775,10 @@ drive, the room that the build took above what the drive held before:
 | Step 4 | 257.6 GB | the address file and its table |
 | The manifest | 95.2 GB | the build folder deleted: the index alone |
 
+Since 2026-12-02, step 2 also writes `undo-groups.dat`, 0.75 GB, which
+stays to the end: each row from step 2 on is 0.75 GB more, and the index
+alone is 95.9 GB, measured.
+
 A build that keeps its temporary files needs about 341 GB at its end: the
 peak above, the file of ids and the address file. With the 897 GB of the
 node's blocks folder, the build needs 1.17 TB at its peak.
@@ -831,6 +862,34 @@ drive that slowed with each build points to the missing TRIM. A drive
 of flash under disk encryption should receive TRIM, at least once a week
 (`fstrim.timer`), for the build to keep its speed.
 
+**The file of undo groups in the build.** Since 2026-12-02 step 2 also
+computes the CRC-32C of each group of undo entries, and writes
+`undo-groups.dat`. The build before and this one, in turn, A B B A
+(this one, before, before, this one), on 24 cores in a scope of 40 GB
+and inside 4 cores and 8 GB, with the nodes stopped, right after a trim
+of the drive, at a load average of 1.3 to 1.4 before each run:
+
+| Build | Step 2 | Whole build |
+|---|---|---|
+| 24 cores: before | 291 and 287 seconds | 422 and 417 seconds |
+| 24 cores: with the groups | 296 and 287 seconds | 427 and 421 seconds |
+| 4 cores, 8 GB: before | 405 and 407 seconds | 651 and 654 seconds |
+| 4 cores, 8 GB: with the groups | 396 and 435 seconds | 643 and 685 seconds |
+
+The time of the threads in the scanner grew by 1% at most: 984 and 996
+seconds before, 989 and 992 after, on 24 cores; 1,013 and 1,015, then
+1,030 and 1,019, on 4. The last run on 4 cores read the node's files at 2.06 GB a
+second, where the others read at 2.20 to 2.26: its 30 seconds more are
+the drive. The files of the first build with the groups of each series
+were compared byte for byte: the files of the build before, and the
+same `undo-groups.dat` on 24 cores and on 4. The scan of step 2 alone,
+which writes nothing, on the 500 block files 5,000 to 5,499, took 13.6
+seconds before and after on 24 cores, and 26.1 and 26.4 seconds before,
+27.1 and 27.4 after, inside 4 cores; it ran before the trim. Before the
+trim too, the first build with the groups took 510 seconds on 24 cores,
+and the build before, right after it, 439: the runs of both after the
+trim show that the drive made the difference.
+
 What the steps leave is mostly memory that the C library keeps free in
 its arenas after the threads of a step freed it, and the next step reuses
 it in part: given the whole budget, step 5 held 5.51 GB, 0.14 GB more
@@ -883,7 +942,7 @@ measured again with one.
 |---|---|
 | Read from the node's files | 897 GB |
 | Temporary files, written then read | 257.4 GB from step 2 and 0.5 GB from step 3, measured |
-| Final files written | 95.2 GB, measured |
+| Final files written | 95.9 GB, measured |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
 The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
@@ -904,7 +963,8 @@ which removes most of the writes from the drive that holds the blocks.
 
 The node's blocks folder and the build took 1.17 TB together at the peak
 of the build, at the end of step 3, and 0.99 TB after it: 897 GB of the
-node, and 273.7 GB, then 95.2 GB, of the build.
+node, and 273.7 GB, then 95.2 GB, of the build, before the file of undo
+groups added 0.75 GB to both.
 
 ## Following the chain
 
@@ -1084,7 +1144,9 @@ In this order:
 1. It writes a journal: the block that the fold ends at, and the old
    outputs whose spender the fold writes in place.
 2. It adds the records of the blocks at the end of `txs.dat`,
-   `spenders.dat` and `blocks.dat`, after the counts of the manifest.
+   `spenders.dat`, `undo-groups.dat` and `blocks.dat`, after the counts
+   of the manifest. The summary of each block of the tip layer holds its
+   groups of undo entries, which the scanner gave it.
 3. It writes the spenders of the old outputs in `spenders.dat`, in place.
    It first asks the system to read the pages of these writes, all at
    once (`Build.Drive.readAhead`): a write of 4 bytes into a page that is
@@ -1109,10 +1171,11 @@ question that took the layers before keeps the index before, and its
 recent files, open until it ends: a file that is deleted while it is open
 stays on the drive until it is closed. One fold a day, and not one for
 each block, keeps the writes low. On mainnet a fold of 144 blocks adds
-5.3 MB to `txs.dat` and 6.3 MB to `spenders.dat`, writes the spenders of
-330,000 to 437,000 older outputs in place, at most as many pages of 4 kB,
-and writes the recent files again: 33 MB after the first fold, 192 MB
-after the seventh. It took 10 to 13 s, of which 4 to 8 s wrote the
+5.3 MB to `txs.dat`, 6.3 MB to `spenders.dat` and 0.24 MB to
+`undo-groups.dat` (30,592 groups, for blocks 978,085 to 978,228),
+writes the spenders of 330,000 to 437,000 older outputs in place, at most
+as many pages of 4 kB, and writes the recent files again: 33 MB after the
+first fold, 192 MB after the seventh. It took 10 to 13 s, of which 4 to 8 s wrote the
 spenders in place. Since the fold reads their pages ahead (step 3), the
 spenders in place take under 1 s ("Measured" below). A fold reads the
 recent files before it part by part, so its memory does not grow with
@@ -1170,8 +1233,8 @@ when R is the square root of 2Bg. On mainnet, B is 67 GB and g 22 MB
 join about every 14 weeks. The best R grows as the square root of the
 base, slowly.
 
-The flat files, `blocks.dat`, `txs.dat` and `spenders.dat`, are not
-touched: they have no base and no recent part. The join reads the files
+The flat files, `blocks.dat`, `txs.dat`, `spenders.dat` and
+`undo-groups.dat`, are not touched: they have no base and no recent part. The join reads the files
 of the index that the questions read, through the same open index, and
 holds it open as a question does. A question that took the layers before
 the join keeps them, and the files before, until it ends.
@@ -1207,7 +1270,9 @@ holds the summary with what it is made from: the hash of the block,
 which names the chain below it and so the numbers of its transactions,
 of its outputs and of the outputs that it spends; its place, which holds
 the bytes that this hash names; and the places of the undo records that
-fit it, in their order. The node writes its undo files again only at a
+fit it, in their order; and the count of undo entries of a group, as a
+summary holds the groups of its block for the fold. The node writes its
+undo files again only at a
 `-reindex`, with the undo data of the blocks of its chain, which is the
 same for the same block. A summary is read only for a block of the chain
 whose key it holds, and whose first transaction, first output and work
@@ -1311,6 +1376,23 @@ The start of A on 24 cores walked the node's files from the cache, after
 the walk alone: the start is mostly that walk. The largest resident
 memory comes from the walk, which reads the start of every record of the
 node's files: its live data stays under 1.05 GB.
+
+**The file of undo groups in a fold** was measured on 2026-12-02, with
+the nodes stopped, after a trim of the drive: a start at 978,285 with
+`--keep 57`, which folds the 144 blocks 978,085 to 978,228, inside 4
+cores and 8 GB, on a copy of the files that a fold writes, with the
+pages of the node's files and of the copy dropped first. The program
+before on the index that it built, and this one on its own, in the
+order before, after, after, before, at a load average of 1.1 to 1.5:
+
+| Measure | Before | With the groups |
+|---|---|---|
+| The fold, from the end of its journal to its end | 2.89 s, 2.72 s | 2.92 s, 2.66 s |
+| The end of the flat files | 0.22 s, 0.21 s | 0.23 s, 0.22 s |
+| The start, with the walk and 201 blocks summarised | 17.61 s, 17.29 s | 17.33 s, 17.19 s |
+| Live data of the open index alone | 498.2 MB | 502.2 MB |
+| Live data that the tip layer of 57 blocks and the walk add | 39.8 MB | 40.6 MB |
+| Largest resident memory of the program | 2.29 GB | 2.29 and 2.30 GB |
 
 **The start remembered** ("A start" above) was measured on 2026-12-02,
 with the node stopped and nothing else on the machine: the load before
@@ -1780,7 +1862,7 @@ ids and its spenders.
 | Listing of an address | 1, then 2 for each transaction | The record, and 1 or 2 reads more when the history is long; then `txs.dat` and the transaction in the `blk` file, hashed to get its id |
 | Unspent outputs of an address | 1, then 2 for each transaction | The same, each transaction once; each output is checked against the output of its transaction |
 | Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The transaction is hashed and compared with the id asked |
-| Full transaction by id | 5, then 2 for each spender | The 3 reads above, the undo record of its block (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender |
+| Full transaction by id | 6, then 2 for each spender | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender |
 | Transactions of a block | 3, then 2 for each spender outside the block | The block, its undo record, its part of `spenders.dat` |
 | Best block, block at a height, latest blocks | 2 for each block | The table of blocks is in memory, but haskoin-store gives the id of the coinbase: `txs.dat` and the start of the block |
 
@@ -1861,6 +1943,67 @@ as long as the same loop in C. Most of its time is the first pass over
 the bytes: the same record stepped over again and again takes 23 µs. The
 transactions of a block, which decode the whole record, take the same
 time as before (26 to 36 ms).
+
+**The groups of undo entries.** Since 2026-12-02 a settled full
+transaction reads its group of undo entries, not the whole undo data of
+its block ("The settled files"). The size K of a group was chosen on
+mainnet at height 978,084: a file of groups was written for each K by a
+throwaway program from the node's files, beside the files of the index,
+and each was timed in the scope of 4 cores and 8 GB, with the nodes
+stopped, at a load average of 0.7 to 1.9. The part that K changes, from
+the place of the undo data of the block to the entry decoded, was timed
+alone on 5,000 random settled transactions that are not a coinbase,
+first with the pages of the node's files and of the index dropped, then
+again; three sets of transactions, each K twice:
+
+| K | Groups | File | Warm: median | Warm: 99th percentile | Cold: median |
+|---|---|---|---|---|---|
+| 1 | 1,487,929,504 | 11.90 GB | 8.1 to 8.4 µs | 13.3 to 13.6 µs | 132 to 133 µs |
+| 8 | 186,386,280 | 1.49 GB | 8.3 to 8.9 µs | 14.6 to 16.1 µs | 125 to 128 µs |
+| 16 | 93,419,019 | 747 MB | 8.4 to 9.0 µs | 16.0 to 18.6 µs | 126 to 130 µs |
+| 32 | 46,942,982 | 376 MB | 9.1 to 9.3 µs | 19.8 to 22.9 µs | 128 to 130 µs |
+| 64 | 23,709,097 | 190 MB | 10.0 µs | 26 µs | 132 µs |
+| 128 | 12,096,999 | 97 MB | 11.3 to 11.6 µs | 33 to 35 µs | 140 µs |
+| 256 | 6,299,788 | 50 MB | 14.2 to 14.4 µs | 67 to 70 µs | 156 to 157 µs |
+| the whole undo data | | | 100 µs | 285 to 294 µs | 505 to 530 µs |
+
+K = 16 is the smallest file whose time stays within the noise of K = 1:
+its warm median is within the spread of two runs of the same K (0.4 µs),
+and it is faster cold. K = 32 is 0.9 µs slower warm with every set of
+transactions. On the questions of the bench (`answers`), each K from 1 to
+256 gave the same times, within the spread of its runs: a full
+transaction is 60 to 70 µs warm, and 1.2 to 1.8 ms cold. These runs
+came before a trim of the drive, the next ones after it.
+
+The program before, on the index that it built, against this one, on
+the index that it built at the same height, in turn, A B B A, with the
+nodes stopped, after a trim of the drive. The questions are those of the
+table above, each run on three sets of 100 transactions; the load
+average was 0.8 to 1.4 before each run:
+
+| Measure | Before | With the groups |
+|---|---|---|
+| 4 cores and 8 GB: one full transaction, warm, median | 0.15 to 0.17 ms | 0.06 to 0.07 ms |
+| 4 cores and 8 GB: 100 full transactions at once, warm | 8.8 to 14.0 ms | 5.3 to 9.7 ms |
+| 4 cores and 8 GB: 1,000 transactions of the wallet in full, by 100, warm | 313 and 317 ms | 291 and 296 ms |
+| 4 cores and 8 GB: one full transaction, cold, median | 1.67 to 1.86 ms | 1.46 to 1.71 ms |
+| 4 cores and 8 GB: 100 full transactions at once, cold | 15.3 to 19.8 ms | 10.3 to 15.2 ms |
+| 4 cores and 8 GB: 1,000 transactions of the wallet in full, by 100, cold | 317 and 319 ms | 294 and 297 ms |
+| 24 cores: one full transaction, warm, median | 0.20 to 0.30 ms | 0.09 to 0.15 ms, and 0.52 ms once |
+| 24 cores: 100 full transactions at once, warm | 15.5 to 20.4 ms | 5.3 to 10.7 ms |
+| 24 cores: 1,000 transactions of the wallet in full, by 100, warm | 171 and 175 ms | 164 and 167 ms |
+| 24 cores: one full transaction, cold, median | 1.01 to 1.23 ms | 0.82 to 1.14 ms |
+| 24 cores: 100 full transactions at once, cold | 8.9 to 22.7 ms | 5.7 to 9.5 ms |
+| 24 cores: 1,000 transactions of the wallet in full, by 100, cold | 184 and 196 ms | 170 and 180 ms |
+
+The open index holds 4 MB more, 502.2 MB of live data: the number of
+the first group of each block. Both programs gave the same answers, byte
+for byte, for the 176,693 transactions of 226 blocks with their 196,787
+spenders, and for 60,000 transactions at random with theirs. The blocks
+are blocks of two transactions chosen at random, the largest blocks of
+the chain, blocks whose entries fill their last group of 8, 16, 32 or 64
+entries or leave one entry in it, blocks of 2009 and 2010, and the last
+10.
 
 **With the tip layer joined.** The same questions on index A, opened by
 a follower with a tip layer of 100 blocks (`answers --follow`), on 4 cores
@@ -2016,6 +2159,7 @@ src/Haskoin/Indexer/
     Spend        the index of the transactions of a range and the join of step 3
     Ids          the count of the ids of each bucket and the records of step 5
     Mark         the mark of the funding records whose output is unspent
+    Crc32c       the CRC-32C of the groups of undo entries
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -2054,7 +2198,7 @@ src/Haskoin/Indexer/
     Addresses    input/output: step 4, from the buckets to the address file
     FirstBuild   input/output: the whole build, its states and its events
   Files/       pure: one module for each settled file, its format, read and write
-    Blocks, Txs, Spenders, Txids, Manifest
+    Blocks, Txs, Spenders, Txids, UndoGroups, Manifest
     Sorted       the blocks of a sorted file and the table of first keys
     Vlq          numbers of variable length
     Address/     the record of an address: Record, Build, Pack, Lookup, Join, Fold
@@ -2088,7 +2232,7 @@ src/Haskoin/Indexer/
     Health       pure: the report of /health from the layers and what the indexer knows of its node
     Application  the application of WAI: turns, bodies, encoding, failures to the log
 app/           the program: the first build with its progress, the follower, the node, the server
-cbits/         the kernels in C: SHA-256, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache
+cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
 
@@ -2099,7 +2243,7 @@ start to end, listen to the node.
 
 ### The kernels in C
 
-Haskell is the language of the indexer. Seven small parts of the first build
+Haskell is the language of the indexer. Eight small parts of the first build
 do almost all of its processor work, and they are written in C. I call them
 kernels. Cabal and Stack compile C files of a package with no other tool, as
 haskoin-store does for its own.
@@ -2111,11 +2255,18 @@ haskoin-store does for its own.
   an output script, takes about 33 ns on the development machine, of which
   14 ns are the instructions of the compression. The header of the kernel
   says what was tried to make it shorter, and why it was not kept.
+- **CRC-32C.** The check of each group of undo entries ("The settled
+  files"). As for SHA-256, the kernel asks the processor once whether it
+  has the instruction of SSE 4.2 for it, compiled with an attribute of
+  the function and not with an option of the compiler, and uses a table
+  in plain C when it has not. The scanner of step 2 calls it, and a
+  question calls it through a binding of its own.
 - **The scanner of step 2.** It takes one block file and its undo file in
   memory, and fills arrays with the records of step 2: the place and the
   start of the id of each transaction, the spend records, the funding and
-  history records with their address keys, and the totals of each block
-  with its fees. It reads the format as Bitcoin Core does, and refuses what
+  history records with their address keys, the totals of each block with
+  its fees, and the place and the CRC of each group of undo entries. It
+  reads the format as Bitcoin Core does, and refuses what
   Bitcoin Core refuses. It checks the undo record against its block: the
   checksum, the count of the transactions and of the inputs of each, the
   heights and the amounts. It computes the merkle root of each block from
@@ -2238,7 +2389,14 @@ shows that it limits the build.
   for byte, and 4,138 questions get the same answers, with the tip layer
   and from the settled files alone. The questions sample the blocks, the
   transactions of 12 blocks, the transactions that they spend and 3,000
-  of their addresses; not every address is asked.
+  of their addresses; not every address is asked. The file of undo
+  groups came later. The index built at 978,084 is the one that the
+  program before wrote, byte for byte, and its `undo-groups.dat`, which
+  the scanner in C computes, is the file that a throwaway program
+  computed with the walk of the entries and the CRC in Haskell
+  (`Node.UndoFiles.entryOffsets`, `Kernel.Crc32c`). A fold of 144 blocks
+  of that index to 978,228 wrote the file that the throwaway program
+  computes for that height.
 - **Join against build** (build-order step 6): on the regtest chain, the
   join of base and recent after the folds to 224 writes the file of ids,
   the address file and their tables of an index built at 224, byte for
@@ -2589,6 +2747,20 @@ afterwards.
     by their height and never by their time, so it takes them as they
     come. `/health` then gives the best block a negative age, as
     haskoin-store does, and counts it as new.
+21. An older indexer built the index, in a version of the format that
+    this one cannot read, such as one without `undo-groups.dat`. The
+    first line of the manifest gives the version. The first build leaves
+    such an index as it is, and the program stops with a reason that
+    asks to build it again: it never builds over the user's files, nor
+    answers from files that it reads wrongly.
+22. The node's undo files change under the index, by a reindex or a
+    damaged drive, at a byte that a full transaction reads. The settled
+    path reads only the group of its entry, which the checksum of the
+    node does not cover: the CRC-32C of the group, which the first build
+    took from proven bytes, refuses it. A changed byte of the undo data
+    outside the groups that a question reads, such as the count of the
+    entries or the checksum, is found by the questions that read the
+    whole undo data: the transactions of a block, and the tip layer.
 
 ## Build order
 
@@ -2646,6 +2818,23 @@ afterwards.
   transaction that made it. Only the join of step 3 gives that number.
 - **Why the tip has no file.** It is a value in memory that is computed
   again from the node's files. So there is no undo log to keep correct.
+- **Why a group of undo entries has a CRC, and a file of its own.** The
+  checksum of an undo record covers the whole undo data of its block: a
+  full transaction that reads only its entry cannot check it. The first
+  build proves the checksum of each record, and the scanner computes the
+  CRC-32C of each group of bytes that it proved, as it steps over them:
+  a question finds with the CRC a byte of the node's files that changed
+  since, as after a reindex or on a damaged drive. A CRC of 32 bits finds
+  every change of 32 bits in a row or fewer, and misses a random change
+  once in four billion; it is no defence against someone who writes the
+  node's files, and neither is the index, which the same user writes. The
+  CRC-32C has an instruction on x86-64 processors since 2008 (SSE 4.2),
+  which the program chooses when it runs, with no option of the compiler
+  for the processor that builds it, and a table in plain C elsewhere.
+  The groups have a file of their own, not 8 more bytes in each record
+  of `txs.dat`: a record for each group of K entries is K times smaller
+  than one for each transaction, `txs.dat` keeps its format and its
+  bytes, and the tip layer keeps the groups of its blocks for the fold.
 - **Why the runtime keeps its default options.** On 2026-12-01 the
   options of the collector that the GHC user guide suggests were
   measured against the defaults on mainnet, on 24 cores and inside 4

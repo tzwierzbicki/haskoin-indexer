@@ -82,6 +82,8 @@ spec = do
       fmap (\blocks -> outputNumber blocks 7 0) fourBlocks `shouldBe` Right Nothing
     it "gives the first transaction of each block as one array" $
       fmap (VS.toList . firstTxs) fourBlocks `shouldBe` Right [0, 1, 4, 6]
+    it "gives the count of transactions of each block as one array" $
+      fmap (VS.toList . txCounts) fourBlocks `shouldBe` Right [1, 3, 2, 1]
     it "gives the first output of each block as one array, which ends with the count of the outputs" $
       fmap (VS.toList . firstOutputs) fourBlocks `shouldBe` Right [0, 2, 7, 10, 11]
     it "finds the height of each block by its hash" $
@@ -278,12 +280,12 @@ headerThree = "000000202b8b649b50dc366b00faef21aea8cf1ea995d037980c0d5917bbfa74a
 regtestTable :: IO Blocks
 regtestTable = do
   chain <- loadChain
-  let txCounts = map (\b -> fromIntegral b.txCount) chain
+  let counts = map (\b -> fromIntegral b.txCount) chain
       outputCounts = map (\b -> fromIntegral (sum [length tx.outputs | tx <- b.transactions])) chain
       rows =
         [ entryOf (header b.header) firstTx txCount firstOutput outputCount
         | (b, firstTx, txCount, firstOutput, outputCount) <-
-            zip5' chain (scanl (+) 0 txCounts) txCounts (scanl (+) 0 (map fromIntegral outputCounts)) outputCounts
+            zip5' chain (scanl (+) 0 counts) counts (scanl (+) 0 (map fromIntegral outputCounts)) outputCounts
         ]
   either fail pure (blocksTable (length chain) . mconcat =<< mapM encodeEntry rows)
   where

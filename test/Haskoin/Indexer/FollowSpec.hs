@@ -133,6 +133,13 @@ spec = aroundAll withBuilds $ do
             _ <- try @Stopped (withFollower (stopping step (followerSettings indexCopy)) node Nothing (\_ -> pure ()))
             withIndex (settingsFor indexCopy) node (everyAnswer . settledLayers) >>= either (fail . describeOpenFailure) pure
           differences answers builds.answers200 `shouldBe` []
+      it ("after the step " <> show step <> " leaves flat files that the next start makes those of the first build at 224") $ \builds -> do
+        written <- onCopy builds $ \indexCopy node -> do
+          _ <- try @Stopped (withFollower (stopping step (followerSettings indexCopy)) node Nothing (\_ -> pure ()))
+          _ <- withFollower (followerSettings indexCopy) node Nothing (\_ -> pure ())
+          mapM (BS.readFile . (indexCopy </>)) flatFiles
+        direct <- mapM (BS.readFile . ((builds.at224 </> "index") </>)) flatFiles
+        written `shouldBe` direct
     it "closes every file of the index when the start stops at its second fold" $ \builds -> do
       open <- onCopy builds $ \indexCopy node -> do
         journals <- newIORef (0 :: Int)
@@ -163,7 +170,7 @@ spec = aroundAll withBuilds $ do
     it "lets a question that took the layers before it answer from the files before" $ \run ->
       differences run.heldAnswers run.builds.answers240 `shouldBe` []
     it "closes the files before once no question uses them" $ \run ->
-      run.open `shouldBe` ["addresses-base-224", "spenders.dat", "txids-base-224", "txs.dat"]
+      run.open `shouldBe` ["addresses-base-224", "spenders.dat", "txids-base-224", "txs.dat", "undo-groups.dat"]
     it "writes the address file of the first build also when it joins it in parts of one block each" $ \run -> do
       written <- onCopy run.builds $ \indexCopy node -> do
         _ <- withFollower ((followerSettings indexCopy) {joinAt = 1, partBytes = 1}) node Nothing joinBeside
@@ -312,11 +319,11 @@ stopJoinAt step indexCopy node = do
 -- | The files of the index after the folds to 224, before a join, and
 -- the folder of what the follower remembers.
 foldedNames :: [FilePath]
-foldedNames = ["addresses", "addresses-recent-224", "addresses-recent-224.keys", "addresses.keys", "blocks.dat", "follower", "manifest", "spenders.dat", "txids", "txids-recent-224", "txids-recent-224.keys", "txids.keys", "txs.dat"]
+foldedNames = ["addresses", "addresses-recent-224", "addresses-recent-224.keys", "addresses.keys", "blocks.dat", "follower", "manifest", "spenders.dat", "txids", "txids-recent-224", "txids-recent-224.keys", "txids.keys", "txs.dat", "undo-groups.dat"]
 
 -- | The files of the index of the first build.
 builtNames :: [FilePath]
-builtNames = ["addresses", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat"]
+builtNames = ["addresses", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat", "undo-groups.dat"]
 
 -- | Sorted files that a join or a fold could leave, with whether the
 -- manifest of a join at 224 names them.
@@ -335,7 +342,7 @@ sortedLeftovers =
 -- | The files of the index after a join at 224, and the folder of what
 -- the follower remembers.
 joinedNames :: [FilePath]
-joinedNames = ["addresses-base-224", "addresses-base-224.keys", "blocks.dat", "follower", "manifest", "spenders.dat", "txids-base-224", "txids-base-224.keys", "txs.dat"]
+joinedNames = ["addresses-base-224", "addresses-base-224.keys", "blocks.dat", "follower", "manifest", "spenders.dat", "txids-base-224", "txids-base-224.keys", "txs.dat", "undo-groups.dat"]
 
 -- | A manifest of the first build, with the names that a join at 224
 -- gives its base files.
@@ -535,7 +542,7 @@ bestHash layers = either (fail . show) (pure . headerHash . (.header)) =<< bestB
 
 -- | The flat files of an index.
 flatFiles :: [FilePath]
-flatFiles = ["blocks.dat", "txs.dat", "spenders.dat"]
+flatFiles = ["blocks.dat", "txs.dat", "spenders.dat", "undo-groups.dat"]
 
 -- | A hash of no block of the regtest files.
 unknownBlock :: BlockHash

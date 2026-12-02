@@ -29,9 +29,9 @@
 -- 1. The journal: the outputs of older blocks whose spender the fold
 --    writes in place, and the block that the fold ends at, on the drive
 --    first ('journalPath').
--- 2. @txs.dat@, @spenders.dat@ and @blocks.dat@ grow by the records of
---    the fold, after the counts of the manifest, where a reader of the
---    manifest before reads nothing.
+-- 2. @txs.dat@, @spenders.dat@, @undo-groups.dat@ and @blocks.dat@ grow
+--    by the records of the fold, after the counts of the manifest, where
+--    a reader of the manifest before reads nothing.
 -- 3. The spenders of the older outputs, in place. A reader of the
 --    manifest before reads each as no spender: its number is not below
 --    the count of transactions of that manifest.
@@ -100,11 +100,12 @@ import Haskoin.Indexer.Build.Drive (readAhead, readDecoded, removeDurably, remov
 import Haskoin.Indexer.Files.Address.Fold (Changes (..), foldPart)
 import Haskoin.Indexer.Files.Address.Record (Output (..), recordSizeAt)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), encodeEntry, entrySize)
-import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, fileNameText, manifestPath)
+import Haskoin.Indexer.Files.Manifest (FileName, GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, fileNameText, manifestPath)
 import Haskoin.Indexer.Files.Sorted (FirstKeys, concatKeys, cutFixed, cutKeyed, cutsOf, fileStart, keysEnd, loadKeys, mergeFixed, partKeys, seamEnd, storedKeys)
 import Haskoin.Indexer.Files.Spenders (encodeSpender, spenderSize)
 import Haskoin.Indexer.Files.Txids (txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Files.Txs (encodeTxPlace, txPlaceSize)
+import Haskoin.Indexer.Files.UndoGroups (encodeUndoGroup, undoGroupSize)
 import Haskoin.Indexer.Layers.Packed (Packed, packedBytes, recordSize, records)
 import Haskoin.Indexer.Layers.Tip (Taken (..), TipBlock (..), tipFacts)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
@@ -147,6 +148,7 @@ foldBlocks folder before partBytes taken tell = runExceptT $ do
       height = before.height + fromIntegral (length taken.blocks)
       txCount = top.entry.firstTx + top.entry.txCount
       outputCount = top.entry.firstOutput + fromIntegral top.entry.outputCount
+      groups = [group | block <- taken.blocks, group <- VS.toList block.undoGroups]
   spenders <- except (traverse decodeSpenderRecord (records spenderRecords))
   let (older, newer) = partition ((< before.outputCount) . fst) spenders
   entries <- except (traverse (\block -> encodeEntry block.entry) taken.blocks)
@@ -159,6 +161,7 @@ foldBlocks folder before partBytes taken tell = runExceptT $ do
   lift $ do
     replaceEnd (path before.txs) (txPlaceSize * fromIntegral before.txCount) (BS.concat [encodeTxPlace place | block <- taken.blocks, place <- VS.toList block.places])
     replaceEnd (path before.spenders) (spenderSize * fromIntegral before.outputCount) (newSpenders before.outputCount outputCount newer)
+    replaceEnd (path before.undoGroups.name) (undoGroupSize * fromIntegral before.undoGroups.groups) (BS.concat (map encodeUndoGroup groups))
     replaceEnd (path before.blocks) (entrySize * (fromIntegral before.height + 1)) (BS.concat entries)
     tell Appended
   -- 3
@@ -190,6 +193,7 @@ foldBlocks folder before partBytes taken tell = runExceptT $ do
             blocks = before.blocks,
             txs = before.txs,
             spenders = before.spenders,
+            undoGroups = GroupsFile {name = before.undoGroups.name, groupSize = before.undoGroups.groupSize, groups = before.undoGroups.groups + fromIntegral (length groups)},
             txids = SortedFiles {base = before.txids.base, recent = Just txidFiles},
             addresses = SortedFiles {base = before.addresses.base, recent = Just addressFiles}
           }
@@ -399,6 +403,7 @@ undoStoppedFold folder manifest = runExceptT $ do
         writeInPlace (path manifest.spenders) [(output, Nothing) | output <- outputs]
         replaceEnd (path manifest.txs) (txPlaceSize * fromIntegral manifest.txCount) BS.empty
         replaceEnd (path manifest.spenders) (spenderSize * fromIntegral manifest.outputCount) BS.empty
+        replaceEnd (path manifest.undoGroups.name) (undoGroupSize * fromIntegral manifest.undoGroups.groups) BS.empty
         replaceEnd (path manifest.blocks) (entrySize * (fromIntegral manifest.height + 1)) BS.empty
       lift (removeDurably (journalPath folder))
   lift (removeUnnamed folder manifest)

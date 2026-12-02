@@ -41,6 +41,11 @@ kernel does and what it refuses.
 
 - A field added to a record changes three places together: the struct, its
   `_Static_assert` in the C file and the `Storable` instance.
+- An array added to the records of the scan touches: the C header (struct
+  `records`, counts, room) and its `_Static_assert`s, `cbits/check/scan_check.c`,
+  `Kernel/ScanRecords.hs` (`Capacity`, `roomFor`, `capacityBytes`, the word
+  offsets of `callKernel`, `batchBlocks`, `copyRecords`), `Scan.Reference`,
+  and the literals of `PlanSpec` and `ScanPlanSpec` (`recordsPeak`).
 - `Refusal` is in the order of the C enum, from 1. Add to both at the end.
 - Inputs and outputs are stepped over in `skip_inputs` and `skip_outputs`
   only, and the records are written there when they get an emitter.

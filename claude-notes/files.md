@@ -8,9 +8,10 @@ What to know before work on a file of the index or on the modules of
 
 - Every module is pure, or pure over an abstract file as `BlockFiles` is.
   None opens a file of the disk: the first build and the server do.
-- Byte order: the flat files (`Blocks`, `Txs`, `Spenders`) have the least
-  significant byte first. The sorted files (`Txids`, `Address`) and their
-  tables have the most significant first, so that bytes order as keys.
+- Byte order: the flat files (`Blocks`, `Txs`, `Spenders`, `UndoGroups`)
+  have the least significant byte first. The sorted files (`Txids`,
+  `Address`) and their tables have the most significant first, so that
+  bytes order as keys.
 - An address record from the records of step 2: `Address.Build.addressData`
   and `addressRecord`, with a test that says whether (transaction number,
   position) is unspent. The funding records must be sorted by their first
@@ -21,6 +22,12 @@ What to know before work on a file of the index or on the modules of
 - The table of first keys of a sorted file: `Sorted.fixedKeys` takes one
   sorted part in memory, and `concatKeys` joins the tables of the parts.
 - The records of one key are never in two blocks of a sorted file.
+- A new file of the index touches: `Manifest` (line, `version`), the step
+  that writes it and its marker, `Settled.Index` (open, count checked),
+  `Follow.Fold` (append, and the cut of `undoStoppedFold`), and the
+  literals of `FirstBuildSpec`, `FollowSpec` (`flatFiles`) and `IndexSpec`.
+- To time a new file on mainnet without a build: a folder of links to the
+  files of an index, the new file, and a manifest of the new version.
 
 ## Speed of the address records
 

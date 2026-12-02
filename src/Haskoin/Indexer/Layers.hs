@@ -71,7 +71,7 @@ import Data.Map.Strict qualified as Map
 import Data.Vector.Storable qualified as VS
 import Haskoin.Block.Common (BlockHeader, BlockHeight)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx, holdsTx)
-import Haskoin.Indexer.Files.Manifest (Manifest (..))
+import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
@@ -171,6 +171,9 @@ summarise layers kinds blocks = do
       batch = Map.fromList [(scanned.at.height, (scanned, ranksOf scanned)) | scanned <- counted]
   mapM (\scanned -> summaryOf scanned <$> foundSpends (confirmed layers) batch scanned) counted
   where
+    -- The undo entries of a block are cut into the groups of the settled
+    -- file of undo groups, to which a fold appends them
+    groupSize = layers.settled.manifest.undoGroups.groupSize
     -- Each block at its height, with the number of its first transaction
     numbered = go (tipHeight layers.tip + 1) (tipTxCount layers.tip)
       where
@@ -179,7 +182,7 @@ summarise layers kinds blocks = do
           (block, \undo -> BlockAt {header = block.header, block = block.place, undo = Just undo, height, txCount = block.txCount, firstTx, firstOutput = 0, work = block.work})
             : go (height + 1) (firstTx + fromIntegral block.txCount) rest
     scan (block, at) = do
-      tries <- mapM (\(place, undo) -> evaluate (scanSummary kinds (at place) block.bytes undo)) block.undo
+      tries <- mapM (\(place, undo) -> evaluate (scanSummary kinds groupSize (at place) block.bytes undo)) block.undo
       pure $ case ([scanned | Right scanned <- tries], [why | Left why <- tries]) of
         ([one], _) -> Right one
         (one : more, _) | all (\other -> other.at.undo == one.at.undo || sameUndo block one other) more -> Right one

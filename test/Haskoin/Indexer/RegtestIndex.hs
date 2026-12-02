@@ -87,8 +87,12 @@ data Reads = Reads
     spenders :: [(Int, Int)],
     txids :: [(Int, Int)],
     addresses :: [(Int, Int)],
+    undoGroups :: [(Int, Int)],
     blocks :: [Place],
-    undo :: [Place]
+    -- | the reads of whole undo records
+    undo :: [Place],
+    -- | the reads of groups of undo entries
+    undoParts :: [Place]
   }
   deriving (Eq, Show)
 
@@ -100,9 +104,11 @@ countedIndex index = do
   (spenders, spendersReads) <- countedReads index.spenders
   (txidFile, txidReads) <- countedReads index.txids.base.file
   (addressFile, addressReads) <- countedReads index.addresses.base.file
+  (undoGroups, groupReads) <- countedReads index.undoGroups
   (block, blockReads) <- counted index.node.block
   (undo, undoReads) <- counted index.node.undo
-  let noted = Reads <$> txsReads <*> spendersReads <*> txidReads <*> addressReads <*> blockReads <*> undoReads
+  (undoPart, partReads) <- counted index.node.undoPart
+  let noted = Reads <$> txsReads <*> spendersReads <*> txidReads <*> addressReads <*> groupReads <*> blockReads <*> undoReads <*> partReads
   pure
     ( Index
         { network = index.network,
@@ -110,9 +116,11 @@ countedIndex index = do
           blocks = index.blocks,
           txs,
           spenders,
+          undoGroups,
+          firstGroups = index.firstGroups,
           txids = SortedPair {base = Sorted {keys = index.txids.base.keys, file = txidFile}, recent = index.txids.recent},
           addresses = SortedPair {base = Sorted {keys = index.addresses.base.keys, file = addressFile}, recent = index.addresses.recent},
-          node = NodeReads {block, undo},
+          node = NodeReads {block, undo, undoPart},
           readsAtOnce = index.readsAtOnce
         },
       noted

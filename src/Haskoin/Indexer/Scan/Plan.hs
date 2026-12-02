@@ -52,6 +52,7 @@ module Haskoin.Indexer.Scan.Plan
 
     -- * The scan with records
     firstTxNumbers,
+    firstGroupNumbers,
     fileJobs,
     blockJob,
     undoEnd,
@@ -69,6 +70,7 @@ import Haskoin.Indexer.Kernel.ScanRecords (BlockJob (..), Capacity, UndoPlace (.
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock, chainBlocks, chainByFile)
 import Haskoin.Indexer.Node.UndoFiles (checksumSize)
+import Haskoin.Indexer.Scan.BuildRecord (groupCount)
 import Haskoin.Indexer.Scan.Record (TxRecord)
 
 -- | The blocks of the main chain that one block file holds.
@@ -162,6 +164,14 @@ workerCount processors budget peak = max 1 (min processors (budget `div` max 1 p
 -- block of the map.
 firstTxNumbers :: ChainMap -> VU.Vector Int
 firstTxNumbers chain = VU.scanl' (+) 0 (VU.fromList [b.block.txCount | b <- chainBlocks chain])
+
+-- | The number of the first group of undo entries of each block, by
+-- height, from the numbers of 'firstTxNumbers' and the count of entries
+-- of a group: the count of the groups of the blocks below it. One more
+-- number follows the one of the best block: the count of the groups of
+-- the whole chain ("Haskoin.Indexer.Files.UndoGroups").
+firstGroupNumbers :: Int -> VU.Vector Int -> VU.Vector Int
+firstGroupNumbers groupSize firstTxs = VU.scanl' (+) 0 (VU.zipWith (\next first -> groupCount groupSize (next - first)) (VU.drop 1 firstTxs) firstTxs)
 
 -- | The blocks of the chain in a file as the scan with records takes
 -- them, in the order of the file, with the numbers of 'firstTxNumbers'

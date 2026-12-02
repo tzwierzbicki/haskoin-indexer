@@ -25,11 +25,12 @@
 -- == The design
 --
 -- 'openIndex' reads the manifest, then holds in memory what is small and
--- is asked at every question: the table of blocks and the two tables of
--- first keys, about 0.5 GB on mainnet. The four large files are open,
--- and each read is one call of @pread@ at a place ('positionedFile'): no
--- descriptor has a place of its own that a read moves, so any count of
--- threads reads the same descriptor at once. The node's files are opened
+-- is asked at every question: the table of blocks, the two tables of
+-- first keys, and the first undo group of each block, about 0.5 GB on
+-- mainnet. The five large files are open, and each read is one call of
+-- @pread@ at a place ('positionedFile'): no descriptor has a place of
+-- its own that a read moves, so any count of threads reads the same
+-- descriptor at once. The node's files are opened
 -- for each read, as "Haskoin.Indexer.Node.BlocksFolder" reads them: a
 -- node has thousands of them.
 --
@@ -76,9 +77,9 @@
 -- A lookup that finds what cannot be right ends with a t'Failure', and
 -- never with a wrong answer or a stop of the program: a record that does
 -- not decode, a file shorter than its manifest, a transaction whose id is
--- not the one that the file of ids gives it, undo data whose checksum is
--- wrong. A read that the system refuses ends the same way. A lookup runs
--- in t'Lookup', and 'runLookup' gives its result.
+-- not the one that the file of ids gives it, undo data whose checksum or
+-- CRC is wrong. A read that the system refuses ends the same way. A
+-- lookup runs in t'Lookup', and 'runLookup' gives its result.
 module Haskoin.Indexer.Settled.Index
   ( -- * Opening an index
     Settings (..),
@@ -105,6 +106,7 @@ module Haskoin.Indexer.Settled.Index
     orNodeDefect,
     nodeBlock,
     nodeUndo,
+    nodeUndoPart,
     inParallel,
     together,
 
@@ -123,19 +125,21 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (createAndTrim)
 import Data.Serialize (encode)
-import Data.Word (Word8)
+import Data.Vector.Storable qualified as VS
+import Data.Word (Word32, Word8)
 import Foreign.C.Error (throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, plusPtr)
 import Haskoin.Block.Common (BlockHeader (..))
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, blocksTable, heightOfHash, settledOutputCount, settledTxCount)
-import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText, manifestPath)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, blocksTable, heightOfHash, settledOutputCount, settledTxCount, txCounts)
+import Haskoin.Indexer.Files.Manifest (FileName, GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText, manifestPath)
 import Haskoin.Indexer.Files.Sorted (FirstKeys, loadKeys)
 import Haskoin.Indexer.Files.Spenders (spenderSize)
 import Haskoin.Indexer.Files.Txids (txidKeySize)
 import Haskoin.Indexer.Files.Txs (txPlaceSize)
+import Haskoin.Indexer.Files.UndoGroups (firstGroups, undoGroupSize)
 import Haskoin.Indexer.Node.BlockFiles (File (..), Place (..), headerSize)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo, readUndoPart)
 import Haskoin.Indexer.Node.UndoFiles (checkUndo)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (Network)
@@ -173,6 +177,12 @@ data Index = Index
     txs :: !(File IO),
     -- | the file of spenders
     spenders :: !(File IO),
+    -- | the file of undo groups
+    undoGroups :: !(File IO),
+    -- | The number of the first undo group of each block, by height, then
+    -- the count of the settled groups: computed from the table of blocks
+    -- ('Haskoin.Indexer.Files.UndoGroups.firstGroups').
+    firstGroups :: !(VS.Vector Word32),
     -- | the files of transaction ids
     txids :: !SortedPair,
     -- | the address files
@@ -208,7 +218,10 @@ data NodeReads = NodeReads
     -- | The undo data at a place of the undo files, then the 32 bytes of
     -- its checksum, unmasked. Throws an 'IOError' when the file has
     -- fewer.
-    undo :: Place -> IO ByteString
+    undo :: Place -> IO ByteString,
+    -- | The bytes at a place of the undo files, unmasked: a group of undo
+    -- entries. Throws an 'IOError' when the file has fewer.
+    undoPart :: Place -> IO ByteString
   }
 
 -- | Why an index does not open.
@@ -236,12 +249,14 @@ describeOpenFailure = \case
 -- with it, and closes its files. The action must not let a lookup of
 -- the index run after it ends.
 --
--- Refused, beside a manifest that cannot be read: a file that is missing, a flat file shorter than the counts of
--- the manifest, a sorted file of another size than the manifest gives,
--- and a table that does not load; a table of blocks whose last block is
--- not the block of the manifest, or whose counts are not those of the
--- manifest; and a node whose files do not hold the last settled block,
--- with its undo data, where the table of blocks says.
+-- Refused, beside a manifest that cannot be read or of another version
+-- of the format: a file that is missing, a flat file shorter than the
+-- counts of the manifest, a sorted file of another size than the
+-- manifest gives, and a table that does not load; a table of blocks
+-- whose last block is not the block of the manifest, or whose counts are
+-- not those of the manifest, the count of undo groups too; and a node
+-- whose files do not hold the last settled block, with its undo data,
+-- where the table of blocks says.
 --
 -- The last check reads two places of the node's files. It finds a node
 -- that was reindexed when the reindex moved the last settled block. It
@@ -278,17 +293,19 @@ openWith settings node before = runExceptT $ do
   blocks <- loadBlocks (path manifest.blocks) manifest
   txidKeys <- tables txidKeySize manifest.txids (\index -> (index.manifest.txids, index.txids))
   addressKeys <- tables addressKeySize manifest.addresses (\index -> (index.manifest.addresses, index.addresses))
-  let fromNode = NodeReads {block = readBlock node, undo = readUndo node}
+  groups <- countGroups manifest blocks
+  let fromNode = NodeReads {block = readBlock node, undo = readUndo node, undoPart = readUndoPart node}
   checkNode fromNode blocks
   -- Opened last, so that a failure before leaves no file open
   opened <-
     ExceptT . openParts $
       [ (path manifest.txs, AtLeast (txPlaceSize * fromIntegral manifest.txCount)),
-        (path manifest.spenders, AtLeast (spenderSize * fromIntegral manifest.outputCount))
+        (path manifest.spenders, AtLeast (spenderSize * fromIntegral manifest.outputCount)),
+        (path manifest.undoGroups.name, AtLeast (undoGroupSize * fromIntegral manifest.undoGroups.groups))
       ]
         <> concatMap sortedParts [manifest.txids, manifest.addresses]
-  case (opened, pair txidKeys (drop 2 opened)) of
-    ((txsFd, txs) : (spendersFd, spenders) : _, Just (txids, rest)) | Just (addresses, []) <- pair addressKeys rest ->
+  case (opened, pair txidKeys (drop 3 opened)) of
+    ((_, txs) : (_, spenders) : (_, undoGroups) : _, Just (txids, rest)) | Just (addresses, []) <- pair addressKeys rest ->
       pure
         ( Index
             { network = node.network,
@@ -296,12 +313,14 @@ openWith settings node before = runExceptT $ do
               blocks,
               txs,
               spenders,
+              undoGroups,
+              firstGroups = groups,
               txids,
               addresses,
               node = fromNode,
               readsAtOnce
             },
-          mapM_ closeFd (txsFd : spendersFd : map fst (drop 2 opened))
+          mapM_ (closeFd . fst) opened
         )
     -- Never: 'openParts' opens each file that it is given, or none
     _ -> lift (mapM_ (closeFd . fst) opened) >> throwE (IndexDiffers settings.folder "the files of the index were not all opened")
@@ -348,6 +367,15 @@ loadBlocks name manifest = do
   unless (settledTxCount blocks == manifest.txCount && settledOutputCount blocks == manifest.outputCount) $
     throwE (IndexDiffers name "its counts of transactions and outputs are not those of the manifest")
   pure blocks
+
+-- | The first undo group of each block of the table, then the count of
+-- all the groups, which must be the one of the manifest.
+countGroups :: Manifest -> Blocks -> ExceptT OpenFailure IO (VS.Vector Word32)
+countGroups manifest blocks
+  | VS.last groups == manifest.undoGroups.groups = pure groups
+  | otherwise = throwE (ManifestRefused ("it counts " <> show manifest.undoGroups.groups <> " undo groups, and the table of blocks gives " <> show (VS.last groups)))
+  where
+    groups = firstGroups manifest.undoGroups.groupSize (txCounts blocks)
 
 -- | Checks that the node's files hold the last settled block, and its
 -- undo data, at the places that the table of blocks gives: see
@@ -459,6 +487,7 @@ data IndexFile
   | SpendersFile
   | TxidsFile
   | AddressFile
+  | UndoGroupsFile
   deriving (Eq, Show, Enum, Bounded)
 
 -- | A sentence that says why a lookup gives no answer.
@@ -474,6 +503,7 @@ describeFailure = \case
       SpendersFile -> "file of spenders"
       TxidsFile -> "file of transaction ids"
       AddressFile -> "address file"
+      UndoGroupsFile -> "file of undo groups"
 
 -- | The result of a lookup. A read that the system refused is a
 -- 'Unreadable' failure.
@@ -508,6 +538,12 @@ nodeBlock index place = ExceptT (first (NodeDefect place . show) <$> tryIO (inde
 -- 'NodeDefect'.
 nodeUndo :: Index -> Place -> Lookup ByteString
 nodeUndo index place = ExceptT (first (NodeDefect place . show) <$> tryIO (index.node.undo place))
+
+-- | The bytes at a place of the node's undo files: a group of undo
+-- entries, with no checksum. A file that has fewer, or that cannot be
+-- read, is a 'NodeDefect'.
+nodeUndoPart :: Index -> Place -> Lookup ByteString
+nodeUndoPart index place = ExceptT (first (NodeDefect place . show) <$> tryIO (index.node.undoPart place))
 
 -- | A lookup of each item, @readsAtOnce@ at a time, in the order of the
 -- items, or the failure of the first item that has one. The lookup of an

@@ -348,6 +348,8 @@ withMarker transactions starts action =
           transactions,
           inputs = 0,
           outputs = 0,
+          groupSize = 16,
+          groups = 0,
           heightRanges = VU.fromList [0],
           spendCounts = VU.fromList [0],
           fundingCounts = VU.fromList [0],

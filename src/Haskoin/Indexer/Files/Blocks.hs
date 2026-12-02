@@ -121,6 +121,7 @@ module Haskoin.Indexer.Files.Blocks
     settledTxCount,
     settledOutputCount,
     firstTxs,
+    txCounts,
     firstOutputs,
   )
 where
@@ -225,6 +226,10 @@ workSize = 32
 -- | Where the number of the first transaction is in a record.
 firstTxAt :: Int
 firstTxAt = 104
+
+-- | Where the count of transactions is in a record.
+txCountAt :: Int
+txCountAt = 108
 
 -- | Where the number of the first output is in a record.
 firstOutputAt :: Int
@@ -456,6 +461,13 @@ lastBlock blocks = guard (blocks.count > 0) >> blockAt blocks (fromIntegral (blo
 -- block of billions of transactions, as step 4 of the first build does.
 firstTxs :: Blocks -> VS.Vector Word32
 firstTxs blocks = VS.generate blocks.count (firstTxOf blocks)
+
+-- | The count of the transactions of each block of a table, by height:
+-- for the first group of undo entries of each block
+-- ("Haskoin.Indexer.Files.UndoGroups"), which an index computes when it
+-- opens.
+txCounts :: Blocks -> VS.Vector Word32
+txCounts blocks = VS.generate blocks.count (\height -> fromIntegral (numberAt blocks height txCountAt))
 
 -- | The number of the first output of each block of a table, by
 -- height, then the count of the outputs of all its blocks: one number

@@ -80,6 +80,7 @@ import Foreign.Marshal.Alloc (free)
 import Foreign.Ptr (castPtr)
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Indexer.Build.Drive (mallocForReads, readFileStart)
+import Haskoin.Indexer.Files.UndoGroups (buildGroupSize)
 import Haskoin.Indexer.Kernel.Scan (unmaskInPlace, withBlockScans)
 import Haskoin.Indexer.Kernel.ScanRecords (Batch (..), addressKinds, withRecordScans)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName)
@@ -150,7 +151,8 @@ scanFile folder blocks =
 -- step 2 of the first build.
 --
 -- The numbers of the transactions are those of
--- 'Haskoin.Indexer.Scan.Plan.firstTxNumbers' for the chain of the file.
+-- 'Haskoin.Indexer.Scan.Plan.firstTxNumbers' for the chain of the file,
+-- and the undo entries are cut into groups of the size of a build.
 -- The action is given each t'Batch' of records as soon as the kernel has
 -- filled it, and must take what it wants out of the arrays before it
 -- ends: the next batch is written over them.
@@ -165,7 +167,7 @@ scanFileRecords folder firstTxs blocks sink =
     withFileStart folder UndoFile blocks.file (undoEnd blocks) $ \undoBytes undoGot undoReading undoUnmasking -> do
       (totals, scanning) <- timed $ do
         results <-
-          withRecordScans (addressKinds folder.network) (recordCapacity blocks) blockBytes undoBytes (fileJobs firstTxs blocks) $ \batch ->
+          withRecordScans (addressKinds folder.network) buildGroupSize (recordCapacity blocks) blockBytes undoBytes (fileJobs firstTxs blocks) $ \batch ->
             batch.blocks <$ sink batch
         evaluate (force (fileRecordTotals (fileBlocks blocks) (concat results)))
       pure (FileScan totals (Cost got undoGot (reading + undoReading) (unmasking + undoUnmasking) scanning))

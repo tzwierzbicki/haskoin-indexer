@@ -87,7 +87,7 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Files.Txids (txidSize)
 import Haskoin.Indexer.Layers.Packed
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
-import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), TxPlace)
+import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), TxPlace, UndoGroup)
 import Haskoin.Indexer.Scan.Summary (Spent, Summary (..), decodeSpent, spenderSize, spentSize)
 
 -- | The last settled block, which the first block of the layer extends.
@@ -118,7 +118,10 @@ data TipBlock = TipBlock
   { hash :: !BlockHash,
     entry :: !BlockEntry,
     -- | the place of each transaction, as @txs.dat@ has it
-    places :: !(VS.Vector TxPlace)
+    places :: !(VS.Vector TxPlace),
+    -- | the groups of its undo entries, as @undo-groups.dat@ has them,
+    -- for the fold that settles the block
+    undoGroups :: !(VS.Vector UndoGroup)
   }
 
 -- | The tip layer: see the head of the module.
@@ -183,7 +186,7 @@ addSummaries [] tip = tip
 addSummaries added tip =
   Tip
     { below = tip.below,
-      blocks = tip.blocks <> V.fromList [TipBlock {hash, entry = summary.entry, places = summary.places} | (hash, summary) <- added],
+      blocks = tip.blocks <> V.fromList [TipBlock {hash, entry = summary.entry, places = summary.places, undoGroups = summary.undoGroups} | (hash, summary) <- added],
       txids = joinRecords tip.txids (BS.concat [summary.txids | (_, summary) <- added]),
       spenders = joinRecords tip.spenders (BS.concat [summary.spenders | (_, summary) <- added]),
       fundings = joinRecords tip.fundings (BS.concat [summary.fundings | (_, summary) <- added]),

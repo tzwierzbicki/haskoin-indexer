@@ -241,6 +241,35 @@ spec = do
       -- Two entries; the first has one output, whose code is 4,294,967,296
       storedOutputsOf 1 (hex "02018efefeff00") `shouldSatisfy` isLeft
 
+  describe "entryOffsets" $ do
+    it "gives the offset of each entry: after the count of 1 byte, then after the 3 bytes of a count of 253 and 253 outputs of 3 bytes" $
+      -- 1 + 3 + 253 × 3 = 763
+      entryOffsets longEntryFirst `shouldBe` Right [1, 763]
+    it "gives no offset for a block with a coinbase only" $
+      entryOffsets (hex "00") `shouldBe` Right []
+    it "gives the offset of each entry of each block of the regtest node: the entry that starts there is the one that decodeStored gives" $ do
+      records <- loadRecords
+      blocks <- loadBlocksByHash
+      forM_ records $ \(placed, stored) -> do
+        Right undo <- pure (checkUndo (parentOf blocks placed) stored)
+        Right offsets <- pure (entryOffsets undo)
+        Right entries <- pure (decodeStored undo)
+        [groupOutputsOf 0 (BS.drop at undo) | at <- offsets] `shouldBe` map Right entries
+    it "refuses undo data that ends inside an entry" $
+      entryOffsets (BS.take 100 longEntryFirst) `shouldSatisfy` isLeft
+
+  describe "groupOutputsOf" $ do
+    it "gives the outputs of the entry at a rank of a group, whose bytes start with its first entry and have no count" $
+      groupOutputsOf 1 (BS.drop 1 longEntryFirst) `shouldBe` Right [StoredOutput 1 False 100000000 (WholeScript (hex "51"))]
+    it "gives the 253 outputs of the first entry at rank 0" $
+      fmap length (groupOutputsOf 0 (BS.drop 1 longEntryFirst)) `shouldBe` Right 253
+    it "refuses a rank past the entries of the group" $
+      groupOutputsOf 2 (BS.drop 1 longEntryFirst) `shouldSatisfy` isLeft
+    it "refuses a rank below 0" $
+      groupOutputsOf (-1) (BS.drop 1 longEntryFirst) `shouldSatisfy` isLeft
+    it "refuses a group that ends inside the entry asked" $
+      groupOutputsOf 1 (BS.dropEnd 1 (BS.drop 1 longEntryFirst)) `shouldSatisfy` isLeft
+
   describe "restoreScript" $ do
     it "builds the script that pays to a key hash from form 0" $
       restoreScript (KeyHashForm (hex "49f6432bcd4b9ea228756810bd715be312731056"))

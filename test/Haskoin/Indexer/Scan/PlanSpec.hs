@@ -122,12 +122,13 @@ spec = do
       files <- filesOf blocksFolder
       -- 4,000,000 / 60 = 66,666, 4,000,000 / 41 = 97,560 and
       -- 4,000,000 / 13 = 307,692
-      recordCapacity (files !! 4) `shouldBe` Capacity {txs = 66666, spends = 97560, fundings = 307692, histories = 97560}
+      recordCapacity (files !! 4) `shouldBe` Capacity {txs = 66666, spends = 97560, fundings = 307692, histories = 97560, groups = 66666}
 
   describe "recordsPeak" $
-    it "holds for blk00004.dat its 3,426 bytes, the 533 of its undo file, 13,194,192 bytes of arrays and 1,024 for each of its 13 blocks" $ do
+    it "holds for blk00004.dat its 3,426 bytes, the 533 of its undo file, 13,727,520 bytes of arrays and 1,024 for each of its 13 blocks" $ do
       files <- filesOf blocksFolder
       -- The arrays: 16 × 66,666 + 20 × 97,560 + 28 × 307,692 + 16 ×
-      -- 97,560 = 1,066,656 + 1,951,200 + 8,615,376 + 1,560,960 =
-      -- 13,194,192. In all: 3,426 + 533 + 13,194,192 + 13,312
-      recordsPeak (files !! 4) `shouldBe` 13211463
+      -- 97,560 + 8 × 66,666 = 1,066,656 + 1,951,200 + 8,615,376 +
+      -- 1,560,960 + 533,328 = 13,727,520. In all: 3,426 + 533 +
+      -- 13,727,520 + 13,312
+      recordsPeak (files !! 4) `shouldBe` 13744791

@@ -21,6 +21,7 @@
 
 #include <string.h>
 
+#include "haskoin_indexer_crc32c.h"
 #include "haskoin_indexer_scan.h"
 #include "haskoin_indexer_sha256.h"
 
@@ -69,6 +70,9 @@ _Static_assert(sizeof(struct haskoin_indexer_scan_tx_place) == 8 &&
                "the place of a transaction is 8 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_indexer_scan_tx_id) == 8,
                "the start of an id is 8 bytes");
+_Static_assert(sizeof(struct haskoin_indexer_scan_undo_group) == 8 &&
+                   offsetof(struct haskoin_indexer_scan_undo_group, crc) == 4,
+               "a group of undo entries is 8 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_indexer_scan_spend) == 20 &&
                    offsetof(struct haskoin_indexer_scan_spend, id) == 4 &&
                    offsetof(struct haskoin_indexer_scan_spend, output) == 12 &&
@@ -82,14 +86,14 @@ _Static_assert(sizeof(struct haskoin_indexer_scan_funding) == 28 &&
 _Static_assert(sizeof(struct haskoin_indexer_scan_history) == 16 &&
                    offsetof(struct haskoin_indexer_scan_history, tx) == 12,
                "a history record is 16 bytes with no gap");
-/* The binding reads and writes the arrays of a scan as 13 numbers of the
+/* The binding reads and writes the arrays of a scan as 16 numbers of the
  * size of a pointer. */
 _Static_assert(sizeof(size_t) == sizeof(void *) &&
-                   sizeof(struct haskoin_indexer_scan_counts) == 4 * sizeof(size_t) &&
-                   sizeof(struct haskoin_indexer_scan_records) == 13 * sizeof(void *) &&
-                   offsetof(struct haskoin_indexer_scan_records, capacity) == 5 * sizeof(void *) &&
-                   offsetof(struct haskoin_indexer_scan_records, count) == 9 * sizeof(void *),
-               "the arrays of a scan are 13 words with no gap");
+                   sizeof(struct haskoin_indexer_scan_counts) == 5 * sizeof(size_t) &&
+                   sizeof(struct haskoin_indexer_scan_records) == 16 * sizeof(void *) &&
+                   offsetof(struct haskoin_indexer_scan_records, capacity) == 6 * sizeof(void *) &&
+                   offsetof(struct haskoin_indexer_scan_records, count) == 11 * sizeof(void *),
+               "the arrays of a scan are 16 words with no gap");
 
 /* Bytes of a block header. */
 #define HEADER_SIZE 80
@@ -427,6 +431,11 @@ struct emitter {
     int coinbase;
     /* the sum of the amounts that the transaction at the cursor spends */
     uint64_t spent;
+    /* the count of undo entries of a group, 0 for no group */
+    uint32_t group_size;
+    /* the first entry of the group of undo entries that the scan is in,
+     * or NULL before the first */
+    const uint8_t *group;
 };
 
 /* Whether an array with "count" records of "capacity" has room for one
@@ -526,6 +535,36 @@ static void emit_tx(struct cursor *c, struct emitter *e,
                         sizeof place->first_output);
     memcpy(out->tx_ids[out->count.txs].prefix, tx->id, ID_PREFIX);
     out->count.txs++;
+}
+
+/* Writes the group of undo entries that the emitter is in, if any: it
+ * ends at the cursor of the undo data, which is at the first entry of the
+ * next group or at the end of the undo data. */
+static void emit_group(struct cursor *c, struct emitter *e)
+{
+    struct haskoin_indexer_scan_records *out = e->out;
+    if (e->group == NULL || !has_room(c, out->count.groups, out->capacity.groups))
+        return;
+    struct haskoin_indexer_scan_undo_group *group =
+        &out->undo_groups[out->count.groups++];
+    write_little_endian(group->offset, distance(e->undo.start, e->group),
+                        sizeof group->offset);
+    write_little_endian(group->crc,
+                        haskoin_indexer_crc32c(e->group, distance(e->group, e->undo.at)),
+                        sizeof group->crc);
+    e->group = NULL;
+}
+
+/* The transaction at "index" of its block starts a group of undo entries:
+ * its entry, the one at index - 1, is the first of a group. Writes the
+ * group before it, and starts the new one at the cursor of the undo
+ * data. */
+static void start_group(struct cursor *c, struct emitter *e, uint32_t index)
+{
+    if (e->group_size == 0 || index == 0 || (index - 1) % e->group_size != 0)
+        return;
+    emit_group(c, e);
+    e->group = e->undo.at;
 }
 
 /* Adds to "fees" the fee of the transaction at "tx", which spends "spent"
@@ -838,6 +877,7 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
             e->first_output = output_count;
             e->coinbase = i == 0;
             e->spent = 0;
+            start_group(&c, e, i);
         }
         scan_tx(&c, block, tx, &amount, e);
         if (!ok(&c))
@@ -858,6 +898,9 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
         refuse(&c, HASKOIN_INDEXER_SCAN_TRAILING, c.at);
     if (e != NULL && e->undo.at != e->undo.end)
         refuse(&e->undo, HASKOIN_INDEXER_SCAN_UNDO_TRAILING, e->undo.at);
+    /* The last group ends with the undo data */
+    if (e != NULL && ok(&c))
+        emit_group(&c, e);
     if (!ok(&c)) {
         refuse_block(result, refusal.status, refusal.at);
         return;
@@ -940,6 +983,8 @@ void haskoin_indexer_scan_room(uint32_t block_size,
     room->fundings = block_size / SMALLEST_FUNDING;
     /* A history record is the one of an input */
     room->histories = block_size / SMALLEST_INPUT;
+    /* A group has the entry of a transaction at least */
+    room->groups = block_size / SMALLEST_TX;
 }
 
 /* Whether each array has the room left that a block of this size can
@@ -955,7 +1000,8 @@ static int fits(const struct haskoin_indexer_scan_records *records,
     return room.txs <= capacity->txs - count->txs &&
            room.spends <= capacity->spends - count->spends &&
            room.fundings <= capacity->fundings - count->fundings &&
-           room.histories <= capacity->histories - count->histories;
+           room.histories <= capacity->histories - count->histories &&
+           room.groups <= capacity->groups - count->groups;
 }
 
 /* Why a job cannot be scanned in buffers of these sizes, or
@@ -998,7 +1044,7 @@ static int checksum_is_right(const uint8_t previous[HASH], const uint8_t *undo,
  * is refused leaves the counts of the arrays as they were. */
 static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
                      const struct haskoin_indexer_scan_job *job,
-                     uint32_t kinds,
+                     uint32_t kinds, uint32_t group_size,
                      struct haskoin_indexer_scan_records *records,
                      struct haskoin_indexer_scan_block *result)
 {
@@ -1022,7 +1068,9 @@ static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
                         .has_undo = job->has_undo != 0,
                         .out = records,
                         .kinds = kinds,
-                        .height = job->height};
+                        .height = job->height,
+                        .group_size = group_size,
+                        .group = NULL};
     scan_block(block, job->block.size, job->block.tx_count, NULL, &e,
                job->first_tx, result);
     if (result->status == HASKOIN_INDEXER_SCAN_OK &&
@@ -1041,7 +1089,7 @@ size_t haskoin_indexer_scan_records(
     const uint8_t *block_data, size_t block_size,
     const uint8_t *undo_data, size_t undo_size,
     const struct haskoin_indexer_scan_job *jobs, size_t job_count,
-    uint32_t kinds,
+    uint32_t kinds, uint32_t group_size,
     struct haskoin_indexer_scan_records *records,
     struct haskoin_indexer_scan_block *results)
 {
@@ -1051,8 +1099,8 @@ size_t haskoin_indexer_scan_records(
         if (status == HASKOIN_INDEXER_SCAN_OK && !fits(records, jobs[i].block.size))
             status = HASKOIN_INDEXER_SCAN_NO_ROOM;
         if (status == HASKOIN_INDEXER_SCAN_OK)
-            scan_job(block_data, undo_data, &jobs[i], kinds, records,
-                     &results[i]);
+            scan_job(block_data, undo_data, &jobs[i], kinds, group_size,
+                     records, &results[i]);
         else
             refuse_block(&results[i], status, 0);
         /* The caller empties the arrays and gives this job again */

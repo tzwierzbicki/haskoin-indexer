@@ -58,6 +58,9 @@
 -- * a manifest: nothing, but the temporary files that are left when
 --   the settings say to delete them. A build that stopped between the
 --   manifest and the removal of the build folder leaves them.
+-- * a manifest of another version of the format of the index: a
+--   t'BuildFailure' that asks the user to build the index again. The
+--   build does not write over an index that the user did not delete.
 -- * a marker of step 2 whose chain is in the node's files: the chain of
 --   that marker, and the first step that has no marker for its tip.
 -- * no marker of step 2, and the tip that a start before wrote
@@ -127,7 +130,7 @@ import Haskoin.Indexer.Build.AddressesPlan (leastMemory, recordsRoom)
 import Haskoin.Indexer.Build.Drive (readDecoded, removeIfThere, sizesDiffer, timed, writeDurably)
 import Haskoin.Indexer.Build.Machine (giveBackFreeMemory, readMachine, residentBytes)
 import Haskoin.Indexer.Build.Scan qualified as Scan
-import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart (..), readMarker, txsFile)
+import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart (..), readMarker, txsFile, undoGroupsFile)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.Spenders qualified as Spenders
 import Haskoin.Indexer.Build.SpendersFiles (SpendersMarker (..), blocksFile, spendersFile)
@@ -138,11 +141,11 @@ import Haskoin.Indexer.Build.Txids qualified as Txids
 import Haskoin.Indexer.Build.TxidsFiles (TxidsMarker (..), txidKeysFile, txidsFile)
 import Haskoin.Indexer.Build.TxidsPlan (Plan (..), planTxids)
 import Haskoin.Indexer.Files.Blocks (entrySize)
-import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, manifestPath)
+import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, manifestPath, otherVersion)
 import Haskoin.Indexer.Files.Txids (txidSize)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), SurveyError, describeSurveyError, surveyFolder, walksAtOnce)
 import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainTip, chainTo, describeMapError)
-import Haskoin.Indexer.Scan.BuildRecord (TxPlace)
+import Haskoin.Indexer.Scan.BuildRecord (TxPlace, UndoGroup)
 import Haskoin.Indexer.Scan.Plan (filesOfChain)
 import System.Directory (createDirectoryIfMissing, removeDirectory, removePathForcibly)
 import System.FilePath (equalFilePath, takeFileName, (</>))
@@ -256,6 +259,9 @@ data BuildFailure
   | -- | The files of the index are not what the markers of the steps
     -- say: the text says what differs.
     IndexDiffers !String
+  | -- | The index has a manifest of another version of the format, with
+    -- the reason: the build does not write over it.
+    OtherVersion !String
   deriving (Eq, Show)
 
 -- | A failure as a message for the user of the indexer: the message of
@@ -271,6 +277,7 @@ describeBuildFailure = \case
   TxidsFailed failure -> Txids.describeTxidsFailure failure
   AddressesFailed failure -> Addresses.describeAddressesFailure failure
   IndexDiffers what -> "The files of the index are not what the steps of the build left: " <> what
+  OtherVersion why -> "The manifest of the index is refused: " <> why
 
 -- | The file of the build folder that names the tip of the chain of a
 -- build that has no marker of step 2 yet: the 32 bytes of its hash.
@@ -283,13 +290,21 @@ firstBuild :: Settings -> BlocksFolder -> (Event -> IO ()) -> IO (Either BuildFa
 firstBuild settings node tell = do
   (result, time) <-
     timed $
-      readDecoded decodeManifest (manifestPath settings.folders.index) >>= \case
-        Just manifest -> Right manifest <$ tidy settings
+      readDecoded known (manifestPath settings.folders.index) >>= \case
+        Just (Right manifest) -> Right manifest <$ tidy settings
+        -- An index that an older indexer built is the user's to delete
+        Just (Left why) -> pure (Left (OtherVersion why))
         -- The program serves after the build, and would keep what the
         -- steps freed
         Nothing -> runExceptT (fromMarkers settings node tell) <* giveBackFreeMemory
   forM_ result (\manifest -> tell (Finished manifest time))
   pure result
+  where
+    -- A manifest, or the reason that refuses a manifest of another
+    -- version. Any other manifest that does not decode, such as one cut
+    -- short by a loss of power before the build removed its markers, is
+    -- no manifest: the markers give it again.
+    known bytes = maybe (Right <$> decodeManifest bytes) (Right . Left) (otherVersion bytes)
 
 -- | What the steps of a run share.
 data Run = Run
@@ -482,6 +497,7 @@ manifestOf folders scanned spent ids written = do
   blocks <- name (blocksFile folders)
   txs <- name (txsFile folders)
   spenders <- name (spendersFile folders)
+  undoGroups <- name (undoGroupsFile folders)
   txids <- sorted (txidsFile folders) (txidKeysFile folders) (txidSize * ids.transactions)
   addresses <- sorted (addressesFile folders) (addressKeysFile folders) written.bytes
   pure
@@ -493,6 +509,7 @@ manifestOf folders scanned spent ids written = do
         blocks,
         txs,
         spenders,
+        undoGroups = GroupsFile {name = undoGroups, groupSize = scanned.groupSize, groups = fromIntegral scanned.groups},
         txids,
         addresses
       }
@@ -507,6 +524,7 @@ indexSizes :: ScanFolders -> Marker -> SpendersMarker -> TxidsMarker -> Addresse
 indexSizes folders scanned spent ids written =
   [ (blocksFile folders, entrySize * (fromIntegral scanned.tipHeight + 1)),
     (txsFile folders, sizeOf (undefined :: TxPlace) * scanned.transactions),
+    (undoGroupsFile folders, sizeOf (undefined :: UndoGroup) * scanned.groups),
     (spendersFile folders, 4 * spent.outputs),
     (txidsFile folders, txidSize * ids.transactions),
     (txidKeysFile folders, ids.keysBytes),

@@ -16,12 +16,13 @@
 --
 -- == The files
 --
--- Step 2 writes one file of the index, at its final place, and
+-- Step 2 writes two files of the index, at their final place, and
 -- temporary files, which the later steps read and then delete. The
 -- temporary files are in the folder @scan@ of the build folder, which
 -- can be on another drive than the index:
 --
 -- > INDEX/txs.dat                 the place of each transaction
+-- > INDEX/undo-groups.dat         the groups of undo entries
 -- > BUILD/scan/txids.dat          the start of the id of each transaction
 -- > BUILD/scan/totals.dat         the totals of each block
 -- > BUILD/scan/spends/00000.dat   the spend records of a range of heights
@@ -34,6 +35,9 @@
 --   at 8 times its number. A record of @txs.dat@ is a
 --   t'Haskoin.Indexer.Scan.BuildRecord.TxPlace', and one of @txids.dat@
 --   the first 8 bytes of an id.
+-- * @undo-groups.dat@ is flat: the record of a group of undo entries is
+--   at 8 times its number, a t'Haskoin.Indexer.Scan.BuildRecord.UndoGroup'
+--   ("Haskoin.Indexer.Files.UndoGroups").
 -- * @totals.dat@ is flat too: the record of a block is at 48 times its
 --   height, a t'Haskoin.Indexer.Scan.BuildRecord.BlockResult'.
 -- * A bucket file holds whole records of its kind, in no order: 20 bytes
@@ -77,6 +81,7 @@ module Haskoin.Indexer.Build.ScanFiles
     ScanFolders (..),
     scanFolder,
     txsFile,
+    undoGroupsFile,
     txIdsFile,
     totalsFile,
     markerFile,
@@ -154,6 +159,11 @@ scanFolder folders = folders.build </> "scan"
 -- final place.
 txsFile :: ScanFolders -> FilePath
 txsFile folders = folders.index </> "txs.dat"
+
+-- | The file of undo groups of the index, which step 2 writes at its
+-- final place.
+undoGroupsFile :: ScanFolders -> FilePath
+undoGroupsFile folders = folders.index </> "undo-groups.dat"
 
 -- | The starts of the ids, by transaction number.
 txIdsFile :: ScanFolders -> FilePath
@@ -331,6 +341,11 @@ data Marker = Marker
     -- | the outputs of the chain: the records that @spenders.dat@ will
     -- have
     outputs :: !Int,
+    -- | the count of undo entries of a group of @undo-groups.dat@
+    groupSize :: !Int,
+    -- | the groups of undo entries of the chain: the records of
+    -- @undo-groups.dat@
+    groups :: !Int,
     -- | The first height of each range of heights, rising, from 0. A
     -- range ends before the next one starts, and the last one at the
     -- tip.
@@ -353,10 +368,11 @@ data Marker = Marker
 
 -- | The first bytes of a marker: what the file is, and the version of
 -- its layout. Version 2 has the places of the chain and the parts that
--- were deleted, and comes with the file of the settled undo records: a
--- build folder of version 1 is scanned again.
+-- were deleted, and comes with the file of the settled undo records.
+-- Version 3 has the groups of undo entries, and comes with their file. A
+-- build folder of an older version is scanned again.
 magic :: ByteString
-magic = "haskoin-indexer scan 2\n"
+magic = "haskoin-indexer scan 3\n"
 
 -- | The bytes of a marker: the name and the version of the file, as a
 -- line of text, then each field in its order. A number is 8 bytes and a
@@ -368,7 +384,7 @@ encodeMarker marker = markerBytes magic $ do
   putWord32le marker.tipHeight
   put marker.tipHash
   putByteString marker.places
-  mapM_ number [marker.transactions, marker.inputs, marker.outputs]
+  mapM_ number [marker.transactions, marker.inputs, marker.outputs, marker.groupSize, marker.groups]
   list putWord32le marker.heightRanges
   mapM_ (list number) [marker.spendCounts, marker.fundingCounts, marker.historyCounts]
   number marker.idBuckets
@@ -387,12 +403,12 @@ decodeMarker = markerFields magic "step 2" $ do
   tipHeight <- getWord32le
   tipHash <- get
   places <- getByteString 32
-  [transactions, inputs, outputs] <- replicateM 3 number
+  [transactions, inputs, outputs, groupSize, groups] <- replicateM 5 number
   heightRanges <- list getWord32le
   [spendCounts, fundingCounts, historyCounts] <- replicateM 3 (list number)
   idBuckets <- number
   released <- mapM part . VU.toList =<< list getWord8
-  pure Marker {tipHeight, tipHash, places, transactions, inputs, outputs, heightRanges, spendCounts, fundingCounts, historyCounts, idBuckets, released}
+  pure Marker {tipHeight, tipHash, places, transactions, inputs, outputs, groupSize, groups, heightRanges, spendCounts, fundingCounts, historyCounts, idBuckets, released}
   where
     number :: Get Int
     number = fromIntegral <$> getWord64le

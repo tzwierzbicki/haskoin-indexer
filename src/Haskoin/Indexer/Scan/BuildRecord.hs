@@ -15,7 +15,7 @@
 --
 -- == The problem
 --
--- The index is built from five facts about the chain, which the first
+-- The index is built from six facts about the chain, which the first
 -- build must find for 1.5 billion transactions, 3.6 billion inputs and 4
 -- billion outputs:
 --
@@ -27,6 +27,8 @@
 --   spenders.
 -- * t'FundingRecord' and t'HistoryRecord': which outputs pay to each
 --   address, and which transactions spend from it. For the address file.
+-- * t'UndoGroup': where each group of entries of the undo data starts,
+--   and the CRC of its bytes. For the file of undo groups.
 --
 -- A value on the Haskell heap for each would cost more than the scan
 -- itself. So the scanner kernel in C writes them into arrays, the later
@@ -69,8 +71,8 @@
 -- ("Haskoin.Indexer.Kernel.Route"). A pass over 11 billion records that
 -- only turned their bytes is what this layout saves.
 --
--- A t'TxPlace' is not sorted: it is the record of the file of
--- transactions, with its numbers least significant byte first, as the
+-- A t'TxPlace' and a t'UndoGroup' are not sorted: each is the record of
+-- a flat file, with its numbers least significant byte first, as the
 -- node writes its own.
 --
 -- A record is not a format of the index. The modules of the settled files
@@ -88,6 +90,8 @@ module Haskoin.Indexer.Scan.BuildRecord
     SpendRecord (..),
     FundingRecord (..),
     HistoryRecord (..),
+    UndoGroup (..),
+    groupCount,
 
     -- * The scan of a block
     BlockResult (..),
@@ -249,6 +253,45 @@ instance Storable HistoryRecord where
   peek p = HistoryRecord <$> peekKey p <*> peekNumber MostFirst p 12 4
   poke p history = pokeKey p history.key >> pokeNumber MostFirst p 12 4 history.tx
 
+-- | A group of entries of the undo data of a block: the record of the
+-- file of undo groups of the index ("Haskoin.Indexer.Files.UndoGroups").
+-- @struct haskoin_indexer_scan_undo_group@, 8 bytes: two numbers of 4
+-- bytes, each with its least significant byte first.
+--
+-- The entries of a block, one for each transaction but the coinbase, are
+-- cut into groups of the same count, from the first entry: the last
+-- group of a block can have fewer ('groupCount').
+data UndoGroup = UndoGroup
+  { -- | the offset of the first entry of the group in the undo data of
+    -- its block, which starts with the count of the entries
+    offset :: !Word32,
+    -- | The CRC-32C of the bytes of the group: from its first entry to
+    -- the first entry of the next group of the block, or to the end of
+    -- the undo data.
+    crc :: !Word32
+  }
+  deriving (Eq, Show)
+
+instance Storable UndoGroup where
+  sizeOf _ = 8
+  alignment _ = 1
+  peek p = UndoGroup <$> peekNumber LeastFirst p 0 4 <*> peekNumber LeastFirst p 4 4
+  poke p group = pokeNumber LeastFirst p 0 4 group.offset >> pokeNumber LeastFirst p 4 4 group.crc
+
+-- | The count of the t'UndoGroup' of a block with this count of
+-- transactions, in groups of this count of entries: a group for each
+-- such count of transactions but the coinbase, and one for those left.
+-- None for a group size of 0, which asks the scan for no group.
+groupCount ::
+  -- | the count of entries of a group
+  Int ->
+  -- | the count of transactions of the block
+  Int ->
+  Int
+groupCount groupSize txCount
+  | groupSize <= 0 || txCount <= 1 = 0
+  | otherwise = (txCount - 1 + groupSize - 1) `div` groupSize
+
 -- | Which byte of a number comes first in a record.
 data ByteOrder
   = -- | the order of the node's files and of the flat files of the index
@@ -366,6 +409,8 @@ data BlockRecords = BlockRecords
     fundings :: !(VS.Vector FundingRecord),
     -- | one for each input, but the one of the coinbase, that spends an
     -- output that has an address
-    histories :: !(VS.Vector HistoryRecord)
+    histories :: !(VS.Vector HistoryRecord),
+    -- | the groups of the undo entries, as many as 'groupCount' gives
+    undoGroups :: !(VS.Vector UndoGroup)
   }
   deriving (Eq, Show)

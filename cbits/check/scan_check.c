@@ -13,7 +13,9 @@
  * the matter of the Haskell tests, which compare them with the node and
  * with the reference. Here a whole block must give the merkle root of its
  * header, a block that is cut must be refused as cut, and the records of
- * any block that is accepted must lie inside it, one after the other.
+ * any block that is accepted must lie inside it, one after the other. The
+ * scans cut the undo entries into groups of GROUP_SIZE, so that block 131,
+ * with 255 entries, has many groups and a last one that is not full.
  *
  * The regtest data is found from the place of this file, so the check
  * runs from any folder.
@@ -25,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "haskoin_indexer_crc32c.h"
 #include "haskoin_indexer_scan.h"
 #include "haskoin_indexer_sha256.h"
 
@@ -40,6 +43,9 @@
 #define SMALL_BLOCK 2000
 #define NEAR_END 300
 #define STRIDE 53
+
+/* The undo entries of a group, for every scan with records. */
+#define GROUP_SIZE 3
 
 typedef struct haskoin_indexer_scan_place place_t;
 typedef struct haskoin_indexer_scan_tx tx_t;
@@ -352,8 +358,9 @@ static records_t new_records(counts_t capacity)
     records.spends = exact(capacity.spends * sizeof *records.spends);
     records.fundings = exact(capacity.fundings * sizeof *records.fundings);
     records.histories = exact(capacity.histories * sizeof *records.histories);
+    records.undo_groups = exact(capacity.groups * sizeof *records.undo_groups);
     records.capacity = capacity;
-    records.count = (counts_t){0, 0, 0, 0};
+    records.count = (counts_t){0, 0, 0, 0, 0};
     return records;
 }
 
@@ -364,6 +371,7 @@ static void free_records(records_t *records)
     free(records->spends);
     free(records->fundings);
     free(records->histories);
+    free(records->undo_groups);
 }
 
 /* Writes after "size" bytes of undo data the checksum that they have for
@@ -420,7 +428,7 @@ static size_t scan_sample(const struct sample *s, struct damage d,
     *records = new_records(capacity);
     size_t done = haskoin_indexer_scan_records(
         block, d.block_size, undo, undo != NULL ? d.undo_size + CHECKSUM : 0,
-        &job, 1, HASKOIN_INDEXER_SCAN_WITNESS, records, result);
+        &job, 1, HASKOIN_INDEXER_SCAN_WITNESS, GROUP_SIZE, records, result);
     free(block);
     free(undo);
     return done;
@@ -442,6 +450,28 @@ static uint32_t place_number(const uint8_t bytes[4])
            (uint32_t)bytes[1] << 8 | bytes[0];
 }
 
+/* The groups of undo entries of a block that was accepted: one for each
+ * GROUP_SIZE entries, each after the one before it and inside the undo
+ * data, with the CRC of its bytes. */
+static int groups_hold(const records_t *r, const block_t *result,
+                       const uint8_t *undo, size_t undo_size)
+{
+    size_t entries = result->tx_count - 1;
+    if (r->count.groups != (entries + GROUP_SIZE - 1) / GROUP_SIZE)
+        return 0;
+    for (size_t i = 0; i < r->count.groups; i++) {
+        uint32_t start = place_number(r->undo_groups[i].offset);
+        uint32_t end = i + 1 < r->count.groups
+                           ? place_number(r->undo_groups[i + 1].offset)
+                           : (uint32_t)undo_size;
+        if (start == 0 || start >= end || end > undo_size ||
+            place_number(r->undo_groups[i].crc) !=
+                haskoin_indexer_crc32c(undo + start, end - start))
+            return 0;
+    }
+    return 1;
+}
+
 /* The records of a block that was accepted are within the capacity of
  * their arrays, their counts are those of the result, and each names a
  * transaction of the block. */
@@ -450,7 +480,8 @@ static int records_hold(const records_t *r, const block_t *result,
 {
     if (r->count.txs > r->capacity.txs || r->count.spends > r->capacity.spends ||
         r->count.fundings > r->capacity.fundings ||
-        r->count.histories > r->capacity.histories)
+        r->count.histories > r->capacity.histories ||
+        r->count.groups > r->capacity.groups)
         return 0;
     if (r->count.txs != result->tx_count ||
         r->count.spends != result->spend_count ||
@@ -484,7 +515,8 @@ static int records_hold(const records_t *r, const block_t *result,
 static int no_record(const records_t *r)
 {
     return r->count.txs == 0 && r->count.spends == 0 &&
-           r->count.fundings == 0 && r->count.histories == 0;
+           r->count.fundings == 0 && r->count.histories == 0 &&
+           r->count.groups == 0;
 }
 
 /* A whole block with its undo record is accepted, into arrays that have
@@ -504,19 +536,21 @@ static void check_records_whole(const struct sample *s, int file, size_t offset)
             fail("a block with no undo record is not refused for it", file,
                  offset, result.stopped_at);
     } else if (done != 1 || result.status != HASKOIN_INDEXER_SCAN_OK ||
-               !records_hold(&records, &result, s->block_size)) {
+               !records_hold(&records, &result, s->block_size) ||
+               !groups_hold(&records, &result, s->undo, s->undo_size)) {
         fail("a whole block with its undo record is refused, or its records "
              "are wrong",
              file, offset, result.stopped_at);
     }
     free_records(&records);
 
-    for (int array = 0; array < 4; array++) {
+    for (int array = 0; array < 5; array++) {
         counts_t less = room;
         size_t *count = array == 0   ? &less.txs
                         : array == 1 ? &less.spends
                         : array == 2 ? &less.fundings
-                                     : &less.histories;
+                        : array == 3 ? &less.histories
+                                     : &less.groups;
         if (*count == 0)
             continue;
         (*count)--;
@@ -665,7 +699,9 @@ static int same_records(const records_t *alone, const records_t *all,
            memcmp(alone->fundings, all->fundings + first.fundings,
                   alone->count.fundings * sizeof *alone->fundings) == 0 &&
            memcmp(alone->histories, all->histories + first.histories,
-                  alone->count.histories * sizeof *alone->histories) == 0;
+                  alone->count.histories * sizeof *alone->histories) == 0 &&
+           memcmp(alone->undo_groups, all->undo_groups + first.groups,
+                  alone->count.groups * sizeof *alone->undo_groups) == 0;
 }
 
 /* All the blocks of a file with their undo records, in the calls that
@@ -683,14 +719,14 @@ static size_t check_records_together(const uint8_t *bytes, size_t size,
     for (size_t from = 0; from < count; calls++) {
         size_t done = haskoin_indexer_scan_records(
             bytes, size, undo_bytes, undo_size, jobs + from, count - from,
-            HASKOIN_INDEXER_SCAN_WITNESS, &records, results + from);
+            HASKOIN_INDEXER_SCAN_WITNESS, GROUP_SIZE, &records, results + from);
         if (done == 0) {
             fail("a block does not fit in arrays with the room of the "
                  "largest block",
                  file, jobs[from].block.offset, 0);
             break;
         }
-        counts_t first = {0, 0, 0, 0};
+        counts_t first = {0, 0, 0, 0, 0};
         for (size_t i = from; i < from + done; i++) {
             counts_t room;
             records_t alone;
@@ -707,12 +743,14 @@ static size_t check_records_together(const uint8_t *bytes, size_t size,
             first.spends += alone.count.spends;
             first.fundings += alone.count.fundings;
             first.histories += alone.count.histories;
+            first.groups += alone.count.groups;
             free_records(&alone);
         }
         if (first.txs != records.count.txs ||
             first.spends != records.count.spends ||
             first.fundings != records.count.fundings ||
-            first.histories != records.count.histories)
+            first.histories != records.count.histories ||
+            first.groups != records.count.groups)
             fail("the counts of a call are not those of its blocks", file,
                  jobs[from].block.offset, 0);
         from += done;
@@ -782,15 +820,15 @@ static size_t check_records(const uint8_t *bytes, size_t size,
     jobs[count + 1].undo_size = 1;
     size_t done = haskoin_indexer_scan_records(
         bytes, size, undo_bytes, undo_size, jobs + count, 2,
-        HASKOIN_INDEXER_SCAN_WITNESS, &records, results);
+        HASKOIN_INDEXER_SCAN_WITNESS, GROUP_SIZE, &records, results);
     if (done != 2 || results[0].status != HASKOIN_INDEXER_SCAN_OUTSIDE ||
         results[1].status != HASKOIN_INDEXER_SCAN_UNDO_OUTSIDE ||
         !no_record(&records))
         fail("a place outside its file is not refused", file, 0, done);
     /* No job, no buffer and no array */
-    records_t none = {NULL, NULL, NULL, NULL, NULL, {0, 0, 0, 0}, {9, 9, 9, 9}};
-    if (haskoin_indexer_scan_records(NULL, 0, NULL, 0, NULL, 0, 0, &none,
-                                     NULL) != 0 ||
+    records_t none = {NULL, NULL, NULL, NULL, NULL, NULL, {0, 0, 0, 0, 0}, {9, 9, 9, 9, 9}};
+    if (haskoin_indexer_scan_records(NULL, 0, NULL, 0, NULL, 0, 0, GROUP_SIZE,
+                                     &none, NULL) != 0 ||
         !no_record(&none))
         fail("a scan of no job does something", file, 0, 0);
     free_records(&records);

@@ -85,6 +85,7 @@ module Haskoin.Indexer.Node.BlocksFolder
     -- * A block and its undo record
     readBlock,
     readUndo,
+    readUndoPart,
 
     -- * The survey of all the files
     Survey (..),
@@ -284,6 +285,12 @@ readBlock folder = readPlace folder BlockFile 0
 -- 'Haskoin.Indexer.Node.UndoFiles.checkUndo'.
 readUndo :: BlocksFolder -> Place -> IO ByteString
 readUndo folder = readPlace folder UndoFile checksumSize
+
+-- | The bytes at this place of an undo file, unmasked, with no checksum:
+-- a part of the undo data of a block, such as a group of its entries
+-- ("Haskoin.Indexer.Files.UndoGroups").
+readUndoPart :: BlocksFolder -> Place -> IO ByteString
+readUndoPart folder = readPlace folder UndoFile 0
 
 -- | The bytes at a place of a file, and some more after them, unmasked.
 --

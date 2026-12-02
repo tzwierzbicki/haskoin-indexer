@@ -162,6 +162,10 @@ Read a file before any work on what its line names.
   type of this library imports the type with `(..)`.
 - For a timing, compile a throwaway program apart: `stack exec -- ghc -O2
   -optc-O2 -threaded -XGHC2024 -isrc -Icbits -outputdir DIR prog.hs cbits/*.c`.
+  In a release tree, `-package haskoin-indexer` links its built library
+  instead; `vector` then needs `-package-id` (`ghc-pkg field vector id`).
+- Run every program on mainnet data in `systemd-run --user --scope -p
+  MemoryMax=40G -p MemorySwapMax=0`: a leak outside it stops the session too.
 - Timings that read or write the drive drift slower run after run (whole
   builds: 574 to 732 s in one night): run variants in turn, A B B A.
 - A haskoin-core hash has no exported constructor: `decode` its 32 bytes, or

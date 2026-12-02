@@ -85,7 +85,10 @@ spec = do
                 fundings = VS.fromList [FundingRecord "bf6a7cd8fa4429337460836d" 11 1 3000000000],
                 -- The SHA-256 of 76a914 aa...aa 88ac, which the undo data
                 -- has as form 0 and 20 bytes
-                histories = VS.fromList [HistoryRecord "0ea5aa996d9cffea9ddd4202" 11]
+                histories = VS.fromList [HistoryRecord "0ea5aa996d9cffea9ddd4202" 11],
+                -- The one entry, after the count of 1 byte: the CRC-32C
+                -- of its 25 bytes, from Python
+                undoGroups = VS.fromList [UndoGroup 1 0x20317951]
               }
       it "writes the place of each transaction as two numbers of 4 bytes, least significant byte first" $
         -- Offsets 81 and 141 are 51 and 8d in hex, and the first outputs
@@ -104,6 +107,9 @@ spec = do
       it "writes a history record as 16 bytes: the address key, then the transaction, most significant byte first" $
         fmap (bytesOf . (.histories)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("0ea5aa996d9cffea9ddd4202" <> "0000000b"))
+      it "writes a group of undo entries as two numbers of 4 bytes, the offset of its first entry and its CRC, least significant byte first" $
+        fmap (bytesOf . (.undoGroups)) (kernelRecords btc (spending spentOutput))
+          `shouldBe` Right (hex ("01000000" <> "51793120"))
       forM_ storedForms $ \(what, stored, keys) ->
         it ("gives " <> what) $
           fmap (map (.key) . VS.toList . (.histories)) (kernelRecords btc (spending ("06" <> "00" <> "32" <> stored)))
@@ -125,6 +131,11 @@ spec = do
         fmap (.totals.txCount) (kernelRecords btc coinbaseOnly {undoRecord = Nothing}) `shouldBe` Right 1
       it "scans a block of one transaction with an undo record of one byte, 00: no entry" $
         fmap (.totals.txCount) (kernelRecords btc coinbaseOnly) `shouldBe` Right 1
+      it "gives no group of undo entries to a block of one transaction" $
+        fmap (VS.length . (.undoGroups)) (kernelRecords btc coinbaseOnly) `shouldBe` Right 0
+      it "gives no group of undo entries when it is asked for groups of 0 entries" $
+        fmap (VS.length . (.undoGroups)) (scanBlockRecords (addressKinds btc) 0 (handJob (Just (UndoPlace 0 26))) handBlock (withChecksum parent (hex ("0101" <> spentOutput))))
+          `shouldBe` Right 0
 
     describe "refuses, with the place of what is wrong" $ do
       -- The block has 224 bytes: the second transaction is at offset 141.
@@ -137,10 +148,10 @@ spec = do
       it "an undo record that does not fit in the bytes that are given, before any read" $
         -- 26 bytes of undo data and 32 of checksum are given: 27 bytes of
         -- undo data would leave 31 for the checksum
-        scanBlockRecords (addressKinds btc) (handJob (Just (UndoPlace 0 27))) handBlock (withChecksum parent (hex ("0101" <> spentOutput)))
+        scanBlockRecords (addressKinds btc) recordGroupSize (handJob (Just (UndoPlace 0 27))) handBlock (withChecksum parent (hex ("0101" <> spentOutput)))
           `shouldBe` Left (ScanError UndoOutsideBuffer 0)
       it "an undo record at a negative offset, before any read" $
-        scanBlockRecords (addressKinds btc) (handJob (Just (UndoPlace (-1) 26))) handBlock (withChecksum parent (hex ("0101" <> spentOutput)))
+        scanBlockRecords (addressKinds btc) recordGroupSize (handJob (Just (UndoPlace (-1) 26))) handBlock (withChecksum parent (hex ("0101" <> spentOutput)))
           `shouldBe` Left (ScanError UndoOutsideBuffer 0)
 
     describe "against the reference" $ do
@@ -210,10 +221,10 @@ spec = do
 
   describe "withRecordScans" $ do
     it "gives each block of the main chain in each regtest file, scanned with its whole files, the records of the block scanned alone" $
-      forEachFile_ (Capacity 0 0 0 0) $ \_ expected batches ->
+      forEachFile_ noCapacity $ \_ expected batches ->
         concat batches `shouldBe` expected
     it "scans the 128 blocks of blk00000.dat in several calls when the arrays have the room of its largest block only, and in one call when they have the room of a block of 4,000,000 bytes" $ do
-      few <- forEachFile (Capacity 0 0 0 0) (\file _ batches -> pure (file, length batches))
+      few <- forEachFile noCapacity (\file _ batches -> pure (file, length batches))
       many <- forEachFile (roomFor 4000000) (\file _ batches -> pure (file, length batches))
       (lookup 0 few > Just 1, lookup 0 many) `shouldBe` (True, Just 1)
     it "leaves no record of a block that it refuses, and scans the blocks after it" $ do
@@ -224,31 +235,35 @@ spec = do
           -- Block 204, the 55th block of the 78 of the file, with the
           -- hash of another block before it
           wrong = [if job.height == 204 then BlockJob job.block job.undo job.height job.firstTx parent job.merkleRoot else job | job <- jobs]
-      right <- concat <$> withRecordScans (addressKinds btcRegTest) (Capacity 0 0 0 0) blockBytes undoBytes jobs (mapM (traverse copyRecords) . batchBlocks)
-      scanned <- concat <$> withRecordScans (addressKinds btcRegTest) (Capacity 0 0 0 0) blockBytes undoBytes wrong (mapM (traverse copyRecords) . batchBlocks)
+      right <- concat <$> withRecordScans (addressKinds btcRegTest) recordGroupSize noCapacity blockBytes undoBytes jobs (mapM (traverse copyRecords) . batchBlocks)
+      scanned <- concat <$> withRecordScans (addressKinds btcRegTest) recordGroupSize noCapacity blockBytes undoBytes wrong (mapM (traverse copyRecords) . batchBlocks)
       scanned `shouldBe` [if job.height == 204 then Left (ScanError UndoChecksum 0) else one | (job, one) <- zip jobs right]
     it "gives the counts of the arrays of a batch as the sums of the counts of its blocks" $ do
       (chain, files) <- loadPlan
       blockBytes <- loadUnmaskedBlockFile 2
       undoBytes <- loadUnmaskedUndoFile 2
-      sizes <- withRecordScans (addressKinds btcRegTest) (roomFor 4000000) blockBytes undoBytes (fileJobs (firstTxNumbers chain) (files !! 2)) $ \batch ->
+      sizes <- withRecordScans (addressKinds btcRegTest) recordGroupSize (roomFor 4000000) blockBytes undoBytes (fileJobs (firstTxNumbers chain) (files !! 2)) $ \batch ->
         pure
-          ( (VS.length batch.txPlaces, VS.length batch.txIds, VS.length batch.spends, VS.length batch.fundings, VS.length batch.histories),
+          ( (VS.length batch.txPlaces, VS.length batch.txIds, VS.length batch.spends, VS.length batch.fundings, VS.length batch.histories, VS.length batch.undoGroups),
             let totals = [one | Right one <- batch.blocks]
-             in (sum (map (.txCount) totals), sum (map (.txCount) totals), sum (map (.spendCount) totals), sum (map (.fundingCount) totals), sum (map (.historyCount) totals))
+                -- A group for every 3 entries, one for each transaction
+                -- but the coinbase, and one for those left
+                groups one = (one.txCount - 1 + 2) `div` 3
+             in (sum (map (.txCount) totals), sum (map (.txCount) totals), sum (map (.spendCount) totals), sum (map (.fundingCount) totals), sum (map (.historyCount) totals), sum (map groups totals))
           )
       map fst sizes `shouldBe` map snd sizes
 
   describe "roomFor" $ do
-    it "gives a block of 4,000,000 bytes room for 66,666 transactions of 60 bytes, 97,560 inputs of 41 bytes and 307,692 outputs of 13 bytes" $
-      roomFor 4000000 `shouldBe` Capacity {txs = 66666, spends = 97560, fundings = 307692, histories = 97560}
+    it "gives a block of 4,000,000 bytes room for 66,666 transactions of 60 bytes, 97,560 inputs of 41 bytes, 307,692 outputs of 13 bytes and a group of undo entries for each transaction" $
+      roomFor 4000000 `shouldBe` Capacity {txs = 66666, spends = 97560, fundings = 307692, histories = 97560, groups = 66666}
     it "gives a block of 59 bytes room for no transaction" $
       (roomFor 59).txs `shouldBe` 0
 
   describe "capacityBytes" $
-    it "counts 16 bytes for a transaction, 20 for a spend record, 28 for a funding record and 16 for a history record" $
-      -- 16 × 1 + 20 × 10 + 28 × 100 + 16 × 1,000 = 16 + 200 + 2,800 + 16,000
-      capacityBytes (Capacity 1 10 100 1000) `shouldBe` 19016
+    it "counts 16 bytes for a transaction, 20 for a spend record, 28 for a funding record, 16 for a history record and 8 for a group of undo entries" $
+      -- 16 × 1 + 20 × 10 + 28 × 100 + 16 × 1,000 + 8 × 10,000
+      -- = 16 + 200 + 2,800 + 16,000 + 80,000
+      capacityBytes (Capacity 1 10 100 1000 10000) `shouldBe` 99016
 
   describe "addressKey" $ do
     keysOfExamples (addressKey . addressKinds)
@@ -716,5 +731,5 @@ forEachFile capacity check = do
     blockBytes <- loadUnmaskedBlockFile file.file
     undoBytes <- loadUnmaskedUndoFile file.file
     let jobs = fileJobs (firstTxNumbers chain) file
-    batches <- withRecordScans (addressKinds btcRegTest) capacity blockBytes undoBytes jobs (mapM (traverse copyRecords) . batchBlocks)
+    batches <- withRecordScans (addressKinds btcRegTest) recordGroupSize capacity blockBytes undoBytes jobs (mapM (traverse copyRecords) . batchBlocks)
     check file.file [kernelRecords btcRegTest (asked !! fromIntegral job.height) | job <- jobs] batches

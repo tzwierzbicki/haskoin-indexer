@@ -20,6 +20,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
+    cbits/haskoin_indexer_crc32c.h
     cbits/haskoin_indexer_ids.h
     cbits/haskoin_indexer_mark.h
     cbits/haskoin_indexer_memory.h
@@ -100,6 +101,7 @@ library
       Haskoin.Indexer.Files.Spenders
       Haskoin.Indexer.Files.Txids
       Haskoin.Indexer.Files.Txs
+      Haskoin.Indexer.Files.UndoGroups
       Haskoin.Indexer.Files.Vlq
       Haskoin.Indexer.Follow
       Haskoin.Indexer.Follow.Chain
@@ -110,6 +112,7 @@ library
       Haskoin.Indexer.Follow.Remembered
       Haskoin.Indexer.Follow.Summaries
       Haskoin.Indexer.Follow.Watch
+      Haskoin.Indexer.Kernel.Crc32c
       Haskoin.Indexer.Kernel.Ids
       Haskoin.Indexer.Kernel.Mark
       Haskoin.Indexer.Kernel.Route
@@ -160,6 +163,7 @@ library
   include-dirs:
       cbits
   c-sources:
+      cbits/haskoin_indexer_crc32c.c
       cbits/haskoin_indexer_ids.c
       cbits/haskoin_indexer_mark.c
       cbits/haskoin_indexer_memory.c
@@ -280,6 +284,7 @@ test-suite spec
       Haskoin.Indexer.Files.SpendersSpec
       Haskoin.Indexer.Files.TxidsSpec
       Haskoin.Indexer.Files.TxsSpec
+      Haskoin.Indexer.Files.UndoGroupsSpec
       Haskoin.Indexer.Files.VlqSpec
       Haskoin.Indexer.Follow.FoldSpec
       Haskoin.Indexer.Follow.JoinSpec
@@ -288,6 +293,7 @@ test-suite spec
       Haskoin.Indexer.Follow.RememberedSpec
       Haskoin.Indexer.FollowSpec
       Haskoin.Indexer.Hex
+      Haskoin.Indexer.Kernel.Crc32cSpec
       Haskoin.Indexer.Kernel.IdsSpec
       Haskoin.Indexer.Kernel.MarkSpec
       Haskoin.Indexer.Kernel.RouteSpec

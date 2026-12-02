@@ -64,6 +64,13 @@
 -- point of the curve, since a script that pays to a public key has no
 -- address.
 --
+-- It cuts the entries into groups at the offsets that
+-- 'Haskoin.Indexer.Node.UndoFiles.entryOffsets' finds, and computes the
+-- CRC of each with the portable implementation of the CRC-32C kernel,
+-- which its own check proves against the standard values. The kernel
+-- computes them as it walks the entries, with the fastest
+-- implementation of the processor.
+--
 -- == When to use it
 --
 -- In tests, and nowhere else: it is tens of times slower than the kernel
@@ -75,7 +82,7 @@ module Haskoin.Indexer.Scan.Reference
   )
 where
 
-import Control.Monad (unless, when, (>=>))
+import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
@@ -85,7 +92,8 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Crypto.Hash (Hash256)
-import Haskoin.Indexer.Node.UndoFiles (StoredOutput (..), StoredScript (..), checkUndo, decodeStored, restoreScript)
+import Haskoin.Indexer.Kernel.Crc32c (crc32cWith, portable)
+import Haskoin.Indexer.Node.UndoFiles (StoredOutput (..), StoredScript (..), checkUndo, decodeStored, entryOffsets, restoreScript)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Indexer.Scan.BuildRecord
 import Haskoin.Indexer.Scan.Record
@@ -186,6 +194,8 @@ record (offset, size) tx =
 scanRecords ::
   -- | the network, which decides the scripts that have an address
   Network ->
+  -- | the count of undo entries of a group, or 0 for no group
+  Int ->
   -- | the count of transactions that the block must have
   Int ->
   -- | the height of the block
@@ -204,15 +214,17 @@ scanRecords ::
   -- chain is.
   Maybe ByteString ->
   Either String BlockRecords
-scanRecords network expected height firstTx previous root bytes undoRecord = do
+scanRecords network groupSize expected height firstTx previous root bytes undoRecord = do
   block <- decodeBlock expected bytes
   unless (block.merkleRoot == root) $ Left "the merkle root of the ids is not the one that was given"
   -- The largest number of 32 bits is kept free
   unless (firstTx >= 0 && firstTx + expected <= fromIntegral (maxBound :: Word32)) $
     Left "the numbers of the transactions do not fit in 32 bits"
-  spent <- maybe (Right []) (checkUndo previous >=> decodeStored) undoRecord
+  undo <- maybe (Right BS.empty) (checkUndo previous) undoRecord
+  spent <- if BS.null undo then Right [] else decodeStored undo
   unless (length spent == expected - 1) $
     Left ("the undo data has " <> show (length spent) <> " entries for " <> show expected <> " transactions")
+  undoGroups <- groupsOf groupSize undo
   let numbers = [fromIntegral firstTx ..] :: [Word32]
       firstOutputs = scanl (+) 0 [length tx.outputs | tx <- block.txs]
       -- The first transaction is the coinbase, which spends nothing
@@ -247,8 +259,22 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
         txIds = VS.fromList [prefixOf (encode at.txid) | at <- block.records],
         spends = VS.fromList spends,
         fundings = VS.fromList fundings,
-        histories = VS.fromList histories
+        histories = VS.fromList histories,
+        undoGroups = VS.fromList undoGroups
       }
+
+-- | The groups of undo entries of a block, from its undo data: one at
+-- every so many entries from the first, each to the next one or to the
+-- end of the undo data. None for a block with no undo data.
+groupsOf :: Int -> ByteString -> Either String [UndoGroup]
+groupsOf groupSize undo
+  | groupSize <= 0 || BS.null undo = Right []
+  | otherwise = do
+      starts <- everyNth <$> entryOffsets undo
+      pure [group from end | (from, end) <- zip starts (drop 1 starts <> [BS.length undo])]
+  where
+    everyNth = map snd . filter ((== 0) . (`mod` groupSize) . fst) . zip [0 :: Int ..]
+    group from end = UndoGroup (fromIntegral from) (crc32cWith portable (BS.take (end - from) (BS.drop from undo)))
 
 -- | What a transaction that is not a coinbase spends.
 data Entry = Entry

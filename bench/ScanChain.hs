@@ -43,6 +43,7 @@ import Data.Maybe (fromMaybe)
 import Data.Vector.Unboxed qualified as VU
 import GHC.Stats (RTSStats (..), getRTSStats)
 import Haskoin.Block.Common (BlockHeight, blockHashToHex)
+import Haskoin.Indexer.Files.UndoGroups (buildGroupSize)
 import Haskoin.Indexer.Kernel.Scan (BlockPlace (..), unmask)
 import Haskoin.Indexer.Kernel.ScanRecords (BlockJob (..), UndoPlace (..), addressKinds, capacityBytes, scanBlockRecords)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
@@ -222,8 +223,8 @@ agreeFile folder numbers step blocks = do
   undoBytes <- start UndoFile (undoEnd blocks)
   let jobs = [job | (index, job) <- zip [0 :: Int ..] (fileJobs numbers blocks), index `mod` step == 0]
       one job =
-        let kernel = scanBlockRecords (addressKinds folder.network) job blockBytes undoBytes
-            reference = scanRecords folder.network job.block.txCount job.height job.firstTx job.previous job.merkleRoot (part job.block.offset job.block.size blockBytes) (undoRecord undoBytes <$> job.undo)
+        let kernel = scanBlockRecords (addressKinds folder.network) buildGroupSize job blockBytes undoBytes
+            reference = scanRecords folder.network buildGroupSize job.block.txCount job.height job.firstTx job.previous job.merkleRoot (part job.block.offset job.block.size blockBytes) (undoRecord undoBytes <$> job.undo)
          in Agreement
               { compared = 1,
                 txs = job.block.txCount,

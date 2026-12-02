@@ -42,7 +42,7 @@ spec = do
 -- | The manifest of the index of the 241 blocks, as the file holds it.
 manifest240 :: ByteString
 manifest240 =
-  "haskoin-indexer-manifest 1\n\
+  "haskoin-indexer-manifest 2\n\
   \height 240\n\
   \block 612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\n\
   \transactions 530\n\
@@ -50,6 +50,7 @@ manifest240 =
   \blocks blocks.dat\n\
   \txs txs.dat\n\
   \spenders spenders.dat\n\
+  \undo-groups undo-groups.dat 16 37\n\
   \txids-base txids txids.keys 6360\n\
   \addresses-base addresses addresses.keys 4647\n\
   \end\n"
@@ -62,9 +63,12 @@ indexSpec = describe "firstBuild" $ do
   it "writes the files of the index with their sizes" $
     builtIndex id blocksFolder $ \out _ ->
       -- 241 × 180 of blocks.dat, 530 × 8 of txs.dat, 1,343 × 4 of
-      -- spenders.dat, 530 × 12 of txids, and the tables of first keys
+      -- spenders.dat, 530 × 12 of txids, 37 × 8 of undo-groups.dat, and
+      -- the tables of first keys. The 289 transactions that are not a
+      -- coinbase make 37 groups of 16 entries or fewer: 255 in block 131
+      -- make 16, and the 34 others of 33 blocks make 21.
       sizes (out </> "index")
-        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("manifest", 273), ("spenders.dat", 5372), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240)]
+        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("manifest", 307), ("spenders.dat", 5372), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240), ("undo-groups.dat", 296)]
   it "runs steps 2, 3, 5 and 4 in that order, and deletes the spend records after step 3 and txids.dat after step 5" $
     builtIndex id blocksFolder $ \_ events ->
       milestones events `shouldBe` [Done ScanStep True, Done SpendersStep True, Gone SpendRecords, Done TxidsStep True, Gone IdStarts, Done AddressesStep True]
@@ -83,6 +87,16 @@ indexSpec = describe "firstBuild" $ do
     builtIndex id blocksFolder $ \out _ -> do
       (result, events) <- wholeBuild (buildSettings out) blocksFolder
       (fmap (const ()) result, milestones events) `shouldBe` (Right (), [])
+  it "refuses an index of version 1 of the format, runs no step over it, and asks to build it again" $
+    builtIndex id blocksFolder $ \out _ -> do
+      let path = manifestPath (out </> "index")
+      manifest <- BS.readFile path
+      -- The first line of a manifest of version 1, then the lines of
+      -- this one
+      BS.writeFile path ("haskoin-indexer-manifest 1" <> BS.drop 26 manifest)
+      (result, events) <- wholeBuild (buildSettings out) blocksFolder
+      (either describeBuildFailure (const "built") result, milestones events)
+        `shouldBe` ("The manifest of the index is refused: the index is in version 1 of the format of its files, and this indexer reads version 2 only. Build the index again.", [])
   it "writes the same index into the folder of the index as its build folder" $
     withFolderOf [] $ \out -> do
       (result, _) <- wholeBuild (buildSettings out) {folders = ScanFolders out out} blocksFolder
@@ -91,7 +105,7 @@ indexSpec = describe "firstBuild" $ do
   it "leaves only the files of the index in the folder of the index, when it is the build folder too" $
     withFolderOf [] $ \out -> do
       _ <- wholeBuild (buildSettings out) {folders = ScanFolders out out} blocksFolder
-      map fst <$> sizes out `shouldReturn` ["addresses", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat"]
+      map fst <$> sizes out `shouldReturn` ["addresses", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat", "undo-groups.dat"]
   where
     sizes folder = mapM (\name -> (name,) . BS.length <$> BS.readFile (folder </> name)) . sort =<< listDirectory folder
 
@@ -200,7 +214,7 @@ stopSpec = describe "a firstBuild that stops and starts again" $ do
         ("inside step 4", firstPartOf AddressesStep, [AddressesStep]),
         ("at the end of step 4", endOf AddressesStep, [])
       ]
-    indexNames = ["addresses", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat"]
+    indexNames = ["addresses", "addresses.keys", "blocks.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat", "undo-groups.dat"]
 
 -- | The chain that a build keeps when it starts again.
 chainSpec :: Spec
@@ -211,10 +225,10 @@ chainSpec = describe "the chain of a firstBuild that starts again" $ do
         -- The first start sees block 127 as the best block of the node
         stoppedAt matches (buildSettings out) {bestBlock = Just block127} blocksFolder
         _ <- wholeBuild (buildSettings out) blocksFolder
-        BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 1\nheight 127"
+        BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 2\nheight 127"
   it "leaves out the last blocks of the chain of the node when it starts: 100 below block 240 is block 140" $
     builtIndex (\settings -> settings {unsettledBlocks = 100}) blocksFolder $ \out _ ->
-      BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 1\nheight 140"
+      BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-indexer-manifest 2\nheight 140"
   it "is the chain of now, and every step runs again, when the node's files do not hold the chain of the marker of step 2" $
     withFolderOf ["xor.dat", "blk00000.dat", "rev00000.dat"] $ \short ->
       withFolderOf [] $ \out -> do

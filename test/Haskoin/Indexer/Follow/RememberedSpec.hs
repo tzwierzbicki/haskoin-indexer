@@ -10,6 +10,7 @@ import Haskoin.Indexer.Build.Runs (builtIndex)
 import Haskoin.Indexer.Files.Blocks (Blocks, blocksTable, entrySize)
 import Haskoin.Indexer.Follow
 import Haskoin.Indexer.Follow.Remembered
+import Haskoin.Indexer.Follow.Summaries (SummaryKey (..), decodeSummary, encodeSummary)
 import Haskoin.Indexer.Follow.Watch (WatchFailure (..))
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, FileStamp (..), openBlocksFolder)
@@ -93,6 +94,10 @@ spec = do
         (_, second) <- twoStarts out blocksFolder 0 (\index -> changeByte (summaryFile index chain 230) 200)
         -- Blocks 225 to 229 and 231 to 240 read, 230 summarised
         fmap (\(facts, _) -> (facts.summariesRead, facts.summarised)) second `shouldBe` Right (15, 1)
+      it "summarises again the block whose summary was written for groups of another count of undo entries, and reads the others" $ \out -> do
+        chain <- loadChain
+        (_, second) <- twoStarts out blocksFolder 0 (\index -> regrouped (summaryFile index chain 230))
+        fmap (\(facts, _) -> (facts.summariesRead, facts.summarised)) second `shouldBe` Right (15, 1)
       it "writes again as it was the summary file that had a changed byte" $ \out -> do
         chain <- loadChain
         written <- withIndexCopy out $ \index -> do
@@ -170,6 +175,15 @@ otherFolder node = NodeKey {device = node.device, inode = node.inode + 1, magic 
 -- | The file of the summary of the block of the main chain at a height.
 summaryFile :: FilePath -> [NodeBlock] -> Int -> FilePath
 summaryFile index chain height = followerFolder index </> (T.unpack (hashAt chain height) <> ".summary")
+
+-- | Writes the summary of a file again, with a right checksum, as one
+-- written for groups of 8 undo entries: an index of another count.
+regrouped :: FilePath -> IO ()
+regrouped path = do
+  Just bytes <- readChecked path
+  Right (key, summary) <- pure (decodeSummary bytes)
+  Just again <- pure (encodeSummary (SummaryKey key.hash key.block key.undo 8) summary)
+  writeChecked path again
 
 -- | The names of the files of the regtest folder that a walk of every
 -- file reads, in its order: the undo files, then the block files.

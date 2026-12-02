@@ -316,7 +316,9 @@ lists the lines.
 
 On mainnet, the questions that haskoin-wallet asks at a sync of a wallet
 of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
-`architecture.md` gives each measure, in "Through HTTP".
+`architecture.md` gives each measure, in "Through HTTP". One full
+transaction took 0.06 to 0.07 ms when the system had its files in
+memory, and 1.5 to 1.7 ms when it read them from the drive.
 
 ## Options
 
@@ -324,7 +326,7 @@ of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
 |---|---|---|
 | `--net NAME` | `btc` | The network of the node: `btc`, `btctest4` or `btcreg`, the names of haskoin-store |
 | `--node DIR` | `~/.bitcoin` | The data folder of the node, or its `-blocksdir`. The block files are in `DIR/blocks` for `btc`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others |
-| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 95 GB for mainnet in November 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it |
+| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 96 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
@@ -458,9 +460,12 @@ serves, but goes on:
 can mend. When WHY ends with `Build the index again.`, the node
 reorganised deeper than the 100 blocks that the indexer keeps in memory,
 or the node's files no longer hold the blocks of the index, as after a
-reindex. The indexer does not delete its index by itself: to build it
-again, delete the folder of the index, or give another with `--dir`, and
-start the indexer. For other reasons, such as files of the node that were
+reindex. `The build stopped: The manifest of the index is refused: the
+index is in version 1 of the format of its files, and this indexer reads
+version 2 only. Build the index again.` says that an older indexer built
+the index, whose files this one cannot read. The indexer does not delete
+its index by itself: to build it again, delete the folder of the index,
+or give another with `--dir`, and start the indexer. For other reasons, such as files of the node that were
 replaced, a new start checks the files again.
 
 While it serves, it writes these lines on its standard error:

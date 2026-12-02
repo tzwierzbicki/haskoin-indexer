@@ -36,8 +36,13 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   `drop` on the list for each transaction cost 40 ms for 12,000 outputs.
 - `loadKeys` in `Files.Sorted` checked the table through lists that two
   checks shared: 0.5 GB held while the index opened. Walk numbers.
-- One transaction decodes only its entry of the undo data
-  (`storedOutputsOf`): `decodeStored` of a whole block took 3 ms.
+- A settled full transaction reads only its group of undo entries
+  (`Settled.Txs.groupEntry`). The tip layer reads the whole record and
+  decodes only its entry (`storedOutputsOf`); the transactions of a block
+  decode it whole (`decodeStored`, 3 ms for a block).
+- The median of the bench `answers` is printed to 10 µs: a change below
+  that (the K of the groups) needs a throwaway timing of the part alone,
+  on the fields of `Settled.Index.Index`.
 - Time the walk to an entry on records seen once: on one record walked
   again and again, the processor learns its branches (23 µs, 105 µs on a
   first pass). Time `decodeStored` alone: after code that allocates, the

@@ -10,10 +10,14 @@
 -- @stale.json@, or is written out here from those files. The address key
 -- of a script is the start of its SHA-256 by crypton, which is not the
 -- hash of the kernel, and the node says which scripts have an address.
+-- The groups of undo entries, of 'recordGroupSize' entries, are written
+-- out from a walk of the undo files in Python, with a CRC-32C computed
+-- bit by bit, which share no code with the indexer.
 -- @test\/data\/regtest\/README.md@ says where each case is.
 module Haskoin.Indexer.Scan.RecordCases
   ( Asked (..),
     RecordScanner,
+    recordGroupSize,
     recordsAgainstTheNode,
     loadAsked,
     askedAt,
@@ -72,17 +76,23 @@ data Asked = Asked
 -- scanner refuses the block.
 type RecordScanner = Asked -> Maybe BlockRecords
 
+-- | The count of undo entries of a group in the scans of these cases: 3,
+-- so that the 255 entries of block 131 make many groups, and its last
+-- group has fewer.
+recordGroupSize :: Int
+recordGroupSize = 3
+
 -- | The scan of the reference in Haskell, on a network.
 referenceRecords :: Network -> Asked -> Either String BlockRecords
 referenceRecords network asked =
-  scanRecords network asked.expectedTxs asked.blockHeight asked.firstNumber asked.parentHash asked.headerRoot asked.blockBytes asked.undoRecord
+  scanRecords network recordGroupSize asked.expectedTxs asked.blockHeight asked.firstNumber asked.parentHash asked.headerRoot asked.blockBytes asked.undoRecord
 
 -- | The scan of the kernel in C, on a network: of the block and of the
 -- undo record alone, each from its first byte. The undo data is the
 -- record without the 32 bytes of its checksum.
 kernelRecords :: Network -> Asked -> Either ScanError BlockRecords
 kernelRecords network asked =
-  scanBlockRecords (addressKinds network) job asked.blockBytes (fromMaybe BS.empty asked.undoRecord)
+  scanBlockRecords (addressKinds network) recordGroupSize job asked.blockBytes (fromMaybe BS.empty asked.undoRecord)
   where
     job =
       BlockJob
@@ -157,6 +167,9 @@ recordsAgainstTheNode scan = do
       everyBlock scan $ \_ _ scanned ->
         (scanned.totals.spendCount, scanned.totals.fundingCount, scanned.totals.historyCount)
           `shouldBe` (VS.length scanned.spends, VS.length scanned.fundings, VS.length scanned.histories)
+    it "gives each block a group of undo entries for every 3 transactions but the coinbase, and one for those left" $
+      everyBlock scan $ \node _ scanned ->
+        VS.length scanned.undoGroups `shouldBe` (length node.transactions - 1 + 2) `div` 3
 
   describe "on the cases of the regtest data" $ do
     it "gives the first block of regtest, which has no undo record, one transaction and no other record: its output pays to a public key" $ do
@@ -172,7 +185,8 @@ recordsAgainstTheNode scan = do
               txIds = VS.fromList ["3ba3edfd7a7b12b2"],
               spends = VS.empty,
               fundings = VS.empty,
-              histories = VS.empty
+              histories = VS.empty,
+              undoGroups = VS.empty
             }
     it "gives block 121 the records of its two transactions, numbers 121 and 122 of the chain" $ do
       asked <- askedAt 121
@@ -199,7 +213,10 @@ recordsAgainstTheNode scan = do
                     FundingRecord "baf3e6018197507338ce2272" 122 5 200000000,
                     FundingRecord "25789d94d149e1744e764691" 122 6 3549990000
                   ],
-              histories = VS.fromList [HistoryRecord "25789d94d149e1744e764691" 122]
+              histories = VS.fromList [HistoryRecord "25789d94d149e1744e764691" 122],
+              -- Its one entry, after the count of 1 byte, to the end of
+              -- the 26 bytes of undo data
+              undoGroups = VS.fromList [UndoGroup 1 0x00a4f14d]
             }
     it "gives an output that its own block made the height of that block: three of the four that block 127 spends" $ do
       -- Transactions 141 to 144 of the chain. Transaction 143 spends
@@ -220,6 +237,12 @@ recordsAgainstTheNode scan = do
                      HistoryRecord "81b2b2708d8abf16b0fb9ac7" 143,
                      HistoryRecord "25789d94d149e1744e764691" 144
                    ]
+    it "cuts the 255 undo entries of block 131 into 85 groups of 3, each from where the one before ends, the first after the count of 3 bytes" $ do
+      Just scanned <- scan <$> askedAt 131
+      -- 255 = 85 × 3. The last group ends with the 7,649 bytes of the
+      -- undo data.
+      (take 4 (VS.toList scanned.undoGroups), VS.last scanned.undoGroups, VS.length scanned.undoGroups)
+        `shouldBe` ([UndoGroup 3 0x2283f51f, UndoGroup 91 0x4b549b79, UndoGroup 180 0xd8effa92, UndoGroup 271 0xb38f9d7e], UndoGroup 7558 0xc58a1c28, 85)
     it "sums the fees of the three transactions of block 127 that pay 10,000 satoshis each" $ do
       Just scanned <- scan <$> askedAt 127
       scanned.totals.fees `shouldBe` 30000

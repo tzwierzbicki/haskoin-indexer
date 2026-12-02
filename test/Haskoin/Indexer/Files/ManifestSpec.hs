@@ -18,7 +18,7 @@ import Test.QuickCheck (Gen, arbitrary, chooseInt, elements, forAll, listOf1, on
 spec :: Spec
 spec = do
   describe "encodeManifest" $ do
-    it "writes an index with its recent files as 13 lines of text" $
+    it "writes an index with its recent files as 14 lines of text" $
       encodeManifest withRecent `shouldBe` BC.unlines withRecentLines
     it "writes no line for the recent files of an index that the first build just wrote" $
       encodeManifest baseOnly `shouldBe` BC.unlines baseOnlyLines
@@ -34,8 +34,14 @@ spec = do
       decodeManifest (BC.init (BC.unlines baseOnlyLines)) `shouldSatisfy` isLeft
     it "refuses a file without a byte" $
       decodeManifest "" `shouldSatisfy` isLeft
-    it "refuses another version of the format" $
-      decodeManifest (BC.unlines ("haskoin-indexer-manifest 2" : drop 1 baseOnlyLines)) `shouldSatisfy` isLeft
+    it "refuses version 1 of the format, which had no file of undo groups, and asks to build the index again" $
+      decodeManifest (BC.unlines ("haskoin-indexer-manifest 1" : drop 1 baseOnlyLines))
+        `shouldBe` Left "the index is in version 1 of the format of its files, and this indexer reads version 2 only. Build the index again."
+    it "refuses a later version of the format, and asks to build the index again" $
+      decodeManifest (BC.unlines ("haskoin-indexer-manifest 3" : drop 1 baseOnlyLines))
+        `shouldBe` Left "the index is in version 3 of the format of its files, and this indexer reads version 2 only. Build the index again."
+    it "refuses a first line that is not the one of a manifest" $
+      decodeManifest (BC.unlines ("haskoin-indexer-manifesto 2" : drop 1 baseOnlyLines)) `shouldBe` Left "not a manifest of this version"
     it "refuses a line that this version does not know" $
       decodeManifest (BC.unlines (init baseOnlyLines <> ["colour blue", "end"])) `shouldSatisfy` isLeft
     it "refuses a line that is there twice" $
@@ -55,6 +61,12 @@ spec = do
       decodeManifest (BC.unlines (changed "txs" "txs ../txs.dat")) `shouldSatisfy` isLeft
     it "refuses a sorted file without its size" $
       decodeManifest (BC.unlines (changed "txids-base" "txids-base txids.1 txids.1.keys")) `shouldSatisfy` isLeft
+    it "refuses a manifest without the line of the undo groups" $
+      decodeManifest (BC.unlines (filter (not . BC.isPrefixOf "undo-groups") baseOnlyLines)) `shouldSatisfy` isLeft
+    it "refuses groups of no undo entry" $
+      decodeManifest (BC.unlines (changed "undo-groups" "undo-groups undo-groups.dat 0 93765432")) `shouldSatisfy` isLeft
+    it "refuses a file of undo groups without its count of groups" $
+      decodeManifest (BC.unlines (changed "undo-groups" "undo-groups undo-groups.dat 16")) `shouldSatisfy` isLeft
     prop "reads back what encodeManifest wrote" $
       forAll manifests $ \manifest -> decodeManifest (encodeManifest manifest) === Right manifest
 
@@ -87,6 +99,7 @@ baseOnly =
       blocks = name "blocks.dat",
       txs = name "txs.dat",
       spenders = name "spenders.dat",
+      undoGroups = GroupsFile (name "undo-groups.dat") 16 93765432,
       txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408) Nothing,
       addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730) Nothing
     }
@@ -94,7 +107,7 @@ baseOnly =
 -- | The lines of 'baseOnly'.
 baseOnlyLines :: [ByteString]
 baseOnlyLines =
-  [ "haskoin-indexer-manifest 1",
+  [ "haskoin-indexer-manifest 2",
     "height 978060",
     "block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
     "transactions 1489211034",
@@ -102,6 +115,7 @@ baseOnlyLines =
     "blocks blocks.dat",
     "txs txs.dat",
     "spenders spenders.dat",
+    "undo-groups undo-groups.dat 16 93765432",
     "txids-base txids.1 txids.1.keys 17870532408",
     "addresses-base addresses.1 addresses.1.keys 52204117730",
     "end"
@@ -118,6 +132,7 @@ withRecent =
       blocks = name "blocks.dat",
       txs = name "txs.dat",
       spenders = name "spenders.dat",
+      undoGroups = GroupsFile (name "undo-groups.dat") 16 93765432,
       txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408) (Just (SortedFile (name "txids.2") (name "txids.2.keys") 20740512)),
       addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730) (Just (SortedFile (name "addresses.2") (name "addresses.2.keys") 80112997))
     }
@@ -125,7 +140,7 @@ withRecent =
 -- | The lines of 'withRecent'.
 withRecentLines :: [ByteString]
 withRecentLines =
-  [ "haskoin-indexer-manifest 1",
+  [ "haskoin-indexer-manifest 2",
     "height 978060",
     "block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
     "transactions 1489211034",
@@ -133,6 +148,7 @@ withRecentLines =
     "blocks blocks.dat",
     "txs txs.dat",
     "spenders spenders.dat",
+    "undo-groups undo-groups.dat 16 93765432",
     "txids-base txids.1 txids.1.keys 17870532408",
     "txids-recent txids.2 txids.2.keys 20740512",
     "addresses-base addresses.1 addresses.1.keys 52204117730",
@@ -152,6 +168,7 @@ manifests =
     <*> names
     <*> names
     <*> names
+    <*> (GroupsFile <$> names <*> chooseInt (1, 4294967295) <*> arbitrary)
     <*> sortedFiles
     <*> sortedFiles
   where

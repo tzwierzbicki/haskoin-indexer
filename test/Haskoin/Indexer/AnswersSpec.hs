@@ -274,29 +274,41 @@ readsSpec = describe "the reads of a question" $ do
   it "reads the address file once for a balance, and nothing else" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- balances (settledLayers index) [mqxi]
-    shape <$> readsSoFar `shouldReturn` (0, 0, 0, 1, 0, 0)
+    shape <$> readsSoFar `shouldReturn` (0, 0, 0, 1, 0, 0, 0, 0)
   it "reads a block without its transactions with one read of two records of the file of transactions and one of its block file" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- blocksAtHeights (settledLayers index) CoinbaseOnly [132]
     -- Two records of 8 bytes: the coinbase and the transaction after it
-    (\noted -> (map snd noted.txs, shape noted)) <$> readsSoFar `shouldReturn` ([16], (1, 0, 0, 0, 1, 0))
+    (\noted -> (map snd noted.txs, shape noted)) <$> readsSoFar `shouldReturn` ([16], (1, 0, 0, 0, 0, 1, 0, 0))
   it "reads a raw transaction with one read of the file of ids, one of the file of transactions and one of a block file" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- rawTransactions (settledLayers index) [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
-    shape <$> readsSoFar `shouldReturn` (1, 0, 1, 0, 1, 0)
-  it "reads a transaction whose outputs are unspent with five reads: its id, its record, its bytes, the undo data of its block and its spenders" $ \regtest -> do
+    shape <$> readsSoFar `shouldReturn` (1, 0, 1, 0, 0, 1, 0, 0)
+  it "reads a transaction whose outputs are unspent with six reads: its id, its record, its bytes, the record of its group of undo entries, the bytes of the group and its spenders" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- transactions (settledLayers index) [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
-    shape <$> readsSoFar `shouldReturn` (1, 1, 1, 0, 1, 1)
+    shape <$> readsSoFar `shouldReturn` (1, 1, 1, 0, 1, 1, 0, 1)
+  it "reads one record of 8 bytes of the file of undo groups for a transaction whose group is the last of its block, which ends with the undo data" $ \regtest -> do
+    (index, readsSoFar) <- countedIndex regtest.index
+    -- Transaction 1 of block 121, the one entry of the undo data of the
+    -- block
+    _ <- transactions (settledLayers index) [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
+    (\noted -> map snd noted.undoGroups) <$> readsSoFar `shouldReturn` [8]
+  it "reads the records of its group and of the next one, 16 bytes, for a transaction whose group is not the last of its block" $ \regtest -> do
+    (index, readsSoFar) <- countedIndex regtest.index
+    -- Transaction 1 of block 131, the first of its 255 entries
+    _ <- transactions (settledLayers index) [txHash "9935900bfd268a0a01162f7034065cc754aff4c93baa669ac7f0d1cad22122b4"]
+    (\noted -> map snd noted.undoGroups) <$> readsSoFar `shouldReturn` [16]
   it "reads a spent coinbase with its id, its record, its bytes, its spenders, then the record and the bytes of the spender, and no undo data, as a coinbase spends nothing" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     -- The coinbase of block 1, which tx 1 of block 121 spends
     _ <- transactions (settledLayers index) [txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9"]
-    shape <$> readsSoFar `shouldReturn` (2, 1, 1, 0, 2, 0)
+    shape <$> readsSoFar `shouldReturn` (2, 1, 1, 0, 0, 2, 0, 0)
   where
     -- The count of the reads of each file: transactions, spenders, ids,
-    -- addresses, blocks, undo data
-    shape noted = (length noted.txs, length noted.spenders, length noted.txids, length noted.addresses, length noted.blocks, length noted.undo)
+    -- addresses, undo groups, blocks, whole undo records, groups of undo
+    -- entries
+    shape noted = (length noted.txs, length noted.spenders, length noted.txids, length noted.addresses, length noted.undoGroups, length noted.blocks, length noted.undo, length noted.undoParts)
 
 defectSpec :: SpecWith Regtest
 defectSpec = describe "a damaged file" $ do
@@ -320,12 +332,30 @@ defectSpec = describe "a damaged file" $ do
     answer `shouldSatisfy` \case
       Right (Left (IndexDefect SpendersFile _)) -> True
       _ -> False
-  it "ends with a defect of the node's files when the undo record of a block has a wrong checksum" $ \regtest -> do
-    -- The undo data of block 123 is at byte 5,192 of rev00000.dat
-    answer <- damaged regtest noChange (\node -> changeByte (node </> "rev00000.dat") 5192) $ \index ->
-      transactions (settledLayers index) [txHash "6526c3211ff679e93643f066f9d42acc7d661c2b3a0378773231cc5403881d1f"]
+  it "ends with a defect of the node's files when a byte of the undo entries of the transaction is not the one that the index was built from" $ \regtest -> do
+    -- The undo data of block 123 is at byte 5,192 of rev00000.dat. Its
+    -- count of entries is the byte at 5,192, and the entry of
+    -- transaction 1 starts at 5,193.
+    answer <- damaged regtest noChange (\node -> changeByte (node </> "rev00000.dat") 5193) $ \index ->
+      transactions (settledLayers index) [tx6526]
     answer `shouldSatisfy` \case
       Right (Left (NodeDefect _ _)) -> True
+      _ -> False
+  it "ends with a defect of the node's files when the file of undo groups gives the group of the transaction another CRC" $ \regtest -> do
+    -- Blocks 121 and 122 have the groups 0 and 1, and block 123 the
+    -- group 2, whose record is at byte 2 × 8 = 16, and its CRC at 20
+    answer <- damaged regtest (\index -> changeByte (index </> "undo-groups.dat") 20) noChange $ \index ->
+      transactions (settledLayers index) [tx6526]
+    answer `shouldSatisfy` \case
+      Right (Left (NodeDefect _ _)) -> True
+      _ -> False
+  it "ends with a defect of the file of undo groups when the record of a group gives no place in the undo data" $ \regtest -> do
+    -- The offset of group 2 is 1, at byte 16: one bit less is 0, the
+    -- place of the count of entries
+    answer <- damaged regtest (\index -> changeByte (index </> "undo-groups.dat") 16) noChange $ \index ->
+      transactions (settledLayers index) [tx6526]
+    answer `shouldSatisfy` \case
+      Right (Left (IndexDefect UndoGroupsFile _)) -> True
       _ -> False
   it "ends with a defect of the node's files when a block is not the one that the table of blocks names" $ \regtest -> do
     -- Block 129 is at byte 50,828 of blk00002.dat: files.json
@@ -338,6 +368,8 @@ defectSpec = describe "a damaged file" $ do
     damaged regtest = withChangedCopy regtest.folder
     noChange _ = pure ()
     tx97f6 = txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"
+    -- Transaction 1 of block 123, the first of its 3 undo entries
+    tx6526 = txHash "6526c3211ff679e93643f066f9d42acc7d661c2b3a0378773231cc5403881d1f"
     -- Adds 1 to the number of 4 bytes, least significant first, at a place
     plusOne path at = do
       bytes <- BS.readFile path

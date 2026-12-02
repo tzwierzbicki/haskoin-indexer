@@ -129,7 +129,7 @@ import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
-import Haskoin.Indexer.Files.Manifest (Manifest (..))
+import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..), Link (..), chainAbove, describeChainProblem)
 import Haskoin.Indexer.Follow.Fold (FoldStep, foldBlocks, removeUnnamed, undoStoppedFold)
 import Haskoin.Indexer.Follow.Join (DriveRoom, JoinStep (..), joinFiles, recentBytes, roomMargin)
@@ -460,7 +460,7 @@ followCounted follower folds named = runExceptT $ do
     addBatch now part = do
       blocks <- readBlocks follower part
       summaries <- withExceptT BlockRefused (summarise now.layers follower.kinds blocks)
-      lift (mapM_ (\(link, summary) -> writeSummary index (summaryKey link) summary) (zip part summaries))
+      lift (mapM_ (\(link, summary) -> writeSummary index (summaryKey now.layers link) summary) (zip part summaries))
       mempool <- except (first BlockRefused (mempoolAfter now.layers.mempool (zip blocks summaries)))
       grow now mempool (zip part summaries) 0
     -- The layers with blocks that joined the chain, each with its summary,
@@ -484,7 +484,7 @@ storedSummaries index layers links
   where
     go _ _ [] = pure ([], [])
     go firstTx firstOutput (link : rest) =
-      readSummary index (summaryKey link) >>= \case
+      readSummary index (summaryKey layers link) >>= \case
         Just summary
           | follows summary.entry ->
               first ((link, summary) :) <$> go (firstTx + summary.entry.txCount) (firstOutput + fromIntegral summary.entry.outputCount) rest
@@ -513,9 +513,10 @@ nextBatch follower reading links = case links of
   where
     size = max 1 follower.settings.batch
 
--- | What the summary of the block of a link is a function of.
-summaryKey :: Link -> SummaryKey
-summaryKey link = SummaryKey {hash = link.block.hash, block = link.block.place, undo = link.undo}
+-- | What the summary of the block of a link is a function of, above the
+-- settled blocks of these layers.
+summaryKey :: Layers -> Link -> SummaryKey
+summaryKey layers link = SummaryKey {hash = link.block.hash, block = link.block.place, undo = link.undo, groupSize = layers.settled.manifest.undoGroups.groupSize}
 
 -- | Deletes the files of the summaries of the blocks that are not in the
 -- tip layer, at the end of a start: those that a stop left.

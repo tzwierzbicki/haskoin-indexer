@@ -96,6 +96,7 @@ library:
   # of the package gives. -O2 so that the C is always optimised, also when
   # the Haskell is built without optimisation, as haskell-dev does.
   c-sources:
+    - cbits/haskoin_indexer_crc32c.c
     - cbits/haskoin_indexer_ids.c
     - cbits/haskoin_indexer_mark.c
     - cbits/haskoin_indexer_memory.c

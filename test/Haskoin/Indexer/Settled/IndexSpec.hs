@@ -10,6 +10,7 @@ module Haskoin.Indexer.Settled.IndexSpec (spec) where
 import Control.Exception (IOException, bracket, try)
 import Control.Monad.Trans.Class (lift)
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf, isSuffixOf)
 import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Node.BlockFiles (File (..))
@@ -47,6 +48,18 @@ openSpec = aroundAll withRegtestIndex . describe "withIndex" $ do
     -- 530 × 8 = 4,240 bytes, less one record
     opened <- withChangedCopy regtest.folder (\index -> cutFile (index </> "txs.dat") 4232) noChange (\_ -> pure ())
     differs "txs.dat" opened `shouldBe` True
+  it "refuses a file of undo groups with fewer than the 37 records of the manifest" $ \regtest -> do
+    -- 37 × 8 = 296 bytes, less one record
+    opened <- withChangedCopy regtest.folder (\index -> cutFile (index </> "undo-groups.dat") 288) noChange (\_ -> pure ())
+    differs "undo-groups.dat" opened `shouldBe` True
+  it "refuses a manifest whose count of undo groups is not the one that the table of blocks gives" $ \regtest -> do
+    opened <- withChangedCopy regtest.folder (manifestLine "undo-groups undo-groups.dat 16 37" "undo-groups undo-groups.dat 16 36") noChange (\_ -> pure ())
+    either describeOpenFailure (const "opened") opened
+      `shouldBe` "The manifest of the index is refused: it counts 36 undo groups, and the table of blocks gives 37"
+  it "refuses an index of version 1 of the format, and asks to build it again" $ \regtest -> do
+    opened <- withChangedCopy regtest.folder (manifestLine "haskoin-indexer-manifest 2" "haskoin-indexer-manifest 1") noChange (\_ -> pure ())
+    either describeOpenFailure (const "opened") opened
+      `shouldBe` "The manifest of the index is refused: the index is in version 1 of the format of its files, and this indexer reads version 2 only. Build the index again."
   it "refuses an address file of another size than the 4,647 bytes of the manifest" $ \regtest -> do
     opened <- withChangedCopy regtest.folder (\index -> cutFile (index </> "addresses") 4646) noChange (\_ -> pure ())
     differs "addresses" opened `shouldBe` True
@@ -68,6 +81,10 @@ openSpec = aroundAll withRegtestIndex . describe "withIndex" $ do
       _ -> False
   where
     noChange _ = pure ()
+    -- Replaces a line of the manifest of a copy
+    manifestLine old new index = do
+      manifest <- BS.readFile (index </> "manifest")
+      BS.writeFile (index </> "manifest") (BC.unlines [if line == old then new else line | line <- BC.lines manifest])
     differs name = \case
       Left (IndexDiffers path _) -> name `isSuffixOf` path
       _ -> False

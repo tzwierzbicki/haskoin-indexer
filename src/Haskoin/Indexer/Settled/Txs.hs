@@ -36,19 +36,25 @@
 -- whose id is the one asked: the file holds 8 bytes of each id only
 -- (@architecture.md@, edge case 7).
 --
--- 'fullTx' adds the two other places, read at once: the undo data of
--- the block, whole, with one read, of which only the entry of the
--- transaction is decoded, and the spenders of the outputs, with one read,
--- then the transaction of each spender, which says which of its inputs
--- spends the output. Every lookup that reads a transaction checks
--- what it read against the index:
+-- 'fullTx' adds the two other places, read at once: the entry of the
+-- transaction in the undo data of its block, and the spenders of the
+-- outputs, with one read, then the transaction of each spender, which
+-- says which of its inputs spends the output. A settled transaction
+-- reads the group of undo entries that holds its entry, a few kilobytes,
+-- with one read of the file of undo groups and one of the undo file
+-- ("Haskoin.Indexer.Files.UndoGroups"). A transaction of the tip layer
+-- reads the undo data of its block whole: the tip has no file of undo
+-- groups, and its 100 blocks are those that a question reads the least
+-- often. Every lookup that reads a transaction checks what it read
+-- against the index:
 --
 -- * the bytes from one record to the next are one whole transaction;
 -- * it has as many outputs as the file of transactions gives it;
 -- * read by an id, its id is the id asked, and the 8 bytes of its id
 --   are those that the file of ids gives it;
--- * the undo data has the checksum of its block, and one spent output for
---   each input;
+-- * the group of undo entries has the CRC that the file of undo groups
+--   gives it, or the whole undo data the checksum of its block, and the
+--   entry has one spent output for each input;
 -- * the transaction that the file of spenders names spends the output.
 --
 -- A lookup by a number cannot check that the bytes are the transaction of
@@ -101,15 +107,19 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Maybe (fromMaybe)
+import Data.Vector.Storable qualified as VS
 import Data.Serialize (decode, encode)
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Txids (idPrefix)
+import Haskoin.Indexer.Files.UndoGroups (GroupAt (..), groupOf, readUndoGroups)
+import Haskoin.Indexer.Kernel.Crc32c (crc32c)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
-import Haskoin.Indexer.Node.UndoFiles (SpentOutput (..), StoredOutput, checkUndo, decodeStored, restoreOutput, storedOutputsOf)
-import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..))
+import Haskoin.Indexer.Node.UndoFiles (SpentOutput (..), StoredOutput, checkUndo, decodeStored, groupOutputsOf, restoreOutput, storedOutputsOf)
+import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..), UndoGroup (..))
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Store.Data (BlockRef (..), Prev (..), Spender (..), TxData (..))
@@ -277,17 +287,46 @@ blockUndo index entry = case entry.undo of
     pure stored
 
 -- | The output that each input of a transaction spends, by the index of
--- the input, from the undo data of its block: one read of the undo data,
--- whose checksum must be the one of the block, and only the entry of
--- the transaction decoded. None for a coinbase.
+-- the input, from its entry of the undo data of its block, of which only
+-- that entry is decoded. A settled transaction reads the group of undo
+-- entries that holds its entry, with its record in the file of undo
+-- groups. A transaction of the tip layer reads the whole undo data,
+-- whose checksum must be the one of the block. None for a coinbase.
 prevsOf :: Index -> SettledTx -> Lookup (IntMap Prev)
 prevsOf index found
   | found.position == 0 = pure IntMap.empty
   | otherwise = case found.block.undo of
       Nothing -> defect TableOfBlocks (printf "it gives no undo data to the block at height %d, which has transactions that spend" found.height)
-      Just place -> do
-        record <- nodeUndo index place
-        restorePrevs found =<< orNodeDefect place (storedOutputsOf (fromIntegral found.position - 1) =<< checkUndo found.block.header.prev record)
+      Just place
+        | found.height <= index.manifest.height -> restorePrevs found . Just =<< groupEntry index found place
+        | otherwise -> do
+            record <- nodeUndo index place
+            restorePrevs found =<< orNodeDefect place (storedOutputsOf (fromIntegral found.position - 1) =<< checkUndo found.block.header.prev record)
+
+-- | The entry of a settled transaction that is not a coinbase, from the
+-- undo data of its block at this place: the records of its group and of
+-- the next one in one read of the file of undo groups, the bytes of the
+-- group in one read of the undo file, whose CRC must be the one of the
+-- record, and the entries of the group before the one of the
+-- transaction stepped over.
+groupEntry :: Index -> SettledTx -> Place -> Lookup [StoredOutput]
+groupEntry index found undo = do
+  first <- maybe (defect TableOfBlocks (printf "it has no block at height %d" found.height)) pure (index.firstGroups VS.!? fromIntegral found.height)
+  at <- maybe (defect TableOfBlocks (printf "it gives %d transactions to the block at height %d, which has transaction %d" found.block.txCount found.height found.position)) pure $
+    groupOf index.manifest.undoGroups.groupSize first (fromIntegral found.block.txCount) (fromIntegral found.position)
+  records <- orDefect UndoGroupsFile =<< lift (readUndoGroups index.undoGroups index.manifest.undoGroups.groups at.number (if at.lastOfBlock then 1 else 2))
+  (group, end) <- case records of
+    [group] | at.lastOfBlock -> pure (group, fromIntegral undo.size)
+    [group, next] -> pure (group, next.offset)
+    _ -> defect UndoGroupsFile (printf "it has no record for group %d" at.number)
+  -- The undo data starts with the count of its entries
+  when (group.offset == 0 || group.offset >= end || fromIntegral end > undo.size) $
+    defect UndoGroupsFile (printf "the records of group %d do not give a place in the undo data of its block" at.number)
+  let part = Place {file = undo.file, offset = undo.offset + fromIntegral group.offset, size = fromIntegral (end - group.offset)}
+  bytes <- nodeUndoPart index part
+  unless (crc32c bytes == group.crc) $
+    nodeDefect part "the undo entries there do not have the CRC that the file of undo groups gives them"
+  orNodeDefect part (groupOutputsOf at.rank bytes)
 
 -- | The output that each input of a transaction that is not a coinbase
 -- spends, from its entry of the undo data of its block: one output for

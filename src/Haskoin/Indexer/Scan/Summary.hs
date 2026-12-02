@@ -53,6 +53,10 @@
 -- * a spent output with an address: its address key, the number of its
 --   transaction, its position in its block, its amount and the number of
 --   its spender, 32 bytes.
+--
+-- The places of the transactions and the groups of undo entries are kept
+-- as the first build writes them to their flat files: a fold appends
+-- them as they are.
 module Haskoin.Indexer.Scan.Summary
   ( -- * A block and its scan
     BlockAt (..),
@@ -105,7 +109,7 @@ import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, BlockJob (..), UndoPlac
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.UndoFiles (StoredOutput (..), StoredScript (..), checksumSize, decodeStored, restoreScript)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
-import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), HistoryRecord (..), SpendRecord (..), TxPlace (..))
+import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), HistoryRecord (..), SpendRecord (..), TxPlace (..), UndoGroup)
 import Text.Printf (printf)
 
 -- | A block of the chain, as its summary needs it beside its bytes: its
@@ -152,12 +156,12 @@ data SpentOutput = SpentOutput
   deriving (Eq, Show)
 
 -- | The scan of a block and of its undo data, the 32 bytes of its
--- checksum included: what 'scanBlockRecords' refuses, and undo data
--- whose spent outputs are not those of the spend records, end with the
--- reason.
-scanSummary :: AddressKinds -> BlockAt -> ByteString -> ByteString -> Either String Scanned
-scanSummary kinds at bytes undo = do
-  records <- first refused (scanBlockRecords kinds job bytes undo)
+-- checksum included, with its undo entries in groups of this size: what
+-- 'scanBlockRecords' refuses, and undo data whose spent outputs are not
+-- those of the spend records, end with the reason.
+scanSummary :: AddressKinds -> Int -> BlockAt -> ByteString -> ByteString -> Either String Scanned
+scanSummary kinds groupSize at bytes undo = do
+  records <- first refused (scanBlockRecords kinds groupSize job bytes undo)
   stored <- case at.undo of
     Nothing -> pure []
     Just _ -> concat <$> decodeStored (BS.take (BS.length undo - checksumSize) undo)
@@ -235,6 +239,8 @@ data Summary = Summary
     entry :: !BlockEntry,
     -- | the place of each transaction, as @txs.dat@ has it
     places :: !(VS.Vector TxPlace),
+    -- | the groups of its undo entries, as @undo-groups.dat@ has them
+    undoGroups :: !(VS.Vector UndoGroup),
     -- | the id of each transaction, as a record of the file of ids
     txids :: !ByteString,
     -- | each output that the block spends, with its spender
@@ -252,6 +258,7 @@ summaryOf scanned found =
   Summary
     { entry = blockEntry at.header at.block at.undo at.firstTx at.firstOutput at.work records.totals,
       places = records.txPlaces,
+      undoGroups = records.undoGroups,
       txids = BS.concat [encodeTxid prefix number | (prefix, number) <- zip (VS.toList records.txIds) [at.firstTx ..]],
       spenders = run (mconcat [spenderRecord output.output spend.spender | (output, spend) <- zip found spends]),
       fundings = storedBytes records.fundings,

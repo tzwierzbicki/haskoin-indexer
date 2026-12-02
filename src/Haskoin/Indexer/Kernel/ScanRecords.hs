@@ -26,7 +26,7 @@
 -- == The design
 --
 -- 'withRecordScans' gives the kernel a whole block file, its undo file
--- and the blocks to scan, with five arrays of a fixed room. One call of
+-- and the blocks to scan, with six arrays of a fixed room. One call of
 -- the kernel scans as many blocks as the arrays hold. The result is a
 -- t'Batch': the arrays, and the totals of each block. The caller takes
 -- the records out, by writing the arrays as they are or by giving them to
@@ -84,6 +84,7 @@ module Haskoin.Indexer.Kernel.ScanRecords
     batchBlocks,
     copyRecords,
     Capacity (..),
+    noCapacity,
     roomFor,
     capacityBytes,
   )
@@ -182,9 +183,9 @@ data UndoPlace = UndoPlace
 --
 -- For a test, a request or a block of the tip. The arrays of the result
 -- are copies, which the result owns.
-scanBlockRecords :: AddressKinds -> BlockJob -> ByteString -> ByteString -> Either ScanError BlockRecords
-scanBlockRecords kinds job blockBytes undoBytes = unsafePerformIO $ do
-  scans <- withRecordScans kinds (Capacity 0 0 0 0) blockBytes undoBytes [job] (traverse (traverse copyRecords) . batchBlocks)
+scanBlockRecords :: AddressKinds -> Int -> BlockJob -> ByteString -> ByteString -> Either ScanError BlockRecords
+scanBlockRecords kinds groupSize job blockBytes undoBytes = unsafePerformIO $ do
+  scans <- withRecordScans kinds groupSize noCapacity blockBytes undoBytes [job] (traverse (traverse copyRecords) . batchBlocks)
   case concat scans of
     scan : _ -> pure scan
     -- Never: one job gives one result
@@ -201,7 +202,8 @@ copyRecords records = do
   spends <- copy records.spends
   fundings <- copy records.fundings
   histories <- copy records.histories
-  pure BlockRecords {totals = records.totals, txPlaces, txIds, spends, fundings, histories}
+  undoGroups <- copy records.undoGroups
+  pure BlockRecords {totals = records.totals, txPlaces, txIds, spends, fundings, histories, undoGroups}
   where
     copy :: (Storable a) => VS.Vector a -> IO (VS.Vector a)
     copy array = VS.thaw array >>= VS.unsafeFreeze
@@ -212,15 +214,18 @@ copyRecords records = do
 -- are in the same order.
 --
 -- The two strings of bytes are the block file and the undo file with the
--- same number, unmasked, as far as the places of the jobs reach.
+-- same number, unmasked, as far as the places of the jobs reach. The
+-- undo entries of each block are cut into groups of the size that is
+-- given, as "Haskoin.Indexer.Files.UndoGroups" describes them; a size of
+-- 0 asks for no group.
 --
 -- The arrays have at least the capacity that is asked, and at least the
 -- room of the largest block ('roomFor'), so every block fits. They are
 -- memory of the C heap, which is freed when the scan ends, and each call
 -- of the kernel writes over the records of the call before: the action
 -- must keep nothing of a batch.
-withRecordScans :: AddressKinds -> Capacity -> ByteString -> ByteString -> [BlockJob] -> (Batch -> IO a) -> IO [a]
-withRecordScans (AddressKinds kinds) asked blockBytes undoBytes jobs action =
+withRecordScans :: AddressKinds -> Int -> Capacity -> ByteString -> ByteString -> [BlockJob] -> (Batch -> IO a) -> IO [a]
+withRecordScans (AddressKinds kinds) groupSize asked blockBytes undoBytes jobs action =
   unsafeUseAsCStringLen blockBytes $ \(blockData, blockSize) ->
     unsafeUseAsCStringLen undoBytes $ \(undoData, undoSize) ->
       -- Memory of the C heap, as the call is safe
@@ -231,14 +236,14 @@ withRecordScans (AddressKinds kinds) asked blockBytes undoBytes jobs action =
                   | from >= count = pure []
                   | otherwise = do
                       (done, counts) <- callKernel buffers $ \records ->
-                        c_scanRecords (castPtr blockData) (fromIntegral blockSize) (castPtr undoData) (fromIntegral undoSize) (jobArray `advancePtr` from) (fromIntegral (count - from)) kinds records (results `advancePtr` from)
+                        c_scanRecords (castPtr blockData) (fromIntegral blockSize) (castPtr undoData) (fromIntegral undoSize) (jobArray `advancePtr` from) (fromIntegral (count - from)) kinds (fromIntegral (max 0 groupSize)) records (results `advancePtr` from)
                       -- A call that does no job could not fit its first
                       -- block, and gave it a refusal: the scan takes it
                       -- as done, and goes on. This never happens, as
                       -- the arrays have the room of the largest block.
                       let taken = max 1 done
                       blocks <- peekArray taken (results `advancePtr` from)
-                      batch <- batchOf buffers counts blocks
+                      batch <- batchOf buffers groupSize counts blocks
                       (:) <$> action batch <*> batchesFrom (from + taken)
              in batchesFrom 0
   where
@@ -261,30 +266,36 @@ data Batch = Batch
     txIds :: !(VS.Vector IdPrefix),
     spends :: !(VS.Vector SpendRecord),
     fundings :: !(VS.Vector FundingRecord),
-    histories :: !(VS.Vector HistoryRecord)
+    histories :: !(VS.Vector HistoryRecord),
+    undoGroups :: !(VS.Vector UndoGroup),
+    -- | the count of undo entries of a group, which tells how many groups
+    -- each block has ('groupCount')
+    groupSize :: !Int
   }
 
 -- | The blocks of a batch, each with its part of the arrays, which is
 -- valid as long as the batch is. For a test, and for a caller that needs
 -- the records of one block.
 batchBlocks :: Batch -> [Either ScanError BlockRecords]
-batchBlocks batch = snd (mapAccumL block (Capacity 0 0 0 0) batch.blocks)
+batchBlocks batch = snd (mapAccumL block noCapacity batch.blocks)
   where
     -- The counts of the records of the blocks before, then the block
     block before = \case
       Left refusal -> (before, Left refusal)
       Right totals ->
-        ( Capacity (before.txs + totals.txCount) (before.spends + totals.spendCount) (before.fundings + totals.fundingCount) (before.histories + totals.historyCount),
-          Right
-            BlockRecords
-              { totals,
-                txPlaces = VS.slice before.txs totals.txCount batch.txPlaces,
-                txIds = VS.slice before.txs totals.txCount batch.txIds,
-                spends = VS.slice before.spends totals.spendCount batch.spends,
-                fundings = VS.slice before.fundings totals.fundingCount batch.fundings,
-                histories = VS.slice before.histories totals.historyCount batch.histories
-              }
-        )
+        let groups = groupCount batch.groupSize totals.txCount
+         in ( Capacity (before.txs + totals.txCount) (before.spends + totals.spendCount) (before.fundings + totals.fundingCount) (before.histories + totals.historyCount) (before.groups + groups),
+              Right
+                BlockRecords
+                  { totals,
+                    txPlaces = VS.slice before.txs totals.txCount batch.txPlaces,
+                    txIds = VS.slice before.txs totals.txCount batch.txIds,
+                    spends = VS.slice before.spends totals.spendCount batch.spends,
+                    fundings = VS.slice before.fundings totals.fundingCount batch.fundings,
+                    histories = VS.slice before.histories totals.historyCount batch.histories,
+                    undoGroups = VS.slice before.groups groups batch.undoGroups
+                  }
+            )
 
 -- | A count of records for each array of a scan: the room of the arrays,
 -- or the records that they hold. @struct haskoin_indexer_scan_counts@.
@@ -293,34 +304,43 @@ data Capacity = Capacity
     txs :: !Int,
     spends :: !Int,
     fundings :: !Int,
-    histories :: !Int
+    histories :: !Int,
+    -- | the groups of undo entries
+    groups :: !Int
   }
   deriving (Eq, Show)
 
+-- | No room: arrays that 'withRecordScans' makes as large as the room of
+-- the largest block.
+noCapacity :: Capacity
+noCapacity = Capacity 0 0 0 0 0
+
 -- | The larger count of each array.
 atLeast :: Capacity -> Capacity -> Capacity
-atLeast a b = Capacity (max a.txs b.txs) (max a.spends b.spends) (max a.fundings b.fundings) (max a.histories b.histories)
+atLeast a b = Capacity (max a.txs b.txs) (max a.spends b.spends) (max a.fundings b.fundings) (max a.histories b.histories) (max a.groups b.groups)
 
 -- | The most records of each kind that a block of this size in bytes can
 -- have, which is the room that the kernel wants before it scans such a
 -- block: @haskoin_indexer_scan_room@. A transaction takes 60 bytes or
--- more, an input 41, and an output that has an address 13.
+-- more, an input 41, and an output that has an address 13. A group of
+-- undo entries has the entry of a transaction at least.
 roomFor :: Int -> Capacity
 roomFor blockSize = unsafePerformIO $
-  allocaArray 4 $ \room -> do
+  allocaArray 5 $ \room -> do
     c_room (fromIntegral (max 0 (min blockSize (fromIntegral (maxBound :: Word32))))) room
-    [txs, spends, fundings, histories] <- map fromIntegral <$> peekArray 4 room
-    pure Capacity {txs, spends, fundings, histories}
+    [txs, spends, fundings, histories, groups] <- map fromIntegral <$> peekArray 5 room
+    pure Capacity {txs, spends, fundings, histories, groups}
 
 -- | The memory, in bytes, of arrays with this capacity: 16 bytes for a
--- transaction, 20 for a spend record, 28 for a funding record and 16 for
--- a history record.
+-- transaction, 20 for a spend record, 28 for a funding record, 16 for a
+-- history record and 8 for a group of undo entries.
 capacityBytes :: Capacity -> Int
 capacityBytes capacity =
   (sizeOf (undefined :: TxPlace) + sizeOf (undefined :: IdPrefix)) * capacity.txs
     + sizeOf (undefined :: SpendRecord) * capacity.spends
     + sizeOf (undefined :: FundingRecord) * capacity.fundings
     + sizeOf (undefined :: HistoryRecord) * capacity.histories
+    + sizeOf (undefined :: UndoGroup) * capacity.groups
 
 -- | The arrays of a scan, in memory of the C heap.
 data Buffers = Buffers
@@ -329,6 +349,7 @@ data Buffers = Buffers
     spends :: !(Ptr SpendRecord),
     fundings :: !(Ptr FundingRecord),
     histories :: !(Ptr HistoryRecord),
+    undoGroups :: !(Ptr UndoGroup),
     capacity :: !Capacity
   }
 
@@ -340,7 +361,8 @@ withBuffers capacity action =
       array capacity.spends $ \spends ->
         array capacity.fundings $ \fundings ->
           array capacity.histories $ \histories ->
-            action Buffers {txPlaces, txIds, spends, fundings, histories, capacity}
+            array capacity.groups $ \undoGroups ->
+              action Buffers {txPlaces, txIds, spends, fundings, histories, undoGroups, capacity}
   where
     array :: (Storable a) => Int -> (Ptr a -> IO b) -> IO b
     array size = bracket (mallocArray size) free
@@ -349,35 +371,36 @@ withBuffers capacity action =
 -- the call did, and the records that it wrote to each array.
 --
 -- The kernel takes the arrays as @struct haskoin_indexer_scan_records@,
--- 13 numbers of the size of a pointer: the five arrays, their four
--- capacities, and the four counts, which the call writes. The C compiler
+-- 16 numbers of the size of a pointer: the six arrays, their five
+-- capacities, and the five counts, which the call writes. The C compiler
 -- checks that layout.
 callKernel :: Buffers -> (Ptr KernelRecords -> IO CSize) -> IO (Int, Capacity)
 callKernel buffers call =
-  allocaArray 13 $ \fields -> do
+  allocaArray 16 $ \fields -> do
     pokeArray fields $
-      [ptrToWordPtr (castPtr buffers.txPlaces), ptrToWordPtr (castPtr buffers.txIds), ptrToWordPtr (castPtr buffers.spends), ptrToWordPtr (castPtr buffers.fundings), ptrToWordPtr (castPtr buffers.histories)]
-        <> map fromIntegral [buffers.capacity.txs, buffers.capacity.spends, buffers.capacity.fundings, buffers.capacity.histories]
-        <> [0, 0, 0, 0 :: WordPtr]
+      [ptrToWordPtr (castPtr buffers.txPlaces), ptrToWordPtr (castPtr buffers.txIds), ptrToWordPtr (castPtr buffers.spends), ptrToWordPtr (castPtr buffers.fundings), ptrToWordPtr (castPtr buffers.histories), ptrToWordPtr (castPtr buffers.undoGroups)]
+        <> map fromIntegral [buffers.capacity.txs, buffers.capacity.spends, buffers.capacity.fundings, buffers.capacity.histories, buffers.capacity.groups]
+        <> [0, 0, 0, 0, 0 :: WordPtr]
     done <- call (castPtr fields)
-    [txs, spends, fundings, histories] <- map fromIntegral <$> peekArray 4 (fields `advancePtr` 9)
-    pure (fromIntegral done, Capacity {txs, spends, fundings, histories})
+    [txs, spends, fundings, histories, groups] <- map fromIntegral <$> peekArray 5 (fields `advancePtr` 11)
+    pure (fromIntegral done, Capacity {txs, spends, fundings, histories, groups})
 
 -- | @struct haskoin_indexer_scan_records@, which only 'callKernel' fills.
 data KernelRecords
 
 -- | The batch of a call: the records that the call wrote to the arrays,
 -- read where they are, and the result of each block that it did.
-batchOf :: Buffers -> Capacity -> [KernelBlock] -> IO Batch
-batchOf buffers counts results = do
+batchOf :: Buffers -> Int -> Capacity -> [KernelBlock] -> IO Batch
+batchOf buffers groupSize counts results = do
   txPlaces <- filled buffers.txPlaces counts.txs
   txIds <- filled buffers.txIds counts.txs
   spends <- filled buffers.spends counts.spends
   fundings <- filled buffers.fundings counts.fundings
   histories <- filled buffers.histories counts.histories
+  undoGroups <- filled buffers.undoGroups counts.groups
   -- Evaluated here: a result that waits would keep the hash of its block
   blocks <- mapM (evaluate . blockResult) results
-  pure Batch {blocks, txPlaces, txIds, spends, fundings, histories}
+  pure Batch {blocks, txPlaces, txIds, spends, fundings, histories, undoGroups, groupSize}
   where
     -- No finalizer: the scan frees the arrays
     filled :: Ptr a -> Int -> IO (VS.Vector a)
@@ -470,11 +493,12 @@ foreign import ccall safe "haskoin_indexer_scan_records"
     Ptr KernelJob ->
     CSize ->
     Word32 ->
+    Word32 ->
     Ptr KernelRecords ->
     Ptr KernelBlock ->
     IO CSize
 
--- | @haskoin_indexer_scan_room@: writes the four counts of the room of a
+-- | @haskoin_indexer_scan_room@: writes the five counts of the room of a
 -- block of this size.
 foreign import ccall unsafe "haskoin_indexer_scan_room"
   c_room :: Word32 -> Ptr CSize -> IO ()

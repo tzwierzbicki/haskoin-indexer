@@ -30,7 +30,7 @@
 -- one space between them. A number is in decimal. The hash of the block
 -- is hex as the node prints it.
 --
--- > haskoin-indexer-manifest 1
+-- > haskoin-indexer-manifest 2
 -- > height 978060
 -- > block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6
 -- > transactions 1489211034
@@ -38,25 +38,31 @@
 -- > blocks blocks.dat
 -- > txs txs.dat
 -- > spenders spenders.dat
+-- > undo-groups undo-groups.dat 16 93765432
 -- > txids-base txids.1 txids.1.keys 17870532408
 -- > txids-recent txids.2 txids.2.keys 20740512
 -- > addresses-base addresses.1 addresses.1.keys 52204117730
 -- > addresses-recent addresses.2 addresses.2.keys 80112997
 -- > end
 --
--- The first line names the format and its version. The lines of the
--- recent files are there when the files are. The last line is @end@: a
--- manifest that was cut short, which a rename without a sync to disk can
--- leave after a loss of power, is refused, and not read as a shorter
--- one. A line that this version does not know is refused too: a later
--- version changes the number of the first line.
+-- The first line names the format and its version, which is the version
+-- of the format of all the files of the index: a change to one of them
+-- changes the number. An index of another version is refused with a
+-- reason that asks to build it again: version 1 had no file of undo
+-- groups. The lines of the recent files are there when the files are.
+-- The last line is @end@: a manifest that was cut short, which a rename
+-- without a sync to disk can leave after a loss of power, is refused,
+-- and not read as a shorter one. A line that this version does not know
+-- is refused too.
 --
 -- A sorted file has three values: the name of the file of its records,
 -- the name of the file of its table of first keys
 -- ("Haskoin.Indexer.Files.Sorted"), and the size of its records in bytes.
 -- A flat file has its name only: what counts in it is the first
 -- @height + 1@ blocks, the transactions and the outputs of the lines
--- above.
+-- above. The file of undo groups has two more values: the count of undo
+-- entries of a group, and the count of its groups that count
+-- ("Haskoin.Indexer.Files.UndoGroups").
 --
 -- A name is the name of a file in the folder of the index: it has no
 -- folder in it, and no space. t'FileName' holds such names only, so that
@@ -68,6 +74,7 @@
 module Haskoin.Indexer.Files.Manifest
   ( Manifest (..),
     manifestPath,
+    GroupsFile (..),
     SortedFiles (..),
     SortedFile (..),
     FileName,
@@ -75,6 +82,7 @@ module Haskoin.Indexer.Files.Manifest
     fileNameText,
     encodeManifest,
     decodeManifest,
+    otherVersion,
   )
 where
 
@@ -111,6 +119,8 @@ data Manifest = Manifest
     txs :: !FileName,
     -- | the file of spenders
     spenders :: !FileName,
+    -- | the file of undo groups
+    undoGroups :: !GroupsFile,
     -- | the files of transaction ids
     txids :: !SortedFiles,
     -- | the address files
@@ -121,6 +131,16 @@ data Manifest = Manifest
 -- | The manifest of the index in a folder: its file @manifest@.
 manifestPath :: FilePath -> FilePath
 manifestPath index = index </> "manifest"
+
+-- | The file of undo groups, and what counts in it.
+data GroupsFile = GroupsFile
+  { name :: !FileName,
+    -- | the count of undo entries of a group, 1 or more
+    groupSize :: !Int,
+    -- | the count of the settled groups: the records of the file
+    groups :: !Word32
+  }
+  deriving (Eq, Show)
 
 -- | The two files of one sorted file: the large base, and the recent
 -- file, which holds what changed since the base was written. An index
@@ -161,7 +181,27 @@ fileNameText (FileName name) = BC.unpack name
 
 -- | The first line: the name of the format, and its version.
 firstLine :: ByteString
-firstLine = "haskoin-indexer-manifest 1"
+firstLine = formatName <> " " <> BC.pack (show version)
+
+-- | The name of the format, the first word of the first line.
+formatName :: ByteString
+formatName = "haskoin-indexer-manifest"
+
+-- | The version of the format of the index that this version of the
+-- indexer reads and writes.
+version :: Int
+version = 2
+
+-- | Why the bytes of a manifest of another version of the format are
+-- refused, or 'Nothing' for bytes that are not such a manifest. The
+-- first build leaves such an index as it is: it does not build over it.
+otherVersion :: ByteString -> Maybe String
+otherVersion bytes = case BC.words (BC.takeWhile (/= '\n') bytes) of
+  [name, digits] | name == formatName, Just other <- number digits, other /= version -> Just (refusal other)
+  _ -> Nothing
+  where
+    refusal :: Int -> String
+    refusal other = "the index is in version " <> show other <> " of the format of its files, and this indexer reads version " <> show version <> " only. Build the index again."
 
 -- | The last line.
 lastLine :: ByteString
@@ -180,7 +220,8 @@ encodeManifest manifest =
             ["outputs", decimal manifest.outputCount],
             ["blocks", name manifest.blocks],
             ["txs", name manifest.txs],
-            ["spenders", name manifest.spenders]
+            ["spenders", name manifest.spenders],
+            ["undo-groups", name manifest.undoGroups.name, decimal manifest.undoGroups.groupSize, decimal manifest.undoGroups.groups]
           ]
             <> sorted "txids" manifest.txids
             <> sorted "addresses" manifest.addresses
@@ -196,9 +237,11 @@ encodeManifest manifest =
 -- | A manifest from its bytes. Refused: another first line, a manifest
 -- that does not end with its last line, a line that is there twice, that
 -- is missing or that this version does not know, and a value that is not
--- what its line holds.
+-- what its line holds. A manifest of another version of the format is
+-- refused with the reason of 'otherVersion'.
 decodeManifest :: ByteString -> Either String Manifest
 decodeManifest bytes = do
+  mapM_ Left (otherVersion bytes)
   body <- case BC.lines bytes of
     first : rest | first == firstLine -> Right rest
     _ -> Left "not a manifest of this version"
@@ -206,7 +249,7 @@ decodeManifest bytes = do
     final : before | final == lastLine && BC.last bytes == '\n' -> Right (map BC.words (reverse before))
     _ -> Left "the manifest is cut short"
   let labels = [label | label : _ <- values]
-      known = ["height", "block", "transactions", "outputs", "blocks", "txs", "spenders", "txids-base", "txids-recent", "addresses-base", "addresses-recent"]
+      known = ["height", "block", "transactions", "outputs", "blocks", "txs", "spenders", "undo-groups", "txids-base", "txids-recent", "addresses-base", "addresses-recent"]
       duplicates = [a | (a, b) <- zip (sort labels) (drop 1 (sort labels)), a == b]
       the :: ByteString -> Either String [ByteString]
       the label = maybe (Left ("the manifest has no line " <> BC.unpack label)) Right (lookup label [(l, v) | l : v <- values])
@@ -231,11 +274,21 @@ decodeManifest bytes = do
   blocks <- one parseName "blocks"
   txs <- one parseName "txs"
   spenders <- one parseName "spenders"
+  undoGroups <- undoGroupsFile =<< the "undo-groups"
   txids <- sorted "txids"
   addresses <- sorted "addresses"
-  pure Manifest {height, hash, txCount, outputCount, blocks, txs, spenders, txids, addresses}
+  pure Manifest {height, hash, txCount, outputCount, blocks, txs, spenders, undoGroups, txids, addresses}
   where
     parseName = fileName . BC.unpack
+    -- A group size of 0 would put every entry in no group
+    undoGroupsFile = \case
+      [name, size, count]
+        | Just parsed <- parseName name,
+          Just groupSize <- number size,
+          groupSize >= (1 :: Word32),
+          Just groups <- number count ->
+            Right GroupsFile {name = parsed, groupSize = fromIntegral groupSize, groups}
+      _ -> Left "the manifest has a wrong line undo-groups"
     sortedFile label = \case
       [records, keys, size]
         | Just recordsName <- parseName records,

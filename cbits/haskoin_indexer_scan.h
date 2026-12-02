@@ -51,7 +51,7 @@
  * haskoin_indexer_scan_blocks gives the record of each transaction with
  * its whole id, and reads no undo data. haskoin_indexer_scan_records is
  * the scan of step 2 of the first build: it reads each block with its undo
- * record, which has the outputs that the block spends, and fills five
+ * record, which has the outputs that the block spends, and fills six
  * arrays with what the index is built from. See "The scan with records"
  * below.
  */
@@ -261,6 +261,9 @@ size_t haskoin_indexer_scan_blocks(
  *   - for each output whose script has an address, a funding record;
  *   - for each input but the one of the coinbase that spends an output
  *     whose script has an address, a history record;
+ *   - for each group of undo entries, where the group starts in the undo
+ *     data and the CRC-32C of its bytes (struct
+ *     haskoin_indexer_scan_undo_group);
  *   - the totals of the block, with its fees.
  *
  * The undo data has the outputs that a block spends, in the order of its
@@ -296,7 +299,18 @@ size_t haskoin_indexer_scan_blocks(
  *
  * The places of the transactions are the records of a flat file of the
  * index, read back by their place: their numbers have the least
- * significant byte first, as every number of the node's files has.
+ * significant byte first, as every number of the node's files has. So
+ * have the groups of undo entries, the records of another flat file.
+ *
+ * The entries of the undo data of a block, one for each transaction but
+ * the coinbase, are cut into groups of "group_size" entries, from the
+ * first: the last group of a block can have fewer. A full transaction of
+ * the index reads only the bytes of its group from the undo file, and
+ * finds a byte that changed since the build by the CRC of the group
+ * (Haskoin.Indexer.Files.UndoGroups). The scan computes the CRC of a
+ * group when it has walked its entries, while their bytes are in the
+ * cache of the processor, and after it checked the checksum of the whole
+ * undo record: the CRC covers bytes that were proven right.
  *
  * The spend, funding and history records go to bucket files, and each
  * bucket is sorted later by the sort kernel, which compares keys as
@@ -457,6 +471,21 @@ struct haskoin_indexer_scan_history {
     uint8_t tx[HASKOIN_INDEXER_SCAN_NUMBER];
 };
 
+/*
+ * A group of undo entries: the record of the flat file of the groups of
+ * the index, which the first build writes from this array as it is. 8
+ * bytes, with no gap between the fields, and each number with its least
+ * significant byte first, on any processor.
+ */
+struct haskoin_indexer_scan_undo_group {
+    /* the offset of the first entry of the group in the undo data of its
+     * block, after the count of the entries */
+    uint8_t offset[4];
+    /* the CRC-32C of the bytes of the group: from its first entry to the
+     * first entry of the next group, or to the end of the undo data */
+    uint8_t crc[4];
+};
+
 /* A count of records for each array of a scan with records. */
 struct haskoin_indexer_scan_counts {
     /* the places of the transactions, and the starts of their ids */
@@ -464,10 +493,11 @@ struct haskoin_indexer_scan_counts {
     size_t spends;
     size_t fundings;
     size_t histories;
+    size_t groups;
 };
 
 /*
- * The arrays that a scan with records fills. 13 fields of the size of a
+ * The arrays that a scan with records fills. 16 fields of the size of a
  * pointer, with no gap between them. tx_places and tx_ids both have room
  * for capacity.txs records. A pointer may be NULL when its capacity is 0.
  */
@@ -477,6 +507,7 @@ struct haskoin_indexer_scan_records {
     struct haskoin_indexer_scan_spend *spends;
     struct haskoin_indexer_scan_funding *fundings;
     struct haskoin_indexer_scan_history *histories;
+    struct haskoin_indexer_scan_undo_group *undo_groups;
     /* the room of each array, from the caller */
     struct haskoin_indexer_scan_counts capacity;
     /* the records that the call wrote to each array */
@@ -488,7 +519,7 @@ struct haskoin_indexer_scan_records {
  * have: the room that haskoin_indexer_scan_records wants before it scans
  * such a block. A transaction takes 60 bytes or more, an input 41, and an
  * output that pays to an address 13: 8 of amount, 1 of size, and a script
- * of 4 bytes or more.
+ * of 4 bytes or more. A group of undo entries has a transaction at least.
  */
 void haskoin_indexer_scan_room(uint32_t block_size,
                                struct haskoin_indexer_scan_counts *room);
@@ -500,6 +531,8 @@ void haskoin_indexer_scan_room(uint32_t block_size,
  * "block_data" is the bytes of the block file and "undo_data" those of the
  * undo file with the same number, both unmasked. "kinds" is the kinds of
  * address of the network: enum haskoin_indexer_scan_address_kinds.
+ * "group_size" is the count of undo entries of a group, 1 or more; with
+ * 0, the scan writes no group.
  *
  * The call sets "records->count" to 0, then scans the jobs in their
  * order. The records of a block follow, in each array, those of the
@@ -524,7 +557,7 @@ size_t haskoin_indexer_scan_records(
     const uint8_t *block_data, size_t block_size,
     const uint8_t *undo_data, size_t undo_size,
     const struct haskoin_indexer_scan_job *jobs, size_t job_count,
-    uint32_t kinds,
+    uint32_t kinds, uint32_t group_size,
     struct haskoin_indexer_scan_records *records,
     struct haskoin_indexer_scan_block *results);
 

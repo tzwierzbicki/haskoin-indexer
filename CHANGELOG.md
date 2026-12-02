@@ -115,3 +115,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   files past the page cache of the system, where the file system allows
   it, so that the system copies no byte through its cache: on mainnet,
   steps 3, 4 and 5 took 9% to 28% less time inside 4 cores and 8 GB.
+- A full transaction reads only its group of 16 undo entries, 1.2 kB on
+  average, and not the whole undo data of its block, 248 kB on average
+  in the last weeks: on mainnet inside 4 cores and 8 GB, 0.06 ms instead
+  of 0.16 when the files are in memory, and 1.6 ms instead of 1.8 when
+  they are not. A new file of the index, `undo-groups.dat` (0.75 GB on
+  mainnet), holds where each group starts and its CRC-32C, which the
+  first build computes from the undo data that the node's checksum
+  proved, with the instruction of the processor when it has one. The
+  files of the index are now in version 2 of their format: an index
+  that an older indexer built is refused with a message that asks to
+  build it again.

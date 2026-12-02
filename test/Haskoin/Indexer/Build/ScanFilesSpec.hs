@@ -40,15 +40,17 @@ spec = do
     it "writes the name and the version of the file, then each number with its least significant byte first, and each list after its count" $
       encodeMarker marker
         `shouldBe` BS.concat
-          [ "haskoin-indexer scan 2\n",
+          [ "haskoin-indexer scan 3\n",
             -- The height of the tip, and its hash in the byte order of
             -- a header, which is the reverse of the hex
             hex "02000000",
             hex "201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201",
             -- The 32 bytes of the digest of the places, as they are
             hex "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            -- 3 transactions, 4 inputs, 5 outputs
+            -- 3 transactions, 4 inputs, 5 outputs, groups of 16 undo
+            -- entries, 2 groups
             hex "0300000000000000" <> hex "0400000000000000" <> hex "0500000000000000",
+            hex "1000000000000000" <> hex "0200000000000000",
             -- 2 ranges, from heights 0 and 1, with 6 and 7 records
             hex "02000000" <> hex "00000000" <> hex "01000000",
             hex "02000000" <> hex "0600000000000000" <> hex "0700000000000000",
@@ -69,7 +71,7 @@ spec = do
     it "refuses bytes after the marker" $
       decodeMarker (encodeMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses a file of another version" $
-      decodeMarker ("haskoin-indexer scan 1\n" <> BS.drop 23 (encodeMarker marker))
+      decodeMarker ("haskoin-indexer scan 2\n" <> BS.drop 23 (encodeMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 2 of this version\nEmpty call stack\n"
     it "refuses a part of the files that is not one" $
       -- The last byte names the part: 2 is none
@@ -144,6 +146,8 @@ spec = do
           transactions = 3,
           inputs = 4,
           outputs = 5,
+          groupSize = 16,
+          groups = 2,
           heightRanges = VU.fromList [0, 1],
           spendCounts = VU.fromList [6, 7],
           fundingCounts = VU.fromList [8],
