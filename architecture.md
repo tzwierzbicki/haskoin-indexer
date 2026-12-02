@@ -1907,6 +1907,26 @@ haskoin-store does for its own.
   second, 5 to 9 times as many as `qsort` of the C library: about 5 minutes
   of one core for steps 4 and 5 together. A version with a second buffer
   was at most 1.3 times as fast for twice the memory, and was rejected.
+  Since 2026-12-02, the pass that moves the records asks the processor to
+  fetch the next places of each group ahead, and each record size of the
+  build has a copy of the sort of its own. On the four largest buckets
+  of step 4 of mainnet, 16 to 18 million records each, 4 at once on 4
+  cores, the funding records sorted 4 to 7% faster and the history
+  records 9 to 13% faster, with the same bytes. Steps 4 and 5 alone, A B
+  B A, with the nodes stopped:
+
+  | | Before | After |
+  |---|---|---|
+  | Step 4, 4 cores and 8 GB: time | 185 and 190 seconds | 175 and 181 seconds |
+  | Step 4, 4 cores: time of the threads in the sort | 366 seconds | 330 seconds |
+  | Step 4, 24 cores: time | 61 and 72 seconds | 61 and 77 seconds |
+  | Step 4, 24 cores: time of the threads in the sort | 575 and 557 seconds | 473 and 476 seconds |
+  | Step 5, 4 cores: time | 42 and 41 seconds | 45 and 40 seconds |
+  | Step 5, 4 cores: time of the threads in the sort | 53 and 54 seconds | 48 and 47 seconds |
+
+  The load average was 2 to 6 before the runs inside 4 cores, and rose
+  from 4 to 27 over the runs on 24 cores, where the reads of the buckets
+  decide the time of step 4.
 
 - **The join of step 3.** It puts the transactions of a range of heights
   in a table by the first 8 bytes of their id, then writes the spender of

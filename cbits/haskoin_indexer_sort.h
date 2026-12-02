@@ -47,7 +47,11 @@
  * on keys whose first 12 bits are the same, as in a bucket, for records
  * of 12 bytes with keys of 8 and 12 bytes and records of 24 bytes with
  * keys of 16 bytes, on arrays of 16 MB to 1 GB. Equal, sorted, reversed
- * and few distinct keys sort at 28 to 90 million records a second.
+ * and few distinct keys sort at 28 to 90 million records a second. These
+ * numbers are from before the fetch ahead and the copies for each record
+ * size (haskoin_indexer_sort.c), which sort the largest buckets of step 4
+ * of mainnet 4 to 13% faster on 4 cores at once: architecture.md, "The
+ * kernels in C".
  *
  * Alternatives rejected. qsort of the C library compares through a
  * function pointer, n log2 n times: 4.3 to 5.7 million records a second
