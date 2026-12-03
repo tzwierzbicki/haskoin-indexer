@@ -2341,12 +2341,35 @@ indexer before and after from the second. All gave the same bytes.
 The other requests took the time of the table above, within the spread
 of the runs, but the pages of 200,000 unspent outputs: 1.63 s against
 1.53 s for the busiest address, and 0.96 s against 0.86 s for the second,
-when haskoin-store took 0.82 and 0.86 s, as before. The grouping of the
-outputs by transaction may cost this; the second run did not ask these
-pages, so I have not measured it at the same time. Eight clients at once
+when haskoin-store took 0.82 and 0.86 s, as before. Eight clients at once
 got 1,060 to 1,080 answers a second from the indexer and 2,440 to 2,490
 from haskoin-store, at 3.1 and 1.3 ms of processor time a request: the
 same as before.
+
+The slower pages of 200,000 unspent outputs came from the new code. It
+tagged each output with its address, sorted all of them again, grouped
+them by transaction, and grouped the page again by address. A throwaway
+program timed three versions of `unspents` in one process, on the settled
+files of the testnet4 index (height 164,472), inside 4 cores and 8 GB, 16
+rounds in turn, each call between two major collections: before the
+offset was passed over, with that first code, and with the code of now,
+which keeps the list of each address in the order of its records and
+cuts it at the transaction numbers of the page (`pageOutputs`). Medians:
+
+| Page | Before | First code | Now |
+|---|---|---|---|
+| 200,000 outputs of the busiest address | 1,435 ms | 1,577 ms | 1,463 ms |
+| Its time in the collector | 210 ms | 289 ms | 217 ms |
+| Allocated more than before | | 217 MB | 15 MB |
+| Copied by the collector more than before | | 165 MB | 7 MB |
+| 200,000 outputs of the second address: time in the collector | 180 ms | 212 ms | 175 ms |
+| Allocated more than before | | 192 MB | 10 MB |
+| 100 outputs of the busiest address after 50,000 | 289 ms | 10.7 ms | 5.2 ms |
+
+The whole time of a page of the second address swung between 0.69 and
+0.96 s in every version, with the reads of its transactions: the time in
+the collector and the bytes did not swing. All versions gave the same
+outputs.
 
 Cold, with the pages of the files of both servers dropped before each
 request, each time on an input not asked before, on 4 cores: the

@@ -247,7 +247,11 @@ data UnspentOutput = UnspentOutput
 -- the head of the module. The outputs keep their order.
 unspentTxs :: Confirmed -> AddressKey -> [Output] -> Lookup [UnspentOutput]
 unspentTxs confirmed key outputs = do
-  let byTx = IntMap.fromListWith (flip (<>)) [(fromIntegral output.tx, [output]) | output <- outputs]
+  -- Each output goes in front of the list of its transaction, whose order
+  -- does not count: an output put at the end copies the list, a cost that
+  -- grows as the square of the outputs that one transaction pays the
+  -- address
+  let byTx = IntMap.fromListWith (<>) [(fromIntegral output.tx, [output]) | output <- outputs]
   checked <- Map.fromList . concat <$> inParallel confirmed.index checkTx (IntMap.toList byTx)
   forM outputs $ \output ->
     -- Never Nothing: every output was checked

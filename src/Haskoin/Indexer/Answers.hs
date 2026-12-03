@@ -89,9 +89,9 @@ where
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Short qualified as BSS
-import Data.Containers.ListUtils (nubOrd, nubOrdOn)
+import Data.Containers.ListUtils (nubOrd)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (groupBy, sortBy, sortOn)
+import Data.List (sortBy, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Ord (Down (..), comparing)
@@ -376,17 +376,21 @@ addressTxs layers address limits = runLookup $ do
 -- no transaction read ('pageOutputs'). Only the transactions of the page
 -- are read, and their outputs ordered, before the rest of the offset is
 -- left out: haskoin-store orders the outputs of one transaction by the
--- bytes of their index, which the records do not give. On testnet4, 100
--- outputs after 50,000 take 13 ms, and took 323 ms when every transaction
--- up to the offset was read; haskoin-store takes 28 ms (@architecture.md@,
--- "Against haskoin-store").
+-- bytes of their index, which the records do not give. The outputs of
+-- each address stay in their own list, in the order the records give
+-- them, from the records to the reads: a page of 200,000 outputs costs no
+-- sort and no grouping more than the reads. On testnet4, in one
+-- process, 100 outputs after 50,000 take 5 ms, and took 289 ms when every
+-- transaction up to the offset was read (@architecture.md@, "Against
+-- haskoin-store").
 unspents :: Layers -> [Address] -> Limits -> IO (Either Failure [Unspent])
 unspents layers addresses limits = runLookup $ do
   start <- fromOf layers limits
   case start of
     Nothing -> pure []
     Just from -> do
-      parts <- inParallel layers.settled (partOf from) (nubOrdOn fst [(key, address) | address <- addresses, Just key <- [keyOf address]])
+      let keys = nubOrd [key | address <- addresses, Just key <- [keyOf address]]
+      parts <- inParallel layers.settled (partOf from) keys
       let pooled = sortBy unspentOrder (concatMap fst parts)
           offset = fromIntegral limits.offset
           shown = take (limitOf limits) (drop offset pooled)
@@ -394,8 +398,8 @@ unspents layers addresses limits = runLookup $ do
           -- the limit to the outputs of the chain
           chainOffset = offset - min offset (length pooled)
           chainLimit = limitOf limits - length shown
-          (inside, page) = pageOutputs chainOffset chainLimit (concatMap snd parts)
-      ofChain <- if chainLimit == 0 then pure [] else concat <$> inParallel layers.settled readOutputs (byKey page)
+          (inside, page) = pageOutputs chainOffset chainLimit (map snd parts)
+      ofChain <- if chainLimit == 0 then pure [] else concat <$> inParallel layers.settled readOutputs [(key, outputs) | (key, outputs@(_ : _)) <- zip keys page]
       pure (shown <> take chainLimit (drop inside (sortBy unspentOrder ofChain)))
   where
     chain = confirmed layers
@@ -403,9 +407,9 @@ unspents layers addresses limits = runLookup $ do
     -- So many outputs of each address, saturated at the largest Int
     wanted extra = fromIntegral (min (toInteger (maxBound :: Int)) (toInteger limits.offset + toInteger (limitOf limits) + toInteger extra))
     -- The outputs of the mempool of an address, and its outputs of the
-    -- chain that the mempool does not spend, each with its key
-    partOf from (key, _) = case addressPool layers.mempool key of
-      Nothing -> ([],) . map (key,) <$> chainOutputs from.page (wanted (0 :: Int)) key
+    -- chain that the mempool does not spend
+    partOf from key = case addressPool layers.mempool key of
+      Nothing -> ([],) <$> chainOutputs from.page (wanted (0 :: Int)) key
       Just pool -> do
         let -- The outputs of the chain that the mempool spends are left
             -- out, so as many more are read
@@ -415,7 +419,7 @@ unspents layers addresses limits = runLookup $ do
             pooled = fromStart start (sortOn fst [((Down time, output.outpoint), output) | output@Unspent {block = MemRef time} <- Mempool.unspentOf layers.mempool pool])
         gone <- spentOfChain pool
         ofChain <- chainOutputs from.page (wanted spentHere) key
-        pure (pooled, [(key, output) | output <- ofChain, (output.tx, output.position) `Set.notMember` gone])
+        pure (pooled, [output | output <- ofChain, (output.tx, output.position) `Set.notMember` gone])
     -- The newest outputs of the chain of an address, as 'newestOutputs'
     -- gives them
     chainOutputs page want key = do
@@ -435,11 +439,6 @@ unspents layers addresses limits = runLookup $ do
       let outpoints = [outpoint | outpoint <- Map.keys pool.spent, Map.notMember outpoint pool.paid]
       found <- Map.fromList . catMaybes <$> inParallel layers.settled (\txid -> fmap (\raw -> (txid, raw.located)) <$> findRaw chain txid) (nubOrd [outpoint.hash | outpoint <- outpoints])
       pure (Set.fromList [(at.number, at.firstOutput + outpoint.index) | outpoint <- outpoints, Just at <- [Map.lookup outpoint.hash found]])
-    -- The outputs of each key, in their order. Each output goes in front
-    -- of the list of its key, from the last one: an output added at the
-    -- end copied the whole list, and the 200,000 outputs of one address
-    -- took hours.
-    byKey page = Map.toList (Map.fromListWith (<>) [(key, [output]) | (key, output) <- reverse page])
     readOutputs (key, outputs) = map unspent <$> unspentTxs chain key outputs
     unspent output =
       let script = BSS.fromShort output.script
@@ -452,26 +451,67 @@ unspents layers addresses limits = runLookup $ do
             }
 
 -- | The outputs of the chain that a page of unspent outputs needs, from
--- the outputs of the addresses of a question, each with its key, and the
--- offset and the limit of the page in them.
+-- the outputs of each address of a question, and the offset and the
+-- limit of the page in them: each list cut to the page.
 --
 -- The outputs are taken by transaction, newest first: the transactions
 -- that the offset passes over whole are left out, and then whole
 -- transactions until the page has its outputs. Gives with them how many
 -- outputs of the first transaction the offset still leaves out, once the
 -- outputs are in the order of haskoin-store. The outputs of each address
--- must end with a whole transaction, as 'newestOutputs' gives them, and
--- be at least the offset and the limit together, or all of them.
-pageOutputs :: Int -> Int -> [(AddressKey, Output)] -> (Int, [(AddressKey, Output)])
-pageOutputs offset limit outputs = (inside, concat (whole 0 rest))
+-- must be newest first, end with a whole transaction, as 'newestOutputs'
+-- gives them, and be at least the offset and the limit together, or all
+-- of them.
+--
+-- The lists are merged only to count the outputs of each transaction:
+-- the page is a range of transaction numbers, which cuts each list where
+-- it is. A sort and a grouping of all the outputs, with the key of each,
+-- allocated 217 MB more for a page of 200,000 outputs of one address,
+-- which took 10% longer than before the offset was passed over.
+pageOutputs :: Int -> Int -> [[Output]] -> (Int, [[Output]])
+pageOutputs offset limit lists = (inside, map (maybe (const []) cut range) lists)
   where
-    byTx = groupBy (\(_, a) (_, b) -> a.tx == b.tx) (sortOn (\(_, output) -> Down output.tx) outputs)
-    (inside, rest) = passOver offset byTx
-    passOver left (group : more) | length group <= left = passOver (left - length group) more
-    passOver left groups = (left, groups)
-    -- Written so that a limit of the largest Int does not overflow
-    whole taken (group : more) | taken - inside < limit = group : whole (taken + length group) more
-    whole _ _ = []
+    (inside, rest) = passOver offset (newestFirst lists)
+    passOver left outputs@(first : _)
+      | size <= left = passOver (left - size) after
+      where
+        (size, after) = sameTx first.tx outputs
+    passOver left outputs = (left, outputs)
+    -- The newest and the oldest transaction of the page
+    range = case rest of
+      first : _ | limit > 0 -> Just (first.tx, oldest first.tx 0 rest)
+      _ -> Nothing
+    -- The transaction taken last, with the outputs taken so far. Written
+    -- so that a limit of the largest Int does not overflow
+    oldest taken count outputs = case outputs of
+      first : _ | count - inside < limit -> let (size, after) = sameTx first.tx outputs in oldest first.tx (count + size) after
+      _ -> taken
+    cut (newest, oldestTx) = takeWhile (\output -> output.tx >= oldestTx) . dropWhile (\output -> output.tx > newest)
+
+-- | The outputs at the head of a list that belong to a transaction: how
+-- many, and the rest of the list.
+sameTx :: Word32 -> [Output] -> (Int, [Output])
+sameTx tx = go 0
+  where
+    go !count (output : more) | output.tx == tx = go (count + 1) more
+    go count outputs = (count, outputs)
+
+-- | Lists of outputs, each newest first with the outputs of one
+-- transaction together, as one list in that order. One list is its own
+-- merge, with nothing made.
+newestFirst :: [[Output]] -> [Output]
+newestFirst = \case
+  [] -> []
+  [list] -> list
+  lists -> newestFirst (pairs lists)
+  where
+    pairs (a : b : more) = merge a b : pairs more
+    pairs lists = lists
+    merge as@(a : moreA) bs@(b : moreB)
+      | a.tx >= b.tx = a : merge moreA bs
+      | otherwise = b : merge as moreB
+    merge as [] = as
+    merge [] bs = bs
 
 -- | The order of haskoin-store for unspent outputs, newest first: by
 -- block and place in the block, falling, then by the bytes of the output

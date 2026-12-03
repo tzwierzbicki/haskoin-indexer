@@ -48,10 +48,14 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   again and again, the processor learns its branches (23 µs, 105 µs on a
   first pass). Time `decodeStored` alone: after code that allocates, the
   collections fall in its time.
-- `Map.fromListWith (flip (<>))` puts each value at the end of its list:
-  quadratic for one key of many values. 200,000 unspent outputs of one
-  address ran for hours (`byKey` in `unspents`): prepend with `(<>)` over
-  the list reversed. The regtest data has 44 outputs at most per address.
+- `fromListWith (flip (<>))` puts each value at the end of its list:
+  quadratic for one key of many values. A grouping of 200,000 unspent
+  outputs of one address so ran for hours: prepend with `(<>)`, over the
+  list reversed if the order counts. Regtest has 44 outputs per address.
+- Versions of an answer: copy each `Answers.hs` under another module name,
+  build them with a `Main` against the release library (working notes),
+  time each call between two `performMajorGC` with `getRTSStats`. A page's
+  wall time swung 30% with its reads; collector time and bytes did not.
 - `spendersFrom` keeps only the id and the inputs asked of each spender:
   kept whole, the 2,500 spenders of a payout held 1 GB.
 - A small `ByteString` kept from many reads, even a `BS.copy`, is pinned
