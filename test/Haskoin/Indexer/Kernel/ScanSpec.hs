@@ -33,7 +33,7 @@ import Haskoin.Indexer.Scan.Record
 import Haskoin.Indexer.Scan.Reference qualified as Reference
 import Haskoin.Network.Common (VarInt (..))
 import Haskoin.Network.Constants (btc)
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..))
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHashToHex)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHeader)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTx)
 import Test.Hspec
@@ -187,6 +187,32 @@ spec = do
     it "gives the 132 blocks of blk00000.dat the scans of each block alone, as scanBlocks does" $ do
       (bytes, places, alone) <- fileAndPlaces 0
       withBlockScans bytes places (`shouldBe` alone)
+
+  describe "scanTx" $ do
+    it "gives each transaction of the 250 blocks of the regtest node, scanned alone, the id, the size and the counts that the node gives it" $ do
+      described <- loadChainAndStale
+      blocks <- loadBlocks
+      let alone node =
+            -- Cut from its block where the node's sizes place it: the
+            -- count of transactions takes 1 byte below 253, and 3 bytes
+            -- for the 256 of block 131
+            let first = 80 + (if node.txCount < 253 then 1 else 3)
+                bytes = blocks Map.! node.hash
+             in [scanTx (BS.take tx.size (BS.drop at bytes)) | (at, tx) <- zip (scanl (+) first (map (.size) node.transactions)) node.transactions]
+      map (fmap (\tx -> (txHashToHex tx.txid, tx.size, tx.inputCount, tx.outputCount))) (concatMap alone described)
+        `shouldBe` [Right (tx.txid, tx.size, length tx.inputs, length tx.outputs) | node <- described, tx <- node.transactions]
+    it "gives a transaction of 60 bytes its id, its sizes and its counts, at offset 0" $
+      -- The id of the block of this one transaction, above
+      scanTx (hex (plainTx "00000000")) `shouldBe` Right (TxRecord "12d9670a57d494ef1c68731357868862b4ed5871b71942e5b607d8e62e2412eb" 0 60 60 1 1)
+    it "gives the same transaction with a witness the same id, and 65 bytes" $
+      scanTx (hex (witnessTx "01" "0101aa")) `shouldBe` Right (TxRecord "12d9670a57d494ef1c68731357868862b4ed5871b71942e5b607d8e62e2412eb" 0 65 60 1 1)
+    it "refuses a byte after the lock time, at the place of that byte" $
+      scanTx (hex (plainTx "00000000" <> "00")) `shouldBe` Left (ScanError TrailingBytes 60)
+    it "refuses a transaction that ends one byte before the end of its lock time, at its lock time" $
+      -- 60 - 4 = 56
+      scanTx (BS.dropEnd 1 (hex (plainTx "00000000"))) `shouldBe` Left (ScanError Truncated 56)
+    it "refuses no bytes at all as cut" $
+      scanTx BS.empty `shouldBe` Left (ScanError Truncated 0)
 
   describe "unmask" $ do
     it "masks byte N of a file with byte N modulo 8 of the key" $

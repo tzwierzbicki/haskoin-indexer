@@ -4,7 +4,8 @@
  * the regtest data of test/data/regtest, then damaged copies of them: cut
  * at a byte, and with a byte changed. It does so with both scans: the scan
  * of the ids, and the scan with records, which also reads the undo record
- * of each block, whole, cut and changed.
+ * of each block, whole, cut and changed. It also scans each transaction
+ * alone, whole, cut, changed and with a byte after it.
  *
  * What it proves is that the scanner reads and writes nothing outside its
  * buffers, whatever the bytes. So every block, every undo record and
@@ -242,6 +243,76 @@ static void check_changes(const uint8_t *block, size_t size,
             free(txs);
         }
     }
+}
+
+/* ---- One transaction alone ---- */
+
+/* The scan of a copy of "size" bytes of a transaction, the byte at "at"
+ * changed by "change", in an allocation of the exact size, with one byte
+ * more when "extra" is 1. */
+static uint32_t scan_tx_copy(const uint8_t *bytes, size_t size, size_t at,
+                             uint8_t change, int extra, tx_t *tx,
+                             uint32_t *stopped_at)
+{
+    uint8_t *copy = exact(size + extra);
+    memcpy(copy, bytes, size);
+    if (extra)
+        copy[size] = 0;
+    if (change != 0)
+        copy[at] ^= change;
+    uint32_t status = haskoin_indexer_scan_tx(copy, (uint32_t)(size + extra),
+                                              tx, stopped_at);
+    free(copy);
+    return status;
+}
+
+/* Each transaction of a whole block, scanned alone: the record of the
+ * block's scan, at offset 0. Then refused as cut at each byte, refused
+ * for a byte after its lock time, and, with a byte changed, refused at a
+ * place inside it or accepted with its size. */
+static void check_alone(const uint8_t *block, size_t size, uint32_t tx_count,
+                        int file, size_t offset)
+{
+    static const uint8_t changes[] = {0x01, 0x80, 0xff};
+    block_t result;
+    tx_t *txs = scan_copy(block, size, tx_count, 0, 0, &result);
+    for (uint32_t i = 0;
+         result.status == HASKOIN_INDEXER_SCAN_OK && i < tx_count; i++) {
+        const uint8_t *bytes = block + txs[i].offset;
+        size_t tx_size = txs[i].size;
+        tx_t alone, expected = txs[i];
+        uint32_t stopped_at;
+        expected.offset = 0;
+        if (scan_tx_copy(bytes, tx_size, 0, 0, 0, &alone, &stopped_at) !=
+                HASKOIN_INDEXER_SCAN_OK ||
+            memcmp(&alone, &expected, sizeof alone) != 0)
+            fail("a transaction alone is not the one of its block", file,
+                 offset, txs[i].offset);
+        if (scan_tx_copy(bytes, tx_size, 0, 0, 1, &alone, &stopped_at) !=
+                HASKOIN_INDEXER_SCAN_TRAILING ||
+            stopped_at != tx_size)
+            fail("a byte after a transaction is not refused", file, offset,
+                 txs[i].offset);
+        for (size_t at = 0; at < tx_size; at++) {
+            if (!chosen(at, tx_size))
+                continue;
+            if (scan_tx_copy(bytes, at, 0, 0, 0, &alone, &stopped_at) !=
+                    HASKOIN_INDEXER_SCAN_TRUNCATED ||
+                stopped_at > at)
+                fail("a cut transaction is not refused as cut", file, offset,
+                     txs[i].offset + at);
+            for (size_t c = 0; c < sizeof changes; c++) {
+                uint32_t status = scan_tx_copy(bytes, tx_size, at, changes[c],
+                                               0, &alone, &stopped_at);
+                if (status == HASKOIN_INDEXER_SCAN_OK
+                        ? alone.size != tx_size || alone.offset != 0
+                        : stopped_at > tx_size)
+                    fail("a changed transaction gives a place outside it",
+                         file, offset, txs[i].offset + at);
+            }
+        }
+    }
+    free(txs);
 }
 
 /* ---- A whole file ---- */
@@ -916,6 +987,8 @@ int main(void)
                        places[i].offset);
             check_changes(block, places[i].size, places[i].tx_count, file,
                           places[i].offset);
+            check_alone(block, places[i].size, places[i].tx_count, file,
+                        places[i].offset);
             txs += places[i].tx_count;
         }
         check_together(bytes, size, places, count, file);

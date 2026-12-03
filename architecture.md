@@ -1861,8 +1861,8 @@ ids and its spenders.
 | Balance of an address | 1 | Its record in the address file |
 | Balance of an address never used | 1 | The same read, which finds no record |
 | Listing of an address | 1, then 2 for each transaction | The record, and 1 or 2 reads more when the history is long; then `txs.dat` and the transaction in the `blk` file, hashed to get its id |
-| Unspent outputs of an address | 1, then 2 for each transaction | The same, each transaction once; each output is checked against the output of its transaction |
-| Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The transaction is hashed and compared with the id asked |
+| Unspent outputs of an address | 1, then 2 for each transaction of the page | The same, each transaction once; each output is checked against the output of its transaction. An offset is passed over with no read: the record gives the transaction of each output, and the offset leaves out whole transactions by their counts |
+| Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The scanner kernel checks the bytes of the transaction and hashes them, with nothing decoded, and the id is compared with the id asked |
 | Full transaction by id | 6, then 2 for each spender | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender |
 | Transactions of a block | 3, then 2 for each spender outside the block | The block, its undo record, its part of `spenders.dat` |
 | Best block, block at a height, latest blocks | 2 for each block | The table of blocks is in memory, but haskoin-store gives the id of the coinbase: `txs.dat` and the start of the block |
@@ -2304,15 +2304,49 @@ between the servers. Above it:
     `Haskoin.Indexer.Settled.Txs`). haskoin-store keeps the spender of
     each output.
   - The same transaction raw, 198 kB: 1.2 ms against 2.8 ms. The
-    indexer decodes the transaction and encodes it again; haskoin-store
-    writes the bytes it keeps in hex.
+    indexer decoded the transaction and encoded it again; haskoin-store
+    writes the bytes it keeps in hex. Fixed on 2026-12-03: see below.
   - 100 unspent outputs after an offset of 50,000: 28 ms against 323 ms.
-    The indexer reads the first offset + limit outputs of the address,
-    sorts them and drops the offset (`unspents` of
-    `Haskoin.Indexer.Answers`).
+    The indexer read the first offset + limit outputs of the address with
+    their transactions, sorted them and dropped the offset. Fixed on
+    2026-12-03: see below.
 - On 24 cores, the transactions of the largest block took the indexer
   118 ms, against 60 ms on 4 cores, as "Through HTTP" found on mainnet,
   and haskoin-store 45 ms.
+
+**The raw transactions and the unspent outputs after an offset, since
+2026-12-03.** A raw transaction is now the bytes of its block file, which
+the scanner kernel checks and hashes, with nothing decoded (`findRaw` of
+`Haskoin.Indexer.Settled.Txs`). The unspent outputs pass over an offset by
+whole transactions, with the counts of the records of the address file,
+and only the transactions of the page are read (`unspents` of
+`Haskoin.Indexer.Answers`): haskoin-store orders the outputs by block and
+place in the block, which is the order of the transaction numbers, and
+only the outputs of one transaction by their ids and indexes. The same
+script asked the same inputs of both servers again, in the setting of 4
+cores, at height 164,620, at a load average of 1.2 to 3.0. Then the
+indexer before (the binary of the table) and the indexer after asked the
+changed requests at the same time, on the same 4 cores, in turn A B B A,
+at a load average of 2.5 to 3.3. A cell gives the median and the 95th
+percentile in milliseconds: haskoin-store from the first run, the
+indexer before and after from the second. All gave the same bytes.
+
+| Request | haskoin-store | Indexer before | Indexer after |
+|---|---|---|---|
+| `/transactions/raw`: 1 transaction of 7,608 inputs and outputs, 198 kB | 1.2 and 1.7 | 2.8 and 3.5 | 0.46 and 0.72 |
+| 100 transactions | 1.4 and 1.6 | 1.1 and 1.5 | 0.83 and 1.1 |
+| `/address/unspent`: 100 outputs of the busiest address after the first 50,000 | 27 and 33 | 309 and 353 | 13 and 15 |
+| The same of the second busy address, of 614,804 unspent outputs | 36 and 45 | 160 and 233 | 13 and 14 |
+
+The other requests took the time of the table above, within the spread
+of the runs, but the pages of 200,000 unspent outputs: 1.63 s against
+1.53 s for the busiest address, and 0.96 s against 0.86 s for the second,
+when haskoin-store took 0.82 and 0.86 s, as before. The grouping of the
+outputs by transaction may cost this; the second run did not ask these
+pages, so I have not measured it at the same time. Eight clients at once
+got 1,060 to 1,080 answers a second from the indexer and 2,440 to 2,490
+from haskoin-store, at 3.1 and 1.3 ms of processor time a request: the
+same as before.
 
 Cold, with the pages of the files of both servers dropped before each
 request, each time on an input not asked before, on 4 cores: the
@@ -2506,7 +2540,9 @@ haskoin-store does for its own.
   checksum, the count of the transactions and of the inputs of each, the
   heights and the amounts. It computes the merkle root of each block from
   the ids, and a block with a root that is not the one of its header leaves
-  no record. A second scan of the same code computes the ids only. With
+  no record. A second scan of the same code computes the ids only, and a
+  third scans one transaction alone, for a raw transaction asked by its
+  id ("Against haskoin-store"). With
   that scan, every merkle root of the whole of mainnet, 978,161 blocks, was
   the one of its header, and the 787 GB of the chain took 8 minutes of one
   core in the kernel: 1.6 GB a second for one thread. The scan with records

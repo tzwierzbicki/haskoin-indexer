@@ -39,9 +39,9 @@
 --
 -- The tests compare each encoder with the encoder of haskoin-store-data
 -- on generated values, and the routes with a real haskoin-store
--- (@bench\/check\/store_compare.py@). The other answers, a raw
--- transaction, the report of @\/health@ and the errors, are small and
--- keep the encoders of haskoin-store-data.
+-- (@bench\/check\/store_compare.py@). The other answers, the report of
+-- @\/health@ and the errors, are small and keep the encoders of
+-- haskoin-store-data.
 module Haskoin.Indexer.Web.Json
   ( blockJson,
     blocksJson,
@@ -49,6 +49,7 @@ module Haskoin.Indexer.Web.Json
     balancesJson,
     txRefsJson,
     unspentsJson,
+    rawTxsJson,
   )
 where
 
@@ -103,6 +104,13 @@ blockJson network b =
     <> integerDec b.work
     <> (if network.segWit then lit ",\"weight\":" <> word32Dec b.weight else mempty)
     <> lit "}"
+
+-- | Raw transactions, as @\/transactions\/raw@ gives them: the hex of
+-- the bytes of each. haskoin-store-data writes each transaction again
+-- from a decoded value (@RawResultList@); these are the bytes that the
+-- node holds, which are the same.
+rawTxsJson :: [ByteString] -> Builder
+rawTxsJson = listJson hexJson
 
 -- | Blocks, as @\/block\/heights@ and @\/block\/latest@ give them.
 blocksJson :: Network -> [BlockData] -> Builder

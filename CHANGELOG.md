@@ -132,3 +132,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   to 53 ms through HTTP instead of 82 to 94, and 200,000 unspent outputs
   of an address 1.49 s instead of 1.77; on 24 cores 1.19 s instead of
   1.99.
+- A raw transaction is the bytes of the node's block file, checked and
+  hashed by the scanner kernel, with nothing decoded and written again,
+  and the unspent outputs of addresses pass over an offset with no read
+  of the transactions before it. On testnet4 inside 4 cores, a raw
+  transaction of 198 kB takes 0.46 ms instead of 2.8, and 100 unspent
+  outputs of an address after the first 50,000 take 13 ms instead of
+  160 to 309: haskoin-store takes 1.2 ms and 28 to 36 ms.

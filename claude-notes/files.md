@@ -51,9 +51,3 @@ What to know before work on a file of the index or on the modules of
 - Hand-written address records are in `test/.../Files/Address/Cases.hs`.
 - `test/Haskoin/Indexer/CountedFile.hs` is a file that counts its reads:
   use it to pin the cost of a lookup.
-
-## Not checked
-
-- haskoin-store orders the unspent outputs of one transaction by the bytes
-  of the output index, least significant first. The record gives them by
-  rising position. The routes must decide which order they answer.

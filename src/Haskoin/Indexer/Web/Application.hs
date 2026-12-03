@@ -78,11 +78,11 @@ import Data.ByteString.Lazy qualified as L
 import Haskoin.Indexer.Answers (Limits (..))
 import Haskoin.Indexer.Settled.Index (Failure, describeFailure)
 import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Source (..), withAnswers)
-import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, transactionsJson, txRefsJson, unspentsJson)
+import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, rawTxsJson, transactionsJson, txRefsJson, unspentsJson)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), askedOf, isPublish, question)
 import Haskoin.Network.Data (Network)
-import Haskoin.Store.Data (Except (..), HealthCheck, Healthy (..), RawResultList (..), TxId (..))
+import Haskoin.Store.Data (Except (..), HealthCheck, Healthy (..), TxId (..))
 import Haskoin.Transaction.Common (txHash, txHashToHex)
 import Haskoin.Transaction.Judge (maxTxSize)
 import Network.HTTP.Types (ResponseHeaders, Status, hContentType, status200, status202, status413, status429, status500, status503)
@@ -167,7 +167,7 @@ reply network answers = \case
   LatestBlocks txs -> traverse (ok . blocksJson network) =<< answers.latestBlocks txs
   BlockTransactions hash -> traverse (maybe (pure (errorResponse ThingNotFound, Nothing)) (ok . transactionsJson network)) =<< answers.blockTransactions hash
   Transactions txids -> traverse (ok . transactionsJson network) =<< answers.transactions txids
-  RawTransactions txids -> traverse (ok . fromEncoding . toEncoding . RawResultList) =<< answers.rawTransactions txids
+  RawTransactions txids -> traverse (ok . rawTxsJson) =<< answers.rawTransactions txids
   Balances addresses -> traverse (ok . balancesJson network) =<< answers.balances addresses
   AddressTxs address paging -> withLimits paging (traverse (ok . txRefsJson) <=< answers.addressTxs address)
   Unspents addresses paging -> withLimits paging (traverse (ok . unspentsJson network) <=< answers.unspents addresses)

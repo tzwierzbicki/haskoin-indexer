@@ -36,6 +36,10 @@
 -- The blocks of a call are independent. A block that the node is still
 -- writing is refused with a t'ScanError', and the others are scanned.
 --
+-- 'scanTx' scans the bytes of one transaction alone, by the same rules:
+-- for a reader of the index that takes one transaction from a block file,
+-- and wants its id and a check of its bytes without decoding it.
+--
 -- == The proof of a scan
 --
 -- A scan gives the merkle root that it computed from the ids. The caller
@@ -47,7 +51,7 @@
 --
 -- == The foreign calls
 --
--- The two calls are @safe@. A scan of a block file of 128 MB takes about
+-- The calls are @safe@. A scan of a block file of 128 MB takes about
 -- a tenth of a second. An @unsafe@ call keeps its capability for all that
 -- time, and the garbage collector must stop every capability before it
 -- runs: with one scan on each core, every thread of the program would
@@ -59,7 +63,7 @@
 -- During a @safe@ call the collector can run, and it moves the memory
 -- that is not pinned. Every pointer given to the kernel is to pinned
 -- memory: the bytes of a strict 'ByteString', memory from
--- 'mallocForeignPtrArray', 'allocaArray' and 'withArrayLen', and memory
+-- 'mallocForeignPtrArray', 'alloca', 'allocaArray' and 'withArrayLen', and memory
 -- of the C heap from 'mallocArray', which the collector never moves.
 -- Never give
 -- these calls the bytes of an unpinned array, such as a
@@ -69,6 +73,7 @@ module Haskoin.Indexer.Kernel.Scan
     scanBlock,
     scanBlocks,
     withBlockScans,
+    scanTx,
     BlockPlace (..),
     recordCount,
     ScanError (..),
@@ -97,7 +102,7 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CSize (..))
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr_, withForeignPtr)
-import Foreign.Marshal.Alloc (free)
+import Foreign.Marshal.Alloc (alloca, free)
 import Foreign.Marshal.Array (allocaArray, mallocArray, peekArray, withArrayLen)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
@@ -239,6 +244,27 @@ scanBlocks bytes places = unsafePerformIO $ do
   scanInto records bytes asked
   where
     asked = map kernelPlace places
+
+-- | The scan of the bytes of one whole transaction, as a block holds it:
+-- its record, whose offset is 0, or why the bytes are not one
+-- transaction. Bytes after its lock time are refused as 'TrailingBytes'.
+--
+-- The kernel is the one of the blocks, so the id and the rules are those
+-- of a scan of the block: a raw transaction is checked and its id is
+-- found without a value for each input and output, which haskoin-core
+-- builds to decode it (@architecture.md@, "Against haskoin-store").
+scanTx :: ByteString -> Either ScanError TxRecord
+scanTx bytes
+  -- No transaction has 4 GB: its count of bytes would not fit the kernel
+  | BS.length bytes > fromIntegral (maxBound :: Word32) = Left (ScanError TrailingBytes 0)
+  | otherwise = unsafePerformIO $
+      unsafeUseAsCStringLen bytes $ \(dat, size) ->
+        alloca $ \record ->
+          alloca $ \stopped -> do
+            status <- c_scanTx (castPtr dat) (fromIntegral size) record stopped
+            if status == 0
+              then Right <$> peek record
+              else Left . ScanError (refusalOf status) . fromIntegral <$> peek stopped
 
 -- | 'scanBlocks' for the scan of a whole block file: the records are in
 -- memory that the garbage collector does not manage, which is freed as
@@ -439,6 +465,11 @@ foreign import ccall safe "haskoin_indexer_scan_blocks"
     CSize ->
     Ptr KernelBlock ->
     IO CSize
+
+-- | @haskoin_indexer_scan_tx@: scans one transaction, and gives its
+-- status.
+foreign import ccall safe "haskoin_indexer_scan_tx"
+  c_scanTx :: Ptr Word8 -> Word32 -> Ptr TxRecord -> Ptr Word32 -> IO Word32
 
 -- | @haskoin_indexer_scan_unmask@: unmasks bytes in place with a key of 8
 -- bytes, from an offset in the file.

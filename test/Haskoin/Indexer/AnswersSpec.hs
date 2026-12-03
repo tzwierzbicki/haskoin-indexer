@@ -22,6 +22,7 @@ import Data.Serialize.Put (putWord32le)
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHeight, headerHash)
+import Haskoin.Crypto.Hash (doubleSHA256)
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Build.Runs (overwriteAt)
 import Haskoin.Indexer.Layers (Layers (..), coinsOf, settledLayers)
@@ -36,8 +37,7 @@ import Haskoin.Indexer.RegtestData (NodeBlock (..), NodeInput (..), NodeOutput (
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..))
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
-import Haskoin.Transaction.Common (OutPoint (..), TxHash)
-import Haskoin.Transaction.Common qualified as Core
+import Haskoin.Transaction.Common (OutPoint (..), TxHash (..))
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -130,9 +130,9 @@ txSpec = describe "transactions" $ do
   it "leaves out an id that no transaction has, and gives a repeated id once" $ \regtest -> do
     let tx = txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"
     fmap (map (.txid)) <$> transactions regtest.layers [tx, unknownTx, tx] `shouldReturn` Right [tx]
-  it "gives the raw form of every transaction of the chain: its id is its hash, and its size the node's" $ \regtest -> do
+  it "gives the raw form of every transaction of the chain as the bytes that the node holds: their double SHA-256 is the node's wtxid" $ \regtest -> do
     raw <- rawTransactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
-    map (\tx -> (Core.txHash tx, BS.length (encode tx))) <$> raw `shouldBe` Right [(txHash tx.txid, tx.size) | (_, _, tx) <- placed regtest.chain]
+    map (TxHash . doubleSHA256) <$> raw `shouldBe` Right [txHash tx.wtxid | (_, _, tx) <- placed regtest.chain]
   it "leaves out of the raw transactions an id that no transaction has" $ \regtest ->
     fmap length <$> rawTransactions regtest.layers [unknownTx] `shouldReturn` Right 0
   where
@@ -203,6 +203,22 @@ unspentSpec = describe "unspents" $ do
     fmap (map (.block)) <$> unspents regtest.layers [mqxi] allOf {start = Just (AtBlock 133)} `shouldReturn` Right [BlockRef 133 1, BlockRef 124 1, BlockRef 121 1]
   it "gives nothing for an address that no block pays" $ \regtest ->
     unspents regtest.layers [unpaid] allOf `shouldReturn` Right []
+  it "gives two outputs of each address of the chain at any offset: those of its whole list, as the node's blocks give it, at that offset" $ \regtest -> do
+    let addresses = nodeAddresses regtest.chain
+        cases = [(node, offset) | node <- addresses, offset <- [0 .. fromIntegral (length node.unspent)]]
+    found <- mapM (\(node, offset) -> unspents regtest.layers [addressOf node] allOf {limit = 2, offset}) cases
+    sequence found `shouldBe` Right [take 2 (drop (fromIntegral offset) (inOrder (expectedUnspent regtest.chain node))) | (node, offset) <- cases]
+  it "gives two outputs of two addresses together at any offset: those of their joined list at that offset" $ \regtest -> do
+    let both = [node | node <- nodeAddresses regtest.chain, addressOf node `elem` [mnG2, bcrt1qf8my]]
+        joined = inOrder (concatMap (expectedUnspent regtest.chain) both)
+        offsets = [0 .. fromIntegral (length joined)]
+    found <- mapM (\offset -> unspents regtest.layers [mnG2, bcrt1qf8my] allOf {limit = 2, offset}) offsets
+    sequence found `shouldBe` Right [take 2 (drop (fromIntegral offset) joined) | offset <- offsets]
+  it "starts a page inside a transaction that pays the address twice: output 301 of tx 1 of block 126, after its output 294" $ \regtest ->
+    -- 23 outputs of bcrt1qf8my are newer than tx 1 of block 126, which
+    -- pays it outputs 294 and 301: offset 24 is output 301
+    fmap (map (\unspent -> (unspent.block, unspent.outpoint.index, unspent.value))) <$> unspents regtest.layers [bcrt1qf8my] allOf {limit = 2, offset = 24}
+      `shouldReturn` Right [(BlockRef 126 1, 301, 1670728072), (BlockRef 124 1, 1, 2999990000)]
 
 mempoolSpec :: SpecWith Regtest
 mempoolSpec = describe "the mempool laid over the chain" $ do
@@ -236,6 +252,11 @@ mempoolSpec = describe "the mempool laid over the chain" $ do
   it "leaves out of the unspent outputs of an address those that the mempool spends, and adds those that it pays, first" $ \regtest ->
     fmap (map (\unspent -> (unspent.block, unspent.outpoint.index, unspent.value))) <$> unspents (withPool regtest [spend]) [mqxi] allOf
       `shouldReturn` Right [(MemRef 1750150000, 0, 1000000000), (BlockRef 133 1, 0, 499999223), (BlockRef 124 1, 0, 2000000000), (BlockRef 121 1, 0, 1000000000)]
+  it "leaves out the outputs that the mempool spends before it counts the offset" $ \regtest ->
+    -- The mempool pays one output and spends the one of block 206: of
+    -- the 4 outputs left, offset 1 is the one of block 133
+    fmap (map (\unspent -> (unspent.block, unspent.outpoint.index, unspent.value))) <$> unspents (withPool regtest [spend]) [mqxi] allOf {limit = 2, offset = 1}
+      `shouldReturn` Right [(BlockRef 133 1, 0, 499999223), (BlockRef 124 1, 0, 2000000000)]
   it "gives an unconfirmed transaction in the mempool since the second it came" $ \regtest ->
     fmap (map (\tx -> (tx.txid, tx.block, tx.timestamp))) <$> transactions (withPool regtest [spend]) [txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b"]
       `shouldReturn` Right [(txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b", MemRef 1750150000, 1750150000)]
@@ -248,7 +269,7 @@ mempoolSpec = describe "the mempool laid over the chain" $ do
           ]
         ]
   it "gives the bytes of an unconfirmed transaction as its raw form" $ \regtest ->
-    fmap (map encode) <$> rawTransactions (withPool regtest [child]) [txHash "8447fcdbf07a7727cbaf63d239dee490ec6c77ee6b749726390b1989a9d506e3"]
+    rawTransactions (withPool regtest [child]) [txHash "8447fcdbf07a7727cbaf63d239dee490ec6c77ee6b749726390b1989a9d506e3"]
       `shouldReturn` Right [hex "02000000019b4f0f81228079d8611b16a2ae3d752dc592c33d6ea5dd9f6941dbb9b9e828be0000000000fdffffff01f0a29a3b000000001976a914111111111111111111111111111111111111111188ac00000000"]
   where
     withPool regtest pool = Layers {settled = regtest.layers.settled, tip = regtest.layers.tip, mempool = mempoolOf pool}

@@ -16,8 +16,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   block; `toTransactionWithId` builds the `Transaction`.
 - Unspent outputs are ordered by `(block, Down (encode outpoint))`,
   newest first: in one transaction by the bytes of the index, 256 before
-  1. The address file has them by index, so `settledUnspent` takes whole
-  transactions and `unspentOrder` sorts.
+  1. `(height, position)` is the order of the transaction numbers, so only
+  one transaction needs reading to order: `unspents` passes an offset by
+  counts of whole transactions (`pageOutputs`), then `unspentOrder` sorts.
 - `Limits`: limit 0 is all; `AtTx` starts at that transaction, and an
   unknown one gives nothing; `AtBlock h` starts at height h.
 - `Unspent.address` is `scriptToAddressBS` of the script. The check of
@@ -47,6 +48,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   again and again, the processor learns its branches (23 µs, 105 µs on a
   first pass). Time `decodeStored` alone: after code that allocates, the
   collections fall in its time.
+- `Map.fromListWith (flip (<>))` puts each value at the end of its list:
+  quadratic for one key of many values. 200,000 unspent outputs of one
+  address ran for hours (`byKey` in `unspents`): prepend with `(<>)` over
+  the list reversed. The regtest data has 44 outputs at most per address.
 - `spendersFrom` keeps only the id and the inputs asked of each spender:
   kept whole, the 2,500 spenders of a payout held 1 GB.
 - A small `ByteString` kept from many reads, even a `BS.copy`, is pinned

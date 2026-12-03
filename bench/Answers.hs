@@ -365,7 +365,7 @@ showBlocks net layers heights = do
 
 -- | Prints the raw transactions of ids in hex, one on each line.
 showRaw :: Layers -> [TxHash] -> IO ()
-showRaw layers ids = mapM_ (putStrLn . T.unpack . encodeHex . encode) =<< orDie (rawTransactions layers ids)
+showRaw layers ids = mapM_ (putStrLn . T.unpack . encodeHex) =<< orDie (rawTransactions layers ids)
 
 -- | Prints what the answers say of an address: a line @-- address@ with
 -- its name, its balance, its whole history after a line @-- txs@, its

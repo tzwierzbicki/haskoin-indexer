@@ -70,6 +70,9 @@ haskoin-store", and "The calls of the program" in "Following the chain".
 - Rootless podman has no cpuset controller: `--cpuset-cpus` fails. Pin
   with `taskset -c CPUS podman run`, and limit with `--memory M
   --memory-swap M`: the container inherits the affinity.
+- `store_timing.py` gives a request no time limit and prints a case only
+  when it ends: a request that never ends stops the run with no message.
+  Watch that its output grows (a monitor on the line count).
 - One request at a time hides the indexer's cost: it spreads a request
   over its cores. Give `--pid` for the processor time per request, and
   `--clients 8`: haskoin-store served 2.3 times as many requests a second.

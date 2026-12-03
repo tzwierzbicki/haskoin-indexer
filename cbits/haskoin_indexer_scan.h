@@ -249,6 +249,23 @@ size_t haskoin_indexer_scan_blocks(
     struct haskoin_indexer_scan_tx *txs, size_t tx_capacity,
     struct haskoin_indexer_scan_block *blocks);
 
+/*
+ * Scans one transaction alone: "size" bytes that must be one whole
+ * transaction, as a block holds it, from its version to its lock time.
+ * For a reader of the index that takes a transaction from a block file:
+ * the scan checks the bytes and gives the id, without a value built for
+ * each input and output.
+ *
+ * Fills "tx", whose offset is 0, and returns HASKOIN_INDEXER_SCAN_OK. Or
+ * returns why the bytes are not one transaction, as for a block, with
+ * HASKOIN_INDEXER_SCAN_TRAILING for bytes after the lock time, and writes
+ * to "stopped_at" the offset of what is wrong: "tx" then holds nothing of
+ * use. "bytes" may be NULL when "size" is 0.
+ */
+uint32_t haskoin_indexer_scan_tx(const uint8_t *bytes, uint32_t size,
+                                 struct haskoin_indexer_scan_tx *tx,
+                                 uint32_t *stopped_at);
+
 /* ---- The scan with records ---- */
 
 /*

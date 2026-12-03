@@ -973,6 +973,30 @@ size_t haskoin_indexer_scan_blocks(
     return refused;
 }
 
+uint32_t haskoin_indexer_scan_tx(const uint8_t *bytes, uint32_t size,
+                                 struct haskoin_indexer_scan_tx *tx,
+                                 uint32_t *stopped_at)
+{
+    *stopped_at = 0;
+    /* Keeps a NULL buffer out of pointer arithmetic */
+    if (size == 0)
+        return HASKOIN_INDEXER_SCAN_TRUNCATED;
+    struct refusal refusal = {HASKOIN_INDEXER_SCAN_OK, 0};
+    struct cursor c = {bytes,
+                       bytes + size,
+                       bytes,
+                       HASKOIN_INDEXER_SCAN_TRUNCATED,
+                       HASKOIN_INDEXER_SCAN_BAD_SIZE,
+                       &refusal};
+    /* The amounts of the outputs, which must sum in 64 bits */
+    uint64_t amount = 0;
+    scan_tx(&c, bytes, tx, &amount, NULL);
+    if (ok(&c) && c.at != c.end)
+        refuse(&c, HASKOIN_INDEXER_SCAN_TRAILING, c.at);
+    *stopped_at = refusal.at;
+    return refusal.status;
+}
+
 /* ---- The scan with records ---- */
 
 void haskoin_indexer_scan_room(uint32_t block_size,

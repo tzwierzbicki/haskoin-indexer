@@ -65,6 +65,7 @@ module Haskoin.Indexer.Web.Answers
   )
 where
 
+import Data.ByteString (ByteString)
 import Data.Text (Text)
 import Data.Word (Word64)
 import Haskoin.Address (Address)
@@ -104,8 +105,8 @@ data Answers = Answers
     blockTransactions :: BlockHash -> IO (Either Failure (Maybe [Transaction])),
     -- | @GET \/transactions@
     transactions :: [TxHash] -> IO (Either Failure [Transaction]),
-    -- | @GET \/transactions\/raw@
-    rawTransactions :: [TxHash] -> IO (Either Failure [Tx]),
+    -- | @GET \/transactions\/raw@: the bytes of each transaction
+    rawTransactions :: [TxHash] -> IO (Either Failure [ByteString]),
     -- | @GET \/address\/balances@
     balances :: [Address] -> IO (Either Failure [Balance]),
     -- | @GET \/address\/ADDRESS\/transactions@, with limits that the

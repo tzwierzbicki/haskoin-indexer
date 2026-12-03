@@ -34,7 +34,9 @@
 -- starts; one read of the block file gives its bytes. 'findTx' first
 -- reads the candidates of an id in the file of ids, and keeps the one
 -- whose id is the one asked: the file holds 8 bytes of each id only
--- (@architecture.md@, edge case 7).
+-- (@architecture.md@, edge case 7). 'findRaw' finds it the same way but
+-- keeps its bytes as they are: the scanner kernel checks them and gives
+-- the id, and nothing is decoded.
 --
 -- 'fullTx' adds the two other places, read at once: the entry of the
 -- transaction in the undo data of its block, and the spenders of the
@@ -76,6 +78,8 @@ module Haskoin.Indexer.Settled.Txs
     SettledTx (..),
     readTx,
     findTx,
+    RawTx (..),
+    findRaw,
     decodeSettledTx,
     decodeCounted,
     txidOf,
@@ -98,6 +102,7 @@ where
 
 import Control.Monad (forM, unless, when)
 import Control.Monad.Trans.Class (lift)
+import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Control.DeepSeq (force)
@@ -116,10 +121,12 @@ import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Txids (idPrefix)
 import Haskoin.Indexer.Files.UndoGroups (GroupAt (..), groupOf, readUndoGroups)
 import Haskoin.Indexer.Kernel.Crc32c (crc32c)
+import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanTx)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.UndoFiles (SpentOutput (..), StoredOutput, checkUndo, decodeStored, groupOutputsOf, restoreOutput, storedOutputsOf)
 import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..), UndoGroup (..))
+import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Store.Data (BlockRef (..), Prev (..), Spender (..), TxData (..))
@@ -239,14 +246,56 @@ txidOf raw tx = decode (doubleSha256 (if hasMarker then encode withoutWitness el
 -- that have the same id (@architecture.md@, edge case 6), the answer is
 -- the later one, as in haskoin-store.
 findTx :: Confirmed -> TxHash -> Lookup (Maybe SettledTx)
-findTx confirmed txid = firstOf =<< confirmed.txids (idPrefix txid)
+findTx = findWith settledTx (\found -> found.txid)
+
+-- | A transaction of the chain as its block holds it: where it is, its
+-- bytes, and its id. Nothing is decoded.
+data RawTx = RawTx
+  { located :: !Located,
+    -- | its bytes, as they are in its block
+    raw :: !ByteString,
+    txid :: !TxHash
+  }
+
+-- | The bytes of the settled transaction of an id, as 'findTx' finds it,
+-- but not decoded: for @\/transactions\/raw@, whose answer is these bytes
+-- in hex, and for a question that wants only where a transaction is.
+--
+-- The scanner kernel checks the bytes and gives the id
+-- ('Haskoin.Indexer.Kernel.Scan.scanTx'): one pass over the bytes, where
+-- haskoin-core builds a value for each input and output, and writes a
+-- transaction with a witness again to hash it. For a transaction of
+-- 7,607 outputs, 198 kB, on testnet4, the raw transaction takes 0.46 ms
+-- through HTTP, and took 2.8 ms decoded; haskoin-store takes 1.2 ms
+-- (@architecture.md@, "Against haskoin-store").
+findRaw :: Confirmed -> TxHash -> Lookup (Maybe RawTx)
+findRaw = findWith rawTx (\found -> found.txid)
+
+-- | The transaction at a place, from its bytes: checked by the scanner
+-- kernel, with as many outputs as the index gives it.
+rawTx :: Located -> ByteString -> Lookup RawTx
+rawTx located raw = do
+  record <- orNodeDefect located.place (Bifunctor.first refused (scanTx raw))
+  unless (record.outputCount == located.outputs) $
+    nodeDefect located.place (printf "the transaction has %d outputs, and the index gives it %d" record.outputCount located.outputs)
+  pure RawTx {located, raw, txid = record.txid}
+  where
+    refused (ScanError refusal at) = printf "the bytes are not one transaction: %s at byte %d" (show refusal) at
+
+-- | The transaction of an id, read at its place by a reader that gives
+-- its id: see 'findTx'.
+findWith :: (Located -> ByteString -> Lookup a) -> (a -> TxHash) -> Confirmed -> TxHash -> Lookup (Maybe a)
+findWith readAt idOf confirmed txid = firstOf =<< confirmed.txids (idPrefix txid)
   where
     firstOf [] = pure Nothing
-    firstOf (number : others) = readTx confirmed TxidsFile number >>= checked number others
-    checked number others found
-      | found.txid == txid = pure (Just found)
+    firstOf (number : others) = do
+      located <- locateTx confirmed TxidsFile number
+      found <- readAt located =<< nodeBlock confirmed.index located.place
+      checked number others (idOf found) found
+    checked number others foundId found
+      | foundId == txid = pure (Just found)
       -- Another id that starts with the same 8 bytes: edge case 7
-      | idPrefix found.txid == idPrefix txid = firstOf others
+      | idPrefix foundId == idPrefix txid = firstOf others
       | otherwise = defect TxidsFile (printf "it gives transaction %d for the id %s, and the id of that transaction does not start with the same 8 bytes" number (show (txHashToHex txid)))
 
 -- | A transaction with the output that each of its inputs spends and the
