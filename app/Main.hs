@@ -10,6 +10,17 @@
 -- ("Haskoin.Indexer.Options"), the lines of the build ("Progress"), the
 -- signals, the server and the threads. The rest is the library.
 --
+-- __The node.__ Without @--node@, the indexer runs a node of its own
+-- ("Haskoin.Indexer.Managed.Node"). Before the first start of that node,
+-- it asks the user when another node has its files in the default folder
+-- of Bitcoin Core ("Haskoin.Indexer.Managed.Choice"), finds or downloads
+-- the program @bitcoind@ ("Haskoin.Indexer.Managed.Fetch"), and refuses a
+-- drive that is too small ("Haskoin.Indexer.Managed.Room"). It then
+-- starts the node, waits until the node has the chain when the index is
+-- still to build ("Haskoin.Indexer.Managed.Sync"), and goes on as with a
+-- node that the user runs. It stops the node last, after the server and
+-- the follower. With @--node@, it starts and stops nothing.
+--
 -- __Following.__ After the build, the follower of the chain opens the
 -- index and makes its tip layer from the node's files, with every core
 -- of the machine, as the build does. The server then answers from the
@@ -49,9 +60,10 @@ module Main (main) where
 import Control.Concurrent (MVar, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, throwTo, withMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, fromException, throwIO, try)
-import Control.Monad (join, unless)
+import Control.Monad (join, unless, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
+import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Data.Version (showVersion)
 import GHC.Clock (getMonotonicTime)
@@ -67,25 +79,38 @@ import Haskoin.Indexer.Follow (FollowFailure (..), Follower, describeFollowFailu
 import Haskoin.Indexer.Follow.Loop (followLoop)
 import Haskoin.Indexer.Follow.Node (newNode, withNodeTiming)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
+import Haskoin.Indexer.Build.Drive (freeBytes)
+import Haskoin.Indexer.Managed.Choice (Facts (..), FirstStart (..), NodeChoice (..), cannotAsk, firstStart, nodeChoice, question, refusal, saysYes)
+import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
+import Haskoin.Indexer.Managed.Fetch (bitcoindPath, describeBitcoind, describeFetchFailure, fetchBitcoind, findBitcoind, ownBitcoind)
+import Haskoin.Indexer.Managed.Fetch qualified as Fetch
+import Haskoin.Indexer.Managed.Node (NodeEvent (..), describeNodeEvent, describeStartFailure, nodePorts, withManagedNode)
+import Haskoin.Indexer.Managed.Release (Archive (..), archiveFor, releaseName)
+import Haskoin.Indexer.Managed.Room (Drives (..), shortOf)
+import Haskoin.Indexer.Managed.Sync (ChainState (..), awaitChain, readiness)
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Index (..), describeOpenFailure)
 import Haskoin.Indexer.Settled.Index qualified as Index
-import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcAddress, newRpc, nodeVersion)
+import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), describeRpcAddress, newRpc, nodeVersion)
 import Haskoin.Indexer.Node.Version (NodeVersion, versionWarning)
 import Haskoin.Indexer.Web.Answers (followedSource, nodeAnswers)
 import Haskoin.Indexer.Web.Application (application, newGate)
 import Haskoin.Indexer.Web.Health (HealthLimits (..))
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Network.Data (Network (..))
+import Network.HTTP.Client.TLS (newTlsManager)
 import Network.Wai.Handler.Warp qualified as Warp
 import Haskoin.Indexer.Options (Options (..), blocksPath, buildCoresOn, cookiePath, readOptions, rpcAddressOf, serverCoresOn)
 import Paths_haskoin_indexer (version)
 import Progress (eventLine, progressLine)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getHomeDirectory, listDirectory)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getHomeDirectory, listDirectory, makeAbsolute)
 import System.Exit (exitFailure)
-import System.FilePath ((</>))
-import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
+import System.FilePath (dropTrailingPathSeparator, takeDirectory, (</>))
+import System.IO (BufferMode (..), hFlush, hIsTerminalDevice, hPutStrLn, hSetBuffering, stderr, stdin, stdout)
+import System.IO.Error (catchIOError)
+import System.Info (arch)
+import System.Posix.Files (deviceID, getFileStatus)
 import System.Posix.Signals (Handler (..), installHandler, sigINT, sigTERM)
 import System.Timeout (timeout)
 
@@ -94,24 +119,133 @@ main = do
   hSetBuffering stdout LineBuffering
   options <- readOptions
   home <- getHomeDirectory
-  let folder = maybe (home </> ".bitcoin") id options.node
-      node = blocksPath options.network folder
-      index = maybe (home </> ".haskoin-indexer" </> options.network.name) id options.index
-  rpcAddress <- either failWith pure (rpcAddressOf options)
-  rpc <- newRpc rpcAddress (cookiePath options.network folder)
+  choice <- either failWith pure (nodeChoice options)
+  let index = fromMaybe (home </> ".haskoin-indexer" </> options.network.name) options.index
+  logLock <- newMVar ()
   -- A signal stops the build where it is, and the server when it serves.
-  -- What it does changes once the server runs.
+  -- What it does changes once the server runs. Only the first signal
+  -- counts: a second one finds a program that stops already, which waits
+  -- for its node.
   thread <- myThreadId
-  stop <- newIORef (stopping >> throwTo thread UserInterrupt)
+  stop <- newIORef (pure ())
+  let onSignal action = writeIORef stop (writeIORef stop (pure ()) >> action)
+  onSignal (stopping >> throwTo thread UserInterrupt)
   mapM_ (\signal -> installHandler signal (Catch (join (readIORef stop))) Nothing) [sigINT, sigTERM]
-  stopped <- try $ do
-    started <- startVersion rpc
-    build options node index
-    serve options node index (Linking rpc (describeRpcAddress rpcAddress) started) (writeIORef stop)
+  stopped <- try $ case choice of
+    TheirNode folder -> do
+      rpcAddress <- either failWith pure (rpcAddressOf options)
+      rpc <- newRpc rpcAddress (cookiePath options.network folder)
+      run options logLock folder index rpc rpcAddress onSignal
+    OwnNode -> ownNode options logLock home index onSignal
   case stopped of
     Left UserInterrupt -> putStrLn "Stopped."
     Left other -> throwIO other
-    Right () -> pure ()
+    Right () -> putStrLn "Stopped."
+
+-- | Builds the index if it is not there, then serves it, beside a node
+-- that runs: its data folder, its RPC and where the RPC is. Returns when
+-- a signal stopped the server.
+run :: Options -> MVar () -> FilePath -> FilePath -> Rpc -> RpcAddress -> (IO () -> IO ()) -> IO ()
+run options logLock folder index rpc rpcAddress onSignal = do
+  let node = blocksPath options.network folder
+  started <- startVersion rpc
+  build options node index
+  serve options logLock node index (Linking rpc (describeRpcAddress rpcAddress) started) onSignal
+
+-- | Runs a node of the indexer, and the indexer beside it: see the head
+-- of the module.
+ownNode :: Options -> MVar () -> FilePath -> FilePath -> (IO () -> IO ()) -> IO ()
+ownNode options logLock home index onSignal = do
+  -- One spelling of the path, from the root, with no link: Bitcoin Core
+  -- needs a path from the root, and the indexer finds its node again by
+  -- this path among the arguments of the process
+  folder <- dropTrailingPathSeparator <$> canonicalizePath (fromMaybe (index </> "node") options.nodeData)
+  let theirs = home </> ".bitcoin"
+      network = options.network
+  facts <- Facts <$> doesDirectoryExist folder <*> hasBlockFiles (blocksPath network theirs) <*> hIsTerminalDevice stdin
+  case firstStart options facts of
+    Start -> pure ()
+    CannotAsk -> failWith (cannotAsk network theirs)
+    Ask -> do
+      putStr (question network theirs folder) >> hFlush stdout
+      -- An input that ends is no answer
+      answer <- getLine `catchIOError` const (pure "")
+      unless (saysYes answer) (failWith (refusal theirs))
+  -- Before anything is downloaded
+  first <- not <$> hasBlockFiles (blocksPath network folder)
+  when first $ do
+    drives <- drivesOf folder index
+    mapM_ failWith (shortOf network folder index drives)
+  program <- bitcoindFor options (home </> ".haskoin-indexer")
+  -- One RPC for the ports of the node, which are known once it starts
+  linked <- newIORef Nothing
+  let address ports = RpcAddress {host = "127.0.0.1", port = ports.rpc, user = Nothing}
+      rpcOf ports =
+        readIORef linked >>= \case
+          Just rpc -> pure rpc
+          Nothing -> do
+            rpc <- newRpc (address ports) (cookiePath network folder)
+            rpc <$ writeIORef linked (Just rpc)
+      settings ports = NodeSettings {binary = program, folder, network, ports}
+  ran <- withManagedNode (tellNode logLock) folder settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
+    rpc <- rpcOf (nodePorts node)
+    built <- doesFileExist (manifestPath index)
+    unless built $ do
+      -- The first line of the wait says what the wait is
+      first' <- newIORef True
+      let tell line = do
+            new <- readIORef first'
+            when new (writeIORef first' False >> putStrLn "The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.")
+            putStrLn line
+      (waited, state) <- awaitChain network rpc tell
+      when waited (putStrLn ("The node has the chain: blocks 0 to " <> show state.blocks <> "."))
+    run options logLock folder index rpc (address (nodePorts node)) onSignal
+  either (failWith . describeStartFailure) pure ran
+
+-- | Writes the line of an event of the node: on the standard output for
+-- what a start and a stop do, and in the log for what happens to the
+-- node while the indexer serves.
+tellNode :: MVar () -> NodeEvent -> IO ()
+tellNode logLock event = case event of
+  Ended {} -> logLine logLock line
+  NotStarted {} -> logLine logLock line
+  Again -> logLine logLock line
+  _ -> putStrLn line
+  where
+    line = describeNodeEvent event
+
+-- | The program of the node of the indexer, which it downloads into its
+-- own folder when the machine has none.
+bitcoindFor :: Options -> FilePath -> IO FilePath
+bitcoindFor options own =
+  findBitcoind options.bitcoind kept >>= \case
+    Left path -> failWith ("The option --bitcoind names no program that this user can run: " <> path <> ".")
+    Right (Just found) -> bitcoindPath found <$ putStrLn (describeBitcoind found)
+    Right Nothing -> case archiveFor arch of
+      Nothing -> failWith ("The indexer knows no archive of Bitcoin Core " <> releaseName <> " for this machine (" <> arch <> "). Install Bitcoin Core " <> releaseName <> " yourself, and give its program with --bitcoind PATH.")
+      Just archive -> do
+        putStrLn ("The machine has no bitcoind: downloading Bitcoin Core " <> archive.release <> " from " <> archive.url <> ".")
+        manager <- newTlsManager
+        let downloaded size = putStrLn ("Downloaded " <> show (size `div` 1000000) <> " MB.")
+        fetchBitcoind manager archive kept downloaded >>= either (failWith . describeFetchFailure) pure
+        putStrLn ("Its SHA-256 is the one that the indexer holds for this archive: " <> archive.sha256 <> ".")
+        kept <$ putStrLn (describeBitcoind (Fetch.Downloaded kept))
+  where
+    kept = ownBitcoind own
+
+-- | The room on the drives of the data folder of the node and of the
+-- folder of the index, which may not be there yet: the room of the
+-- folder above them that is.
+drivesOf :: FilePath -> FilePath -> IO Drives
+drivesOf node index = do
+  nodeAt <- existing node
+  indexAt <- existing =<< makeAbsolute index
+  Drives <$> freeBytes nodeAt <*> freeBytes indexAt <*> ((==) <$> device nodeAt <*> device indexAt)
+  where
+    device path = deviceID <$> getFileStatus path
+    existing path = do
+      there <- doesDirectoryExist path
+      if there || takeDirectory path == path then pure path else existing (takeDirectory path)
 
 -- | The version of the node, if its RPC answers within 5 seconds, after
 -- the line that warns of a version that the indexer is not checked
@@ -171,8 +305,8 @@ data Linking = Linking
 -- | Starts the follower of the index, and serves its answers until a
 -- signal, or until the follower stops, given the RPC of the node and what
 -- sets the action of a signal.
-serve :: Options -> FilePath -> FilePath -> Linking -> (IO () -> IO ()) -> IO ()
-serve options node index linking onSignal = do
+serve :: Options -> MVar () -> FilePath -> FilePath -> Linking -> (IO () -> IO ()) -> IO ()
+serve options logLock node index linking onSignal = do
   folder <- openBlocksFolder options.network node
   putStrLn "Opening the index and reading the node's newer blocks."
   served <- withFollower (followSettings (Index.settingsFor index)) folder Nothing $ \follower -> do
@@ -181,20 +315,19 @@ serve options node index linking onSignal = do
       failWith ("The index in " <> index <> " is not one of the network " <> options.network.name <> ": its first block is another.")
     cores <- (`serverCoresOn` options) <$> getNumProcessors
     setNumCapabilities cores
-    serveFollower options cores linking follower onSignal
+    serveFollower options logLock cores linking follower onSignal
   case served of
     Left (IndexRefused failure) -> failWith ("Cannot open the index: " <> describeOpenFailure failure)
     Left failure -> failWith (followFailure (describeFollowFailure failure))
     -- The line of the failure is in the log already
     Right (Just _) -> exitFailure
-    Right Nothing -> putStrLn "Stopped."
+    Right Nothing -> pure ()
 
 -- | Serves the answers of a follower with so many cores, and keeps the
 -- follower up to date with the node, until a signal or a failure that
 -- stops the follower: the line of that failure, when one stopped it.
-serveFollower :: Options -> Int -> Linking -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
-serveFollower options cores linking follower onSignal = do
-  logLock <- newMVar ()
+serveFollower :: Options -> MVar () -> Int -> Linking -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
+serveFollower options logLock cores linking follower onSignal = do
   node <- newNode options.network linking.rpc linking.version
   gate <- newGate
   -- What closes the server, once it listens

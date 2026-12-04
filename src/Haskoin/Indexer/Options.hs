@@ -16,11 +16,15 @@
 -- The options are few, and named as those of haskoin-store where they
 -- mean the same: @--net@, @--dir@, @--host@, @--port@, @--node-rpc@,
 -- @--block-timeout@ and @--tx-timeout@ (decision 6 of @architecture.md@).
--- The defaults keep the server to this machine, and find the node where
--- Bitcoin Core puts it by default: its files in @~\/.bitcoin@, its RPC on
--- the port of the network of this machine, with the cookie that it writes
--- in its data folder. The indexer asks the node where it publishes its
--- ZeroMQ notifications, so that no option names them.
+-- The defaults keep the server to this machine, and need nothing of the
+-- user: the indexer runs a node of its own, in a folder of its index
+-- ("Haskoin.Indexer.Managed.Node"). @--node DIR@ names a node that the
+-- user runs instead, by its data folder: its RPC is then on the port of
+-- the network of this machine, with the cookie that the node writes in
+-- that folder, unless @--node-rpc@ says otherwise. The indexer asks the
+-- node where it publishes its ZeroMQ notifications, so that no option
+-- names them. "Haskoin.Indexer.Managed.Choice" says which options go
+-- together.
 module Haskoin.Indexer.Options
   ( Options (..),
     readOptions,
@@ -50,8 +54,13 @@ import Text.Read (readMaybe)
 data Options = Options
   { -- | the network of the node
     network :: !Network,
-    -- | the data folder of the node, or its @-blocksdir@
+    -- | The data folder of a node that the user runs, or its
+    -- @-blocksdir@. Without it, the indexer runs a node of its own.
     node :: !(Maybe FilePath),
+    -- | the data folder of the node that the indexer runs
+    nodeData :: !(Maybe FilePath),
+    -- | the program @bitcoind@ of the node that the indexer runs
+    bitcoind :: !(Maybe FilePath),
     -- | the folder of the index
     index :: !(Maybe FilePath),
     -- | the folder of the temporary files of the first build
@@ -85,17 +94,19 @@ readOptions = execParser (info (parser <**> helper <**> versionOption) about)
     about =
       fullDesc
         <> header "haskoin-indexer - answers haskoin-wallet from the files of a Bitcoin Core node"
-        <> progDesc "Builds an index of the blocks of a Bitcoin Core node on this machine, then answers haskoin-wallet as haskoin-store does."
+        <> progDesc "Runs a Bitcoin Core node on this machine, builds an index of its blocks, then answers haskoin-wallet as haskoin-store does."
         <> footer
-          "The index is made from the block and undo files of the node, which \
-          \must not be pruned. The first start builds it, and a start after \
-          \that opens it. The indexer then follows the node: its ZeroMQ \
-          \notifications sequence say each new block and each change of the \
-          \mempool, and its RPC gives the mempool and takes the transactions \
-          \to publish. The node needs the line \
-          \zmqpubsequence=tcp://127.0.0.1:28332 in its bitcoin.conf. The RPC \
-          \is reached with the cookie of the node's data folder, unless \
-          \--node-rpc gives a user and a password."
+          "By default the indexer runs a node of its own: it starts bitcoind, \
+          \which downloads the chain the first time, and stops it when it \
+          \stops. It uses the bitcoind of --bitcoind, or the one of the PATH, \
+          \or downloads Bitcoin Core from bitcoincore.org and checks its \
+          \SHA-256. With --node DIR it uses a node that you run instead, \
+          \which must not be pruned and needs the line \
+          \zmqpubsequence=tcp://127.0.0.1:28332 in its bitcoin.conf; its RPC \
+          \is reached with the cookie of its data folder, unless --node-rpc \
+          \gives a user and a password. The index is made from the block and \
+          \undo files of the node. The first start builds it, and a start \
+          \after that opens it. The indexer then follows the node."
 
 -- | The parser of the options.
 parser :: Parser Options
@@ -109,7 +120,9 @@ parser =
           <> showDefaultWith (.name)
           <> help ("the network of the node: " <> names)
       )
-    <*> optional (strOption (long "node" <> metavar "DIR" <> help "the data folder of the node, or its -blocksdir (default: ~/.bitcoin)"))
+    <*> optional (strOption (long "node" <> metavar "DIR" <> help "the data folder, or the -blocksdir, of a node that you run (default: the indexer runs a node of its own)"))
+    <*> optional (strOption (long "node-data" <> metavar "DIR" <> help "the data folder of the node that the indexer runs (default: the folder node of the index)"))
+    <*> optional (strOption (long "bitcoind" <> metavar "PATH" <> help "the program bitcoind of the node that the indexer runs (default: the one of the PATH, or the one that the indexer downloads)"))
     <*> optional (strOption (long "dir" <> metavar "DIR" <> help "the folder of the index (default: ~/.haskoin-indexer/NAME)"))
     <*> optional (strOption (long "temp" <> metavar "DIR" <> help "the folder of the temporary files of the first build (default: the folder of the index)"))
     <*> strOption (long "host" <> metavar "ADDRESS" <> value "127.0.0.1" <> showDefault <> help "the address to listen on: * for every address of the machine")
@@ -117,7 +130,7 @@ parser =
     <*> optional (option (eitherReader size) (long "build-memory" <> metavar "SIZE" <> help "the memory that the first build may use, in bytes, or in MiB or GiB with M or G (default: half of the memory available)"))
     <*> optional (option (positive "count of cores") (long "build-cores" <> metavar "N" <> help "the cores that the first build, and the start of the server that brings the index to the node, compute on, at most those of the machine (default: all of them); up to N more threads read the node's files ahead of the scan of the blocks"))
     <*> option (positive "count of cores") (long "cores" <> metavar "N" <> value 4 <> showDefault <> help "the cores that answer questions and follow the node once the server listens, at most those of the machine; --build-cores gives those of the first build")
-    <*> optional (strOption (long "node-rpc" <> metavar "URL" <> help "the JSON-RPC of the node, http://[USER:PASSWORD@]HOST[:PORT] (default: http://127.0.0.1 on the port of the network, with the cookie of the node's data folder)"))
+    <*> optional (strOption (long "node-rpc" <> metavar "URL" <> help "with --node, the JSON-RPC of the node, http://[USER:PASSWORD@]HOST[:PORT] (default: http://127.0.0.1 on the port of the network, with the cookie of the node's data folder)"))
     <*> option (positive "count of seconds") (long "block-timeout" <> metavar "SECONDS" <> value (4 * 3600) <> showDefault <> help "/health says that the indexer is not well when its best block is older")
     <*> option (positive "count of seconds") (long "tx-timeout" <> metavar "SECONDS" <> value (30 * 60) <> showDefault <> help "/health says that the last transaction is too old when it is older, as haskoin-store does, but does not count it to say whether the indexer is well")
   where

@@ -6,10 +6,10 @@
 -- files of the node are.
 module Haskoin.Indexer.OptionsSpec (spec) where
 
+import Haskoin.Indexer.CommandLine (readLine)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..))
 import Haskoin.Indexer.Options
 import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
-import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure, info, renderFailure)
 import Test.Hspec
 
 spec :: Spec
@@ -37,7 +37,19 @@ coresSpec = describe "the cores" $ do
     (serverCoresOn 2 <$> readLine ["--cores", "8"]) `shouldBe` Right 2
 
 nodeSpec :: Spec
-nodeSpec = describe "the RPC of the node" $ do
+nodeSpec = describe "the node" $ do
+  it "is named by no option by default: the indexer runs its own" $
+    ((\options -> (options.node, options.nodeData, options.bitcoind)) <$> readLine []) `shouldBe` Right (Nothing, Nothing, Nothing)
+  it "is the one that the user runs in the folder of --node" $
+    ((.node) <$> readLine ["--node", "/home/u/.bitcoin"]) `shouldBe` Right (Just "/home/u/.bitcoin")
+  it "has its files in the folder of --node-data when the indexer runs it" $
+    ((.nodeData) <$> readLine ["--node-data", "/data/node"]) `shouldBe` Right (Just "/data/node")
+  it "is the program of --bitcoind when the indexer runs it" $
+    ((.bitcoind) <$> readLine ["--bitcoind", "/opt/bitcoin/bin/bitcoind"]) `shouldBe` Right (Just "/opt/bitcoin/bin/bitcoind")
+  rpcSpec
+
+rpcSpec :: Spec
+rpcSpec = describe "the RPC of a node that the user runs" $ do
   it "is on this machine on the port of Bitcoin Core for mainnet by default" $
     (readLine [] >>= rpcAddressOf) `shouldBe` Right RpcAddress {host = "127.0.0.1", port = 8332, user = Nothing}
   it "is on the port of testnet4 for testnet4" $
@@ -64,11 +76,3 @@ pathSpec = describe "the files of the node" $ do
     (blocksPath btcTest4 "/data", cookiePath btcTest4 "/data") `shouldBe` ("/data/testnet4/blocks", "/data/testnet4/.cookie")
   it "are in the folder of regtest for regtest" $
     (blocksPath btcRegTest "/data", cookiePath btcRegTest "/data") `shouldBe` ("/data/regtest/blocks", "/data/regtest/.cookie")
-
--- | The options of a command line, or the first line of the error that
--- the program would print.
-readLine :: [String] -> Either String Options
-readLine arguments = case execParserPure defaultPrefs (info parser mempty) arguments of
-  Success options -> Right options
-  Failure failure -> Left (takeWhile (/= '\n') (fst (renderFailure failure "haskoin-indexer")))
-  CompletionInvoked _ -> Left "completion"

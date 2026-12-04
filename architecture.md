@@ -30,7 +30,9 @@ This document proposes the design of an indexer that answers every question
   publishes with it, with no proxy.
 - The price is a **dependency on a Bitcoin Core node on the same machine**,
   not pruned, and on the format of its undo files, which is internal to
-  Bitcoin Core.
+  Bitcoin Core. By default the indexer runs that node itself: it finds or
+  downloads `bitcoind`, starts it, waits for the chain, and stops it
+  ("The node that the indexer runs").
 
 The counts of this document are those of Bitcoin mainnet at height 978,160,
 in November 2026, as the scan of step 1 of the build order measured them:
@@ -1848,6 +1850,184 @@ the chain, a load of 2 to 5 at the starts and of 0 to 7 over the hours:
   the indexer was asked for every transaction of the node's mempool,
   28,873 and 31,495: it gave each one, as unconfirmed.
 
+## The node that the indexer runs
+
+By default the indexer runs its own node of Bitcoin Core, and `--node DIR`
+names a node that the user runs instead. This section says why, how, and
+what was tried. The README says what the user sees: "The node that the
+indexer runs" and "The Bitcoin Core that the indexer downloads".
+
+### The problem
+
+The indexer needs a node on its machine, not pruned, with one line in its
+`bitcoin.conf`, run by the same user. A user who only wants a wallet had
+to install Bitcoin Core, configure it, wait for it, and keep it running
+beside the indexer. The indexer can do all of that: it then is one
+program to start and to stop.
+
+Three things must not go wrong:
+
+- **The node's files.** A node holds the chain in 900 GB of files that a
+  hard stop can damage, and that take days to download again. The
+  indexer must never kill its node, and never start two on one folder.
+- **A node that the user has already.** A user with a node must not get a
+  second one, and a second download of the chain, by leaving out an
+  option.
+- **The program that runs.** A `bitcoind` that the indexer downloads must
+  be the one that the builders of Bitcoin Core signed.
+
+### The design
+
+The code is in `Haskoin.Indexer.Managed`, and the program wires it
+(`ownNode` of `app/Main.hs`). Each module is pure where it can be:
+
+| Module | What it does |
+|---|---|
+| `Choice` | pure: which node the options ask for, and whether to ask before the first start |
+| `Room` | pure: the room that a network needs, and the sentence that refuses a drive |
+| `Release` | pure: the archives of Bitcoin Core 32.1, with their SHA-256 |
+| `Archive` | pure: one file out of a tar archive |
+| `Fetch` | input/output: the program found, or downloaded and checked |
+| `Command` | pure: the arguments of the node |
+| `Node` | input/output: the start, the watch and the stop of the node |
+| `Sync` | input/output: the wait for the RPC and for the first download |
+
+**The settings are arguments.** `nodeArguments` gives `bitcoind` every
+setting that the indexer needs on its command line. Bitcoin Core takes an
+argument before the same setting of `bitcoin.conf`, so the indexer writes
+no file, and the user keeps a `bitcoin.conf` in the folder of the node
+for the rest: the cache, a proxy. A `bitcoin.conf` with a password of the
+RPC, another port, `prune=550`, `listen=1` and another place for the
+cookie changed nothing of what the indexer set, on regtest; its `dbcache`
+was used. `-rpcpassword=` is among the arguments because a node with a
+password writes no cookie file, which is how the indexer reaches the RPC
+(`InitRPCAuthentication` of `src/httprpc.cpp` in Bitcoin Core 32.1).
+
+**Free ports, kept.** The RPC and the channel `sequence` listen on two
+ports that the indexer finds free, on `127.0.0.1`, so that the node runs
+beside another node of the machine. The file `indexer-node` of the data
+folder keeps them, and the next start takes the same ones while no
+program listens on them: a user's `bitcoin-cli` keeps its port. The node
+accepts no connection from outside (`-listen=0`), and so needs no port of
+the network. The ZeroMQ channel could be a Unix socket, but the RPC of
+Bitcoin Core has none: both are TCP.
+
+**A child in its own session.** The node is a child process of the
+indexer, started in a new session: a Ctrl-C in the terminal reaches the
+indexer alone, which then stops the node in its turn, after the server
+and the follower. `-daemon=1` would hide the process from the indexer,
+which could then neither wait for it nor see it end.
+
+**The stop.** The indexer sends SIGTERM, on which Bitcoin Core stops as
+on its command `stop`, also while it loads its files, and waits with no
+limit. It never sends SIGKILL, and a second signal to the indexer does
+not end the wait: only the first signal counts.
+
+**A node that outlived the indexer.** An indexer that is killed leaves
+its node running, which is the safe outcome for the node's files. The
+next start reads `indexer-node`, and takes the process as its node when
+`/proc/PID/cmdline` still holds `-datadir=` with this folder: the system
+gives a number of process again to another program. The path of the
+folder is made canonical first, so that two spellings of one folder are
+one node. When the test fails for a node that does run, the second
+`bitcoind` finds the lock of the folder and ends, and the indexer ends
+with its line.
+
+**A node that ends.** At the start of the indexer, a node that ends
+before its RPC answers ends the indexer, with the last line of the node's
+standard error. Later, the indexer starts the node again after 5 seconds,
+and after twice as long, up to a minute, for a node that ends within a
+minute of its start. The follower needs nothing new: it already connects
+again to a node that comes back ("The mempool and the node").
+
+**The first download.** A first build takes the chain as the node's
+files hold it, so the indexer waits until the node says that its first
+download is over (`initialblockdownload` of `getblockchaininfo`), and
+prints the node's own measure of its progress at each hundredth. A
+regtest node says for ever that its first download goes on while its best
+block is old, and has nothing to download: the wait is over at once for
+it. Only a first build waits. With an index, the indexer serves while the
+node catches up, and `/health` says how old its best block is.
+
+**The question.** `firstStart` decides from three facts whether the
+indexer starts its first node without a word: the folder of its node is
+not there, no option asks for its node (`--node-data`, `--bitcoind`), and
+a node of the network has block files in `~/.bitcoin`. It then asks `Run
+a node of its own? [y/N]`, and takes anything but a yes for a no. With no
+terminal it cannot ask, and stops with the two options.
+
+**The room.** Before the first start of its node, the indexer refuses a
+drive with less room than the network took when it was measured
+(`needOf`): 910 GB for the node of mainnet and 275 GB for the first
+build. These are lower bounds, which the chain outgrows: they refuse for
+certain, and accept without a promise.
+
+**The program.** The indexer takes `--bitcoind`, then the `bitcoind` of
+the `PATH`, then the one that it downloaded before. Otherwise it
+downloads the archive of Bitcoin Core 32.1 for the machine from
+`bitcoincore.org`, computes its SHA-256 with its own kernel, and keeps
+`bitcoind` out of it only when the hash is the one in `Release`. It keeps
+the program in `~/.haskoin-indexer/bitcoin-core-32.1`, for every network.
+It reads the tar archive itself (`Archive`, 40 lines of code): the layout is 512
+bytes of header before each file, and the alternative was one more
+package for one file of one archive.
+
+### What was rejected
+
+- **`bitcoind` in the repository.** 18 MB for each of three machines in
+  every clone, for ever in the history, and again at each release of
+  Bitcoin Core. A hash in the source proves as much: the hash is what
+  review reads.
+- **A check of the signatures in the indexer.** It needs OpenPGP and a
+  choice of trusted keys inside the indexer. The README gives the steps
+  to check the three hashes against the signed list of the release, once.
+- **A `bitcoin.conf` written by the indexer.** The file belongs to the
+  user, and a merge of two authors' settings in one file is where
+  mistakes come from.
+- **A stop through the RPC.** SIGTERM does the same and needs no RPC that
+  answers, as while the node loads its files.
+- **An option to forbid the download.** `--bitcoind PATH`, or a
+  `bitcoind` on the `PATH`, already means no download.
+
+### Tried
+
+- **regtest.** A start with no option builds an index of block 0, follows
+  101 blocks mined through the node's RPC, and stops its node. A node
+  killed with SIGKILL was started again 5 seconds later, and the follower
+  connected again. An indexer killed with SIGKILL left its node, which
+  the next start took. A second `bitcoind` on the folder ended the
+  indexer with Bitcoin Core's line on the lock.
+- **testnet4, from an empty folder.** The node of the indexer downloaded
+  164,707 blocks in 2 minutes 23 seconds from a node of the same machine
+  (`connect=` in the `bitcoin.conf` of its folder), with 61 lines of
+  progress. The build then took 1 minute 14 seconds, and the indexer
+  served the best block of the other node. The folder of the node had
+  15.0 GB, the index 1.0 GB, and the index folder 3.0 GB at the peak of
+  the build, as sampled every 0.3 seconds.
+- **A stop during the first download**, at 16%: the node stopped, and the
+  next start went on from 17% to the end. Three signals in a row gave one
+  stop, with no node left.
+- **The download.** With no `bitcoind` on the `PATH`, the indexer
+  downloaded the archive for x86-64 from `bitcoincore.org`, 93.9 MB,
+  and kept a `bitcoind` with the bytes of the one that `tar` takes out of
+  the same archive. The archives for 64-bit ARM and 64-bit RISC-V have
+  the hashes of `Release` too, and `bitcoind` at the same path; no such
+  machine ran the indexer.
+- **The question**, on a machine with a testnet4 node in `~/.bitcoin`: a
+  no started nothing, a yes started a node that downloaded from the
+  network, and a start with no terminal ended with the two options.
+
+Not tried: a node of mainnet that the indexer runs. The machine of the
+trials has not the room for a second chain. The parts that differ from
+testnet4 are the sizes and the hours.
+
+The tests run the start, the watch and the stop with a shell script in
+the place of `bitcoind`, which runs until SIGTERM
+(`test/data/managed/fake-node.sh`), and the download against a server of
+the test with a small archive that GNU tar wrote. One case runs the
+`bitcoind` of the `PATH` on regtest, and is pending on a machine without
+one.
+
 ## The cost of each question
 
 Disk reads for one item, when nothing is in the cache of the system, on an
@@ -2500,6 +2680,15 @@ src/Haskoin/Indexer/
     Addresses    the record of an address, its history, its unspent outputs
   Answers      the questions of the wallet, as values of haskoin-store-data
   Options      the command line of the program
+  Managed/     the node that the indexer runs
+    Choice       pure: the node that the options ask for, the question before a first start
+    Room         pure: the room on the drive that a network needs
+    Release      pure: the archives of Bitcoin Core that the indexer downloads, and their hashes
+    Archive      pure: one file out of a tar archive
+    Fetch        input/output: the program bitcoind, found or downloaded and checked
+    Command      pure: the arguments of the node
+    Node         input/output: the start, the watch and the stop of the node
+    Sync         input/output: the wait for the RPC of the node and for its first download
   Layers       the layers of an answer joined, and the summaries of new blocks
   Layers/      pure: the tip layer, the mempool layer, and the sorted records they keep
     Tip          the summaries of the blocks above the last settled block
@@ -2523,7 +2712,7 @@ src/Haskoin/Indexer/
     Json         pure: the JSON of the large answers, the bytes of haskoin-store-data written at once
     AddressText  pure: the text of an address in Base58 or Bech32, without haskoin-core's slow path
     Application  the application of WAI: turns, bodies, encoding, failures to the log
-app/           the program: the first build with its progress, the follower, the node, the server
+app/           the program: the node that it runs, the first build with its progress, the follower, the server
 cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
@@ -3091,6 +3280,11 @@ afterwards.
    tested against the first build on regtest, and gives the bytes of the
    first build on mainnet ("Following the chain", "A join of base and
    recent"): it is complete. Bitcoin Cash is not written.
+7. **The node that the indexer runs**: by default the indexer finds or
+   downloads `bitcoind`, starts it, waits for the chain, watches it and
+   stops it. It is written, and tried on regtest and on testnet4 ("The
+   node that the indexer runs"). This step is complete. A node of mainnet
+   that the indexer runs was not tried.
 
 ## Why these choices
 
@@ -3332,7 +3526,11 @@ transactions, can take `+RTS -qn4`.
    indexer reads its cookie file: no option names the channel, which the
    node gives by RPC. The first start builds the index and says how far
    it is; each start then opens it, and follows the node. SIGINT and
-   SIGTERM stop it.
+   SIGTERM stop it. **Changed on 2026-12-04**: `--node` has no default
+   any more, and names a node that the user runs; without it the
+   indexer runs its own node (decision 9), with `--node-data` for its
+   folder and `--bitcoind` for its program. `--node-rpc` goes with
+   `--node` only.
 7. **The channels to the node. Made on 2026-11-30: a copy.** haskoin-store
    has a ZeroMQ subscriber and an RPC client (`NodeZmq.hs`,
    `NodeRpc.hs`). The indexer copies what it needs, in `Node.Zmq` and
@@ -3365,3 +3563,14 @@ transactions, can take `+RTS -qn4`.
    the next questions brought it down to 1.4 GB ("Through HTTP"). A
    smaller count of questions at once would bound that memory, at the
    price of more refusals.
+9. **The node. Made on 2026-12-04: the indexer runs it by default.**
+   Without `--node`, the indexer runs a `bitcoind` of its own, in the
+   folder `node` of its index, with no connection from outside, and
+   stops it when it stops. It takes the `bitcoind` of the machine, or
+   downloads Bitcoin Core 32.1 and checks the SHA-256 that its source
+   holds; the README gives the steps to check that hash against the
+   signatures of the release. When a node of the network has its files
+   in `~/.bitcoin` and no option chose, it asks before it starts a
+   second one. `--node DIR` keeps the way of before: a node that the
+   user runs. "The node that the indexer runs" gives the design, what
+   was rejected, and what was tried.

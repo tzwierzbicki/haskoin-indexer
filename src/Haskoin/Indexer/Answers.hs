@@ -373,7 +373,7 @@ addressTxs layers address limits = runLookup $ do
 --
 -- The records of the address files give the transaction of each output
 -- of the chain, so the offset is passed over by whole transactions with
--- no transaction read ('pageOutputs'). Only the transactions of the page
+-- no transaction read (@pageOutputs@). Only the transactions of the page
 -- are read, and their outputs ordered, before the rest of the offset is
 -- left out: haskoin-store orders the outputs of one transaction by the
 -- bytes of their index, which the records do not give. The outputs of

@@ -139,3 +139,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   transaction of 198 kB takes 0.46 ms instead of 2.8, and 100 unspent
   outputs of an address after the first 50,000 take 13 ms instead of
   160 to 309: haskoin-store takes 1.2 ms and 28 to 36 ms.
+- The indexer runs its own node of Bitcoin Core by default: it starts
+  `bitcoind` in the folder `node` of the index, waits until the node has
+  downloaded the chain before the first build, starts the node again
+  when it ends, and stops it when it stops. It uses the `bitcoind` of
+  `--bitcoind` or of the `PATH`, or downloads Bitcoin Core 32.1 from
+  bitcoincore.org and keeps it only when the archive has the SHA-256
+  that the source holds. It asks before it starts a node on a machine
+  that has one in `~/.bitcoin`, and refuses a drive that is too small.
+  `--node DIR` now names a node that the user runs, and has no default;
+  `--node-data DIR` gives the folder of the node that the indexer runs.

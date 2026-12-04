@@ -47,6 +47,12 @@ extra-source-files:
     test/data/regtest/blocks/rev00003.dat
     test/data/regtest/blocks/rev00004.dat
     test/data/regtest/blocks/xor.dat
+    test/data/managed/README.md
+    test/data/managed/fake-node.sh
+    test/data/managed/make.sh
+    test/data/managed/release.tar
+    test/data/managed/ustar.tar
+    test/data/managed/release.tar.gz
     test/data/sequence/README.md
     test/data/sequence/record.py
     test/data/sequence/zmtp_record.py
@@ -125,6 +131,14 @@ library
       Haskoin.Indexer.Layers.Mempool
       Haskoin.Indexer.Layers.Packed
       Haskoin.Indexer.Layers.Tip
+      Haskoin.Indexer.Managed.Archive
+      Haskoin.Indexer.Managed.Choice
+      Haskoin.Indexer.Managed.Command
+      Haskoin.Indexer.Managed.Fetch
+      Haskoin.Indexer.Managed.Node
+      Haskoin.Indexer.Managed.Release
+      Haskoin.Indexer.Managed.Room
+      Haskoin.Indexer.Managed.Sync
       Haskoin.Indexer.Node.BlockFiles
       Haskoin.Indexer.Node.BlocksFolder
       Haskoin.Indexer.Node.BlockTable
@@ -189,9 +203,11 @@ library
     , haskoin-core >=3.0.0 && <3.1
     , haskoin-store-data >=4.0.0 && <4.1
     , http-client >=0.7.19 && <0.8
+    , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
+    , process >=1.6.26.1 && <1.7
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
@@ -201,6 +217,7 @@ library
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
     , warp >=3.4.17 && <3.5
+    , zlib >=0.7.1.1 && <0.8
   default-language: GHC2024
 
 executable haskoin-indexer
@@ -225,9 +242,11 @@ executable haskoin-indexer
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , http-client >=0.7.19 && <0.8
+    , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
+    , process >=1.6.26.1 && <1.7
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
@@ -237,6 +256,7 @@ executable haskoin-indexer
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
     , warp >=3.4.17 && <3.5
+    , zlib >=0.7.1.1 && <0.8
   default-language: GHC2024
 
 test-suite spec
@@ -272,6 +292,7 @@ test-suite spec
       Haskoin.Indexer.Build.TxidsSpec
       Haskoin.Indexer.Build.UnspentBitsSpec
       Haskoin.Indexer.Build.UnspentMarkSpec
+      Haskoin.Indexer.CommandLine
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.Files.Address.BuildSpec
       Haskoin.Indexer.Files.Address.Cases
@@ -305,6 +326,14 @@ test-suite spec
       Haskoin.Indexer.Kernel.SortSpec
       Haskoin.Indexer.Kernel.SpendSpec
       Haskoin.Indexer.Layers.MempoolSpec
+      Haskoin.Indexer.Managed.ArchiveSpec
+      Haskoin.Indexer.Managed.ChoiceSpec
+      Haskoin.Indexer.Managed.CommandSpec
+      Haskoin.Indexer.Managed.FetchSpec
+      Haskoin.Indexer.Managed.NodeSpec
+      Haskoin.Indexer.Managed.ReleaseSpec
+      Haskoin.Indexer.Managed.RoomSpec
+      Haskoin.Indexer.Managed.SyncSpec
       Haskoin.Indexer.MempoolTxs
       Haskoin.Indexer.Node.BlockFilesSpec
       Haskoin.Indexer.Node.BlocksFolderSpec
@@ -363,9 +392,11 @@ test-suite spec
     , haskoin-store-data >=4.0.0 && <4.1
     , hspec >=2.11.18 && <2.12
     , http-client >=0.7.19 && <0.8
+    , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
+    , process >=1.6.26.1 && <1.7
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
@@ -375,6 +406,7 @@ test-suite spec
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
     , warp >=3.4.17 && <3.5
+    , zlib >=0.7.1.1 && <0.8
   default-language: GHC2024
   build-tool-depends: hspec-discover:hspec-discover
 
@@ -400,9 +432,11 @@ benchmark answers
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , http-client >=0.7.19 && <0.8
+    , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
+    , process >=1.6.26.1 && <1.7
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
@@ -412,6 +446,7 @@ benchmark answers
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
     , warp >=3.4.17 && <3.5
+    , zlib >=0.7.1.1 && <0.8
   default-language: GHC2024
 
 benchmark first-build
@@ -436,9 +471,11 @@ benchmark first-build
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , http-client >=0.7.19 && <0.8
+    , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
+    , process >=1.6.26.1 && <1.7
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
@@ -448,6 +485,7 @@ benchmark first-build
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
     , warp >=3.4.17 && <3.5
+    , zlib >=0.7.1.1 && <0.8
   default-language: GHC2024
 
 benchmark follow
@@ -472,9 +510,11 @@ benchmark follow
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , http-client >=0.7.19 && <0.8
+    , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
+    , process >=1.6.26.1 && <1.7
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
@@ -484,6 +524,7 @@ benchmark follow
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
     , warp >=3.4.17 && <3.5
+    , zlib >=0.7.1.1 && <0.8
   default-language: GHC2024
 
 benchmark scan-chain
@@ -508,9 +549,11 @@ benchmark scan-chain
     , haskoin-indexer
     , haskoin-store-data >=4.0.0 && <4.1
     , http-client >=0.7.19 && <0.8
+    , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
+    , process >=1.6.26.1 && <1.7
     , secp256k1-haskell >=3.0.0 && <3.1
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
@@ -520,4 +563,5 @@ benchmark scan-chain
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
     , warp >=3.4.17 && <3.5
+    , zlib >=0.7.1.1 && <0.8
   default-language: GHC2024

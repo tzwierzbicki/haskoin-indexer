@@ -25,6 +25,12 @@ extra-source-files:
   - test/data/regtest/generate.py
   - test/data/regtest/*.json
   - test/data/regtest/blocks/*.dat
+  # What stands for the Bitcoin Core that the indexer downloads and
+  # runs: test/data/managed/README.md
+  - test/data/managed/README.md
+  - test/data/managed/*.sh
+  - test/data/managed/*.tar
+  - test/data/managed/*.tar.gz
   # The messages of a node's channel sequence: test/data/sequence/README.md
   - test/data/sequence/README.md
   - test/data/sequence/*.py
@@ -65,10 +71,15 @@ dependencies:
   # The RPC of the node, over HTTP on the machine: it is in the snapshot,
   # with no library of the system
   - http-client ^>= 0.7.19
+  # The download of the archive of Bitcoin Core for the node that the
+  # indexer runs, over HTTPS
+  - http-client-tls ^>= 0.4.0
   # The command line of the program
   # The sockets of the ZeroMQ subscriber, which speaks ZMTP itself
   - network ^>= 3.2.9.0
   - optparse-applicative ^>= 0.19.0.0
+  # The node that the indexer runs: its start, and the wait for its end
+  - process ^>= 1.6.26.1
   # The square root that gives a public key of the undo files back its y
   - secp256k1-haskell ^>= 3.0.0
   # The memory that the tasks of a step of the first build share, and the
@@ -90,6 +101,8 @@ dependencies:
   # and the server that runs it
   - wai ^>= 3.2.5
   - warp ^>= 3.4.17
+  # The archive of Bitcoin Core, which is compressed with gzip
+  - zlib ^>= 0.7.1.1
 library:
   source-dirs: src
   # The kernels in C, and the room on a drive, which no Haskell library

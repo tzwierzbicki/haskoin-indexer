@@ -14,14 +14,15 @@ node sends in each case is in `test/data/sequence/README.md`.
   `changeMempool follower (const (mempoolOf pool))` (`FollowSpec`).
 - The order of the changes is tested on `Follow.Node.applyChanges`
   (`Follow/NodeSpec`), with no node.
-- The command line: `OptionsSpec` reads it with `execParserPure
-  defaultPrefs (info parser mempty)`. `Options` has no `Show`.
+- The command line: `readLine` of the test module `CommandLine` reads it
+  as the program does. `Options` has no `Show`: compare its fields.
 
 ## Runs against a node
 
 - A regtest node of your own: `-regtest -datadir=SCRATCH -rpcport=A
   -port=B -listen=0 -zmqpubsequence=tcp://127.0.0.1:C`, and the program
-  with `--node-rpc http://127.0.0.1:A`: it asks the node for C.
+  with `--node SCRATCH --node-rpc http://127.0.0.1:A`: it asks the node
+  for C. Without `--node` the program runs its own node: `managed.md`.
 - `python3 -B -I test/data/sequence/zmtp_record.py HOST PORT sequence
   OUT` records the channel beside the program, counters included.
 - The line of another node version, for real: a scratch copy with another
@@ -34,7 +35,8 @@ node sends in each case is in `test/data/sequence/README.md`.
 - Inside the smallest machine, start `systemd-run --user --scope ...
   taskset -c 0-3 BIN` from Python: `Popen.pid` is the program's.
 - The memory of the mempool: the live bytes of `+RTS -S` after the load,
-  against a start with `--node-rpc http://127.0.0.1:1`, which has none.
+  against a start with `--node DIR --node-rpc http://127.0.0.1:1`, which
+  has none.
 - `hw` with no proxy: `claude-notes/web.md`, "haskoin-wallet against the
   indexer"; `/health` fails until the whole mempool is read.
 
