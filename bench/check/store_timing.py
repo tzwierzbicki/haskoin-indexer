@@ -268,6 +268,7 @@ def cases(inputs):
         add("GET /block/heights", f"{n} random heights, with the ids", "/block/heights?heights=" + ",".join(heights[:n]))
     add("GET /block/heights", f"block {many[0]} of {many[2]:,} transactions, with the ids", f"/block/heights?heights={many[0]}")
     add("POST /block/heights", "100 random heights, notx, form", "/block/heights", "notx=true&heights=" + ",".join(heights))
+    add("POST /block/heights", "10 random heights, with the ids, form", "/block/heights", "heights=" + ",".join(heights[:10]))
     for name, (height, hash, n) in [("few", few), ("middle", middle), ("many", many)]:
         add("GET /transactions/block/HASH", f"block {height}: {n:,} transactions", f"/transactions/block/{hash}")
     for n in [1, 10, 100]:
@@ -296,7 +297,17 @@ def cases(inputs):
         add("GET /address/ADDRESS/transactions", f"{what}: 100 from height {inputs['settled'] // 2}",
             f"/address/{address}/transactions?limit=100&height={inputs['settled'] // 2}")
         add("GET /address/ADDRESS/transactions", f"{what}: limit=0, 200,000", f"/address/{address}/transactions?limit=0")
+        # the other two forms of a start: a transaction id, and a time
+        back = json.loads(fetch(INDEXER, f"/address/{address}/transactions?limit=1&offset=50000")[1])
+        if back:
+            add("GET /address/ADDRESS/transactions", f"{what}: 100 from the transaction 50,000 back",
+                f"/address/{address}/transactions?limit=100&height={back[0]['txid']}")
+        middle_time = json.loads(fetch(INDEXER, f"/block/heights?notx=true&heights={inputs['settled'] // 2}")[1])[0]["time"]
+        add("GET /address/ADDRESS/transactions", f"{what}: 100 from the time of block {inputs['settled'] // 2}",
+            f"/address/{address}/transactions?limit=100&height={middle_time}")
         add("GET /address/unspent", f"{what}: newest 100", f"/address/unspent?addresses={address}")
+        add("GET /address/unspent", f"{what}: 100 from height {inputs['settled'] // 2}",
+            f"/address/unspent?addresses={address}&limit=100&height={inputs['settled'] // 2}")
         add("GET /address/unspent", f"{what}: 100 after 50,000", f"/address/unspent?addresses={address}&limit=100&offset=50000")
         add("GET /address/unspent", f"{what}: limit=0, 200,000", f"/address/unspent?addresses={address}&limit=0")
     in_block = json.loads(fetch(INDEXER, f"/transactions/raw?txids={txids[0]}")[1])[0]

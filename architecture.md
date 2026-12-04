@@ -2845,6 +2845,30 @@ question: 0.91 s against 1.61 s for the busiest address, where
 haskoin-store takes 0.86 s, and 0.73 s for the second, where it takes
 0.91 s.
 
+**Under load, since 2026-12-04.** `bench/check/store_load.c` loads a
+server with many clients at once, in closed and open loops. These
+measures are on testnet4 at heights 164,778 to 164,794, with the same
+node; their report is kept outside the repository. On 4 cores
+and 8 GiB each, the indexer answers the sync of a wallet faster with 1
+or 2 clients (1,461 answers a second against 724 with 1 client), serves
+the most with 4 clients, 1,935 a second, and 1,630 to 1,650 with more;
+haskoin-store serves 2,765 with 16 clients. With 8 cores and 16 GiB,
+haskoin-store served 4,606 and the indexer 2,806. The indexer is at its
+best with 4 clients on nearly every kind of request. It spends 1.70 ms
+of processor time on an answer of the sync against 1.30 ms, 20 to 38 %
+of it in the kernel: each question makes hundreds to thousands of small
+reads, each a hand-off between threads (1,294 `futex` calls an answer
+of the sync), and the runtime moves the threads between the cores. A
+throwaway build with `unsafe` reads, one read at a time for a question,
+no timer for the gate and no count of users gave 16 % more answers on
+the sync with 16 clients. Near its capacity, the indexer's 99th
+percentile of a second rises to about 1 s once every 10 s, a stall
+whose cause was not found. With 128 to 512 clients haskoin-store
+refused 95 to 96 % of the requests with status 429, and the indexer
+answered them all, later. Both were killed by their limit of 8 GiB
+under 16 to 64 pages of 200,000 unspent outputs at once: their limits
+count requests, not memory.
+
 ## The code
 
 The indexer is a Haskell package that uses haskoin-core for the types of the

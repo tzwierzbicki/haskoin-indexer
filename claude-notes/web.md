@@ -1,9 +1,9 @@
 # The routes and the program
 
 What to know before work on the modules of `Haskoin.Indexer.Web`, the
-program in `app/`, `Haskoin.Indexer.Follow.Loop`,
-`bench/check/store_compare.py`, `bench/check/store_timing.py` or
-`bench/http_load.py`. The design and the results are in
+program in `app/`, `Haskoin.Indexer.Follow.Loop`, the scripts
+`store_compare.py`, `store_timing.py` and `store_load.*` of `bench/check/`,
+or `bench/http_load.py`. The design and the results are in
 `architecture.md`: decisions 1, 4, 6 and 8, "Through HTTP" with "Against
 haskoin-store", and "The calls of the program" in "Following the chain".
 
@@ -40,9 +40,6 @@ haskoin-store", and "The calls of the program" in "Following the chain".
   `known`; only the others go to `WORK/differences.txt`.
 - `--reuse --mempool-only` asks the stages of the mempool again on a kept
   WORK; a whole run took 13 minutes at a load of 1 to 3.
-- On 2026-12-04 each stage of the mempool gave one new difference, in
-  `/health`, with the programs before and after the table of ids:
-  haskoin-store counted 2 peers, the indexer 1, and the node listed 1.
 
 ## Measures
 
@@ -54,7 +51,8 @@ haskoin-store", and "The calls of the program" in "Following the chain".
   `Application`). A lazy body is encoded by Warp after the turn: 200
   answers of blocks at once took 7 GB, and an error in it had no log line.
 - Inside 4 cores and 8 GB, the server held 4.6 GB after 100 to 200 large
-  answers at once, and gave it back only when the next questions came.
+  answers at once, and gave it back only when the next questions came;
+  64 pages of 200,000 unspent outputs at once killed it (haskoin-store: 16).
 - The program folds into its index once its tip layer holds 244 blocks:
   to time HTTP on a shared index, serve `application` with `fixedSource`
   of `layerAnswers (noNode ...)` over `settledLayers` of `withIndex`,
@@ -76,9 +74,23 @@ haskoin-store", and "The calls of the program" in "Following the chain".
 - `store_timing.py` gives a request no time limit and prints a case only
   when it ends: a request that never ends stops the run with no message.
   Watch that its output grows (a monitor on the line count).
-- One request at a time hides the indexer's cost: it spreads a request
-  over its cores. Give `--pid` for the processor time per request, and
-  `--clients 8`: haskoin-store served 2.3 times as many requests a second.
+
+## Load against haskoin-store
+
+- `store_load.c` loads a server, `store_load.py` runs the series, and
+  `load_report.py` makes a report's tables and charts: their heads say how.
+- Under load the indexer is best at 4 to 8 clients: its threads move
+  between cores (`-qm` shows it; `-A64m` and `-qg` change nothing).
+- haskoin-store answers 429 in 0.1 ms past about 112 long requests at
+  once: a point with refusals gives no capacity (128 clients: 96 %).
+- haskoin-store loads the node's mempool in the first minute after a
+  start: until then its balances differ from the indexer's.
+- GHC's system threads come and go: count context switches over every
+  thread ever seen in `/proc/PID/task`, keeping the counts of the ended.
+- `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace
+  only of a child: start the indexer under `strace -f -c`.
+- A chart preview in Chromium took 0.5 cores: none during a series.
+  Snap's Chromium reads no hidden folder: use `~/snap/chromium/common`.
 
 ## The JSON of the answers
 
