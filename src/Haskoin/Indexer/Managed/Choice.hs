@@ -41,7 +41,7 @@
 -- give.
 --
 -- The indexer then asks, and takes any answer but yes for a no, as the
--- question says with @[y\/N]@. A program with no terminal cannot ask,
+-- question says with @[y\/N]@ ("Haskoin.Indexer.Managed.Answer"). A program with no terminal cannot ask,
 -- and stops with the two options to choose from. The rule is the same
 -- for every network: on regtest a second node costs nothing, but a rule
 -- with an exception is harder to tell.
@@ -56,13 +56,11 @@ module Haskoin.Indexer.Managed.Choice
     Facts (..),
     firstStart,
     question,
-    saysYes,
     refusal,
     cannotAsk,
   )
 where
 
-import Data.Char (isSpace, toLower)
 import Control.Applicative ((<|>))
 import Haskoin.Indexer.Options (Options (..))
 import Haskoin.Network.Constants (btcRegTest)
@@ -149,11 +147,6 @@ question network sign own =
     chain
       | network == btcRegTest = "on a new chain"
       | otherwise = "which downloads the whole chain"
-
--- | Whether an answer to the question is a yes: @y@ or @yes@, in any
--- case. Anything else is a no, the empty answer too.
-saysYes :: String -> Bool
-saysYes answer = map toLower (filter (not . isSpace) answer) `elem` ["y", "yes"]
 
 -- | What the indexer says after a no, given the sign.
 refusal :: Sign -> String

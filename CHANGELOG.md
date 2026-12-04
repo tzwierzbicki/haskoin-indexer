@@ -143,8 +143,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `bitcoind` in the folder `node` of the index, waits until the node has
   downloaded the chain before the first build, starts the node again
   when it ends, and stops it when it stops. It uses the `bitcoind` of
-  `--bitcoind` or of the `PATH`, or downloads Bitcoin Core 32.1 from
-  bitcoincore.org and keeps it only when the archive has the SHA-256
+  `--bitcoind` or of the `PATH`, or asks, then downloads Bitcoin Core
+  32.1 from bitcoincore.org and keeps it only when the archive has the SHA-256
   that the source holds. It asks before it starts a node on a machine
   that has one in `~/.bitcoin` or a `bitcoind` on its `PATH`, and
   refuses a drive that is too small.

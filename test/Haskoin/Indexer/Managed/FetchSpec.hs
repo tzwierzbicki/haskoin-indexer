@@ -24,9 +24,34 @@ import Test.Hspec
 
 spec :: Spec
 spec = do
+  questionSpec
   downloadSpec
   findSpec
   linesSpec
+
+questionSpec :: Spec
+questionSpec = describe "the question before a download" $ do
+  it "says what the indexer would download, from where, how much, where it keeps the program, and the hash that it holds" $
+    -- 93,921,790 bytes are 94 MB
+    downloadQuestion x86 "/home/u/.haskoin-indexer/bitcoin-core-32.1/bitcoind"
+      `shouldBe` "The machine has no bitcoind. The indexer can download Bitcoin Core 32.1 for its node: 94 MB, from https://bitcoincore.org/bin/bitcoin-core-32.1/bitcoin-32.1-x86_64-linux-gnu.tar.gz.\n\
+                 \It keeps bitcoind in /home/u/.haskoin-indexer/bitcoin-core-32.1/bitcoind, and only when the archive has the SHA-256 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963.\n\
+                 \Download it? [Y/n] "
+  it "says after a no how to go on without a download" $
+    downloadRefused x86 `shouldBe` "Nothing was downloaded. Install Bitcoin Core 32.1 yourself, and give its program with --bitcoind PATH."
+  it "gives the two ways to go on to a program that cannot ask" $
+    cannotAskDownload x86
+      `shouldBe` "The machine has no bitcoind, and the indexer cannot ask whether to download Bitcoin Core 32.1: its standard input is not a terminal. Start the indexer once in a terminal to answer, or install Bitcoin Core 32.1 yourself and give its program with --bitcoind PATH."
+  where
+    x86 =
+      Archive
+        { release = "32.1",
+          name = "bitcoin-32.1-x86_64-linux-gnu.tar.gz",
+          url = "https://bitcoincore.org/bin/bitcoin-core-32.1/bitcoin-32.1-x86_64-linux-gnu.tar.gz",
+          sha256 = "61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963",
+          size = 93921790,
+          bitcoind = "bitcoin-32.1/bin/bitcoind"
+        }
 
 downloadSpec :: Spec
 downloadSpec = describe "the download of Bitcoin Core" $ do
@@ -77,7 +102,8 @@ fetched file sha256 bitcoind check =
   testWithApplication (pure server) $ \port -> withFolderOf [] $ \folder -> do
     manager <- newManager defaultManagerSettings
     sizes <- newIORef []
-    let archive = Archive {release = "32.1", name = file, url = "http://127.0.0.1:" <> show port <> "/" <> file, sha256, bitcoind}
+    -- The download does not read the size
+    let archive = Archive {release = "32.1", name = file, url = "http://127.0.0.1:" <> show port <> "/" <> file, sha256, size = 0, bitcoind}
     result <- fetchBitcoind manager archive (folder </> "bitcoind") (\size -> modifyIORef sizes (size :))
     check folder result =<< readIORef sizes
   where

@@ -41,6 +41,7 @@ module Haskoin.Indexer.Managed.Release
   ( Archive (..),
     archives,
     archiveFor,
+    megabytes,
     releaseName,
     releaseFolder,
   )
@@ -58,6 +59,9 @@ data Archive = Archive
     url :: !String,
     -- | its SHA-256, in hex
     sha256 :: !String,
+    -- | Its size in bytes: what the indexer tells the user before a
+    -- download. The hash is the check, not the size.
+    size :: !Int,
     -- | the path of @bitcoind@ in it
     bitcoind :: !FilePath
   }
@@ -74,25 +78,31 @@ releaseFolder = "bitcoin-core-" <> releaseName
 
 -- | The archives of the release, each with the name of the architecture
 -- that GHC gives the machine ('System.Info.arch'). The hashes are those
--- of @SHA256SUMS@ of Bitcoin Core 32.1. Only the machines of 64 bits
+-- of @SHA256SUMS@ of Bitcoin Core 32.1, and the sizes those of the files
+-- that have these hashes. Only the machines of 64 bits
 -- whose least significant byte comes first: the indexer runs on no
 -- other.
 archives :: [(String, Archive)]
 archives =
-  [ ("x86_64", archive "x86_64-linux-gnu" "61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963"),
-    ("aarch64", archive "aarch64-linux-gnu" "7ed37c7373eb6aa3e3f72842596a1afeba1b223717033cade9842b25773e1922"),
-    ("riscv64", archive "riscv64-linux-gnu" "bb2baffb815972e4ec8f188fa32bd76aec19a3b2c798c1f4093ad619de2d1388")
+  [ ("x86_64", archive "x86_64-linux-gnu" "61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963" 93921790),
+    ("aarch64", archive "aarch64-linux-gnu" "7ed37c7373eb6aa3e3f72842596a1afeba1b223717033cade9842b25773e1922" 89188396),
+    ("riscv64", archive "riscv64-linux-gnu" "bb2baffb815972e4ec8f188fa32bd76aec19a3b2c798c1f4093ad619de2d1388" 91705950)
   ]
   where
-    archive machine sha256 =
+    archive machine sha256 size =
       let name = "bitcoin-" <> releaseName <> "-" <> machine <> ".tar.gz"
        in Archive
             { release = releaseName,
               name,
               url = "https://bitcoincore.org/bin/bitcoin-core-" <> releaseName <> "/" <> name,
               sha256,
+              size,
               bitcoind = "bitcoin-" <> releaseName <> "/bin/bitcoind"
             }
+
+-- | A count of bytes in MB of a million bytes, to the nearest.
+megabytes :: Int -> Int
+megabytes bytes = (bytes + 500000) `div` 1000000
 
 -- | The archive for an architecture, as 'System.Info.arch' names it, or
 -- 'Nothing' when the indexer knows none.

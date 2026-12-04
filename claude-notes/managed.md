@@ -17,8 +17,9 @@ tried are in `architecture.md`, "The node that the indexer runs".
 - The archives of `test/data/managed` come from `make.sh` there, with the
   same bytes at each run. A test names their SHA-256 as `sha256sum` gives
   it: run `make.sh` and update the literals together.
-- A new release of Bitcoin Core: the table of `Managed.Release`, the
-  literals of `Managed/ReleaseSpec`, and the hashes of the README, the
+- A new release of Bitcoin Core: the table of `Managed.Release`, with
+  the size of each archive, the literals of `Managed/ReleaseSpec` and
+  `Managed/FetchSpec`, and the hashes of the README, the
   three archives and the three programs (`tar -xzOf ARCHIVE
   bitcoin-N/bin/bitcoind | sha256sum`).
 
@@ -29,8 +30,8 @@ tried are in `architecture.md`, "The node that the indexer runs".
   machine, and stops without a terminal: give `--node-data` in a script. To answer the question: `printf 'y\n' | script -qec
   "BIN ..." /dev/null`.
 - The download for real: `env HOME=SCRATCH PATH=/usr/bin:/bin BIN --net
-  btcreg --dir DIR`. It keeps `SCRATCH/.haskoin-indexer/bitcoin-core-32.1/
-  bitcoind`.
+  btcreg --dir DIR`, under `script` with `printf '\n'` for the question
+  `[Y/n]`. It keeps `SCRATCH/.haskoin-indexer/bitcoin-core-32.1/bitcoind`.
 - A first download in minutes: a `bitcoin.conf` in the folder of the
   node with `[testnet4]` and `connect=127.0.0.1:48333`, beside the
   testnet4 node of the machine. 15 GB, 2.5 minutes, then the build.

@@ -1976,7 +1976,13 @@ build. These are lower bounds, which the chain outgrows: they refuse for
 certain, and accept without a promise.
 
 **The program.** The indexer takes `--bitcoind`, then the `bitcoind` of
-the `PATH`, then the one that it downloaded before. Otherwise it
+the `PATH`, then the one that it downloaded before. Otherwise it asks
+`Download it? [Y/n]`, with the address, the size, the place of the
+program and the hash that it holds: a program that downloads another
+program and runs it says so first. The Enter key alone is a yes, since a
+user with no `bitcoind` who starts the indexer wants its node. An answer
+that the indexer does not understand is a no, and a program with no
+terminal downloads nothing: it ends with what to do. After a yes it
 downloads the archive of Bitcoin Core 32.1 for the machine from
 `bitcoincore.org`, computes its SHA-256 with its own kernel, and keeps
 `bitcoind` out of it only when the hash is the one in `Release`. It keeps
@@ -1999,8 +2005,12 @@ package for one file of one archive.
   mistakes come from.
 - **A stop through the RPC.** SIGTERM does the same and needs no RPC that
   answers, as while the node loads its files.
-- **An option to forbid the download.** `--bitcoind PATH`, or a
-  `bitcoind` on the `PATH`, already means no download.
+- **An option to forbid the download, or to allow it in advance.** The
+  indexer asks before each download, and `--bitcoind PATH` means none. A
+  service with no terminal and no `bitcoind` cannot download: the
+  indexer is started once in a terminal, or Bitcoin Core is installed.
+  An option that says yes in advance would bring the download back to
+  where no one reads the question.
 
 ### Tried
 
@@ -2020,6 +2030,10 @@ package for one file of one archive.
 - **A stop during the first download**, at 16%: the node stopped, and the
   next start went on from 17% to the end. Three signals in a row gave one
   stop, with no node left.
+- **The question before the download**, with no `bitcoind` on the
+  `PATH`: a no and an answer that is neither started nothing and left no
+  file, a start with no terminal ended with what to do, the Enter key
+  alone downloaded, and the next start asked nothing.
 - **The download.** With no `bitcoind` on the `PATH`, the indexer
   downloaded the archive for x86-64 from `bitcoincore.org`, 93.9 MB,
   and kept a `bitcoind` with the bytes of the one that `tar` takes out of
@@ -3584,7 +3598,7 @@ transactions, can take `+RTS -qn4`.
    Without `--node`, the indexer runs a `bitcoind` of its own, in the
    folder `node` of its index, with no connection from outside, and
    stops it when it stops. It takes the `bitcoind` of the machine, or
-   downloads Bitcoin Core 32.1 and checks the SHA-256 that its source
+   asks, downloads Bitcoin Core 32.1 and checks the SHA-256 that its source
    holds; the README gives the steps to check that hash against the
    signatures of the release. When a node of the network has its files
    in `~/.bitcoin`, or the `PATH` has a `bitcoind`, and no option chose,

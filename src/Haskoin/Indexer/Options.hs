@@ -99,8 +99,8 @@ readOptions = execParser (info (parser <**> helper <**> versionOption) about)
           "By default the indexer runs a node of its own: it starts bitcoind, \
           \which downloads the chain the first time, and stops it when it \
           \stops. It uses the bitcoind of --bitcoind, or the one of the PATH, \
-          \or downloads Bitcoin Core from bitcoincore.org and checks its \
-          \SHA-256. With --node DIR it uses a node that you run instead, \
+          \or asks to download Bitcoin Core from bitcoincore.org, and checks \
+          \its SHA-256. With --node DIR it uses a node that you run instead, \
           \which must not be pruned and needs the line \
           \zmqpubsequence=tcp://127.0.0.1:28332 in its bitcoin.conf; its RPC \
           \is reached with the cookie of its data folder, unless --node-rpc \
@@ -122,7 +122,7 @@ parser =
       )
     <*> optional (strOption (long "node" <> metavar "DIR" <> help "the data folder, or the -blocksdir, of a node that you run (default: the indexer runs a node of its own)"))
     <*> optional (strOption (long "node-data" <> metavar "DIR" <> help "the data folder of the node that the indexer runs (default: the folder node of the index)"))
-    <*> optional (strOption (long "bitcoind" <> metavar "PATH" <> help "the program bitcoind of the node that the indexer runs (default: the one of the PATH, or the one that the indexer downloads)"))
+    <*> optional (strOption (long "bitcoind" <> metavar "PATH" <> help "the program bitcoind of the node that the indexer runs (default: the one of the PATH, or the one that the indexer downloads, after a question)"))
     <*> optional (strOption (long "dir" <> metavar "DIR" <> help "the folder of the index (default: ~/.haskoin-indexer/NAME)"))
     <*> optional (strOption (long "temp" <> metavar "DIR" <> help "the folder of the temporary files of the first build (default: the folder of the index)"))
     <*> strOption (long "host" <> metavar "ADDRESS" <> value "127.0.0.1" <> showDefault <> help "the address to listen on: * for every address of the machine")

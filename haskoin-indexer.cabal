@@ -131,6 +131,7 @@ library
       Haskoin.Indexer.Layers.Mempool
       Haskoin.Indexer.Layers.Packed
       Haskoin.Indexer.Layers.Tip
+      Haskoin.Indexer.Managed.Answer
       Haskoin.Indexer.Managed.Archive
       Haskoin.Indexer.Managed.Choice
       Haskoin.Indexer.Managed.Command
@@ -326,6 +327,7 @@ test-suite spec
       Haskoin.Indexer.Kernel.SortSpec
       Haskoin.Indexer.Kernel.SpendSpec
       Haskoin.Indexer.Layers.MempoolSpec
+      Haskoin.Indexer.Managed.AnswerSpec
       Haskoin.Indexer.Managed.ArchiveSpec
       Haskoin.Indexer.Managed.ChoiceSpec
       Haskoin.Indexer.Managed.CommandSpec

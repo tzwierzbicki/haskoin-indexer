@@ -16,8 +16,9 @@ node.
 By default the indexer runs that node itself. It starts `bitcoind`, which
 downloads the chain the first time, and stops it when it stops: "The node
 that the indexer runs". When the machine has no `bitcoind`, the indexer
-downloads Bitcoin Core 32.1 and checks its SHA-256: "The Bitcoin Core that
-the indexer downloads" says how to check that hash yourself. With `--node
+asks, then downloads Bitcoin Core 32.1 and checks its SHA-256: "The
+Bitcoin Core that the indexer downloads" says how to check that hash
+yourself. With `--node
 DIR` the indexer uses a node that you run instead: "Configure a node that
 you run".
 
@@ -61,10 +62,25 @@ build, how the indexer follows the chain, the tests and the build order.
 ## The Bitcoin Core that the indexer downloads
 
 The indexer downloads Bitcoin Core in one case only: it runs its own node,
-`--bitcoind` names no program, and the `PATH` has no `bitcoind`. It then
-downloads the archive of Bitcoin Core 32.1 for the machine from
-`bitcoincore.org`, 94 MB, at its first start. The repository of the
+`--bitcoind` names no program, the `PATH` has no `bitcoind`, and you say
+yes. It then downloads the archive of Bitcoin Core 32.1 for the machine
+from `bitcoincore.org`, 94 MB, at its first start. The repository of the
 indexer holds no part of Bitcoin Core.
+
+It asks first, and the Enter key alone is a yes:
+
+```console
+The machine has no bitcoind. The indexer can download Bitcoin Core 32.1 for its node: 94 MB, from https://bitcoincore.org/bin/bitcoin-core-32.1/bitcoin-32.1-x86_64-linux-gnu.tar.gz.
+It keeps bitcoind in /home/u/.haskoin-indexer/bitcoin-core-32.1/bitcoind, and only when the archive has the SHA-256 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963.
+Download it? [Y/n]
+```
+
+`n`, `no`, and any answer that is not `y` or `yes`, download nothing: the
+program ends with `Nothing was downloaded. Install Bitcoin Core 32.1
+yourself, and give its program with --bitcoind PATH.` A program with no
+terminal, such as a service, cannot ask, and downloads nothing either:
+start the indexer once in a terminal, or install Bitcoin Core yourself.
+No option answers the question in advance.
 
 The indexer holds the SHA-256 of each archive in its code
 (`src/Haskoin/Indexer/Managed/Release.hs`). It keeps `bitcoind` out of an
@@ -129,11 +145,12 @@ Bitcoin Core, once, before the first start:
    3
    ```
 
-At the download, the indexer prints the hash that it checked:
+After a yes, the indexer prints the hash that it checked:
 
 ```console
-The machine has no bitcoind: downloading Bitcoin Core 32.1 from https://bitcoincore.org/bin/bitcoin-core-32.1/bitcoin-32.1-x86_64-linux-gnu.tar.gz.
-Downloaded 93 MB.
+Download it? [Y/n]
+Downloading Bitcoin Core 32.1.
+Downloaded 94 MB.
 Its SHA-256 is the one that the indexer holds for this archive: 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963.
 The node of the indexer is the bitcoind that the indexer downloaded: /home/u/.haskoin-indexer/bitcoin-core-32.1/bitcoind.
 ```
@@ -205,8 +222,9 @@ install nothing and write no `bitcoin.conf`.
 2. **It checks the room on the drive**, before the first start of its
    node: "Room on the drive".
 3. **It finds `bitcoind`**: the program of `--bitcoind PATH`, or the
-   `bitcoind` of the `PATH`, or the one that it downloaded before, or it
-   downloads it ("The Bitcoin Core that the indexer downloads"). A
+   `bitcoind` of the `PATH`, or the one that it downloaded before.
+   Otherwise it asks `Download it? [Y/n]`, and downloads it after a yes
+   ("The Bitcoin Core that the indexer downloads"). A
    `bitcoind` of another release than 32.1 gets the warning of "The
    version".
 4. **It starts the node**, and waits until its RPC answers.
@@ -675,7 +693,7 @@ memory, and 1.5 to 1.7 ms when it read them from the drive.
 | `--net NAME` | `btc` | The network of the node: `btc`, `btctest4` or `btcreg`, the names of haskoin-store |
 | `--node DIR` | the indexer runs a node of its own | The data folder, or the `-blocksdir`, of a node that you run: `--node ~/.bitcoin` for the default folder of Bitcoin Core. The block files are in `DIR/blocks` for `btc`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others. The indexer then starts and stops no node. Not with `--node-data` or `--bitcoind` |
 | `--node-data DIR` | the folder `node` of the index | The data folder of the node that the indexer runs: 910 GB for mainnet in December 2026 |
-| `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads | The program of the node that the indexer runs |
+| `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs |
 | `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 96 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
@@ -770,7 +788,8 @@ The program prints these lines on its standard output:
 | Line | When |
 |---|---|
 | `A node of NET has its files in DIR. …`, `This machine has Bitcoin Core: PATH. …`, each with `Run a node of its own? [y/N]` | The indexer is about to start its first node, and a node of the network has its files in `~/.bitcoin`, or the `PATH` has a `bitcoind`: "What a start does" |
-| `The machine has no bitcoind: downloading Bitcoin Core 32.1 from URL.` | The indexer runs its node, and finds no `bitcoind` |
+| `The machine has no bitcoind. The indexer can download Bitcoin Core 32.1 for its node: N MB, from URL. …`, `Download it? [Y/n]` | The indexer runs its node, and finds no `bitcoind`: "The Bitcoin Core that the indexer downloads" |
+| `Downloading Bitcoin Core 32.1.` | The answer was a yes, or the Enter key alone |
 | `Downloaded N MB.` | The archive is on the drive, not checked yet |
 | `Its SHA-256 is the one that the indexer holds for this archive: HASH.` | The archive is the one expected, and its `bitcoind` is kept |
 | `The node of the indexer is the bitcoind of --bitcoind: PATH.`, `… of the PATH: PATH.`, `… that the indexer downloaded: PATH.` | Each start with a node of the indexer: the program that it runs |
@@ -812,6 +831,8 @@ It prints these on its standard error, and ends with the exit code 1:
 | `This machine has Bitcoin Core, PATH, and the indexer cannot ask whether you run a node of NET with it: its standard input is not a terminal. Give --node DIR to use a node that you run, with its data folder, or --node-data DIR to have the indexer run a node of its own in DIR.` | The indexer would ask about the `bitcoind` of the `PATH`, and has no terminal |
 | `The drive of DIR has N GB free. …`, `The drive of DIR has N GB free, and …` | The drive is too small for the node of the indexer, for the first build, or for both: "Room on the drive" |
 | `The option --bitcoind names no program that this user can run: PATH.` | No such file, or a file that is no program |
+| `Nothing was downloaded. Install Bitcoin Core 32.1 yourself, and give its program with --bitcoind PATH.` | The answer to `Download it? [Y/n]` was not a yes |
+| `The machine has no bitcoind, and the indexer cannot ask whether to download Bitcoin Core 32.1: its standard input is not a terminal. Start the indexer once in a terminal to answer, or install Bitcoin Core 32.1 yourself and give its program with --bitcoind PATH.` | The indexer would ask before a download, and has no terminal |
 | `The indexer knows no archive of Bitcoin Core 32.1 for this machine (ARCH). Install Bitcoin Core 32.1 yourself, and give its program with --bitcoind PATH.` | The machine has no `bitcoind`, and is not x86-64, 64-bit ARM or 64-bit RISC-V |
 | `The archive of Bitcoin Core cannot be downloaded from URL: WHY. Install Bitcoin Core yourself and give its program with --bitcoind PATH, or try again.` | The download failed |
 | `The archive from URL has the SHA-256 FOUND, and the indexer holds EXPECTED for it: it is not the release that the indexer knows. Nothing of it was kept.` | The archive is not the one that the indexer expects: "The Bitcoin Core that the indexer downloads" |

@@ -64,10 +64,6 @@ spec = do
         `shouldBe` "This machine has Bitcoin Core: /usr/bin/bitcoind. If you run a node of btcreg with it, the indexer uses that node only when asked: --node DIR does that, with the data folder of the node.\n\
                    \Without it, the indexer runs a node of its own, with its files in /home/u/index/node, on a new chain.\n\
                    \Run a node of its own? [y/N] "
-    it "takes y and yes for a yes, in any case" $
-      map saysYes ["y", "Y", "yes", "YES", " y "] `shouldBe` [True, True, True, True, True]
-    it "takes anything else for a no, the empty answer too" $
-      map saysYes ["", "n", "N", "no", "yy", "ok"] `shouldBe` [False, False, False, False, False, False]
     it "says after a no how to use the node whose files are there" $
       refusal (Files "/home/u/.bitcoin") `shouldBe` "Nothing was started. To use your node, start the indexer with --node /home/u/.bitcoin."
     it "says after a no how to use a node whose folder it does not know" $

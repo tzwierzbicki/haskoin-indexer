@@ -14,7 +14,8 @@
 -- ("Haskoin.Indexer.Managed.Node"). Before the first start of that node,
 -- it asks the user when the machine shows that the user has a node
 -- already ("Haskoin.Indexer.Managed.Choice"), finds or downloads
--- the program @bitcoind@ ("Haskoin.Indexer.Managed.Fetch"), and refuses a
+-- the program @bitcoind@, after a question before a download
+-- ("Haskoin.Indexer.Managed.Fetch"), and refuses a
 -- drive that is too small ("Haskoin.Indexer.Managed.Room"). It then
 -- starts the node, waits until the node has the chain when the index is
 -- still to build ("Haskoin.Indexer.Managed.Sync"), and goes on as with a
@@ -80,12 +81,13 @@ import Haskoin.Indexer.Follow.Loop (followLoop)
 import Haskoin.Indexer.Follow.Node (newNode, withNodeTiming)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Build.Drive (freeBytes)
-import Haskoin.Indexer.Managed.Choice (Facts (..), FirstStart (..), NodeChoice (..), cannotAsk, firstStart, nodeChoice, question, refusal, saysYes)
+import Haskoin.Indexer.Managed.Answer (saysYes, saysYesOrNothing)
+import Haskoin.Indexer.Managed.Choice (Facts (..), FirstStart (..), NodeChoice (..), cannotAsk, firstStart, nodeChoice, question, refusal)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
-import Haskoin.Indexer.Managed.Fetch (bitcoindPath, describeBitcoind, describeFetchFailure, fetchBitcoind, findBitcoind, ownBitcoind)
+import Haskoin.Indexer.Managed.Fetch (bitcoindPath, cannotAskDownload, describeBitcoind, describeFetchFailure, downloadQuestion, downloadRefused, fetchBitcoind, findBitcoind, ownBitcoind)
 import Haskoin.Indexer.Managed.Fetch qualified as Fetch
 import Haskoin.Indexer.Managed.Node (NodeEvent (..), describeNodeEvent, describeStartFailure, nodePorts, withManagedNode)
-import Haskoin.Indexer.Managed.Release (Archive (..), archiveFor, releaseName)
+import Haskoin.Indexer.Managed.Release (Archive (..), archiveFor, megabytes, releaseName)
 import Haskoin.Indexer.Managed.Room (Drives (..), shortOf)
 import Haskoin.Indexer.Managed.Sync (ChainState (..), awaitChain, readiness)
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
@@ -168,9 +170,7 @@ ownNode options logLock home index onSignal = do
     Start -> pure ()
     CannotAsk sign -> failWith (cannotAsk network sign)
     Ask sign -> do
-      putStr (question network sign folder) >> hFlush stdout
-      -- An input that ends is no answer
-      answer <- getLine `catchIOError` const (pure "")
+      answer <- ask (question network sign folder)
       unless (saysYes answer) (failWith (refusal sign))
   -- Before anything is downloaded
   first <- not <$> hasBlockFiles (blocksPath network folder)
@@ -225,14 +225,30 @@ bitcoindFor options own =
     Right Nothing -> case archiveFor arch of
       Nothing -> failWith ("The indexer knows no archive of Bitcoin Core " <> releaseName <> " for this machine (" <> arch <> "). Install Bitcoin Core " <> releaseName <> " yourself, and give its program with --bitcoind PATH.")
       Just archive -> do
-        putStrLn ("The machine has no bitcoind: downloading Bitcoin Core " <> archive.release <> " from " <> archive.url <> ".")
+        terminal <- hIsTerminalDevice stdin
+        unless terminal (failWith (cannotAskDownload archive))
+        -- The end of the input is not the Enter key: no download
+        answer <- maybe "no" id <$> askLine (downloadQuestion archive kept)
+        unless (saysYesOrNothing answer) (failWith (downloadRefused archive))
+        putStrLn ("Downloading Bitcoin Core " <> archive.release <> ".")
         manager <- newTlsManager
-        let downloaded size = putStrLn ("Downloaded " <> show (size `div` 1000000) <> " MB.")
+        let downloaded size = putStrLn ("Downloaded " <> show (megabytes size) <> " MB.")
         fetchBitcoind manager archive kept downloaded >>= either (failWith . describeFetchFailure) pure
         putStrLn ("Its SHA-256 is the one that the indexer holds for this archive: " <> archive.sha256 <> ".")
         kept <$ putStrLn (describeBitcoind (Fetch.Downloaded kept))
   where
     kept = ownBitcoind own
+
+-- | Asks a question on the standard output, and reads the answer on the
+-- same line: 'Nothing' when the input ends before an answer.
+askLine :: String -> IO (Maybe String)
+askLine text = do
+  putStr text >> hFlush stdout
+  (Just <$> getLine) `catchIOError` const (pure Nothing)
+
+-- | Asks a question whose answer is a no when none comes.
+ask :: String -> IO String
+ask text = maybe "" id <$> askLine text
 
 -- | The room on the drives of the data folder of the node and of the
 -- folder of the index, which may not be there yet: the room of the

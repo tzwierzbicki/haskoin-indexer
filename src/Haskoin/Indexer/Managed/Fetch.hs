@@ -19,6 +19,18 @@
 -- downloaded before. The user's choice comes first, and a program that
 -- the system installed, and keeps up to date, before a download.
 --
+-- == The question
+--
+-- A program that downloads another program, and then runs it, should
+-- say so first. Before a download the indexer asks, with what it would
+-- download, from where, how much, where it keeps the program, and the
+-- hash that it holds ('downloadQuestion'). The Enter key alone is a yes:
+-- a user with no @bitcoind@ who starts the indexer wants its node, and
+-- has no other way to get one than to install Bitcoin Core. A program
+-- with no terminal cannot ask, and downloads nothing: it ends with what
+-- to do ('cannotAskDownload'). No option answers the question in
+-- advance: @--bitcoind@ names a program that the user installed.
+--
 -- == The download
 --
 -- 'fetchBitcoind' downloads the archive of the release
@@ -43,6 +55,11 @@ module Haskoin.Indexer.Managed.Fetch
     findBitcoind,
     ownBitcoind,
 
+    -- * The question before a download
+    downloadQuestion,
+    downloadRefused,
+    cannotAskDownload,
+
     -- * The download
     FetchFailure (..),
     describeFetchFailure,
@@ -59,7 +76,7 @@ import Data.Text qualified as T
 import Haskoin.Indexer.Build.Drive (removeIfThere)
 import Haskoin.Indexer.Kernel.Sha256 (sha256Pieces)
 import Haskoin.Indexer.Managed.Archive (tarFile)
-import Haskoin.Indexer.Managed.Release (Archive (..), releaseFolder)
+import Haskoin.Indexer.Managed.Release (Archive (..), megabytes, releaseFolder)
 import Haskoin.Util (encodeHex)
 import Network.HTTP.Client (HttpException (..), HttpExceptionContent (..), Manager, brRead, parseRequest, responseBody, responseStatus, withResponse)
 import Network.HTTP.Types.Status (statusCode)
@@ -112,6 +129,26 @@ findBitcoind given own = case given of
     canRun path = do
       exists <- doesFileExist path
       if exists then executable <$> getPermissions path else pure False
+
+-- | The question before a download, given the archive and where the
+-- indexer would keep its @bitcoind@. The answer is read on the same
+-- line, and the empty answer is a yes.
+downloadQuestion :: Archive -> FilePath -> String
+downloadQuestion archive kept =
+  unlines
+    [ "The machine has no bitcoind. The indexer can download Bitcoin Core " <> archive.release <> " for its node: " <> show (megabytes archive.size) <> " MB, from " <> archive.url <> ".",
+      "It keeps bitcoind in " <> kept <> ", and only when the archive has the SHA-256 " <> archive.sha256 <> "."
+    ]
+    <> "Download it? [Y/n] "
+
+-- | What the indexer says after a no to the download of an archive.
+downloadRefused :: Archive -> String
+downloadRefused archive = "Nothing was downloaded. Install Bitcoin Core " <> archive.release <> " yourself, and give its program with --bitcoind PATH."
+
+-- | What the indexer says when it should ask before the download of an
+-- archive, and has no terminal.
+cannotAskDownload :: Archive -> String
+cannotAskDownload archive = "The machine has no bitcoind, and the indexer cannot ask whether to download Bitcoin Core " <> archive.release <> ": its standard input is not a terminal. Start the indexer once in a terminal to answer, or install Bitcoin Core " <> archive.release <> " yourself and give its program with --bitcoind PATH."
 
 -- | Why a download kept no program.
 data FetchFailure
