@@ -7,7 +7,7 @@ module Haskoin.Indexer.Managed.ChoiceSpec (spec) where
 
 import Haskoin.Indexer.CommandLine (readLine)
 import Haskoin.Indexer.Managed.Choice
-import Haskoin.Network.Constants (btc)
+import Haskoin.Network.Constants (btc, btcRegTest)
 import Test.Hspec
 
 spec :: Spec
@@ -28,30 +28,53 @@ spec = do
     it "has no RPC to name when the indexer runs it" $
       (readLine ["--node-rpc", "http://127.0.0.1:8332"] >>= nodeChoice) `shouldBe` Left "The option --node-rpc needs --node DIR: it gives the RPC of a node that you run. The indexer reaches the node that it runs itself with no option."
   describe "the first start of a node of the indexer" $ do
-    it "needs no question on a machine with no other node" $
-      ((`firstStart` Facts {started = False, theirs = False, terminal = True}) <$> readLine []) `shouldBe` Right Start
+    it "needs no question on a machine with no node and no bitcoind" $
+      ((`firstStart` Facts {started = False, files = Nothing, program = Nothing, terminal = True}) <$> readLine []) `shouldBe` Right Start
     it "asks when another node has its files in the default folder of Bitcoin Core" $
-      ((`firstStart` Facts {started = False, theirs = True, terminal = True}) <$> readLine []) `shouldBe` Right Ask
+      ((`firstStart` Facts {started = False, files = Just "/home/u/.bitcoin", program = Nothing, terminal = True}) <$> readLine [])
+        `shouldBe` Right (Ask (Files "/home/u/.bitcoin"))
+    it "asks when the PATH has a bitcoind, whatever folders are there" $
+      ((`firstStart` Facts {started = False, files = Nothing, program = Just "/usr/bin/bitcoind", terminal = True}) <$> readLine [])
+        `shouldBe` Right (Ask (Program "/usr/bin/bitcoind"))
+    it "asks for the files, whose folder it can name, when it finds both the files and a bitcoind" $
+      ((`firstStart` Facts {started = False, files = Just "/home/u/.bitcoin", program = Just "/usr/bin/bitcoind", terminal = True}) <$> readLine [])
+        `shouldBe` Right (Ask (Files "/home/u/.bitcoin"))
     it "cannot ask without a terminal" $
-      ((`firstStart` Facts {started = False, theirs = True, terminal = False}) <$> readLine []) `shouldBe` Right CannotAsk
+      ((`firstStart` Facts {started = False, files = Nothing, program = Just "/usr/bin/bitcoind", terminal = False}) <$> readLine [])
+        `shouldBe` Right (CannotAsk (Program "/usr/bin/bitcoind"))
     it "asks nothing once the indexer has started its node before" $
-      ((`firstStart` Facts {started = True, theirs = True, terminal = False}) <$> readLine []) `shouldBe` Right Start
+      ((`firstStart` Facts {started = True, files = Just "/home/u/.bitcoin", program = Just "/usr/bin/bitcoind", terminal = False}) <$> readLine []) `shouldBe` Right Start
     it "asks nothing when --node-data says where the node of the indexer goes" $
-      ((`firstStart` Facts {started = False, theirs = True, terminal = False}) <$> readLine ["--node-data", "/d"]) `shouldBe` Right Start
+      ((`firstStart` Facts {started = False, files = Just "/home/u/.bitcoin", program = Just "/usr/bin/bitcoind", terminal = False}) <$> readLine ["--node-data", "/d"]) `shouldBe` Right Start
     it "asks nothing when --bitcoind gives the program of the node of the indexer" $
-      ((`firstStart` Facts {started = False, theirs = True, terminal = True}) <$> readLine ["--bitcoind", "/b"]) `shouldBe` Right Start
+      ((`firstStart` Facts {started = False, files = Nothing, program = Just "/usr/bin/bitcoind", terminal = True}) <$> readLine ["--bitcoind", "/usr/bin/bitcoind"]) `shouldBe` Right Start
   describe "the question" $ do
     it "names the node that is there, the option that uses it, and where the node of the indexer would go" $
-      question btc "/home/u/.bitcoin" "/home/u/.haskoin-indexer/btc/node"
+      question btc (Files "/home/u/.bitcoin") "/home/u/.haskoin-indexer/btc/node"
         `shouldBe` "A node of btc has its files in /home/u/.bitcoin. The indexer uses a node that you run only when asked: --node /home/u/.bitcoin does that.\n\
                    \Without it, the indexer runs a node of its own, with its files in /home/u/.haskoin-indexer/btc/node, which downloads the whole chain.\n\
+                   \Run a node of its own? [y/N] "
+    it "names the bitcoind of the PATH, and the option for a node whose folder it does not know" $
+      question btc (Program "/usr/bin/bitcoind") "/home/u/.haskoin-indexer/btc/node"
+        `shouldBe` "This machine has Bitcoin Core: /usr/bin/bitcoind. If you run a node of btc with it, the indexer uses that node only when asked: --node DIR does that, with the data folder of the node.\n\
+                   \Without it, the indexer runs a node of its own, with its files in /home/u/.haskoin-indexer/btc/node, which downloads the whole chain.\n\
+                   \Run a node of its own? [y/N] "
+    it "promises no download on regtest, where the node of the indexer starts a new chain" $
+      question btcRegTest (Program "/usr/bin/bitcoind") "/home/u/index/node"
+        `shouldBe` "This machine has Bitcoin Core: /usr/bin/bitcoind. If you run a node of btcreg with it, the indexer uses that node only when asked: --node DIR does that, with the data folder of the node.\n\
+                   \Without it, the indexer runs a node of its own, with its files in /home/u/index/node, on a new chain.\n\
                    \Run a node of its own? [y/N] "
     it "takes y and yes for a yes, in any case" $
       map saysYes ["y", "Y", "yes", "YES", " y "] `shouldBe` [True, True, True, True, True]
     it "takes anything else for a no, the empty answer too" $
       map saysYes ["", "n", "N", "no", "yy", "ok"] `shouldBe` [False, False, False, False, False, False]
-    it "says after a no how to use the node that is there" $
-      refusal "/home/u/.bitcoin" `shouldBe` "Nothing was started. To use your node, start the indexer with --node /home/u/.bitcoin."
-    it "gives the two options to a program that cannot ask" $
-      cannotAsk btc "/home/u/.bitcoin"
+    it "says after a no how to use the node whose files are there" $
+      refusal (Files "/home/u/.bitcoin") `shouldBe` "Nothing was started. To use your node, start the indexer with --node /home/u/.bitcoin."
+    it "says after a no how to use a node whose folder it does not know" $
+      refusal (Program "/usr/bin/bitcoind") `shouldBe` "Nothing was started. To use your node, start the indexer with --node DIR, the data folder of the node."
+    it "gives the two options to a program that cannot ask about the files of a node" $
+      cannotAsk btc (Files "/home/u/.bitcoin")
         `shouldBe` "A node of btc has its files in /home/u/.bitcoin, and the indexer cannot ask whether to use it: its standard input is not a terminal. Give --node /home/u/.bitcoin to use that node, or --node-data DIR to have the indexer run a node of its own in DIR."
+    it "gives the two options to a program that cannot ask about the bitcoind of the PATH" $
+      cannotAsk btc (Program "/usr/bin/bitcoind")
+        `shouldBe` "This machine has Bitcoin Core, /usr/bin/bitcoind, and the indexer cannot ask whether you run a node of btc with it: its standard input is not a terminal. Give --node DIR to use a node that you run, with its data folder, or --node-data DIR to have the indexer run a node of its own in DIR."

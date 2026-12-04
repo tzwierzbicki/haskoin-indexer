@@ -12,8 +12,8 @@
 --
 -- __The node.__ Without @--node@, the indexer runs a node of its own
 -- ("Haskoin.Indexer.Managed.Node"). Before the first start of that node,
--- it asks the user when another node has its files in the default folder
--- of Bitcoin Core ("Haskoin.Indexer.Managed.Choice"), finds or downloads
+-- it asks the user when the machine shows that the user has a node
+-- already ("Haskoin.Indexer.Managed.Choice"), finds or downloads
 -- the program @bitcoind@ ("Haskoin.Indexer.Managed.Fetch"), and refuses a
 -- drive that is too small ("Haskoin.Indexer.Managed.Room"). It then
 -- starts the node, waits until the node has the chain when the index is
@@ -104,7 +104,7 @@ import Network.Wai.Handler.Warp qualified as Warp
 import Haskoin.Indexer.Options (Options (..), blocksPath, buildCoresOn, cookiePath, readOptions, rpcAddressOf, serverCoresOn)
 import Paths_haskoin_indexer (version)
 import Progress (eventLine, progressLine)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getHomeDirectory, listDirectory, makeAbsolute)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getHomeDirectory, listDirectory, makeAbsolute)
 import System.Exit (exitFailure)
 import System.FilePath (dropTrailingPathSeparator, takeDirectory, (</>))
 import System.IO (BufferMode (..), hFlush, hIsTerminalDevice, hPutStrLn, hSetBuffering, stderr, stdin, stdout)
@@ -162,15 +162,16 @@ ownNode options logLock home index onSignal = do
   folder <- dropTrailingPathSeparator <$> canonicalizePath (fromMaybe (index </> "node") options.nodeData)
   let theirs = home </> ".bitcoin"
       network = options.network
-  facts <- Facts <$> doesDirectoryExist folder <*> hasBlockFiles (blocksPath network theirs) <*> hIsTerminalDevice stdin
+  hasFiles <- hasBlockFiles (blocksPath network theirs)
+  facts <- Facts <$> doesDirectoryExist folder <*> pure (if hasFiles then Just theirs else Nothing) <*> findExecutable "bitcoind" <*> hIsTerminalDevice stdin
   case firstStart options facts of
     Start -> pure ()
-    CannotAsk -> failWith (cannotAsk network theirs)
-    Ask -> do
-      putStr (question network theirs folder) >> hFlush stdout
+    CannotAsk sign -> failWith (cannotAsk network sign)
+    Ask sign -> do
+      putStr (question network sign folder) >> hFlush stdout
       -- An input that ends is no answer
       answer <- getLine `catchIOError` const (pure "")
-      unless (saysYes answer) (failWith (refusal theirs))
+      unless (saysYes answer) (failWith (refusal sign))
   -- Before anything is downloaded
   first <- not <$> hasBlockFiles (blocksPath network folder)
   when first $ do

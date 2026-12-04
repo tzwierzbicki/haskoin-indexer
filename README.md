@@ -158,7 +158,9 @@ the one for 64-bit RISC-V
 
 To have no download at all, install Bitcoin Core 32.1 yourself: the
 indexer takes the `bitcoind` of the `PATH`, or the one of `--bitcoind
-PATH`. With `--node DIR` it runs no node, and downloads nothing.
+PATH`. With a `bitcoind` on the `PATH`, the indexer asks once whether to
+run a node of its own ("What a start does"); `--bitcoind PATH` is an
+answer. With `--node DIR` it runs no node, and downloads nothing.
 
 ## The node that the indexer runs
 
@@ -167,9 +169,10 @@ install nothing and write no `bitcoin.conf`.
 
 ### What a start does
 
-1. **It asks, when the machine has a node already.** When a node of the
-   network has its block files in `~/.bitcoin`, the default folder of
-   Bitcoin Core, the indexer does not start a second node without a word:
+1. **It asks, when the machine may have a node already.** The indexer
+   does not start a second node without a word in two cases. In the
+   first, a node of the network has its block files in `~/.bitcoin`, the
+   default folder of Bitcoin Core:
 
    ```console
    $ haskoin-indexer
@@ -178,13 +181,27 @@ install nothing and write no `bitcoin.conf`.
    Run a node of its own? [y/N]
    ```
 
+   In the second, the `PATH` has a `bitcoind`: you may run a node whose
+   files are elsewhere, where the indexer cannot find them, such as a
+   node installed from a package, or one with a `-datadir`:
+
+   ```console
+   $ haskoin-indexer
+   This machine has Bitcoin Core: /usr/local/bin/bitcoind. If you run a node of btc with it, the indexer uses that node only when asked: --node DIR does that, with the data folder of the node.
+   Without it, the indexer runs a node of its own, with its files in /home/u/.haskoin-indexer/btc/node, which downloads the whole chain.
+   Run a node of its own? [y/N]
+   ```
+
    `y` or `yes` goes on. Any other answer starts nothing, and ends the
    program with `Nothing was started. To use your node, start the indexer
-   with --node /home/u/.bitcoin.` The indexer asks once: not when
-   `--node-data` or `--bitcoind` say that you want its node, and not once
-   the folder of its node is there. A program with no terminal, such as a
-   service, cannot ask: it ends with a line that names the two options,
-   `--node` and `--node-data`.
+   with --node /home/u/.bitcoin.`, or `with --node DIR, the data folder of
+   the node.` The indexer asks once: not when `--node-data` or
+   `--bitcoind` say that you want its node, and not once the folder of
+   its node is there. A program with no terminal, such as a service,
+   cannot ask: it ends with a line that names the two options, `--node`
+   and `--node-data`. The rule is the same on every network: on regtest
+   the question says `on a new chain` in the place of `which downloads
+   the whole chain`.
 2. **It checks the room on the drive**, before the first start of its
    node: "Room on the drive".
 3. **It finds `bitcoind`**: the program of `--bitcoind PATH`, or the
@@ -202,11 +219,12 @@ install nothing and write no `bitcoin.conf`.
 6. **It builds the index, and serves**, as with a node that you run:
    "Run".
 
-A first start on testnet4, from nothing:
+A first start on testnet4, from nothing, with a program that the option
+names, so that the indexer asks nothing:
 
 ```console
-$ haskoin-indexer --net btctest4
-The node of the indexer is the bitcoind of the PATH: /usr/local/bin/bitcoind.
+$ haskoin-indexer --net btctest4 --bitcoind /usr/local/bin/bitcoind
+The node of the indexer is the bitcoind of --bitcoind: /usr/local/bin/bitcoind.
 Starting the node of the indexer, with its files in /home/u/.haskoin-indexer/btctest4/node.
 The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.
 The node has checked 0% of the chain: blocks 0 to 0, and the headers to 3801.
@@ -544,10 +562,14 @@ the program says so, looks at the node's files every 5 seconds for new
 blocks meanwhile, and connects again by itself.
 
 A first start on regtest, where the indexer runs its node, on a machine
-with a `bitcoind` on its `PATH`:
+with a `bitcoind` on its `PATH`. The indexer asks first, and the answer
+here is `y`:
 
 ```console
 $ haskoin-indexer --net btcreg --dir index
+This machine has Bitcoin Core: /usr/local/bin/bitcoind. If you run a node of btcreg with it, the indexer uses that node only when asked: --node DIR does that, with the data folder of the node.
+Without it, the indexer runs a node of its own, with its files in /home/u/index/node, on a new chain.
+Run a node of its own? [y/N] y
 The node of the indexer is the bitcoind of the PATH: /usr/local/bin/bitcoind.
 Starting the node of the indexer, with its files in /home/u/index/node.
 Building the index in index from the block files in /home/u/index/node/regtest/blocks.
@@ -747,7 +769,7 @@ The program prints these lines on its standard output:
 
 | Line | When |
 |---|---|
-| `A node of NET has its files in DIR. …`, `Run a node of its own? [y/N]` | The indexer is about to start its first node, and a node of the network has its files in `~/.bitcoin`: "What a start does" |
+| `A node of NET has its files in DIR. …`, `This machine has Bitcoin Core: PATH. …`, each with `Run a node of its own? [y/N]` | The indexer is about to start its first node, and a node of the network has its files in `~/.bitcoin`, or the `PATH` has a `bitcoind`: "What a start does" |
 | `The machine has no bitcoind: downloading Bitcoin Core 32.1 from URL.` | The indexer runs its node, and finds no `bitcoind` |
 | `Downloaded N MB.` | The archive is on the drive, not checked yet |
 | `Its SHA-256 is the one that the indexer holds for this archive: HASH.` | The archive is the one expected, and its `bitcoind` is kept |
@@ -785,8 +807,9 @@ It prints these on its standard error, and ends with the exit code 1:
 | `The option --node-rpc is wrong: WHY.` | The address of the RPC cannot be read |
 | `The options --node and --node-data cannot be given together: …`, `The options --node and --bitcoind cannot be given together: …` | `--node` names a node that you run, and the other option is for the node that the indexer runs |
 | `The option --node-rpc needs --node DIR: …` | The indexer reaches the node that it runs with no option |
-| `Nothing was started. To use your node, start the indexer with --node DIR.` | The answer to `Run a node of its own? [y/N]` was not a yes |
-| `A node of NET has its files in DIR, and the indexer cannot ask whether to use it: its standard input is not a terminal. Give --node DIR to use that node, or --node-data DIR to have the indexer run a node of its own in DIR.` | The indexer would ask, and has no terminal |
+| `Nothing was started. To use your node, start the indexer with --node DIR.`, with the folder of the node, or with `, the data folder of the node.` when the indexer does not know it | The answer to `Run a node of its own? [y/N]` was not a yes |
+| `A node of NET has its files in DIR, and the indexer cannot ask whether to use it: its standard input is not a terminal. Give --node DIR to use that node, or --node-data DIR to have the indexer run a node of its own in DIR.` | The indexer would ask about the files in `~/.bitcoin`, and has no terminal |
+| `This machine has Bitcoin Core, PATH, and the indexer cannot ask whether you run a node of NET with it: its standard input is not a terminal. Give --node DIR to use a node that you run, with its data folder, or --node-data DIR to have the indexer run a node of its own in DIR.` | The indexer would ask about the `bitcoind` of the `PATH`, and has no terminal |
 | `The drive of DIR has N GB free. …`, `The drive of DIR has N GB free, and …` | The drive is too small for the node of the indexer, for the first build, or for both: "Room on the drive" |
 | `The option --bitcoind names no program that this user can run: PATH.` | No such file, or a file that is no program |
 | `The indexer knows no archive of Bitcoin Core 32.1 for this machine (ARCH). Install Bitcoin Core 32.1 yourself, and give its program with --bitcoind PATH.` | The machine has no `bitcoind`, and is not x86-64, 64-bit ARM or 64-bit RISC-V |

@@ -1949,12 +1949,25 @@ block is old, and has nothing to download: the wait is over at once for
 it. Only a first build waits. With an index, the indexer serves while the
 node catches up, and `/health` says how old its best block is.
 
-**The question.** `firstStart` decides from three facts whether the
-indexer starts its first node without a word: the folder of its node is
-not there, no option asks for its node (`--node-data`, `--bitcoind`), and
-a node of the network has block files in `~/.bitcoin`. It then asks `Run
-a node of its own? [y/N]`, and takes anything but a yes for a no. With no
-terminal it cannot ask, and stops with the two options.
+**The question.** `firstStart` decides whether the indexer starts its
+first node without a word. It asks when the folder of its node is not
+there, no option asks for its node (`--node-data`, `--bitcoind`), and
+the machine shows one of two signs of a node of the user: a node of the
+network has block files in `~/.bitcoin`, or the `PATH` has a `bitcoind`.
+The second sign is the wider one. It holds for a node whose files the
+indexer cannot find, such as one installed from a package, with its
+files in `/var/lib/bitcoind` and another user, or one with a `-datadir`,
+and for a node that is stopped. Its price is one question to a user who
+installed Bitcoin Core for the indexer alone, and a stop at the first
+start of a service on such a machine, until an option answers. A look at
+the processes that run was the alternative: it misses a node that is
+stopped, and adds only a node started by a path that is not on the
+`PATH`. The first sign is kept because the indexer can then name the
+folder to give. The indexer asks `Run a node of its own? [y/N]`, and
+takes anything but a yes for a no. With no terminal it cannot ask, and
+stops with the two options. The rule is the same on every network: a
+second regtest node costs nothing, but a rule with an exception is
+harder to tell.
 
 **The room.** Before the first start of its node, the indexer refuses a
 drive with less room than the network took when it was measured
@@ -2015,7 +2028,11 @@ package for one file of one archive.
   machine ran the indexer.
 - **The question**, on a machine with a testnet4 node in `~/.bitcoin`: a
   no started nothing, a yes started a node that downloaded from the
-  network, and a start with no terminal ended with the two options.
+  network, and a start with no terminal ended with the two options. On
+  the same machine, whose `PATH` has a `bitcoind`, a start on regtest
+  asked for that program: a no and an empty answer started nothing, a
+  yes started the node, and the next start asked nothing. `--node-data`,
+  `--bitcoind`, and a `PATH` with no `bitcoind` asked nothing.
 
 Not tried: a node of mainnet that the indexer runs. The machine of the
 trials has not the room for a second chain. The parts that differ from
@@ -3570,7 +3587,7 @@ transactions, can take `+RTS -qn4`.
    downloads Bitcoin Core 32.1 and checks the SHA-256 that its source
    holds; the README gives the steps to check that hash against the
    signatures of the release. When a node of the network has its files
-   in `~/.bitcoin` and no option chose, it asks before it starts a
-   second one. `--node DIR` keeps the way of before: a node that the
-   user runs. "The node that the indexer runs" gives the design, what
-   was rejected, and what was tried.
+   in `~/.bitcoin`, or the `PATH` has a `bitcoind`, and no option chose,
+   it asks before it starts a second one. `--node DIR` keeps the way of
+   before: a node that the user runs. "The node that the indexer runs"
+   gives the design, what was rejected, and what was tried.

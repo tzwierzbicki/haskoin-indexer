@@ -25,8 +25,8 @@ tried are in `architecture.md`, "The node that the indexer runs".
 ## Trials
 
 - The program asks before a first start when `~/.bitcoin` has block
-  files of the network, and stops without a terminal: give `--node-data`
-  in a script. To answer the question: `printf 'y\n' | script -qec
+  files of the network or the `PATH` has a `bitcoind`, as on this
+  machine, and stops without a terminal: give `--node-data` in a script. To answer the question: `printf 'y\n' | script -qec
   "BIN ..." /dev/null`.
 - The download for real: `env HOME=SCRATCH PATH=/usr/bin:/bin BIN --net
   btcreg --dir DIR`. It keeps `SCRATCH/.haskoin-indexer/bitcoin-core-32.1/

@@ -146,6 +146,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `--bitcoind` or of the `PATH`, or downloads Bitcoin Core 32.1 from
   bitcoincore.org and keeps it only when the archive has the SHA-256
   that the source holds. It asks before it starts a node on a machine
-  that has one in `~/.bitcoin`, and refuses a drive that is too small.
+  that has one in `~/.bitcoin` or a `bitcoind` on its `PATH`, and
+  refuses a drive that is too small.
   `--node DIR` now names a node that the user runs, and has no default;
   `--node-data DIR` gives the folder of the node that the indexer runs.

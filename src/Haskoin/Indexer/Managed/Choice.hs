@@ -29,11 +29,22 @@
 -- 'firstStart' then says whether the indexer may start a node of its
 -- own without a word. It may not when all of this holds: it has never
 -- started one in this folder, no option says that the user wants one
--- (@--node-data@ or @--bitcoind@), and a node of the network has its
--- files in the default folder of Bitcoin Core. The indexer then asks,
--- and takes any answer but yes for a no, as the question says with
--- @[y\/N]@. A program with no terminal cannot ask, and stops with the
--- two options to choose from.
+-- (@--node-data@ or @--bitcoind@), and the machine shows a 'Sign' that
+-- the user has a node. There are two signs: a node of the network has
+-- its block files in the default folder of Bitcoin Core, or the @PATH@
+-- has a @bitcoind@. The second is the wider one. It also holds for a
+-- node whose files are elsewhere, such as one installed from a package,
+-- which the indexer cannot find, and for a node that is stopped. Its
+-- price is one question to a user who installed Bitcoin Core for the
+-- indexer alone. The first sign is kept for a node whose program is not
+-- on the @PATH@, and because the indexer can then name the folder to
+-- give.
+--
+-- The indexer then asks, and takes any answer but yes for a no, as the
+-- question says with @[y\/N]@. A program with no terminal cannot ask,
+-- and stops with the two options to choose from. The rule is the same
+-- for every network: on regtest a second node costs nothing, but a rule
+-- with an exception is harder to tell.
 module Haskoin.Indexer.Managed.Choice
   ( -- * From the options
     NodeChoice (..),
@@ -41,6 +52,7 @@ module Haskoin.Indexer.Managed.Choice
 
     -- * The first start of a node of the indexer
     FirstStart (..),
+    Sign (..),
     Facts (..),
     firstStart,
     question,
@@ -51,7 +63,9 @@ module Haskoin.Indexer.Managed.Choice
 where
 
 import Data.Char (isSpace, toLower)
+import Control.Applicative ((<|>))
 import Haskoin.Indexer.Options (Options (..))
+import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Network (..))
 
 -- | The node of the indexer.
@@ -79,10 +93,19 @@ nodeChoice options = case options.node of
 data FirstStart
   = -- | it starts the node
     Start
-  | -- | it asks first
-    Ask
-  | -- | it should ask, and cannot
-    CannotAsk
+  | -- | it asks first, for this sign
+    Ask !Sign
+  | -- | it should ask, for this sign, and cannot
+    CannotAsk !Sign
+  deriving (Eq, Show)
+
+-- | A sign that the user has a node already.
+data Sign
+  = -- | A node of the network has its block files in this folder, the
+    -- default data folder of Bitcoin Core.
+    Files !FilePath
+  | -- | the @PATH@ has this @bitcoind@
+    Program !FilePath
   deriving (Eq, Show)
 
 -- | What the indexer finds on the machine before it starts a node of its
@@ -90,46 +113,59 @@ data FirstStart
 data Facts = Facts
   { -- | whether the data folder of its node is there: it started one before
     started :: !Bool,
-    -- | whether a node of the network has its block files in the default
-    -- data folder of Bitcoin Core
-    theirs :: !Bool,
+    -- | The default data folder of Bitcoin Core, when a node of the
+    -- network has its block files there.
+    files :: !(Maybe FilePath),
+    -- | the @bitcoind@ of the @PATH@, if any
+    program :: !(Maybe FilePath),
     -- | whether the standard input is a terminal
     terminal :: !Bool
   }
   deriving (Eq, Show)
 
 -- | Whether the indexer starts a node of its own at once, or asks: see
--- the head of the module.
+-- the head of the module. Of the two signs, the files come first: the
+-- question then names the folder to give.
 firstStart :: Options -> Facts -> FirstStart
-firstStart options facts
-  | facts.started || wanted || not facts.theirs = Start
-  | facts.terminal = Ask
-  | otherwise = CannotAsk
+firstStart options facts = case (Files <$> facts.files) <|> (Program <$> facts.program) of
+  Just sign
+    | not (facts.started || wanted) -> if facts.terminal then Ask sign else CannotAsk sign
+  _ -> Start
   where
     wanted = any (/= Nothing) [options.nodeData, options.bitcoind]
 
--- | The question, given the network, the default data folder of Bitcoin
--- Core and the data folder of the node of the indexer. The answer is
--- read on the same line.
-question :: Network -> FilePath -> FilePath -> String
-question network theirs own =
+-- | The question, given the network, the sign and the data folder of the
+-- node of the indexer. The answer is read on the same line.
+question :: Network -> Sign -> FilePath -> String
+question network sign own =
   unlines
-    [ "A node of " <> network.name <> " has its files in " <> theirs <> ". The indexer uses a node that you run only when asked: --node " <> theirs <> " does that.",
-      "Without it, the indexer runs a node of its own, with its files in " <> own <> ", which downloads the whole chain."
+    [ case sign of
+        Files theirs -> "A node of " <> network.name <> " has its files in " <> theirs <> ". The indexer uses a node that you run only when asked: --node " <> theirs <> " does that."
+        Program path -> "This machine has Bitcoin Core: " <> path <> ". If you run a node of " <> network.name <> " with it, the indexer uses that node only when asked: --node DIR does that, with the data folder of the node.",
+      "Without it, the indexer runs a node of its own, with its files in " <> own <> ", " <> chain <> "."
     ]
     <> "Run a node of its own? [y/N] "
+  where
+    chain
+      | network == btcRegTest = "on a new chain"
+      | otherwise = "which downloads the whole chain"
 
 -- | Whether an answer to the question is a yes: @y@ or @yes@, in any
 -- case. Anything else is a no, the empty answer too.
 saysYes :: String -> Bool
 saysYes answer = map toLower (filter (not . isSpace) answer) `elem` ["y", "yes"]
 
--- | What the indexer says after a no, given the default data folder of
--- Bitcoin Core.
-refusal :: FilePath -> String
-refusal theirs = "Nothing was started. To use your node, start the indexer with --node " <> theirs <> "."
+-- | What the indexer says after a no, given the sign.
+refusal :: Sign -> String
+refusal = \case
+  Files theirs -> "Nothing was started. To use your node, start the indexer with --node " <> theirs <> "."
+  Program _ -> "Nothing was started. To use your node, start the indexer with --node DIR, the data folder of the node."
 
 -- | What the indexer says when it should ask and has no terminal, given
--- the default data folder of Bitcoin Core.
-cannotAsk :: Network -> FilePath -> String
-cannotAsk network theirs = "A node of " <> network.name <> " has its files in " <> theirs <> ", and the indexer cannot ask whether to use it: its standard input is not a terminal. Give --node " <> theirs <> " to use that node, or --node-data DIR to have the indexer run a node of its own in DIR."
+-- the network and the sign.
+cannotAsk :: Network -> Sign -> String
+cannotAsk network = \case
+  Files theirs -> "A node of " <> network.name <> " has its files in " <> theirs <> ", and the indexer cannot ask whether to use it: its standard input is not a terminal. Give --node " <> theirs <> " to use that node, or " <> own
+  Program path -> "This machine has Bitcoin Core, " <> path <> ", and the indexer cannot ask whether you run a node of " <> network.name <> " with it: its standard input is not a terminal. Give --node DIR to use a node that you run, with its data folder, or " <> own
+  where
+    own = "--node-data DIR to have the indexer run a node of its own in DIR."
