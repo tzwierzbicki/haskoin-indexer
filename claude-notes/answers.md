@@ -58,6 +58,15 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   wall time swung 30% with its reads; collector time and bytes did not.
 - `spendersFrom` keeps only the id and the inputs asked of each spender:
   kept whole, the 2,500 spenders of a payout held 1 GB.
+- An id by number comes from `Settled.Txs.idsOf` (the table of ids, one
+  read for each run of `nearRuns`), never from a read and a hash. Give
+  `Confirmed.ids` numbers near each other: one settled read spans the
+  lowest to the highest.
+- `inParallel` has a cost of its own: time it with items that do nothing.
+  `pooled` with a list in an `IORef` and a `Map` cost 373 ms for 200,000
+  items on 4 cores; a fetch-add counter and an array, 26 ms.
+- A probe that times a pure computation in rounds: pass the round into
+  it and compile with `-fno-full-laziness`, or GHC computes it once.
 - A small `ByteString` kept from many reads, even a `BS.copy`, is pinned
   and keeps the block of memory it shares with the reads: 4 GB of live
   data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
@@ -69,6 +78,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 - Never in the working tree: `rsync` the tree without `.stack-work` to
   the scratchpad, `stack build --bench --no-run-benchmarks` there; the
   binary is `$(stack path --dist-dir)/build/answers/answers`.
+- `answers ... time ROUNDS QUESTION` asks one question alone (a page, a
+  block with its ids, a transaction in full), for `+RTS -s` of it.
+- Cold runs raise the load to 8 to 10: the threads of the encrypted
+  drive (`kcryptd`), not another program.
 - `--cold` drops the pages of the index and of the node's files with
   `posix_fadvise`, which reads nothing and writes nothing. The smallest
   machine: `systemd-run --user --scope -q -p MemoryMax=8G -p

@@ -40,6 +40,9 @@ haskoin-store", and "The calls of the program" in "Following the chain".
   `known`; only the others go to `WORK/differences.txt`.
 - `--reuse --mempool-only` asks the stages of the mempool again on a kept
   WORK; a whole run took 13 minutes at a load of 1 to 3.
+- On 2026-12-04 each stage of the mempool gave one new difference, in
+  `/health`, with the programs before and after the table of ids:
+  haskoin-store counted 2 peers, the indexer 1, and the node listed 1.
 
 ## Measures
 

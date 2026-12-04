@@ -64,6 +64,7 @@ import Control.Monad.Trans.Class (lift)
 import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as BSS
 import Data.IntMap.Strict qualified as IntMap
+import Data.List (mapAccumL)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
@@ -71,11 +72,12 @@ import Data.Word (Word32, Word64)
 import Haskoin.Indexer.Files.Address.Join (Totals (..), joinTotals, newestOfBoth)
 import Haskoin.Indexer.Files.Address.Lookup (Found (..), Page (..), findAddress, historyNumbers, newest, spentOutputs, unspentOutputs)
 import Haskoin.Indexer.Files.Address.Record (Kind (..), Output (..), Start (..))
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), holdsTx)
 import Haskoin.Indexer.Node.BlockFiles (File)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Txs (SettledTx (..), readTx)
+import Haskoin.Indexer.Settled.Txs (SettledTx (..), idsOf, readTx)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
 import Haskoin.Transaction.Common (Tx (..), TxHash, TxOut (..))
@@ -117,13 +119,36 @@ settledHistory index records = newestOfBoth (pageIn index.addresses.recent recor
       Just (sorted, record) -> orDefect AddressFile =<< lift (historyNumbers sorted.file record page)
 
 -- | Transactions by their numbers, each by its id and its place in the
--- chain, in the order of the numbers.
+-- chain, in the order of the numbers. The place comes from the table of
+-- blocks, in memory, and the id from the table of ids: no transaction is
+-- read, and none is hashed ('idsOf'). The places are worked out on one
+-- thread while the ids are read on others: for the 200,000 newest
+-- transactions of the largest record of mainnet, on 4 cores and warm,
+-- 73 to 76 ms, against 93 to 99 ms one after the other. Each transaction
+-- was read from the node's files and hashed before the table of ids: 1.16
+-- s.
 txRefs :: Confirmed -> [Word32] -> Lookup [TxRef]
-txRefs confirmed = inParallel confirmed.index refOf
+txRefs confirmed numbers = do
+  -- The places on one thread while the ids are read on others
+  (ids, places) <- together (idsOf confirmed AddressFile numbers) (sequence (blockRefs confirmed numbers) >>= lift . evaluate . force)
+  pure (zipWith (\block txid -> TxRef {block, txid}) places ids)
+
+-- | The place in the chain of transactions by their numbers, in the order
+-- of the numbers: the height of the block and the index in it. The entry
+-- of a block serves the numbers after it that it holds: a page of a
+-- history has many transactions of one block. The 200,000 transactions
+-- above lie in 41,253 blocks: their places took 39 to 51 ms so, and 110
+-- to 137 ms with a search of the table and a decoded entry for each.
+blockRefs :: Confirmed -> [Word32] -> [Lookup BlockRef]
+blockRefs confirmed = snd . mapAccumL refOf Nothing
   where
-    refOf number = do
-      tx <- readTx confirmed AddressFile number
-      lift (evaluate (force TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}))
+    refOf before number = case before of
+      Just (height, entry) | holdsTx entry number -> (before, pure (BlockRef {height, position = number - entry.firstTx}))
+      _ -> case confirmed.heightOfTx number of
+        Nothing -> (before, defect AddressFile (printf "it names transaction %d, and the chain has %d" number confirmed.txCount))
+        Just height -> case confirmed.entryAt height of
+          Nothing -> (before, defect TableOfBlocks (printf "it has no block at height %d" height))
+          Just entry -> (Just (height, entry), pure (BlockRef {height, position = number - entry.firstTx}))
 
 -- | The newest unspent outputs of an address in the settled blocks, at or
 -- below a transaction number when one is given: so many at least, or all

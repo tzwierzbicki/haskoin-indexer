@@ -33,7 +33,8 @@ import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestIndex (flatFiles, followerSettings, settledAt, withIndexCopy)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
-import Haskoin.Indexer.Settled.Index (Failure, describeOpenFailure, runLookup, settingsFor, withIndex)
+import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), describeOpenFailure, runLookup, settingsFor, withIndex)
+import Haskoin.Indexer.Settled.Txs (idsOf)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Transaction.Common (TxHash)
@@ -60,6 +61,25 @@ spec = aroundAll withBuilds $ do
       -- Transaction 1 of block 121 is transaction 122 of the chain,
       -- transaction 1 of block 208 is 492, the coinbase of block 230 is 519
       found `shouldBe` Right [Right [122], Right [492], Right [519]]
+    it "gives the ids of these transactions by their numbers, from the table of ids and from the tip layer" $ \builds -> do
+      found <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> runLookup (idsOf (Layers.confirmed layers) AddressFile [122, 492, 519])))
+      found `shouldBe` Right (Right (map fst inEachPart))
+    it "gives the ids of numbers on both sides of the last settled block with one call" $ \builds -> do
+      -- The folds settle block 224: 513 is its coinbase, the last settled
+      -- transaction, and 514 the coinbase of block 225, the first of the
+      -- tip layer
+      found <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> runLookup ((Layers.confirmed layers).ids [513, 514])))
+      found `shouldBe` Right (Right [txHash "b6b5c37921987e9c500b13360247790b2bd56f0779729be401df84390ae989ab", txHash "eb2c1d5791196a4b9e5af82141b3ab5b664644609fe5b87c01036e6854052b58"])
+    it "keeps the order of the numbers when they fall from the tip layer to the settled blocks, as a history does" $ \builds -> do
+      -- 514 is the coinbase of block 225, in the tip layer, and 513 the
+      -- coinbase of block 224, settled
+      found <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> runLookup ((Layers.confirmed layers).ids [514, 513])))
+      found `shouldBe` Right (Right [txHash "eb2c1d5791196a4b9e5af82141b3ab5b664644609fe5b87c01036e6854052b58", txHash "b6b5c37921987e9c500b13360247790b2bd56f0779729be401df84390ae989ab"])
+    it "refuses a number past transaction 529, the coinbase of block 240 in the tip layer, as a defect of the file that names it" $ \builds -> do
+      found <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> runLookup (idsOf (Layers.confirmed layers) AddressFile [529, 530])))
+      found `shouldSatisfy` \case
+        Right (Left (IndexDefect AddressFile _)) -> True
+        _ -> False
     it "finds none of these transactions in the block below theirs" $ \builds -> do
       found <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> mapM (idsAt layers) [(txid, height - 1) | (txid, height) <- inEachPart]))
       found `shouldBe` Right [Right [], Right [], Right []]

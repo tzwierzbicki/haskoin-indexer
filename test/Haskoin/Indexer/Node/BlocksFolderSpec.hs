@@ -7,7 +7,9 @@
 -- @stale.json@ and @files.json@.
 module Haskoin.Indexer.Node.BlocksFolderSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Monad (forM, forM_)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.ByteString qualified as BS
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
@@ -161,6 +163,24 @@ spec = do
   describe "describeSurveyError" $
     it "names the byte and the number of the file of a record that passes the end of its file" $
       describeSurveyError (Damaged (TruncatedRecord 1 0)) `shouldBe` "A record at byte 0 of the node's block or undo file number 1 passes the end of the file."
+
+  describe "pooled" $ do
+    it "gives the results in the order of the items, though the later items end first" $
+      -- Item i waits (41 - i) × 100 µs, and gives i × 10
+      pooled 4 [1 .. 40 :: Int] (\item -> threadDelay ((41 - item) * 100) >> pure (item * 10)) `shouldReturn` [10, 20 .. 400]
+    it "runs the action once for each item" $ do
+      runs <- newIORef (0 :: Int)
+      _ <- pooled 8 [1 .. 1000 :: Int] (\_ -> atomicModifyIORef' runs (\count -> (count + 1, ())))
+      readIORef runs `shouldReturn` 1000
+    it "runs so many items at once at most" $ do
+      -- The items running, and the most of them seen at once
+      running <- newIORef (0 :: Int, 0 :: Int)
+      let enter = atomicModifyIORef' running (\(now, most) -> ((now + 1, max most (now + 1)), ()))
+          leave = atomicModifyIORef' running (\(now, most) -> ((now - 1, most), ()))
+      _ <- pooled 3 [1 .. 30 :: Int] (\_ -> enter >> threadDelay 200 >> leave)
+      snd <$> readIORef running >>= (`shouldSatisfy` (<= 3))
+    it "gives no result for no item" $
+      pooled 4 ([] :: [Int]) pure `shouldReturn` []
 
   describe "pairAgain" $ do
     it "gives by the checksums the pairing that the order gave for file 2" $ do

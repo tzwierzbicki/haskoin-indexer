@@ -41,6 +41,13 @@
 --   hex: its balance, its newest transactions, a page deep in its
 --   history, its newest unspent outputs, the largest pages of
 --   haskoin-store, 200,000 items, and all its unspent outputs.
+-- * @time ROUNDS QUESTION@: one question asked ROUNDS times, with the
+--   median and the largest time, alone in its run, so that @+RTS -s@
+--   gives the memory of this question and of the open index: @history
+--   KEY LIMIT@, the newest LIMIT transactions of the address of a key;
+--   @unspent KEY LIMIT@, its newest LIMIT unspent outputs; @block
+--   HEIGHT@, the block at a height with every id; @full TXID@, a
+--   transaction in full, with the spender of each output.
 -- * @reads pread|mmap COUNT THREADS SEED@: COUNT reads of 4,096 bytes at
 --   random places of the address file, by THREADS threads, with @pread@
 --   or from the file mapped in memory. The index is not opened.
@@ -151,6 +158,7 @@ main = do
             ["questions", seed] -> questions cold layers (read seed)
             ["wallet", count, used, seed] -> wallet cold net layers (read count) (read used) (read seed)
             ["address", key] -> address cold net layers key
+            "time" : rounds : question -> timeQuestion cold net layers (read rounds) question
             "show-txs" : ids -> showTxs net layers =<< maybe (die "an id is 64 hex digits") pure (mapM (hexToTxHash . T.pack) ids)
             ["show-random", count, seed] -> showTxs net layers =<< randomTxids layers (randoms (read seed)) (read count)
             "show-blocks" : heights -> showBlocks net layers (map read heights)
@@ -162,7 +170,7 @@ main = do
           line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
     Nothing -> die usage
   where
-    usage = "answers BLOCKS INDEX [--network NAME] [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | reads pread|mmap COUNT THREADS SEED)"
+    usage = "answers BLOCKS INDEX [--network NAME] [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | time ROUNDS (history KEY LIMIT | unspent KEY LIMIT | block HEIGHT | full TXID) | reads pread|mmap COUNT THREADS SEED)"
 
 -- | Runs the measures of a mode on the layers of a follower before a
 -- join, again and again while the join runs, and once after it.
@@ -408,6 +416,28 @@ address cold net layers hex = do
   line "unspent outputs given" (length outputs)
   where
     heightOf block = block.height
+
+-- | One question asked again and again: see the head of the module.
+timeQuestion :: IO () -> Network -> Layers -> Int -> [String] -> IO ()
+timeQuestion cold net layers rounds question = do
+  let again :: String -> IO b -> IO ()
+      again name action = timesOf cold name (replicate rounds ()) (const action)
+      page limit = Limits {limit, offset = 0, start = Nothing}
+      addressOfKey hex = do
+        key <- maybe (die "a key is 24 hex digits") pure (keyFromHex hex)
+        orDie (runLookup (addressOf net layers key))
+  case question of
+    ["history", hex, limit] -> do
+      one <- addressOfKey hex
+      again ("newest " <> limit <> " transactions") (orDie (addressTxs layers one (page (read limit))) >>= evaluate . force . length)
+    ["unspent", hex, limit] -> do
+      one <- addressOfKey hex
+      again ("newest " <> limit <> " unspent outputs") (orDie (unspents layers [one] (page (read limit))) >>= evaluate . force . length)
+    ["block", height] -> again ("block " <> height <> " with every id") (orDie (blocksAtHeights layers EveryTx [read height]) >>= evaluate . force . map (length . (.txs)))
+    ["full", hex] -> do
+      txid <- maybe (die "an id is 64 hex digits") pure (hexToTxHash (T.pack hex))
+      again "the transaction in full" (orDie (transactions layers [txid]) >>= evaluate . force . map (length . (.outputs)))
+    _ -> die "a question is history KEY LIMIT, unspent KEY LIMIT, block HEIGHT or full TXID"
 
 -- | An address key from its 24 hex digits.
 keyFromHex :: String -> Maybe AddressKey

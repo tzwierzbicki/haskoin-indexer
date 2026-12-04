@@ -185,8 +185,8 @@ Read a file before any work on what its line names.
 - Python that imports `generate.py` leaves a `__pycache__` in the test
   data: run it with `-B`.
 
-- After a change to `cc-options`, touch the `.c` files: Stack does not
-  compile a C file again for new flags.
+- Stack compiles a `.c` file again only if it is newer than its `.o`: touch
+  the `.c` files after new `cc-options`, or an `rsync -a` into a release tree.
 - `cbits/check/run.sh` runs the kernels under the address and
   undefined-behaviour sanitizers. A new kernel adds a `*_check.c` there.
 - `OverloadedStrings`, `DerivingVia`, `TypeFamilies` and `PatternSynonyms`

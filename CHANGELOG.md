@@ -153,6 +153,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - A new file of the index, `ids.dat`, the table of ids: the whole id of
   each settled transaction, by its number (48 GB on mainnet), which step 2
   of the first build writes from the scanner and each fold extends. It is
-  for the answers that list transactions by number, which hash each
-  transaction today; no answer reads it yet. On mainnet the first build
-  takes 8% longer, and 323 GB of the drive at its peak in place of 275.
+  for the answers that list transactions by number. On mainnet the first
+  build takes 8% longer, and 323 GB of the drive at its peak in place of
+  275.
+- The history of an address, the ids of a block and the spenders of a
+  transaction take their ids from the table of ids, where they read and
+  hashed each transaction: on mainnet, on 4 cores, a page of 200,000
+  transactions takes 76 ms instead of 1.16 s, a block of 12,239 ids
+  1.3 ms instead of 3.3, and a payout with 1,298 spenders 12.5 ms
+  instead of 51. The reads of a question run at a smaller cost each, so
+  a page of 200,000 unspent outputs takes 0.74 s instead of 1.35 s.

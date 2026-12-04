@@ -59,18 +59,21 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
-import Control.Monad (unless)
+import Control.Monad (unless, zipWithM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Short (toShort)
+import Data.ByteString.Short (fromShort, toShort)
 import Data.Containers.ListUtils (nubOrd)
+import Data.List (partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Vector.Storable qualified as VS
+import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader, BlockHeight)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx, holdsTx)
+import Haskoin.Indexer.Files.IdTable (decodeIdRecord)
 import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
@@ -79,11 +82,11 @@ import Haskoin.Indexer.Layers.Mempool (Coin (..), Mempool, emptyMempool, memberO
 import Haskoin.Indexer.Layers.Tip
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Node.BlockFiles (Place)
-import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), IdPrefix, SpendRecord (..), TxPlace (..))
+import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), IdPrefix, SpendRecord (..), TxPlace (..), WholeId (..))
 import Haskoin.Indexer.Scan.Summary
-import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledTxids, settledTxidsAt)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledIds, settledTxids, settledTxidsAt)
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Txs (Located (..), SettledTx (..), decodeSettledTx, findTx, locateTx, readTx, txidOf)
+import Haskoin.Indexer.Settled.Txs (Located (..), SettledTx (..), decodeSettledTx, findTx, idsOf, locateTx, txidOf)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), TxOut (..), decodeTx)
 import Text.Printf (printf)
 
@@ -126,6 +129,13 @@ confirmed layers =
         if number < below.txCount
           then orDefect TxsFile =<< lift (readTxPlaces index.txs below.txCount number count)
           else pure (tipTxPlaces tip number count),
+      ids = \numbers -> do
+        -- Those of settled transactions from the table, those of the tip
+        -- layer from memory, then each in its place
+        let (low, high) = partition (< below.txCount) numbers
+        settled <- if null low then pure [] else settledIds index low
+        atTip <- zipWithM tipId high (tipIds tip high)
+        pure (inTurn (< below.txCount) numbers settled atTip),
       spenders = \first count -> do
         settled <-
           if first < below.outputCount
@@ -142,6 +152,22 @@ confirmed layers =
     index = layers.settled
     tip = layers.tip
     below = tipBelow tip
+
+-- | The id of a transaction of the tip layer, from its record in memory.
+tipId :: Word32 -> Maybe WholeId -> Lookup TxHash
+tipId number = \case
+  Just (WholeId bytes) -> orDefect TableOfIds (decodeIdRecord (fromShort bytes))
+  Nothing -> defect TableOfIds (printf "the tip layer has no record for transaction %d" number)
+
+-- | The values of numbers, in the order of the numbers, from the values
+-- of the numbers that pass a test and those of the others, each list in
+-- the order of its numbers.
+inTurn :: (Word32 -> Bool) -> [Word32] -> [a] -> [a] -> [a]
+inTurn passes = go
+  where
+    go (number : rest) (one : others) failed | passes number = one : go rest others failed
+    go (number : rest) passed (one : others) | not (passes number) = one : go rest passed others
+    go _ _ _ = []
 
 -- | A block that extends the chain, as the node's files hold it: its
 -- header and place, the count of its transactions that the block file
@@ -230,7 +256,7 @@ foundSpends chain batch scanned = do
         [] -> missing spend
         several -> do
           wanted <- spentTxid spend
-          ids <- mapM (\candidate -> (\tx -> tx.txid) <$> readTx chain TxidsFile candidate.number) several
+          ids <- idsOf chain TxidsFile (map (\candidate -> candidate.number) several)
           case [candidate | (candidate, txid) <- zip several ids, txid == wanted] of
             candidate : _ -> outputOf candidate spend
             [] -> missing spend

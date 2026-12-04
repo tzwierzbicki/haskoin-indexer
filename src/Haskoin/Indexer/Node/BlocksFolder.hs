@@ -1,6 +1,8 @@
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- |
 -- Module      : Haskoin.Indexer.Node.BlocksFolder
@@ -100,26 +102,29 @@ module Haskoin.Indexer.Node.BlocksFolder
   )
 where
 
-import Control.Concurrent.Async (replicateConcurrently)
+import Control.Concurrent.Async (replicateConcurrently_)
 import Control.DeepSeq (force)
 import Control.Exception (IOException, bracket, evaluate, try)
-import Control.Monad (guard, unless)
+import Control.Monad (guard, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (createAndTrim)
 import Data.Char (isDigit)
-import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import Data.List (sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
 import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
+import Data.Vector qualified as V
+import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
 import Foreign.Ptr (plusPtr)
+import GHC.Exts (Int (..), MutableByteArray#, RealWorld, fetchAddIntArray#, newByteArray#, writeIntArray#)
+import GHC.IO (IO (..))
 import Haskoin.Indexer.Kernel.Scan (unmask)
 import Haskoin.Indexer.Node.BlockFiles hiding (unmask)
 import Haskoin.Indexer.Node.BlockTable (blockTable)
@@ -441,18 +446,43 @@ pairAgain number folder survey = runExceptT $ do
 -- So many workers each take the next item until none is left. One thread
 -- for each item, all waiting for their turn, would take 32 kB of stack
 -- each: 190 MB for the 5,700 files of a mainnet node.
+--
+-- A worker takes the rank of its next item from a counter that it adds 1
+-- to with one instruction of the processor, and writes its result at
+-- that rank in an array. The workers took the items from a list in a
+-- mutable reference before, and a map put their results in order:
+-- 200,000 items that cost nothing took 373 ms on 4 cores that way, and
+-- 26 ms this way. A change of such a reference is tried again when
+-- another thread changed it meanwhile, and 32 workers on a few cores try
+-- again and again.
 pooled :: Int -> [a] -> (a -> IO b) -> IO [b]
 pooled atOnce items action = do
-  waiting <- newIORef (zip [0 :: Int ..] items)
-  let next = atomicModifyIORef' waiting (\case [] -> ([], Nothing); item : rest -> (rest, Just item))
-      -- The results of one worker, each with the rank of its item
-      worker done =
-        next >>= \case
-          Nothing -> pure done
-          Just (rank, item) -> do
-            result <- action item
-            worker ((rank, result) : done)
-  Map.elems . Map.fromList . concat <$> replicateConcurrently (max 1 atOnce) (worker [])
+  let work = V.fromList items
+      count = V.length work
+  next <- newCounter
+  results <- MV.new count
+  let worker = do
+        rank <- takeNext next
+        when (rank < count) $ do
+          MV.write results rank =<< action (work V.! rank)
+          worker
+  replicateConcurrently_ (max 1 (min atOnce count)) worker
+  V.toList <$> V.unsafeFreeze results
+
+-- | A count that threads take numbers from: each number once, with no
+-- lock and no retry.
+data Counter = Counter (MutableByteArray# RealWorld)
+
+-- | A count that starts at 0.
+newCounter :: IO Counter
+newCounter = IO $ \s -> case newByteArray# 8# s of
+  (# s1, bytes #) -> case writeIntArray# bytes 0# 0# s1 of
+    s2 -> (# s2, Counter bytes #)
+
+-- | The number of the count, which the count then passes.
+takeNext :: Counter -> IO Int
+takeNext (Counter bytes) = IO $ \s -> case fetchAddIntArray# bytes 0# 1# s of
+  (# s1, taken #) -> (# s1, I# taken #)
 
 -- | How many files a walk of every file of the folder reads at once: 64,
 -- whatever the count of cores. A walk waits for the drive at each record

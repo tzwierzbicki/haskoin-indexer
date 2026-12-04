@@ -96,7 +96,8 @@ blockchain.info routes of haskoin-store. They are not part of this design.
    against the full hash. One exception: the table of ids (`ids.dat`)
    keeps the whole id of each settled transaction, by its number, so that
    an answer that lists transactions by number does not read and hash
-   each of them ("Why these choices").
+   each of them: the history of an address, the ids of a block and the
+   spenders of a transaction ("Why these choices").
 5. **Old blocks in files, new blocks in memory.** A reorganisation only
    changes memory.
 6. **Every answer is exact.** A short hash only makes the index smaller. It
@@ -245,17 +246,18 @@ transaction at 32 times its number: the double SHA-256 of the
 transaction without its witness, its 32 bytes in the order of the hash,
 which is the reverse of the order in which the node prints an id. The
 `txids` file goes from an id to a number; the table of ids goes back,
-from a number to an id. Without it, an answer that lists transactions by
-number, such as the history of an address or the ids of a block, finds
-each id by reading the transaction from the node's block file and
-hashing it ("Against haskoin-store"). The two pairs of coinbases with
-the same id (edge case 6) have the same 32 bytes at their two numbers.
+from a number to an id. The history of an address, the ids of a block
+and the spenders of the outputs of a transaction take their ids from it,
+with one read for numbers near each other ("The cost of each
+question"); before it, they read each transaction from the node's block
+file and hashed it ("Against haskoin-store"). The two pairs of coinbases
+with the same id (edge case 6) have the same 32 bytes at their two
+numbers, so the answers that list them do not change.
 Step 2 of the first build writes each id that the scanner computes at
 its place, and a fold appends the ids of its blocks, which the tip layer
 keeps for it. The index refuses a table with fewer than 32 bytes for
-each settled transaction of the manifest. The table has no checksum, and
-no answer reads it yet: "Why these choices" says why it exists and why
-it has no checksum.
+each settled transaction of the manifest. The table has no checksum:
+"Why these choices" says why it exists and why it has no checksum.
 
 **The folder `follower`** beside these files holds what the follower
 remembers from one start to the next (see "Following the chain", "A
@@ -2154,12 +2156,12 @@ ids and its spenders.
 |---|---|---|
 | Balance of an address | 1 | Its record in the address file |
 | Balance of an address never used | 1 | The same read, which finds no record |
-| Listing of an address | 1, then 2 for each transaction | The record, and 1 or 2 reads more when the history is long; then `txs.dat` and the transaction in the `blk` file, hashed to get its id |
+| Listing of an address | 1, then 1 for each run of transactions near each other | The record, and 1 or 2 reads more when the history is long; then the ids in `ids.dat`, one read for the records from one number to another when the gaps between them are 128 records at most. The table of blocks, in memory, gives the place of each transaction |
 | Unspent outputs of an address | 1, then 2 for each transaction of the page | The same, each transaction once; each output is checked against the output of its transaction. An offset is passed over with no read: the record gives the transaction of each output, and the offset leaves out whole transactions by their counts |
 | Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The scanner kernel checks the bytes of the transaction and hashes them, with nothing decoded, and the id is compared with the id asked |
-| Full transaction by id | 6, then 2 for each spender | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender |
-| Transactions of a block | 3, then 2 for each spender outside the block | The block, its undo record, its part of `spenders.dat` |
-| Best block, block at a height, latest blocks | 2 for each block | The table of blocks is in memory, but haskoin-store gives the id of the coinbase: `txs.dat` and the start of the block |
+| Full transaction by id | 6, then 2 for each spender, and 1 for each run of spenders near each other | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender, whose inputs are walked with nothing decoded, and the ids of the spenders in `ids.dat` |
+| Transactions of a block | 3, then the same for each spender outside the block | The block, its undo record, its part of `spenders.dat` |
+| Best block, block at a height, latest blocks | 2 for each block, 3 with the ids | The table of blocks is in memory, but haskoin-store gives the id of the coinbase: `txs.dat` and the start of the block. The ids of all its transactions are one read of `ids.dat`, and the id of the coinbase, hashed, is compared with its record |
 
 ### Measured
 
@@ -2351,6 +2353,85 @@ cores of the same machine (load average 0.5), with any option of the
 garbage collector: the
 reads are many short calls of the system, and the runtime spends more on
 handing them between many cores. Decision 8.
+
+**The answers that read the table of ids, since 2026-12-04.** The history
+of an address takes the id of each transaction from the table of ids,
+with one read for each run of numbers near each other (`idsOf` of
+`Haskoin.Indexer.Settled.Txs`), and its place from the table of blocks in
+memory: no transaction is read. A block with every id reads the table
+once, beside its coinbase, and no longer reads the block whole. Of each
+spender of an output, the id comes from the table, and the inputs are
+walked in its bytes with nothing decoded and no hash. Three more changes
+came with these, each timed apart and kept because it was faster: the
+workers that run the reads of a question take their items from a
+counter that one instruction of the processor adds to, and write each
+result at its place in an array (`pooled`), where a list in a mutable
+reference and a map took 373 ms for 200,000 items that do nothing, and
+the array 26 ms; the search of the table of blocks for the block of a
+transaction reads the numbers from the bytes, with no decoder, which
+took the page of 200,000 transactions below from 115 to 116 ms to 99
+ms; and a page of a history works out the places of its transactions on
+one thread while the ids are read on others, 73 to 76 ms against 93 to
+99 ms.
+
+The program before (57837b5) and after, on the index at height 978,084,
+in turn A B B A, with the nodes stopped: medians in milliseconds, of 11
+rounds warm and of 5 rounds cold, the pages of the index and of the
+node's files dropped before each cold round. A cell gives the two runs
+of each program. The load average was 1.4 to 3.5 before the warm runs on
+4 cores, and 3.3 to 13.7 before the others: the cold runs raise it
+themselves, with the threads that decrypt the drive.
+
+| 4 cores and 8 GB | Warm, before | Warm, after | Cold, before | Cold, after |
+|---|---|---|---|---|
+| The largest record, 3,700,928 transactions: its newest 100 transactions | 1.89 and 2.03 | 0.06 and 0.06 | 3.49 and 3.35 | 0.62 and 0.53 |
+| Its newest 200,000 transactions | 1,164 and 1,156 | 77.6 and 76.0 | 1,366 and 1,355 | 194 and 194 |
+| Its newest 200,000 unspent outputs | 1,352 and 1,353 | 742 and 737 | 1,573 and 1,558 | 1,360 and 1,355 |
+| The busiest address, 8,298,196 transactions: its newest 100 | 0.40 and 0.42 | 0.05 and 0.05 | 1.17 and 0.97 | 0.28 and 0.85 |
+| Its newest 200,000 transactions | 1,041 and 1,039 | 40.9 and 40.7 | 1,096 and 1,027 | 45.6 and 48.0 |
+| The block with the most transactions, 12,239 at height 367,853, with every id | 3.27 and 3.24 | 1.40 and 1.23 | 4.38 and 4.01 | 1.94 and 1.98 |
+| A payout of 2,128 outputs, 2,013 of them spent by 1,298 transactions of 56 MB, in full | 51.1 and 51.9 | 12.6 and 12.5 | 72.9 and 73.3 | 25.8 and 25.3 |
+
+| 24 cores | Warm, before | Warm, after | Cold, before | Cold, after |
+|---|---|---|---|---|
+| The largest record: its newest 100 transactions | 3.57 and 3.75 | 0.18 and 0.06 | 3.33 and 4.91 | 0.36 and 0.84 |
+| Its newest 200,000 transactions | 782 and 785 | 129 and 122 | 1,131 and 1,134 | 206 and 207 |
+| Its newest 200,000 unspent outputs | 1,057 and 891 | 671 and 676 | 1,512 and 1,503 | 1,290 and 1,291 |
+| The busiest address: its newest 100 | 1.02 and 1.16 | 0.32 and 0.19 | 1.68 and 1.17 | 0.32 and 0.33 |
+| Its newest 200,000 transactions | 770 and 750 | 68.3 and 70.3 | 643 and 648 | 64.8 and 69.4 |
+| The block of 12,239 transactions, with every id | 3.68 and 3.44 | 2.12 and 2.28 | 4.41 and 4.01 | 2.11 and 2.24 |
+| The payout, in full | 48.2 and 39.5 | 10.2 and 11.5 | 36.3 and 37.8 | 21.0 and 20.7 |
+
+What is left of a page of 200,000 transactions of the largest record, on
+4 cores and warm, timed apart: the places of its transactions, which lie
+in 41,253 blocks, 39 to 51 ms on one thread, and the reads of the table,
+46,155 reads of 837,855 records, 36 ms. With 24 cores, the page is
+slower than with 4, as decision 8 found for the reads of a block. Of the
+payout, the ids of its spenders take 0.4 ms, the reads of their 56 MB
+5.3 ms and the walk of their inputs 1.8 ms; read, decoded and hashed,
+they took 46 ms and 163 ms of processor time. The unspent outputs still
+read each transaction, whose hash is 3% of their time, and are faster
+from the change of the workers alone.
+
+Tried and dropped: a read of the first 4 kB of each spender, then of
+the rest when its inputs go on, which took 11.9 ms against 9.8 to 10.4
+warm, and 23.1 to 23.8 ms against 20.4 to 20.7 cold: 873 of the 960
+spenders of the payout over 4 kB have inputs past 4 kB. A decoder for
+all the records of a run, where only the records asked are now decoded:
+256 ms against 133 ms for the page, before the change of the workers. A
+read for each id: 72 ms, against 47 ms for runs of numbers that follow
+each other, and 34 to 37 ms with gaps of 8 to 512 records.
+
+The most live data, sampled at each 5% of growth of the heap (`+RTS
+-F1.05`), was 539 to 540 MB with the page of 200,000 transactions before
+and after, of which 502 MB is the open index. The page allocates 1.8 GB
+instead of 9.6 GB, and the program stays at 631 to 633 MB resident
+instead of 655 MB. The answers have the same bytes: the 2,355 answers of
+the regtest chain (`RegtestAnswers.everyAnswer`), on the settled index
+and through a tip layer of 40 blocks, before and after; and against
+haskoin-store on the chain of `bench/check/store_compare.py`, 56,035
+requests with 4,847 differences of known causes, none new, as with the
+program before.
 
 ### Through HTTP
 
@@ -2587,16 +2668,18 @@ between the servers. Above it:
   - The pages of 200,000 transactions: 0.23 s against 1.2 s on 4 cores.
     The indexer finds the id of each transaction from its number, in
     `txs.dat` and the block file, and hashes it ("The cost of each
-    question"). haskoin-store keeps the ids.
+    question"). haskoin-store keeps the ids. Since 2026-12-04 the
+    indexer reads the table of ids: see below.
   - The ids of the transactions of a block of 12,475: 1.7 ms against
     5.8 ms. The indexer reads the whole block and hashes each
-    transaction.
+    transaction. Since 2026-12-04 it reads the table of ids: see below.
   - A transaction of 7,607 outputs that 176 transactions spend: 13 ms
     against 52 ms, and 13 ms of processor time against 150 (24 against
     530 on 24 cores). For the spender of each output, the indexer reads
     and decodes the 176 spenders, 15 MB (`spendersFrom` of
     `Haskoin.Indexer.Settled.Txs`). haskoin-store keeps the spender of
-    each output.
+    each output. Since 2026-12-04 the indexer takes the id of each
+    spender from the table of ids and walks its inputs: see below.
   - The same transaction raw, 198 kB: 1.2 ms against 2.8 ms. The
     indexer decoded the transaction and encoded it again; haskoin-store
     writes the bytes it keeps in hex. Fixed on 2026-12-03: see below.
@@ -2609,8 +2692,9 @@ between the servers. Above it:
   and haskoin-store 45 ms.
 
 The first three items of this list are why the index keeps the table
-of ids, since 2026-12-04 ("The settled files", "Why these choices"). The
-answers that read it are not written yet (build-order step 8).
+of ids, since 2026-12-04 ("The settled files", "Why these choices"), and
+why the answers read it: see "The answers that read the table of ids,
+since 2026-12-04" below.
 
 **The raw transactions and the unspent outputs after an offset, since
 2026-12-03.** A raw transaction is now the bytes of its block file, which
@@ -2714,6 +2798,52 @@ answers a second from haskoin-store and 3,100 to 3,200 from the indexer,
 on 4 cores. Publishing a new transaction took 88 to 118 ms on
 haskoin-store and 88 to 145 ms on the indexer: the time of the node,
 whose `sendrawtransaction` took 88 to 96 ms when asked directly.
+
+**The answers that read the table of ids, since 2026-12-04.** The
+history of an address, the ids of a block and the spenders of a
+transaction take their ids from the table of ids ("The cost of each
+question"). The same script asked the same inputs of haskoin-store and
+of the indexer after this change, all of them, in the setting of 4
+cores, at height 164,738, at a load average of 0.4 to 1.9. Then the
+indexer before (57837b5, on a copy of the index) and after asked the
+requests that the change can touch, at the same time, on the same 4
+cores, in turn A B B A, at a load average of 1.3 to 4.7. A cell gives
+the median and the 95th percentile in milliseconds: haskoin-store from
+the first run, the indexer before and after from the second. All gave
+the same bytes, but for `/health`.
+
+| Request | haskoin-store | Indexer before | Indexer after |
+|---|---|---|---|
+| `/block/heights`: a block of 12,475 transactions, with the ids | 1.8 and 2.1 | 5.8 and 6.8 | 2.5 and 2.8 |
+| `/transactions`: 1 transaction of 7,608 inputs and outputs | 13 and 15 | 52 and 58 | 17 and 17 |
+| 100 transactions | 3.3 and 3.8 | 3.4 and 4.6 | 2.6 and 3.0 |
+| `/address/ADDRESS/transactions`: all 1,000 of an address | 1.8 and 2.1 | 2.9 and 4.0 | 0.27 and 0.57 |
+| 200,000 transactions of the busiest address | 235 and 254 | 1,168 and 1,189 | 60 and 68 |
+| 200,000 transactions of the second busy address | 233 and 235 | 1,326 and 1,355 | 54 and 61 |
+| `/address/unspent`: 200,000 unspent outputs of the busiest address | 859 and 886 | 1,614 and 1,660 | 910 and 924 |
+| The same of the second busy address | 911 and 927 | 863 and 1,041 | 729 and 747 |
+
+The other requests took the time of the first table, within the spread
+of the runs. Of the three requests that the table of ids is for:
+
+- The page of 200,000 transactions is now 4 times faster on the indexer
+  than on haskoin-store, and costs 88 to 97 ms of processor time a
+  request, against 3.1 to 3.6 s before and 241 to 248 ms on
+  haskoin-store.
+- The ids of the block of 12,475 transactions take 2.5 ms against
+  1.8 ms on haskoin-store: 0.7 ms of the gap of 4 ms is left.
+- The transaction of 7,608 outputs that 176 transactions spend takes
+  17 ms against 13 ms on haskoin-store, and 35 ms of processor time
+  against 13 (150 before): 4 ms of the gap of 39 ms is left. The
+  indexer still reads the 176 spenders, 15 MB, and walks their inputs,
+  where haskoin-store keeps the spender of each output; on mainnet these
+  reads are most of what is left ("The cost of each question").
+
+The pages of 200,000 unspent outputs read each transaction as before,
+and are faster from the change of the workers that run the reads of a
+question: 0.91 s against 1.61 s for the busiest address, where
+haskoin-store takes 0.86 s, and 0.73 s for the second, where it takes
+0.91 s.
 
 ## The code
 
@@ -3107,6 +3237,15 @@ others, 1,717,153.95351267 BTC, have no address.
   among them, with no failure, and found the same 32 bytes at the two
   numbers of each pair of coinbases with the same id. It took 4 minutes
   with the node's files out of the cache.
+- **The answers that read the table of ids**: `countedIndex` pins their
+  reads on regtest (`AnswersSpec`): the 260 transactions of an address
+  are one read of the table and no read of a transaction, a block with
+  every id one read of the table beside its coinbase, the spender of an
+  output one read of the table. `Settled.TxsSpec` pins the runs of
+  numbers that share a read, the walk of the inputs of a spender against
+  literal outpoints, and the refusal of a number past the chain, and
+  `FollowSpec` the ids of numbers on both sides of the last settled
+  block, through the tip layer.
 
 ### The trial on testnet4
 
@@ -3284,7 +3423,11 @@ afterwards.
    their whole ids in the node's files, and the outputs of the earlier
    transaction of a pair with the same id are not unspent. On mainnet the
    two outputs pay to a public key, which has no address, so the address
-   file is the same with or without this rule.
+   file is the same with or without this rule. The table of ids has the
+   same 32 bytes at the two numbers of a pair, so the blocks of the four
+   coinbases, with every id and with their transactions, and the two ids
+   in full, give the same bytes as when each id was hashed from the
+   block file (checked on mainnet on 2026-12-04).
 7. Two transactions can share the first 8 bytes of their id. A lookup reads
    the transaction and compares the full id. In step 3, the height tells
    them apart. When it does not, because both are in one block, the step
@@ -3430,8 +3573,12 @@ afterwards.
    writes it, a fold appends to it, the repair of a stopped fold cuts it
    and the index checks its size, tested on regtest and checked on
    mainnet, where it costs 8% of the time of the first build and 48 GB
-   ("The table of ids in the build"). The answers that read it are not
-   written.
+   ("The table of ids in the build"). The answers that read it are
+   written: the history of an address, the ids of a block and the
+   spenders of a transaction. They give the same bytes as before on
+   regtest, against haskoin-store too, and are measured on mainnet and
+   on testnet4 ("The cost of each question", "Against haskoin-store").
+   This step is complete.
 
 ## Why these choices
 
@@ -3480,7 +3627,10 @@ afterwards.
   against 1.7 ms), and the spenders of a transaction with many spent
   outputs (52 ms against 13 ms). The table of ids gives an id with one
   read of 32 bytes, and the ids of a block or of a page of history with
-  one read of records next to each other. Its price is 48 GB of drive on
+  one read of records next to each other. On mainnet, on 4 cores, the
+  page now takes 76 ms against 1.16 s before, the ids of the largest
+  block 1.3 ms against 3.3 ms, and a payout with 1,298 spenders 12.5 ms
+  against 51 ms ("The cost of each question"). Its price is 48 GB of drive on
   mainnet, half of the index before it. The scanner computes every id
   anyway, so step 2 writes the table with no more work of the
   processor. The build keeps `txids.dat`, the first 8 bytes of each id,

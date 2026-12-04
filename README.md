@@ -710,8 +710,10 @@ memory, and 1.5 to 1.7 ms when it read them from the drive.
 `--cores` is 4 by default because more cores made the common answers
 slower: on mainnet, through HTTP, the transactions of a block of 6,000
 took 80 to 110 ms with 4 cores and 110 to 220 ms with 24, and the balances
-of a wallet of 5,000 addresses 55 ms and 80 to 90 ms. Lists of 200,000
-items were faster with 24 cores: 0.9 s against 1.1 s.
+of a wallet of 5,000 addresses 55 ms and 80 to 90 ms. Of the lists of
+200,000 items, measured without HTTP, the unspent outputs of an address
+take 0.67 s with 24 cores against 0.74 s with 4, and the transactions of
+an address 0.12 s against 0.08 s.
 
 ## Routes
 

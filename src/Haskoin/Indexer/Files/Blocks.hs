@@ -405,9 +405,10 @@ heightOfHash :: Blocks -> BlockHash -> Maybe BlockHeight
 heightOfHash blocks hash = fromIntegral <$> firstRow blocks.hashes (encode hash)
 
 -- | The number of the first transaction of a height that the table has,
--- read from the bytes of its record.
+-- read from the bytes of its record with no allocation: 'heightOfTx'
+-- reads 20 of them on mainnet.
 firstTxOf :: Blocks -> Int -> Word32
-firstTxOf blocks height = either (const 0) id (runGet getWord32le (BS.drop firstTxAt (entryBytes blocks height)))
+firstTxOf blocks height = fromIntegral (numberAt blocks height firstTxAt)
 
 -- | The height of the block of a transaction number, if the transaction
 -- is settled. The index of the transaction in its block is its number,
@@ -445,7 +446,11 @@ outputNumber blocks tx position = do
 -- | The count of the transactions of all the blocks of a table: the
 -- first transaction number that is not settled.
 settledTxCount :: Blocks -> Word32
-settledTxCount = maybe 0 (\entry -> entry.firstTx + entry.txCount) . lastBlock
+settledTxCount blocks
+  | blocks.count > 0 = fromIntegral (numberAt blocks highest firstTxAt + numberAt blocks highest txCountAt)
+  | otherwise = 0
+  where
+    highest = blocks.count - 1
 
 -- | The count of the outputs of all the blocks of a table: the first
 -- output number that is not settled.

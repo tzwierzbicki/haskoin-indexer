@@ -369,6 +369,7 @@ test-suite spec
       Haskoin.Indexer.Settled.BlocksSpec
       Haskoin.Indexer.Settled.ConfirmedSpec
       Haskoin.Indexer.Settled.IndexSpec
+      Haskoin.Indexer.Settled.TxsSpec
       Haskoin.Indexer.StoreValues
       Haskoin.Indexer.Web.AddressTextSpec
       Haskoin.Indexer.Web.JsonSpec

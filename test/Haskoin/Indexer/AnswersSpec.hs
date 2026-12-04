@@ -295,20 +295,20 @@ readsSpec = describe "the reads of a question" $ do
   it "reads the address file once for a balance, and nothing else" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- balances (settledLayers index) [mqxi]
-    shape <$> readsSoFar `shouldReturn` (0, 0, 0, 1, 0, 0, 0, 0)
+    shape <$> readsSoFar `shouldReturn` (0, 0, 0, 0, 1, 0, 0, 0, 0)
   it "reads a block without its transactions with one read of two records of the file of transactions and one of its block file" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- blocksAtHeights (settledLayers index) CoinbaseOnly [132]
     -- Two records of 8 bytes: the coinbase and the transaction after it
-    (\noted -> (map snd noted.txs, shape noted)) <$> readsSoFar `shouldReturn` ([16], (1, 0, 0, 0, 0, 1, 0, 0))
+    (\noted -> (map snd noted.txs, shape noted)) <$> readsSoFar `shouldReturn` ([16], (1, 0, 0, 0, 0, 0, 1, 0, 0))
   it "reads a raw transaction with one read of the file of ids, one of the file of transactions and one of a block file" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- rawTransactions (settledLayers index) [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
-    shape <$> readsSoFar `shouldReturn` (1, 0, 1, 0, 0, 1, 0, 0)
+    shape <$> readsSoFar `shouldReturn` (1, 0, 0, 1, 0, 0, 1, 0, 0)
   it "reads a transaction whose outputs are unspent with six reads: its id, its record, its bytes, the record of its group of undo entries, the bytes of the group and its spenders" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- transactions (settledLayers index) [txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"]
-    shape <$> readsSoFar `shouldReturn` (1, 1, 1, 0, 1, 1, 0, 1)
+    shape <$> readsSoFar `shouldReturn` (1, 0, 1, 1, 0, 1, 1, 0, 1)
   it "reads one record of 8 bytes of the file of undo groups for a transaction whose group is the last of its block, which ends with the undo data" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     -- Transaction 1 of block 121, the one entry of the undo data of the
@@ -320,16 +320,27 @@ readsSpec = describe "the reads of a question" $ do
     -- Transaction 1 of block 131, the first of its 255 entries
     _ <- transactions (settledLayers index) [txHash "9935900bfd268a0a01162f7034065cc754aff4c93baa669ac7f0d1cad22122b4"]
     (\noted -> map snd noted.undoGroups) <$> readsSoFar `shouldReturn` [16]
-  it "reads a spent coinbase with its id, its record, its bytes, its spenders, then the record and the bytes of the spender, and no undo data, as a coinbase spends nothing" $ \regtest -> do
+  it "reads a spent coinbase with its id, its record, its bytes, its spenders, then the id of the spender in the table of ids, its record and its bytes, and no undo data, as a coinbase spends nothing" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     -- The coinbase of block 1, which tx 1 of block 121 spends
     _ <- transactions (settledLayers index) [txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9"]
-    shape <$> readsSoFar `shouldReturn` (2, 1, 1, 0, 0, 2, 0, 0)
+    shape <$> readsSoFar `shouldReturn` (2, 1, 1, 1, 0, 0, 2, 0, 0)
+  it "reads the 260 transactions of an address, between numbers 122 and 494, with one read of 373 records of the table of ids, and no transaction" $ \regtest -> do
+    (index, readsSoFar) <- countedIndex regtest.index
+    _ <- addressTxs (settledLayers index) mqxi allOf
+    -- Records 122 to 494: 373 × 32 bytes from byte 122 × 32
+    (\noted -> (noted.ids, length noted.txs, length noted.blocks)) <$> readsSoFar `shouldReturn` ([(3904, 11936)], 0, 0)
+  it "reads a block with every id with one read of the table of ids, beside the records of its coinbase and its bytes" $ \regtest -> do
+    (index, readsSoFar) <- countedIndex regtest.index
+    -- Block 132 has 4 transactions, from number 406: 4 × 32 bytes from
+    -- byte 406 × 32
+    _ <- blocksAtHeights (settledLayers index) EveryTx [132]
+    (\noted -> (noted.ids, shape noted)) <$> readsSoFar `shouldReturn` ([(12992, 128)], (1, 1, 0, 0, 0, 0, 1, 0, 0))
   where
-    -- The count of the reads of each file: transactions, spenders, ids,
-    -- addresses, undo groups, blocks, whole undo records, groups of undo
-    -- entries
-    shape noted = (length noted.txs, length noted.spenders, length noted.txids, length noted.addresses, length noted.undoGroups, length noted.blocks, length noted.undo, length noted.undoParts)
+    -- The count of the reads of each file: transactions, the table of
+    -- ids, spenders, the file of ids, addresses, undo groups, blocks,
+    -- whole undo records, groups of undo entries
+    shape noted = (length noted.txs, length noted.ids, length noted.spenders, length noted.txids, length noted.addresses, length noted.undoGroups, length noted.blocks, length noted.undo, length noted.undoParts)
 
 defectSpec :: SpecWith Regtest
 defectSpec = describe "a damaged file" $ do

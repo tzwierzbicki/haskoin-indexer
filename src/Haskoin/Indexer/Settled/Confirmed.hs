@@ -19,8 +19,8 @@
 -- in the node's files, the place of the transaction in the block, its
 -- spent outputs in the undo data, and the spenders of its outputs. Only
 -- the source of a few small facts differs: the entry of its block, the
--- place of the transaction, the spender of an output, and the
--- transactions whose id starts with 8 given bytes. The settled files
+-- place of the transaction, its whole id, the spender of an output, and
+-- the transactions whose id starts with 8 given bytes. The settled files
 -- hold them for the settled blocks, and the tip layer in memory for the
 -- blocks above.
 --
@@ -47,6 +47,7 @@
 module Haskoin.Indexer.Settled.Confirmed
   ( Confirmed (..),
     settledOnly,
+    settledIds,
     settledTxids,
     settledTxidsAt,
   )
@@ -56,12 +57,14 @@ import Control.Monad.Trans.Class (lift)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx, holdsTx)
+import Haskoin.Indexer.Files.IdTable (readIds)
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
 import Haskoin.Indexer.Files.Txids (candidates, txidSize)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix, TxPlace)
 import Haskoin.Indexer.Settled.Index
+import Haskoin.Transaction.Common (TxHash)
 
 -- | The facts of the confirmed chain that a reader asks: see the head of
 -- the module. Each function answers for the blocks of the chain that it
@@ -84,6 +87,11 @@ data Confirmed = Confirmed
     -- | The places of transactions, from the one of this number, so many
     -- of them at most, in one block: the two fields of @txs.dat@.
     txPlaces :: Word32 -> Int -> Lookup [TxPlace],
+    -- | The ids of transactions whose numbers lie near each other, in the
+    -- order of the numbers: the records of the table of ids, with one
+    -- read of the settled ones ("Haskoin.Indexer.Files.IdTable"). The
+    -- caller gives numbers of the chain only.
+    ids :: [Word32] -> Lookup [TxHash],
     -- | The spenders of outputs, from the one of this output number, so
     -- many of them: a transaction number, or 'Nothing' for an output that
     -- no transaction of the chain spends.
@@ -107,10 +115,16 @@ settledOnly index =
       heightOfHash = heightOfHash index.blocks,
       heightOfTx = heightOfTx index.blocks,
       txPlaces = \first count -> orDefect TxsFile =<< lift (readTxPlaces index.txs index.manifest.txCount first count),
+      ids = settledIds index,
       spenders = \first count -> orDefect SpendersFile =<< lift (readSpenders index.spenders index.manifest.txCount first count),
       txids = settledTxids index,
       txidsAt = settledTxidsAt index
     }
+
+-- | The ids of settled transactions whose numbers lie near each other,
+-- in the order of the numbers, with one read of the table of ids.
+settledIds :: Index -> [Word32] -> Lookup [TxHash]
+settledIds index numbers = orDefect TableOfIds =<< lift (readIds index.ids index.manifest.txCount numbers)
 
 -- | The settled transactions whose id starts with these 8 bytes, newest
 -- first: those of the recent file, then those of the base file. The two

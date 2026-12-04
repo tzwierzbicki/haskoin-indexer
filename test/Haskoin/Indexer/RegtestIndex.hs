@@ -85,6 +85,8 @@ withIndexCopy out action =
 -- of the node's files. Reads that run at once are noted in any order.
 data Reads = Reads
   { txs :: [(Int, Int)],
+    -- | the reads of the table of ids
+    ids :: [(Int, Int)],
     spenders :: [(Int, Int)],
     txids :: [(Int, Int)],
     addresses :: [(Int, Int)],
@@ -102,6 +104,7 @@ data Reads = Reads
 countedIndex :: Index -> IO (Index, IO Reads)
 countedIndex index = do
   (txs, txsReads) <- countedReads index.txs
+  (ids, idsReads) <- countedReads index.ids
   (spenders, spendersReads) <- countedReads index.spenders
   (txidFile, txidReads) <- countedReads index.txids.base.file
   (addressFile, addressReads) <- countedReads index.addresses.base.file
@@ -109,14 +112,14 @@ countedIndex index = do
   (block, blockReads) <- counted index.node.block
   (undo, undoReads) <- counted index.node.undo
   (undoPart, partReads) <- counted index.node.undoPart
-  let noted = Reads <$> txsReads <*> spendersReads <*> txidReads <*> addressReads <*> groupReads <*> blockReads <*> undoReads <*> partReads
+  let noted = Reads <$> txsReads <*> idsReads <*> spendersReads <*> txidReads <*> addressReads <*> groupReads <*> blockReads <*> undoReads <*> partReads
   pure
     ( Index
         { network = index.network,
           manifest = index.manifest,
           blocks = index.blocks,
           txs,
-          ids = index.ids,
+          ids,
           spenders,
           undoGroups,
           firstGroups = index.firstGroups,

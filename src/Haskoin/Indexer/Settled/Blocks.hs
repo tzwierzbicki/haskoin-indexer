@@ -33,16 +33,24 @@
 -- with the header of the table: the node's file still holds the block at
 -- its place (@architecture.md@, edge case 13).
 --
--- A block with its transactions ('EveryTx') and the transactions of a
--- block read the whole block, which the kernel of the scan cuts into
--- transactions with their ids. The merkle root of the ids is compared
--- with the header: every id, and every byte that an id covers, is then
--- the one of the main chain.
+-- A block with the ids of its transactions ('EveryTx') adds one read of
+-- the table of ids, beside the two reads of the coinbase: the ids of a
+-- block are records next to each other. The id of the coinbase in the
+-- table is compared with the hash of its bytes. The block was read whole
+-- before, and the kernel of the scan hashed every transaction: 3.3 ms
+-- for the 12,239 transactions of the largest block of mainnet, against
+-- 1.2 to 1.4 ms now (4 cores, warm). Its merkle root then checked every id
+-- against the header; the table is trusted as every record of the index
+-- is (@architecture.md@, "Why these choices").
 --
--- The transactions of a block add the undo data of the block, with one
--- read, and the spenders of all its outputs, with one read, then two
--- reads for each transaction that spends an output and is not in the
--- block. These three reads run at once.
+-- The transactions of a block read the whole block, which the kernel of
+-- the scan cuts into transactions with their ids. The merkle root of the
+-- ids is compared with the header: every id, and every byte that an id
+-- covers, is then the one of the main chain. They add the undo data of
+-- the block, with one read, and the spenders of all its outputs, with
+-- one read, then, for each transaction that spends an output and is not
+-- in the block, its id from the table of ids and its inputs from its
+-- block file ('spendersFrom'). These three reads run at once.
 module Haskoin.Indexer.Settled.Blocks
   ( TxList (..),
     blockData,
@@ -93,12 +101,14 @@ blockData confirmed list height = case confirmed.entryAt height of
     (coinbase, ids) <- case list of
       CoinbaseOnly -> (\found -> (found.tx, [found.txid])) <$> readCoinbase confirmed entry
       EveryTx -> do
-        (bytes, records) <- scannedBlock confirmed.index entry
-        coinbase <- case records of
-          record : _ -> orNodeDefect entry.block (decodeCounted record.outputCount (slice record bytes))
-          -- Never: the scan gives the count of the table, 1 at least
-          [] -> nodeDefect entry.block "the block has no transaction"
-        pure (coinbase, map (\record -> record.txid) records)
+        (found, ids) <- together (readCoinbase confirmed entry) (confirmed.ids (take (fromIntegral entry.txCount) [entry.firstTx ..]))
+        unless (length ids == fromIntegral entry.txCount) $
+          defect TableOfIds (printf "it has %d records for the %d transactions of the block at height %d" (length ids) entry.txCount height)
+        -- The one id of the block that is hashed: a check of the table
+        -- that costs no read
+        unless (take 1 ids == [found.txid]) $
+          defect TableOfIds (printf "it gives the coinbase of the block at height %d another id than the hash of its bytes" height)
+        pure (found.tx, ids)
     Just <$> orDefect TableOfBlocks (settledBlockData confirmed.index.network height entry coinbase ids)
 
 -- | A block as haskoin-store describes it, from its entry of the table

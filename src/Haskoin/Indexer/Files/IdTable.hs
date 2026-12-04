@@ -38,7 +38,8 @@
 --
 -- The id of one transaction is one read of 32 bytes, and the ids of the
 -- transactions of a block one read, since a block has numbers that follow
--- each other.
+-- each other. The ids of numbers near each other, as the transactions of
+-- an address often are, are one read too, of the records between them.
 --
 -- For mainnet at height 978,160: 1.49 billion transactions, 47.7 GB. It
 -- is the one file of the index that keeps whole hashes, against the rule
@@ -57,7 +58,7 @@ module Haskoin.Indexer.Files.IdTable
   ( idRecordSize,
     idRecordOffset,
     decodeIdRecord,
-    readIdRecords,
+    readIds,
   )
 where
 
@@ -66,6 +67,7 @@ import Data.Serialize (decode)
 import Data.Word (Word32)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Transaction.Common (TxHash)
+import Text.Printf (printf)
 
 -- | Bytes of a record.
 idRecordSize :: Int
@@ -82,25 +84,29 @@ decodeIdRecord bytes
   | BS.length bytes < idRecordSize = Left "a record of the table of ids is cut short"
   | otherwise = decode (BS.take idRecordSize bytes)
 
--- | The ids of transactions that follow each other, with one read: those
--- of so many numbers from a first one, and none at or above the count of
--- settled transactions, which the manifest holds. A fold that did not
--- complete can have left bytes past it, which are not part of the index.
-readIdRecords ::
+-- | The ids of transactions whose numbers lie near each other, in the
+-- order of the numbers, with one read of the records from the lowest
+-- number to the highest. Only the records of the numbers are decoded:
+-- the records between them are read and left. Refused: a number at or
+-- above the count of settled transactions, which the manifest holds. A
+-- fold that did not complete can have left records past it, which are
+-- not part of the index.
+readIds ::
   (Monad m) =>
   File m ->
   -- | the count of the settled transactions
   Word32 ->
-  -- | the number of the first transaction
-  Word32 ->
-  -- | how many ids at most
-  Int ->
+  [Word32] ->
   m (Either String [TxHash])
-readIdRecords file count first wanted
-  | records <= 0 = pure (Right [])
-  | otherwise = decodeAll <$> file.range (idRecordOffset first) (idRecordSize * records)
+readIds file count numbers = case numbers of
+  [] -> pure (Right [])
+  _
+    | highest >= count -> pure (Left (printf "it has no record for transaction %d, and the index settles %d" highest count))
+    | otherwise -> decodeEach <$> file.range (idRecordOffset lowest) (idRecordSize * records)
   where
-    records = min (max 0 wanted) (fromIntegral (count - min count first))
-    decodeAll bytes
+    lowest = minimum numbers
+    highest = maximum numbers
+    records = fromIntegral (highest - lowest) + 1
+    decodeEach bytes
       | BS.length bytes < idRecordSize * records = Left "the table of ids ends before the record of a settled transaction"
-      | otherwise = traverse (\at -> decodeIdRecord (BS.drop (idRecordSize * at) bytes)) [0 .. records - 1]
+      | otherwise = traverse (\number -> decodeIdRecord (BS.drop (idRecordOffset (number - lowest)) bytes)) numbers

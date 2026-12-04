@@ -64,6 +64,7 @@ module Haskoin.Indexer.Layers.Tip
     tipHeightOfHash,
     tipHeightOfTx,
     tipTxPlaces,
+    tipIds,
     tipSpenders,
     tipTxids,
     tipFundings,
@@ -77,6 +78,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word64BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (fromShort)
+import Data.List (mapAccumL)
 import Data.Maybe (fromMaybe)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
@@ -84,7 +86,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Address.Build (fundingSize)
 import Haskoin.Indexer.Files.Address.Record (Output (..))
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), holdsTx)
 import Haskoin.Indexer.Files.Txids (txidSize)
 import Haskoin.Indexer.Layers.Packed
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
@@ -292,6 +294,20 @@ tipTxPlaces :: Tip -> Word32 -> Int -> [TxPlace]
 tipTxPlaces tip number count = fromMaybe [] $ do
   block <- tipBlockAt tip =<< tipHeightOfTx tip number
   pure (VS.toList (VS.take count (VS.drop (fromIntegral (number - block.entry.firstTx)) block.places)))
+
+-- | The whole id of each transaction of the layer, by its number, in
+-- the order of the numbers: 'Nothing' for a number that the layer does
+-- not hold. The block of a number serves the numbers after it that it
+-- holds, as the numbers of one block follow each other.
+tipIds :: Tip -> [Word32] -> [Maybe WholeId]
+tipIds tip = snd . mapAccumL idOf Nothing
+  where
+    idOf before number = case before of
+      Just block | holdsTx block.entry number -> (before, idIn block number)
+      _ -> case V.find (\block -> holdsTx block.entry number) tip.blocks of
+        Nothing -> (before, Nothing)
+        Just block -> (Just block, idIn block number)
+    idIn block number = block.wholeIds VS.!? fromIntegral (number - block.entry.firstTx)
 
 -- | The spenders that the layer gives outputs, from the one of this
 -- number, so many of them: 'Nothing' for an output that no block of the
