@@ -163,3 +163,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   1.3 ms instead of 3.3, and a payout with 1,298 spenders 12.5 ms
   instead of 51. The reads of a question run at a smaller cost each, so
   a page of 200,000 unspent outputs takes 0.74 s instead of 1.35 s.
+- The server keeps its pace with more clients than cores. Warp's
+  timeouts of time-manager 0.3.2, the version of the snapshot, made the
+  requests wait for each other in the timer queue of GHC's runtime: on
+  4 cores, `/health` fell from 131,000 answers a second with 4 clients
+  to 43,000 with 16. time-manager 0.4.2 is pinned in `stack.yaml` and
+  bounded in `package.yaml`: with 16 clients, 282,000 answers of
+  `/health` a second, 35,800 full transactions instead of 18,000, and
+  1,799 answers of the sync of a wallet instead of 1,651.

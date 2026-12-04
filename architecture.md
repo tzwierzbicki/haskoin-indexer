@@ -2858,7 +2858,7 @@ best with 4 clients on nearly every kind of request. It spends 1.70 ms
 of processor time on an answer of the sync against 1.30 ms, 20 to 38 %
 of it in the kernel: each question makes hundreds to thousands of small
 reads, each a hand-off between threads (1,294 `futex` calls an answer
-of the sync), and the runtime moves the threads between the cores. A
+of the sync). A
 throwaway build with `unsafe` reads, one read at a time for a question,
 no timer for the gate and no count of users gave 16 % more answers on
 the sync with 16 clients. Near its capacity, the indexer's 99th
@@ -2868,6 +2868,29 @@ refused 95 to 96 % of the requests with status 429, and the indexer
 answered them all, later. Both were killed by their limit of 8 GiB
 under 16 to 64 pages of 200,000 unspent outputs at once: their limits
 count requests, not memory.
+
+**The knee at 4 clients was Warp's timeouts.** Warp keeps a timeout for
+each connection in time-manager. Version 0.3.2, that of the snapshot,
+changes it four times a request, and each change edits the one timer
+queue of GHC's runtime, which every core shares. An edit leaves a value
+to compute in the queue, and the next edit waits until it is computed.
+Past as many clients as cores, the threads of the requests waited for
+each other there: with 16 clients on 4 cores, each answer of `/health`
+waited 9 times for a value that another core computed, and made 42
+`futex` calls, against 0.2 calls with 4 clients. A bare
+Warp server fell the same way, from 254,000 answers a second with 4
+clients to 72,000 with 16. time-manager 0.4.2, which haskoin-store
+also pins, renews a timeout at most once a second and pauses it without
+the queue. With it, on 4 cores and 8 GiB with 16 clients, the indexer
+gives 282,000 answers of `/health` a second instead of 43,000 (haskoin-store
+158,000), 35,800 full transactions instead of 18,000 (39,400), 90,200
+balances of one address instead of 35,900 (58,300), and 1,799 answers
+of the sync instead of 1,651 (2,765), measured on 2026-12-04 with the
+same node. The moves of threads between the cores that `+RTS -qm`
+removed were not the cause: in a bare Warp server, the threads moved
+less with 16 clients than with 4 (0.6 moves an answer against 1.0).
+With `-qm` every thread ran on one core, where no edit waits for
+another core.
 
 ## The code
 

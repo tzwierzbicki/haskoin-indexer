@@ -101,6 +101,11 @@ dependencies:
   # and the server that runs it
   - wai ^>= 3.2.5
   - warp ^>= 3.4.17
+  # Not imported: a bound on the time-manager that Warp uses. Before 0.4,
+  # each request edits GHC's one timer queue four times, and past as many
+  # clients as cores the edits of the cores wait for each other
+  # (stack.yaml)
+  - time-manager >= 0.4.2 && < 0.5
   # The archive of Bitcoin Core, which is compressed with gzip
   - zlib ^>= 0.7.1.1
 library:

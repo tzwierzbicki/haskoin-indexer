@@ -79,8 +79,8 @@ haskoin-store", and "The calls of the program" in "Following the chain".
 
 - `store_load.c` loads a server, `store_load.py` runs the series, and
   `load_report.py` makes a report's tables and charts: their heads say how.
-- Under load the indexer is best at 4 to 8 clients: its threads move
-  between cores (`-qm` shows it; `-A64m` and `-qg` change nothing).
+- A knee past as many clients as cores, even on `/health`: time-manager
+  0.3 in the binary (`strings` shows it), or a `registerDelay` a request.
 - haskoin-store answers 429 in 0.1 ms past about 112 long requests at
   once: a point with refusals gives no capacity (128 clients: 96 %).
 - haskoin-store loads the node's mempool in the first minute after a
@@ -89,7 +89,7 @@ haskoin-store", and "The calls of the program" in "Following the chain".
   thread ever seen in `/proc/PID/task`, keeping the counts of the ended.
 - `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace
   only of a child: start the indexer under `strace -f -c`.
-- A chart preview in Chromium took 0.5 cores: none during a series.
+- No chart preview in Chromium during a series: it took 0.5 cores.
   Snap's Chromium reads no hidden folder: use `~/snap/chromium/common`.
 
 ## The JSON of the answers

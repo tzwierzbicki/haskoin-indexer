@@ -15,3 +15,11 @@ extra-deps:
   - secp256k1-haskell-3.0.0
   - haskoin-core-3.0.0
   - haskoin-store-data-4.0.0
+  # Warp keeps the timeout of each connection in time-manager. In 0.3.2, the
+  # version of the snapshot, every pause, resume and tickle edits GHC's one
+  # timer queue, four times a request: past as many clients as cores, the
+  # edits of the cores wait for each other, and /health fell from 131,000
+  # answers a second with 4 clients to 43,000 with 16. 0.4.2 renews a
+  # timeout at most once a second and pauses without the queue: 282,000.
+  # It is the version that haskoin-store pins.
+  - time-manager-0.4.2
