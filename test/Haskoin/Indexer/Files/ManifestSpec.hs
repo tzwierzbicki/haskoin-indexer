@@ -18,7 +18,7 @@ import Test.QuickCheck (Gen, arbitrary, chooseInt, elements, forAll, listOf1, on
 spec :: Spec
 spec = do
   describe "encodeManifest" $ do
-    it "writes an index with its recent files as 14 lines of text" $
+    it "writes an index with its recent files as 15 lines of text" $
       encodeManifest withRecent `shouldBe` BC.unlines withRecentLines
     it "writes no line for the recent files of an index that the first build just wrote" $
       encodeManifest baseOnly `shouldBe` BC.unlines baseOnlyLines
@@ -61,6 +61,10 @@ spec = do
       decodeManifest (BC.unlines (changed "txs" "txs ../txs.dat")) `shouldSatisfy` isLeft
     it "refuses a sorted file without its size" $
       decodeManifest (BC.unlines (changed "txids-base" "txids-base txids.1 txids.1.keys")) `shouldSatisfy` isLeft
+    it "refuses a manifest without the line of the table of ids" $
+      decodeManifest (BC.unlines (filter (not . BC.isPrefixOf "ids ") baseOnlyLines)) `shouldBe` Left "the manifest has no line ids"
+    it "refuses a table of ids with a second value" $
+      decodeManifest (BC.unlines (changed "ids" "ids ids.dat 32")) `shouldBe` Left "the manifest has a wrong line ids"
     it "refuses a manifest without the line of the undo groups" $
       decodeManifest (BC.unlines (filter (not . BC.isPrefixOf "undo-groups") baseOnlyLines)) `shouldSatisfy` isLeft
     it "refuses groups of no undo entry" $
@@ -98,6 +102,7 @@ baseOnly =
       outputCount = 4038170522,
       blocks = name "blocks.dat",
       txs = name "txs.dat",
+      ids = name "ids.dat",
       spenders = name "spenders.dat",
       undoGroups = GroupsFile (name "undo-groups.dat") 16 93765432,
       txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408) Nothing,
@@ -114,6 +119,7 @@ baseOnlyLines =
     "outputs 4038170522",
     "blocks blocks.dat",
     "txs txs.dat",
+    "ids ids.dat",
     "spenders spenders.dat",
     "undo-groups undo-groups.dat 16 93765432",
     "txids-base txids.1 txids.1.keys 17870532408",
@@ -131,6 +137,7 @@ withRecent =
       outputCount = 4038170522,
       blocks = name "blocks.dat",
       txs = name "txs.dat",
+      ids = name "ids.dat",
       spenders = name "spenders.dat",
       undoGroups = GroupsFile (name "undo-groups.dat") 16 93765432,
       txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408) (Just (SortedFile (name "txids.2") (name "txids.2.keys") 20740512)),
@@ -147,6 +154,7 @@ withRecentLines =
     "outputs 4038170522",
     "blocks blocks.dat",
     "txs txs.dat",
+    "ids ids.dat",
     "spenders spenders.dat",
     "undo-groups undo-groups.dat 16 93765432",
     "txids-base txids.1 txids.1.keys 17870532408",
@@ -165,6 +173,7 @@ manifests =
     <*> arbitraryBlockHash
     <*> arbitrary
     <*> arbitrary
+    <*> names
     <*> names
     <*> names
     <*> names

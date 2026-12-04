@@ -26,7 +26,7 @@
 -- == The design
 --
 -- 'withRecordScans' gives the kernel a whole block file, its undo file
--- and the blocks to scan, with six arrays of a fixed room. One call of
+-- and the blocks to scan, with seven arrays of a fixed room. One call of
 -- the kernel scans as many blocks as the arrays hold. The result is a
 -- t'Batch': the arrays, and the totals of each block. The caller takes
 -- the records out, by writing the arrays as they are or by giving them to
@@ -199,11 +199,12 @@ copyRecords :: BlockRecords -> IO BlockRecords
 copyRecords records = do
   txPlaces <- copy records.txPlaces
   txIds <- copy records.txIds
+  wholeIds <- copy records.wholeIds
   spends <- copy records.spends
   fundings <- copy records.fundings
   histories <- copy records.histories
   undoGroups <- copy records.undoGroups
-  pure BlockRecords {totals = records.totals, txPlaces, txIds, spends, fundings, histories, undoGroups}
+  pure BlockRecords {totals = records.totals, txPlaces, txIds, wholeIds, spends, fundings, histories, undoGroups}
   where
     copy :: (Storable a) => VS.Vector a -> IO (VS.Vector a)
     copy array = VS.thaw array >>= VS.unsafeFreeze
@@ -264,6 +265,7 @@ data Batch = Batch
     blocks :: ![Either ScanError BlockResult],
     txPlaces :: !(VS.Vector TxPlace),
     txIds :: !(VS.Vector IdPrefix),
+    wholeIds :: !(VS.Vector WholeId),
     spends :: !(VS.Vector SpendRecord),
     fundings :: !(VS.Vector FundingRecord),
     histories :: !(VS.Vector HistoryRecord),
@@ -290,6 +292,7 @@ batchBlocks batch = snd (mapAccumL block noCapacity batch.blocks)
                   { totals,
                     txPlaces = VS.slice before.txs totals.txCount batch.txPlaces,
                     txIds = VS.slice before.txs totals.txCount batch.txIds,
+                    wholeIds = VS.slice before.txs totals.txCount batch.wholeIds,
                     spends = VS.slice before.spends totals.spendCount batch.spends,
                     fundings = VS.slice before.fundings totals.fundingCount batch.fundings,
                     histories = VS.slice before.histories totals.historyCount batch.histories,
@@ -300,7 +303,8 @@ batchBlocks batch = snd (mapAccumL block noCapacity batch.blocks)
 -- | A count of records for each array of a scan: the room of the arrays,
 -- or the records that they hold. @struct haskoin_indexer_scan_counts@.
 data Capacity = Capacity
-  { -- | the places of the transactions, and the starts of their ids
+  { -- | the places of the transactions, the starts of their ids and
+    -- their whole ids
     txs :: !Int,
     spends :: !Int,
     fundings :: !Int,
@@ -331,12 +335,12 @@ roomFor blockSize = unsafePerformIO $
     [txs, spends, fundings, histories, groups] <- map fromIntegral <$> peekArray 5 room
     pure Capacity {txs, spends, fundings, histories, groups}
 
--- | The memory, in bytes, of arrays with this capacity: 16 bytes for a
+-- | The memory, in bytes, of arrays with this capacity: 48 bytes for a
 -- transaction, 20 for a spend record, 28 for a funding record, 16 for a
 -- history record and 8 for a group of undo entries.
 capacityBytes :: Capacity -> Int
 capacityBytes capacity =
-  (sizeOf (undefined :: TxPlace) + sizeOf (undefined :: IdPrefix)) * capacity.txs
+  (sizeOf (undefined :: TxPlace) + sizeOf (undefined :: IdPrefix) + sizeOf (undefined :: WholeId)) * capacity.txs
     + sizeOf (undefined :: SpendRecord) * capacity.spends
     + sizeOf (undefined :: FundingRecord) * capacity.fundings
     + sizeOf (undefined :: HistoryRecord) * capacity.histories
@@ -346,6 +350,7 @@ capacityBytes capacity =
 data Buffers = Buffers
   { txPlaces :: !(Ptr TxPlace),
     txIds :: !(Ptr IdPrefix),
+    wholeIds :: !(Ptr WholeId),
     spends :: !(Ptr SpendRecord),
     fundings :: !(Ptr FundingRecord),
     histories :: !(Ptr HistoryRecord),
@@ -358,11 +363,12 @@ withBuffers :: Capacity -> (Buffers -> IO a) -> IO a
 withBuffers capacity action =
   array capacity.txs $ \txPlaces ->
     array capacity.txs $ \txIds ->
-      array capacity.spends $ \spends ->
-        array capacity.fundings $ \fundings ->
-          array capacity.histories $ \histories ->
-            array capacity.groups $ \undoGroups ->
-              action Buffers {txPlaces, txIds, spends, fundings, histories, undoGroups, capacity}
+      array capacity.txs $ \wholeIds ->
+        array capacity.spends $ \spends ->
+          array capacity.fundings $ \fundings ->
+            array capacity.histories $ \histories ->
+              array capacity.groups $ \undoGroups ->
+                action Buffers {txPlaces, txIds, wholeIds, spends, fundings, histories, undoGroups, capacity}
   where
     array :: (Storable a) => Int -> (Ptr a -> IO b) -> IO b
     array size = bracket (mallocArray size) free
@@ -371,18 +377,18 @@ withBuffers capacity action =
 -- the call did, and the records that it wrote to each array.
 --
 -- The kernel takes the arrays as @struct haskoin_indexer_scan_records@,
--- 16 numbers of the size of a pointer: the six arrays, their five
+-- 17 numbers of the size of a pointer: the seven arrays, their five
 -- capacities, and the five counts, which the call writes. The C compiler
 -- checks that layout.
 callKernel :: Buffers -> (Ptr KernelRecords -> IO CSize) -> IO (Int, Capacity)
 callKernel buffers call =
-  allocaArray 16 $ \fields -> do
+  allocaArray 17 $ \fields -> do
     pokeArray fields $
-      [ptrToWordPtr (castPtr buffers.txPlaces), ptrToWordPtr (castPtr buffers.txIds), ptrToWordPtr (castPtr buffers.spends), ptrToWordPtr (castPtr buffers.fundings), ptrToWordPtr (castPtr buffers.histories), ptrToWordPtr (castPtr buffers.undoGroups)]
+      [ptrToWordPtr (castPtr buffers.txPlaces), ptrToWordPtr (castPtr buffers.txIds), ptrToWordPtr (castPtr buffers.wholeIds), ptrToWordPtr (castPtr buffers.spends), ptrToWordPtr (castPtr buffers.fundings), ptrToWordPtr (castPtr buffers.histories), ptrToWordPtr (castPtr buffers.undoGroups)]
         <> map fromIntegral [buffers.capacity.txs, buffers.capacity.spends, buffers.capacity.fundings, buffers.capacity.histories, buffers.capacity.groups]
         <> [0, 0, 0, 0, 0 :: WordPtr]
     done <- call (castPtr fields)
-    [txs, spends, fundings, histories, groups] <- map fromIntegral <$> peekArray 5 (fields `advancePtr` 11)
+    [txs, spends, fundings, histories, groups] <- map fromIntegral <$> peekArray 5 (fields `advancePtr` 12)
     pure (fromIntegral done, Capacity {txs, spends, fundings, histories, groups})
 
 -- | @struct haskoin_indexer_scan_records@, which only 'callKernel' fills.
@@ -394,13 +400,14 @@ batchOf :: Buffers -> Int -> Capacity -> [KernelBlock] -> IO Batch
 batchOf buffers groupSize counts results = do
   txPlaces <- filled buffers.txPlaces counts.txs
   txIds <- filled buffers.txIds counts.txs
+  wholeIds <- filled buffers.wholeIds counts.txs
   spends <- filled buffers.spends counts.spends
   fundings <- filled buffers.fundings counts.fundings
   histories <- filled buffers.histories counts.histories
   undoGroups <- filled buffers.undoGroups counts.groups
   -- Evaluated here: a result that waits would keep the hash of its block
   blocks <- mapM (evaluate . blockResult) results
-  pure Batch {blocks, txPlaces, txIds, spends, fundings, histories, undoGroups, groupSize}
+  pure Batch {blocks, txPlaces, txIds, wholeIds, spends, fundings, histories, undoGroups, groupSize}
   where
     -- No finalizer: the scan frees the arrays
     filled :: Ptr a -> Int -> IO (VS.Vector a)

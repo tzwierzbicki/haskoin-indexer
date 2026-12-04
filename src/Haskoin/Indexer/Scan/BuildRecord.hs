@@ -15,7 +15,7 @@
 --
 -- == The problem
 --
--- The index is built from six facts about the chain, which the first
+-- The index is built from seven facts about the chain, which the first
 -- build must find for 1.5 billion transactions, 3.6 billion inputs and 4
 -- billion outputs:
 --
@@ -23,6 +23,8 @@
 --   outputs start among those of the block. For the file of transactions.
 -- * t'IdPrefix': the start of the id of each transaction. For the file
 --   that finds a transaction by its id.
+-- * t'WholeId': the whole id of each transaction. For the table of ids,
+--   which gives the id of a transaction by its number.
 -- * t'SpendRecord': which output each input spends. For the file of
 --   spenders.
 -- * t'FundingRecord' and t'HistoryRecord': which outputs pay to each
@@ -71,9 +73,9 @@
 -- ("Haskoin.Indexer.Kernel.Route"). A pass over 11 billion records that
 -- only turned their bytes is what this layout saves.
 --
--- A t'TxPlace' and a t'UndoGroup' are not sorted: each is the record of
--- a flat file, with its numbers least significant byte first, as the
--- node writes its own.
+-- A t'TxPlace', a t'WholeId' and a t'UndoGroup' are not sorted: each is
+-- the record of a flat file, with its numbers least significant byte
+-- first, as the node writes its own.
 --
 -- A record is not a format of the index. The modules of the settled files
 -- choose what they keep of it.
@@ -87,6 +89,8 @@ module Haskoin.Indexer.Scan.BuildRecord
     TxPlace (..),
     IdPrefix (..),
     idPrefixSize,
+    WholeId (..),
+    wholeIdSize,
     SpendRecord (..),
     FundingRecord (..),
     HistoryRecord (..),
@@ -161,6 +165,35 @@ instance Storable IdPrefix where
 -- | Bytes of the start of an id that a record keeps.
 idPrefixSize :: Int
 idPrefixSize = 8
+
+-- | The whole id of a transaction, 32 bytes in the byte order of the
+-- hash: the bytes that an outpoint has, and the id as the node prints it
+-- reversed. Its first 8 bytes are its t'IdPrefix'. The record of the
+-- table of ids of the index ("Haskoin.Indexer.Files.IdTable"). @struct
+-- haskoin_indexer_scan_whole_id@.
+--
+-- It shows and reads as the hex of its bytes, in their order. A literal
+-- that is not hex is a mistake in the program and stops it.
+newtype WholeId = WholeId ShortByteString
+  deriving (Eq, Ord)
+
+-- | The hex of the 32 bytes, in quotes.
+instance Show WholeId where
+  showsPrec _ (WholeId bytes) = shows (encodeHex (fromShort bytes))
+
+-- | From the hex of the 32 bytes.
+instance IsString WholeId where
+  fromString hex = WholeId (toShort (fromMaybe (error ("not the hex of a whole id: " <> hex)) (decodeHex (fromString hex))))
+
+instance Storable WholeId where
+  sizeOf _ = wholeIdSize
+  alignment _ = 1
+  peek p = WholeId <$> peekBytes p 0 wholeIdSize
+  poke p (WholeId bytes) = pokeBytes p 0 wholeIdSize bytes
+
+-- | Bytes of a whole id.
+wholeIdSize :: Int
+wholeIdSize = 32
 
 -- | An input that spends an output: which output, and who spends it.
 -- @struct haskoin_indexer_scan_spend@, 20 bytes: the height, the start of
@@ -351,8 +384,8 @@ data BlockResult = BlockResult
     -- | The size of the block in bytes without the witness data. The
     -- weight of the block is three times this, plus its size.
     baseSize :: !Int,
-    -- | the transactions, which is the count of the t'TxPlace' and of the
-    -- t'IdPrefix' of the block
+    -- | the transactions, which is the count of the t'TxPlace', of the
+    -- t'IdPrefix' and of the t'WholeId' of the block
     txCount :: !Int,
     -- | the transactions that have a witness (BIP 144)
     witnessTxCount :: !Int,
@@ -403,6 +436,8 @@ data BlockRecords = BlockRecords
     txPlaces :: !(VS.Vector TxPlace),
     -- | one for each transaction, in the order of the block
     txIds :: !(VS.Vector IdPrefix),
+    -- | one for each transaction, in the order of the block
+    wholeIds :: !(VS.Vector WholeId),
     -- | one for each input but the one of the coinbase
     spends :: !(VS.Vector SpendRecord),
     -- | one for each output that has an address

@@ -11,7 +11,7 @@ What to know before work on a file of the index or on the modules of
 - Byte order: the flat files (`Blocks`, `Txs`, `Spenders`, `UndoGroups`)
   have the least significant byte first. The sorted files (`Txids`,
   `Address`) and their tables have the most significant first, so that
-  bytes order as keys.
+  bytes order as keys. `IdTable` holds `encode` of each `TxHash`, as is.
 - An address record from the records of step 2: `Address.Build.addressData`
   and `addressRecord`, with a test that says whether (transaction number,
   position) is unspent. The funding records must be sorted by their first
@@ -22,12 +22,21 @@ What to know before work on a file of the index or on the modules of
 - The table of first keys of a sorted file: `Sorted.fixedKeys` takes one
   sorted part in memory, and `concatKeys` joins the tables of the parts.
 - The records of one key are never in two blocks of a sorted file.
-- A new file of the index touches: `Manifest` (its line), the step that
-  writes it and its marker, `Settled.Index` (open, count checked),
-  `Follow.Fold` (append, and the cut of `undoStoppedFold`), and the
-  literals of `FirstBuildSpec`, `FollowSpec` (`flatFiles`) and `IndexSpec`.
+- A new file of the index touches: `Manifest` (its line; `Follow.Join`
+  carries it), `Build.Step.indexFiles`, `FirstBuild.manifestOf` and
+  `indexSizes`, `Settled.Index`, `Follow.Fold` (append, and the cut of
+  `undoStoppedFold`), and the literals of `FirstBuildSpec`, `FollowSpec`
+  (`flatFiles`, `foldedNames`) and `IndexSpec`.
+- A flat file that a fold appends takes its records from the tip layer:
+  a field of `Scan.Summary` and of `Layers.Tip.TipBlock`, and a part of
+  the stored summary (`Follow.Summaries`, both `encodeSummary` and
+  `decodeSummary`). `FollowSpec`, "a fold that stops", checks the cut.
 - To time a new file on mainnet without a build: a folder of links to the
   files of an index, the new file, and a manifest with its line.
+- A new line of the manifest keeps version 1 until the first release: an
+  index of before then fails to decode, `firstBuild` takes it for a
+  manifest cut short, and the program builds again in the same folder,
+  with no word of why (tried on regtest with the line `ids`).
 
 ## Speed of the address records
 

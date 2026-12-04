@@ -122,6 +122,9 @@ recordsAgainstTheNode scan = do
     it "gives each transaction the first 8 bytes of the id that the node gives" $
       everyBlock scan $ \node _ scanned ->
         VS.toList scanned.txIds `shouldBe` map (idPrefix . (.txid)) node.transactions
+    it "gives each transaction the whole id that the node gives, in the reverse order of the bytes that the node prints" $
+      everyBlock scan $ \node _ scanned ->
+        VS.toList scanned.wholeIds `shouldBe` map (WholeId . toShort . BS.reverse . hex . (.txid)) node.transactions
     it "gives each input but the one of the coinbase a spend record: the output that it spends, the height that the node gives for that output, and the number of the transaction" $
       everyBlock scan $ \node asked scanned ->
         VS.toList scanned.spends
@@ -183,6 +186,7 @@ recordsAgainstTheNode scan = do
               -- The id is 4a5e1e4b...4b1e5e4a as the node prints it,
               -- which is the reverse of its bytes
               txIds = VS.fromList ["3ba3edfd7a7b12b2"],
+              wholeIds = VS.fromList ["3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a"],
               spends = VS.empty,
               fundings = VS.empty,
               histories = VS.empty,
@@ -199,6 +203,13 @@ recordsAgainstTheNode scan = do
               -- The coinbase has 87 bytes and one output
               txPlaces = VS.fromList [TxPlace 81 0, TxPlace 168 1],
               txIds = VS.fromList ["e2338321079e23a5", "81ddd31c3061f5ff"],
+              -- The ids 7ac5da97...218333e2 and 97f612f2...1cd3dd81 as the
+              -- node prints them (chain.json), reversed
+              wholeIds =
+                VS.fromList
+                  [ "e2338321079e23a5786c4827c153114c16b795510650d807d996d13a97dac57a",
+                    "81ddd31c3061f5ff5b8e9a80eb698a2515aa1fbbfbeca155606a1bbef212f697"
+                  ],
               -- Output 0 of the coinbase of block 1
               spends = VS.fromList [SpendRecord "a91df09c9aacb4d6" 1 0 122],
               -- Outputs 1, 2 and 3 of transaction 122 pay to a public

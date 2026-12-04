@@ -16,7 +16,7 @@ import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, FileStamp (..), openBlocksFolder)
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData (NodeBlock, blocksFolder, changeByte, cutFile, hashAt, loadChain, regtestFiles, withFolderOf)
-import Haskoin.Indexer.RegtestIndex (followerSettings, settledAt, withIndexCopy)
+import Haskoin.Indexer.RegtestIndex (flatFiles, followerSettings, settledAt, withIndexCopy)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (getModificationTime, removeDirectoryRecursive, setModificationTime)
 import System.FilePath ((</>))
@@ -39,6 +39,11 @@ spec = do
         fmap (\(facts, _) -> (facts.summariesRead, facts.summarised)) second `shouldBe` Right (16, 0)
       it "answers at the restart every question as after the first start" $ \(first, second) ->
         differences <$> fmap snd second <*> fmap snd first `shouldBe` Right []
+    beforeAllWith restartThenFold . describe "a restart that folds the blocks of the summaries that it read" $ do
+      it "reads the summary of each of the 40 blocks above 200 from its file, and summarises none" $ \(second, _, _) ->
+        fmap (\(facts, _) -> (facts.summariesRead, facts.summarised)) second `shouldBe` Right (40, 0)
+      it "writes from them the flat files of the first build at 224, the table of ids included" $ \(_, folded, direct) ->
+        folded `shouldBe` direct
     beforeAllWith rememberedTables . describe "a remembered walk" $ do
       it "holds for the table of blocks that it checked" $ \tables ->
         -- The first start walked before its folds: blocks 0 to 200
@@ -141,6 +146,21 @@ twoStarts out nodeFolder window between =
     between index
     second <- startOn settings node
     pure (first, second)
+
+-- | A first start of a follower on a copy of the index settled at 200
+-- that keeps every block it adds and folds none, then a restart that
+-- folds twice, to 224, with what the restart told; the flat files of the
+-- copy after the restart, and those of the first build at 224.
+restartThenFold :: FilePath -> IO (Start, [BS.ByteString], [BS.ByteString])
+restartThenFold out = do
+  (second, folded) <- withIndexCopy out $ \index -> do
+    node <- openBlocksFolder btcRegTest blocksFolder
+    let settings = (followerSettings index) {trustAfter = 0}
+    _ <- startOn settings {keep = 100} node
+    second <- startOn settings node
+    (second,) <$> mapM (BS.readFile . (index </>)) flatFiles
+  direct <- builtIndex (settledAt 224) blocksFolder (\built _ -> mapM (BS.readFile . ((built </> "index") </>)) flatFiles)
+  pure (second, folded, direct)
 
 -- | A start of a follower: what it told, and every answer after it.
 startOn :: FollowSettings -> BlocksFolder -> IO Start

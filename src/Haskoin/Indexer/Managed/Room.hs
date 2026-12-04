@@ -53,15 +53,17 @@ data Need = Need
 -- module.
 --
 -- * Mainnet in December 2026, at height 978,160: 897 GB of block and
---   undo files and 13 GB for the set of unspent outputs; 275 GB at the
---   peak of the first build (@architecture.md@, "Room on the drive").
+--   undo files and 13 GB for the set of unspent outputs; 323 GB at the
+--   peak of the first build, at height 978,084, the table of ids
+--   included (@architecture.md@, "Room on the drive").
 -- * testnet4 in December 2026, at height 164,707: 15 GB for the node;
---   3 GB at the peak of the first build, whose index has 1 GB.
+--   3.5 GB at the peak of the first build, at height 164,607, whose
+--   index has 1.5 GB, the table of ids included.
 -- * A regtest chain is what the user mines.
 needOf :: Network -> Need
 needOf network
-  | network == btc = Need {node = 910, build = 275}
-  | network == btcTest4 = Need {node = 15, build = 3}
+  | network == btc = Need {node = 910, build = 323}
+  | network == btcTest4 = Need {node = 15, build = 4}
   | otherwise = Need {node = 0, build = 0}
 
 -- | The room that is free for the two folders, in bytes.

@@ -16,12 +16,13 @@
 --
 -- == The files
 --
--- Step 2 writes two files of the index, at their final place, and
+-- Step 2 writes three files of the index, at their final place, and
 -- temporary files, which the later steps read and then delete. The
 -- temporary files are in the folder @scan@ of the build folder, which
 -- can be on another drive than the index:
 --
 -- > INDEX/txs.dat                 the place of each transaction
+-- > INDEX/ids.dat                 the whole id of each transaction
 -- > INDEX/undo-groups.dat         the groups of undo entries
 -- > BUILD/scan/txids.dat          the start of the id of each transaction
 -- > BUILD/scan/totals.dat         the totals of each block
@@ -35,6 +36,11 @@
 --   at 8 times its number. A record of @txs.dat@ is a
 --   t'Haskoin.Indexer.Scan.BuildRecord.TxPlace', and one of @txids.dat@
 --   the first 8 bytes of an id.
+-- * @ids.dat@, the table of ids, is flat: the record of a transaction is
+--   its whole id, at 32 times its number
+--   ("Haskoin.Indexer.Files.IdTable"). @txids.dat@ holds the first 8
+--   bytes of the same records: steps 3 and 5 read it whole, 4 times fewer
+--   bytes than the table, 12 GB in place of 48 on mainnet.
 -- * @undo-groups.dat@ is flat: the record of a group of undo entries is
 --   at 8 times its number, a t'Haskoin.Indexer.Scan.BuildRecord.UndoGroup'
 --   ("Haskoin.Indexer.Files.UndoGroups").
@@ -81,6 +87,7 @@ module Haskoin.Indexer.Build.ScanFiles
     ScanFolders (..),
     scanFolder,
     txsFile,
+    idTableFile,
     undoGroupsFile,
     txIdsFile,
     totalsFile,
@@ -159,6 +166,11 @@ scanFolder folders = folders.build </> "scan"
 -- final place.
 txsFile :: ScanFolders -> FilePath
 txsFile folders = folders.index </> "txs.dat"
+
+-- | The table of ids of the index, which step 2 writes at its final
+-- place.
+idTableFile :: ScanFolders -> FilePath
+idTableFile folders = folders.index </> "ids.dat"
 
 -- | The file of undo groups of the index, which step 2 writes at its
 -- final place.

@@ -150,3 +150,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   refuses a drive that is too small.
   `--node DIR` now names a node that the user runs, and has no default;
   `--node-data DIR` gives the folder of the node that the indexer runs.
+- A new file of the index, `ids.dat`, the table of ids: the whole id of
+  each settled transaction, by its number (48 GB on mainnet), which step 2
+  of the first build writes from the scanner and each fold extends. It is
+  for the answers that list transactions by number, which hash each
+  transaction today; no answer reads it yet. On mainnet the first build
+  takes 8% longer, and 323 GB of the drive at its peak in place of 275.

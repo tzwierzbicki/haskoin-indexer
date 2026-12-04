@@ -44,8 +44,9 @@
 -- funding records and the history records (162 GB), the bits of the
 -- unspent outputs and the markers go with the build folder when the
 -- manifest is on the drive. The most room is at the end of step 3:
--- every temporary file of step 2, the bits, and the first 28 GB of the
--- index, 274 GB. 'KeepTemporaryFiles' deletes nothing, for measures.
+-- every temporary file of step 2, the bits, and the first 77 GB of the
+-- index, of which 48 GB are the table of ids: 323 GB. 'KeepTemporaryFiles'
+-- deletes nothing, for measures.
 --
 -- == A build that stops
 --
@@ -130,7 +131,7 @@ import Haskoin.Indexer.Build.AddressesPlan (leastMemory, recordsRoom)
 import Haskoin.Indexer.Build.Drive (readDecoded, removeIfThere, sizesDiffer, timed, writeDurably)
 import Haskoin.Indexer.Build.Machine (giveBackFreeMemory, readMachine, residentBytes)
 import Haskoin.Indexer.Build.Scan qualified as Scan
-import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart (..), readMarker, txsFile, undoGroupsFile)
+import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart (..), idTableFile, readMarker, txsFile, undoGroupsFile)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.Spenders qualified as Spenders
 import Haskoin.Indexer.Build.SpendersFiles (SpendersMarker (..), blocksFile, spendersFile)
@@ -145,7 +146,7 @@ import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..), SortedFil
 import Haskoin.Indexer.Files.Txids (txidSize)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), SurveyError, describeSurveyError, surveyFolder, walksAtOnce)
 import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainTip, chainTo, describeMapError)
-import Haskoin.Indexer.Scan.BuildRecord (TxPlace, UndoGroup)
+import Haskoin.Indexer.Scan.BuildRecord (TxPlace, UndoGroup, WholeId)
 import Haskoin.Indexer.Scan.Plan (filesOfChain)
 import System.Directory (createDirectoryIfMissing, removeDirectory, removePathForcibly)
 import System.FilePath (equalFilePath, takeFileName, (</>))
@@ -493,13 +494,14 @@ tidy settings = when (settings.temporaryFiles == DeleteTemporaryFiles) $ do
 -- | The manifest of the index that the markers of the four steps
 -- describe, or why they describe none.
 manifestOf :: ScanFolders -> Marker -> SpendersMarker -> TxidsMarker -> AddressesMarker -> Either String Manifest
-manifestOf folders scanned spent ids written = do
+manifestOf folders scanned spent sortedIds written = do
   unless (scanned.transactions < 2 ^ (32 :: Int)) $ Left "the chain has 4,294,967,296 transactions or more"
   blocks <- name (blocksFile folders)
   txs <- name (txsFile folders)
+  ids <- name (idTableFile folders)
   spenders <- name (spendersFile folders)
   undoGroups <- name (undoGroupsFile folders)
-  txids <- sorted (txidsFile folders) (txidKeysFile folders) (txidSize * ids.transactions)
+  txids <- sorted (txidsFile folders) (txidKeysFile folders) (txidSize * sortedIds.transactions)
   addresses <- sorted (addressesFile folders) (addressKeysFile folders) written.bytes
   pure
     Manifest
@@ -509,6 +511,7 @@ manifestOf folders scanned spent ids written = do
         outputCount = fromIntegral spent.outputs,
         blocks,
         txs,
+        ids,
         spenders,
         undoGroups = GroupsFile {name = undoGroups, groupSize = scanned.groupSize, groups = fromIntegral scanned.groups},
         txids,
@@ -525,6 +528,7 @@ indexSizes :: ScanFolders -> Marker -> SpendersMarker -> TxidsMarker -> Addresse
 indexSizes folders scanned spent ids written =
   [ (blocksFile folders, entrySize * (fromIntegral scanned.tipHeight + 1)),
     (txsFile folders, sizeOf (undefined :: TxPlace) * scanned.transactions),
+    (idTableFile folders, sizeOf (undefined :: WholeId) * scanned.transactions),
     (undoGroupsFile folders, sizeOf (undefined :: UndoGroup) * scanned.groups),
     (spendersFile folders, 4 * spent.outputs),
     (txidsFile folders, txidSize * ids.transactions),

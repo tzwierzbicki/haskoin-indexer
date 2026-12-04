@@ -44,9 +44,9 @@ the chain"; each module header says why it is built as it is.
 ## Measures on mainnet
 
 - Never on the index of the cache folder itself: a follower folds. Make a
-  copy with real copies of `manifest`, `blocks.dat`, `txs.dat` and
-  `spenders.dat`, and symbolic links to the base `txids`, `addresses` and
-  their `.keys`: a fold writes only the first four and new recent files.
+  copy with real copies of `manifest` and the five flat files (`blocks`,
+  `txs`, `ids`, `spenders`, `undo-groups`), and links to the base `txids`,
+  `addresses` and their `.keys`: a fold writes in place in the flat files.
 - An index at another height: `first-build ... --best HASH --unsettled N`,
   about 9 minutes on 24 cores. `follow ... --hash-at HEIGHT` prints the
   hash of a height.
@@ -63,7 +63,7 @@ the chain"; each module header says why it is built as it is.
   throwaway program, as the working notes say for a timing.
 - A fold of 144 blocks on 1.5 GB of recent files: a copy of index D
   (join section below) made as above, then `follow ... --best
-  HASH(978,285) --keep 57`. The copy of its flat files takes 28 GB.
+  HASH(978,285) --keep 57`. The copy of its flat files takes 76 GB.
 - `fold step X done at` counts from the start of the follower, which
   walks and summarises the blocks before it folds: compare the gaps.
 - To time the spenders in place (`Appended` to `SpentInPlace`): after

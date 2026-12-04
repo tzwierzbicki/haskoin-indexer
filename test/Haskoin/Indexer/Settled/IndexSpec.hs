@@ -48,6 +48,13 @@ openSpec = aroundAll withRegtestIndex . describe "withIndex" $ do
     -- 530 × 8 = 4,240 bytes, less one record
     opened <- withChangedCopy regtest.folder (\index -> cutFile (index </> "txs.dat") 4232) noChange (\_ -> pure ())
     differs "txs.dat" opened `shouldBe` True
+  it "refuses a table of ids with fewer than the 530 records of the manifest" $ \regtest -> do
+    -- 530 × 32 = 16,960 bytes, less one record
+    opened <- withChangedCopy regtest.folder (\index -> cutFile (index </> "ids.dat") 16928) noChange (\_ -> pure ())
+    differs "ids.dat" opened `shouldBe` True
+  it "opens a table of ids with more records than the manifest counts, as a fold that stopped leaves it" $ \regtest -> do
+    opened <- withChangedCopy regtest.folder (\index -> BS.appendFile (index </> "ids.dat") (BS.replicate 32 0)) noChange (\index -> pure index.manifest.txCount)
+    either describeOpenFailure show opened `shouldBe` "530"
   it "refuses a file of undo groups with fewer than the 37 records of the manifest" $ \regtest -> do
     -- 37 × 8 = 296 bytes, less one record
     opened <- withChangedCopy regtest.folder (\index -> cutFile (index </> "undo-groups.dat") 288) noChange (\_ -> pure ())

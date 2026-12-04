@@ -70,6 +70,8 @@ _Static_assert(sizeof(struct haskoin_indexer_scan_tx_place) == 8 &&
                "the place of a transaction is 8 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_indexer_scan_tx_id) == 8,
                "the start of an id is 8 bytes");
+_Static_assert(sizeof(struct haskoin_indexer_scan_whole_id) == 32,
+               "a whole id is 32 bytes");
 _Static_assert(sizeof(struct haskoin_indexer_scan_undo_group) == 8 &&
                    offsetof(struct haskoin_indexer_scan_undo_group, crc) == 4,
                "a group of undo entries is 8 bytes with no gap");
@@ -86,14 +88,14 @@ _Static_assert(sizeof(struct haskoin_indexer_scan_funding) == 28 &&
 _Static_assert(sizeof(struct haskoin_indexer_scan_history) == 16 &&
                    offsetof(struct haskoin_indexer_scan_history, tx) == 12,
                "a history record is 16 bytes with no gap");
-/* The binding reads and writes the arrays of a scan as 16 numbers of the
+/* The binding reads and writes the arrays of a scan as 17 numbers of the
  * size of a pointer. */
 _Static_assert(sizeof(size_t) == sizeof(void *) &&
                    sizeof(struct haskoin_indexer_scan_counts) == 5 * sizeof(size_t) &&
-                   sizeof(struct haskoin_indexer_scan_records) == 16 * sizeof(void *) &&
-                   offsetof(struct haskoin_indexer_scan_records, capacity) == 6 * sizeof(void *) &&
-                   offsetof(struct haskoin_indexer_scan_records, count) == 11 * sizeof(void *),
-               "the arrays of a scan are 16 words with no gap");
+                   sizeof(struct haskoin_indexer_scan_records) == 17 * sizeof(void *) &&
+                   offsetof(struct haskoin_indexer_scan_records, capacity) == 7 * sizeof(void *) &&
+                   offsetof(struct haskoin_indexer_scan_records, count) == 12 * sizeof(void *),
+               "the arrays of a scan are 17 words with no gap");
 
 /* Bytes of a block header. */
 #define HEADER_SIZE 80
@@ -519,9 +521,9 @@ static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
     write_big_endian(funding->amount, amount, sizeof funding->amount);
 }
 
-/* Writes the place and the start of the id of a transaction that was
- * scanned. "first_output" is the count of the outputs of its block before
- * it. */
+/* Writes the place, the start of the id and the whole id of a
+ * transaction that was scanned. "first_output" is the count of the
+ * outputs of its block before it. */
 static void emit_tx(struct cursor *c, struct emitter *e,
                     const struct haskoin_indexer_scan_tx *tx,
                     uint32_t first_output)
@@ -534,6 +536,7 @@ static void emit_tx(struct cursor *c, struct emitter *e,
     write_little_endian(place->first_output, first_output,
                         sizeof place->first_output);
     memcpy(out->tx_ids[out->count.txs].prefix, tx->id, ID_PREFIX);
+    memcpy(out->whole_ids[out->count.txs].id, tx->id, HASH);
     out->count.txs++;
 }
 

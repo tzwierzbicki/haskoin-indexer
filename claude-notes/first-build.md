@@ -34,10 +34,10 @@ build". The formats of the settled files have their own note.
 - The plan is pure: `Build.ScanPlan.planScan` from a `Machine` (processors,
   memory, open files) and the map. `planMemory` says what a plan holds.
   `Build.Machine.raiseOpenFiles` raises the soft limit of open files.
-- The files and their records are in `Build/ScanFiles.hs`: `txs.dat` in the
-  index folder, and under `BUILD/scan` the flat files `txids.dat` and
-  `totals.dat`, the folders `spends`, `fundings`, `histories`, and the
-  marker `complete`, which holds the count of records of each bucket file.
+- The files are in `Build/ScanFiles.hs`: `txs.dat`, `ids.dat` and
+  `undo-groups.dat` in the index folder; under `BUILD/scan` the flat files
+  `txids.dat` and `totals.dat`, the folders `spends`, `fundings`,
+  `histories`, and `complete`, which counts the records of each bucket file.
 - A later step takes the size of a bucket from the marker, never from the
   plan: all the records of one address are in one bucket, and some buckets
   are 20 times the median.
@@ -81,11 +81,10 @@ build". The formats of the settled files have their own note.
 - `unix` 2.8.8.0 has no `pwrite`: each scan has a descriptor of its own for
   a flat file, and does `fdSeek` then `fdWriteBuf`.
 - `fallocate` takes real space: a run of a part of the chain still holds
-  the whole of `txs.dat` and `txids.dat`, 24 GB on mainnet.
+  the whole of `txs.dat`, `ids.dat` and `txids.dat`, 72 GB on mainnet.
 - The messages of `describeFailure` are what the user reads when a build
   stops. The tests pin them, and their wording is the maintainer's.
-- The marker names the chain by its tip only: a run with another plan and
-  the same tip does nothing.
+- The marker names the chain by its tip: another plan, same tip, does nothing.
 - A folder of a step under `BUILD` must not have the name of a file of the
   index: the bench and the tests use one folder for both.
 
@@ -101,7 +100,8 @@ build". The formats of the settled files have their own note.
   nothing. Inside `taskset -c 0-3` the decryption of the drive runs
   outside the 4 cores: more tasks than cores look faster than they are.
 - The bench resets the peak at each step: the peak of the build is the
-  largest `step N: peak` line, not the maximum of `/usr/bin/time -v`.
+  largest `step N: peak` line, not that of `/usr/bin/time -v`. The room at
+  the peak: `statvfs` of the drive each second, less its first sample.
 - A step starts with what the steps before left (about 1 GB inside 4 cores
   on mainnet): `FirstBuild.stepMemory` takes it out but leaves step 4 its
   largest bucket. Hence one arena (`cbits/haskoin_indexer_memory.h`).

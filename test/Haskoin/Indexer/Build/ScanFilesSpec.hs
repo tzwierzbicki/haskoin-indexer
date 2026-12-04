@@ -21,9 +21,9 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "the names of the files" $ do
-    it "puts txs.dat in the index folder, and the other files in the folder scan of the build folder" $
-      map ($ folders) [txsFile, txIdsFile, totalsFile, markerFile]
-        `shouldBe` ["/index/txs.dat", "/build/scan/txids.dat", "/build/scan/totals.dat", "/build/scan/complete"]
+    it "puts txs.dat, ids.dat and undo-groups.dat in the index folder, and the other files in the folder scan of the build folder" $
+      map ($ folders) [txsFile, idTableFile, undoGroupsFile, txIdsFile, totalsFile, markerFile]
+        `shouldBe` ["/index/txs.dat", "/index/ids.dat", "/index/undo-groups.dat", "/build/scan/txids.dat", "/build/scan/totals.dat", "/build/scan/complete"]
     it "names a bucket file by its rank in 5 digits, in the folder of its kind" $
       [bucketFile folders Spends 0, bucketFile folders Fundings 7, bucketFile folders Histories 12345]
         `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/fundings/00007.dat", "/build/scan/histories/12345.dat"]

@@ -77,6 +77,7 @@ spec = do
                 -- The double SHA-256 of the 60 and of the 83 bytes, from
                 -- Python's hashlib
                 txIds = VS.fromList ["eb12242ee6d807b6", "9e6a0638b86a3635"],
+                wholeIds = VS.fromList ["eb12242ee6d807b6e54219b77158edb4628886571373681cef94d4570a67d912", "9e6a0638b86a3635e08bd473ce329764faab9e11731b20754ae2d67cc2eadef5"],
                 -- The block is given transaction number 10 for its first
                 spends = VS.fromList [SpendRecord "1122334455667788" 3 2 11],
                 -- The SHA-256 of a914 bb...bb 87. The first transaction
@@ -95,6 +96,11 @@ spec = do
         -- are 0 and 1
         fmap (bytesOf . (.txPlaces)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("51000000" <> "00000000" <> "8d000000" <> "01000000"))
+      it "writes the whole id of each transaction as the 32 bytes of its double SHA-256, in the order of the hash" $
+        -- The double SHA-256 of the 60 and of the 83 bytes, from
+        -- Python's hashlib
+        fmap (bytesOf . (.wholeIds)) (kernelRecords btc (spending spentOutput))
+          `shouldBe` Right (hex ("eb12242ee6d807b6e54219b77158edb4628886571373681cef94d4570a67d912" <> "9e6a0638b86a3635e08bd473ce329764faab9e11731b20754ae2d67cc2eadef5"))
       it "writes a spend record as 20 bytes: the height, the start of the id, the index of the output and the spender, each number most significant byte first" $
         -- Height 3, output 2, and transaction 11, which is 0b in hex
         fmap (bytesOf . (.spends)) (kernelRecords btc (spending spentOutput))
@@ -260,10 +266,11 @@ spec = do
       (roomFor 59).txs `shouldBe` 0
 
   describe "capacityBytes" $
-    it "counts 16 bytes for a transaction, 20 for a spend record, 28 for a funding record, 16 for a history record and 8 for a group of undo entries" $
-      -- 16 × 1 + 20 × 10 + 28 × 100 + 16 × 1,000 + 8 × 10,000
-      -- = 16 + 200 + 2,800 + 16,000 + 80,000
-      capacityBytes (Capacity 1 10 100 1000 10000) `shouldBe` 99016
+    it "counts 48 bytes for a transaction, 20 for a spend record, 28 for a funding record, 16 for a history record and 8 for a group of undo entries" $
+      -- A transaction has its place, 8 bytes, the start of its id, 8,
+      -- and its whole id, 32. 48 × 1 + 20 × 10 + 28 × 100 + 16 × 1,000
+      -- + 8 × 10,000 = 48 + 200 + 2,800 + 16,000 + 80,000
+      capacityBytes (Capacity 1 10 100 1000 10000) `shouldBe` 99048
 
   describe "addressKey" $ do
     keysOfExamples (addressKey . addressKinds)

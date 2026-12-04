@@ -66,7 +66,7 @@ import Control.Monad (forM_)
 import Data.List (find)
 import Haskoin.Indexer.Build.AddressesFiles (addressKeysFile, addressesFile, addressesFolder, addressesMarkerFile)
 import Haskoin.Indexer.Build.Drive (removeDurably, removeIfThere)
-import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart (..), markerFile, partName, scanFolder, txsFile, undoGroupsFile)
+import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart (..), idTableFile, markerFile, partName, scanFolder, txsFile, undoGroupsFile)
 import Haskoin.Indexer.Build.ScanPlan (Machine)
 import Haskoin.Indexer.Build.SpendersFiles (blocksFile, spendersFile, spendersFolder, spendersMarkerFile)
 import Haskoin.Indexer.Build.TxidsFiles (txidKeysFile, txidsFile, txidsFolder, txidsMarkerFile)
@@ -126,7 +126,7 @@ stepMarker folders = \case
 -- | The files that a step writes to the index folder.
 indexFiles :: ScanFolders -> Step -> [FilePath]
 indexFiles folders = \case
-  ScanStep -> [txsFile folders, undoGroupsFile folders]
+  ScanStep -> [txsFile folders, idTableFile folders, undoGroupsFile folders]
   SpendersStep -> [spendersFile folders, blocksFile folders]
   TxidsStep -> [txidsFile folders, txidKeysFile folders]
   AddressesStep -> [addressesFile folders, addressKeysFile folders]

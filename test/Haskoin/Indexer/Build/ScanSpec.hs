@@ -76,6 +76,10 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
       -- The node prints an id as the reverse of its bytes
       BS.readFile (txIdsFile folders)
         `shouldReturn` BS.concat [BS.take 8 (BS.reverse (hex tx.txid)) | node <- reference.nodes, tx <- node.transactions]
+  it "writes to ids.dat of the index, at 32 times its number, the id of each transaction of chain.json, in the reverse order of the bytes that the node prints" $ \reference ->
+    scanned plain blocksFolder $ \folders _ ->
+      BS.readFile (idTableFile folders)
+        `shouldReturn` BS.concat [BS.reverse (hex tx.txid) | node <- reference.nodes, tx <- node.transactions]
   it "writes to totals.dat, at 48 times its height, what chain.json gives each block: its transactions, its weight, its fees, the amount of its outputs, its inputs and its outputs" $ \reference ->
     scanned plain blocksFolder $ \folders _ -> do
       totals <- recordsOf (totalsFile folders) :: IO [BlockResult]
@@ -88,13 +92,14 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
   it "writes to totals.dat the totals that the reference gives each block, with the counts of its records" $ \reference ->
     scanned plain blocksFolder $ \folders _ ->
       recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
-  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 53,816 bytes of records and 20,344 of flat files" $ \_ ->
+  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 53,816 bytes of records and 37,304 of flat files" $ \_ ->
     scanned plain blocksFolder $ \_ done ->
       -- Records: 836 × 20 + 922 × 28 + 705 × 16 = 16,720 + 25,816 +
-      -- 11,280. Flat files: 2 × 530 × 8 + 241 × 48 + 37 × 8 = 8,480 +
-      -- 11,568 + 296: 37 groups of undo entries.
+      -- 11,280. Flat files: 2 × 530 × 8 + 530 × 32 + 241 × 48 + 37 × 8
+      -- = 8,480 + 16,960 + 11,568 + 296: places and starts of ids,
+      -- whole ids, totals, and 37 groups of undo entries.
       fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
-        `shouldBe` Just (239090, 39525, 53816, 20344)
+        `shouldBe` Just (239090, 39525, 53816, 37304)
   it "tells the caller each of the five block files once" $ \_ ->
     withFolderOf [] $ \out -> do
       (folder, survey) <- surveyed blocksFolder
@@ -283,7 +288,7 @@ doubtSpec = describe "a block of a doubt" $ do
         unchanged <- scanInto plainOut inOrder blocksFolder
         fmap (.marker) changed `shouldBe` fmap (.marker) unchanged
         written <- writtenFiles out
-        map fst written `shouldBe` ["build/scan/complete", "build/scan/fundings/00000.dat", "build/scan/histories/00000.dat", "build/scan/settled.dat", "build/scan/spends/00000.dat", "build/scan/totals.dat", "build/scan/txids.dat", "index/txs.dat", "index/undo-groups.dat"]
+        map fst written `shouldBe` ["build/scan/complete", "build/scan/fundings/00000.dat", "build/scan/histories/00000.dat", "build/scan/settled.dat", "build/scan/spends/00000.dat", "build/scan/totals.dat", "build/scan/txids.dat", "index/ids.dat", "index/txs.dat", "index/undo-groups.dat"]
         -- One file more than the plain folder, which has no doubt: it
         -- names the record of block 210, height d2, at offset 10,049 =
         -- 2741, of 27 = 1b bytes

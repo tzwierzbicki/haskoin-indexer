@@ -54,9 +54,9 @@
 --   transaction, its position in its block, its amount and the number of
 --   its spender, 32 bytes.
 --
--- The places of the transactions and the groups of undo entries are kept
--- as the first build writes them to their flat files: a fold appends
--- them as they are.
+-- The places of the transactions, their whole ids and the groups of undo
+-- entries are kept as the first build writes them to their flat files: a
+-- fold appends them as they are.
 module Haskoin.Indexer.Scan.Summary
   ( -- * A block and its scan
     BlockAt (..),
@@ -109,7 +109,7 @@ import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, BlockJob (..), UndoPlac
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.UndoFiles (StoredOutput (..), StoredScript (..), checksumSize, decodeStored, restoreScript)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
-import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), HistoryRecord (..), SpendRecord (..), TxPlace (..), UndoGroup)
+import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), HistoryRecord (..), SpendRecord (..), TxPlace (..), UndoGroup, WholeId)
 import Text.Printf (printf)
 
 -- | A block of the chain, as its summary needs it beside its bytes: its
@@ -239,6 +239,8 @@ data Summary = Summary
     entry :: !BlockEntry,
     -- | the place of each transaction, as @txs.dat@ has it
     places :: !(VS.Vector TxPlace),
+    -- | the whole id of each transaction, as @ids.dat@ has it
+    wholeIds :: !(VS.Vector WholeId),
     -- | the groups of its undo entries, as @undo-groups.dat@ has them
     undoGroups :: !(VS.Vector UndoGroup),
     -- | the id of each transaction, as a record of the file of ids
@@ -258,6 +260,7 @@ summaryOf scanned found =
   Summary
     { entry = blockEntry at.header at.block at.undo at.firstTx at.firstOutput at.work records.totals,
       places = records.txPlaces,
+      wholeIds = records.wholeIds,
       undoGroups = records.undoGroups,
       txids = BS.concat [encodeTxid prefix number | (prefix, number) <- zip (VS.toList records.txIds) [at.firstTx ..]],
       spenders = run (mconcat [spenderRecord output.output spend.spender | (output, spend) <- zip found spends]),

@@ -426,6 +426,7 @@ static records_t new_records(counts_t capacity)
     records_t records;
     records.tx_places = exact(capacity.txs * sizeof *records.tx_places);
     records.tx_ids = exact(capacity.txs * sizeof *records.tx_ids);
+    records.whole_ids = exact(capacity.txs * sizeof *records.whole_ids);
     records.spends = exact(capacity.spends * sizeof *records.spends);
     records.fundings = exact(capacity.fundings * sizeof *records.fundings);
     records.histories = exact(capacity.histories * sizeof *records.histories);
@@ -439,6 +440,7 @@ static void free_records(records_t *records)
 {
     free(records->tx_places);
     free(records->tx_ids);
+    free(records->whole_ids);
     free(records->spends);
     free(records->fundings);
     free(records->histories);
@@ -583,6 +585,23 @@ static int records_hold(const records_t *r, const block_t *result,
     return 1;
 }
 
+/* The whole ids of a block that was accepted are the ids that the scan of
+ * the ids gives its transactions, and each start of an id is the first
+ * bytes of its whole id. */
+static int ids_hold(const records_t *r, const struct sample *s)
+{
+    block_t result;
+    tx_t *txs = scan_copy(s->block, s->block_size, s->tx_count, 0, 0, &result);
+    int held = result.status == HASKOIN_INDEXER_SCAN_OK &&
+               r->count.txs == result.tx_count;
+    for (size_t i = 0; held && i < r->count.txs; i++)
+        held = memcmp(r->whole_ids[i].id, txs[i].id, HASH) == 0 &&
+               memcmp(r->tx_ids[i].prefix, txs[i].id,
+                      HASKOIN_INDEXER_SCAN_ID_PREFIX) == 0;
+    free(txs);
+    return held;
+}
+
 static int no_record(const records_t *r)
 {
     return r->count.txs == 0 && r->count.spends == 0 &&
@@ -591,8 +610,9 @@ static int no_record(const records_t *r)
 }
 
 /* A whole block with its undo record is accepted, into arrays that have
- * exactly the room of the block. A block with no undo record is accepted
- * when it has one transaction, and else refused for its undo record. With
+ * exactly the room of the block, with the ids of the scan of the ids. A
+ * block with no undo record is accepted when it has one transaction, and
+ * else refused for its undo record. With
  * one record fewer in any one array, the block is not scanned. */
 static void check_records_whole(const struct sample *s, int file, size_t offset)
 {
@@ -608,7 +628,8 @@ static void check_records_whole(const struct sample *s, int file, size_t offset)
                  offset, result.stopped_at);
     } else if (done != 1 || result.status != HASKOIN_INDEXER_SCAN_OK ||
                !records_hold(&records, &result, s->block_size) ||
-               !groups_hold(&records, &result, s->undo, s->undo_size)) {
+               !groups_hold(&records, &result, s->undo, s->undo_size) ||
+               !ids_hold(&records, s)) {
         fail("a whole block with its undo record is refused, or its records "
              "are wrong",
              file, offset, result.stopped_at);
@@ -897,7 +918,7 @@ static size_t check_records(const uint8_t *bytes, size_t size,
         !no_record(&records))
         fail("a place outside its file is not refused", file, 0, done);
     /* No job, no buffer and no array */
-    records_t none = {NULL, NULL, NULL, NULL, NULL, NULL, {0, 0, 0, 0, 0}, {9, 9, 9, 9, 9}};
+    records_t none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, {0, 0, 0, 0, 0}, {9, 9, 9, 9, 9}};
     if (haskoin_indexer_scan_records(NULL, 0, NULL, 0, NULL, 0, 0, GROUP_SIZE,
                                      &none, NULL) != 0 ||
         !no_record(&none))

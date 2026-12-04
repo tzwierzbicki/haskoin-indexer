@@ -51,7 +51,7 @@
  * haskoin_indexer_scan_blocks gives the record of each transaction with
  * its whole id, and reads no undo data. haskoin_indexer_scan_records is
  * the scan of step 2 of the first build: it reads each block with its undo
- * record, which has the outputs that the block spends, and fills six
+ * record, which has the outputs that the block spends, and fills seven
  * arrays with what the index is built from. See "The scan with records"
  * below.
  */
@@ -203,8 +203,8 @@ struct haskoin_indexer_scan_block {
     uint32_t input_count;
     uint32_t output_count;
     /* The spend, funding and history records of the block. 0 from
-     * haskoin_indexer_scan_blocks. The block has tx_count places and
-     * starts of ids. Its spend records are one for each input but those
+     * haskoin_indexer_scan_blocks. The block has tx_count places, starts
+     * of ids and whole ids. Its spend records are one for each input but those
      * of its first transaction, which has one input in a block of a
      * chain. */
     uint32_t spend_count;
@@ -271,9 +271,10 @@ uint32_t haskoin_indexer_scan_tx(const uint8_t *bytes, uint32_t size,
 /*
  * Step 2 of the first build. For each block, with its undo record:
  *
- *   - for each transaction, its place (struct haskoin_indexer_scan_tx_place)
- *     and the start of its id (struct haskoin_indexer_scan_tx_id), in two
- *     arrays with the same indices;
+ *   - for each transaction, its place (struct haskoin_indexer_scan_tx_place),
+ *     the start of its id (struct haskoin_indexer_scan_tx_id) and its whole
+ *     id (struct haskoin_indexer_scan_whole_id), in three arrays with the
+ *     same indices;
  *   - for each input but the one of the coinbase, a spend record;
  *   - for each output whose script has an address, a funding record;
  *   - for each input but the one of the coinbase that spends an output
@@ -317,7 +318,9 @@ uint32_t haskoin_indexer_scan_tx(const uint8_t *bytes, uint32_t size,
  * The places of the transactions are the records of a flat file of the
  * index, read back by their place: their numbers have the least
  * significant byte first, as every number of the node's files has. So
- * have the groups of undo entries, the records of another flat file.
+ * have the groups of undo entries, the records of another flat file. The
+ * whole ids are the records of a third one, the table of ids, as they
+ * are: 32 bytes with no number in them.
  *
  * The entries of the undo data of a block, one for each transaction but
  * the coinbase, are cut into groups of "group_size" entries, from the
@@ -433,6 +436,15 @@ struct haskoin_indexer_scan_tx_id {
     uint8_t prefix[HASKOIN_INDEXER_SCAN_ID_PREFIX];
 };
 
+/* The whole id of a transaction, in the byte order of the hash: the
+ * record of the table of ids of the index, which the first build writes
+ * from this array as it is. 32 bytes. The start of the id is its first 8
+ * bytes, in an array of its own: a later step of the build reads the
+ * starts of the whole chain, 4 times fewer bytes than the whole ids. */
+struct haskoin_indexer_scan_whole_id {
+    uint8_t id[HASKOIN_INDEXER_SCAN_HASH];
+};
+
 /* Bytes of a number of 32 bits in a record of a bucket file. */
 #define HASKOIN_INDEXER_SCAN_NUMBER 4
 
@@ -505,7 +517,8 @@ struct haskoin_indexer_scan_undo_group {
 
 /* A count of records for each array of a scan with records. */
 struct haskoin_indexer_scan_counts {
-    /* the places of the transactions, and the starts of their ids */
+    /* the places of the transactions, the starts of their ids and their
+     * whole ids */
     size_t txs;
     size_t spends;
     size_t fundings;
@@ -514,13 +527,15 @@ struct haskoin_indexer_scan_counts {
 };
 
 /*
- * The arrays that a scan with records fills. 16 fields of the size of a
- * pointer, with no gap between them. tx_places and tx_ids both have room
- * for capacity.txs records. A pointer may be NULL when its capacity is 0.
+ * The arrays that a scan with records fills. 17 fields of the size of a
+ * pointer, with no gap between them. tx_places, tx_ids and whole_ids all
+ * have room for capacity.txs records. A pointer may be NULL when its
+ * capacity is 0.
  */
 struct haskoin_indexer_scan_records {
     struct haskoin_indexer_scan_tx_place *tx_places;
     struct haskoin_indexer_scan_tx_id *tx_ids;
+    struct haskoin_indexer_scan_whole_id *whole_ids;
     struct haskoin_indexer_scan_spend *spends;
     struct haskoin_indexer_scan_funding *fundings;
     struct haskoin_indexer_scan_history *histories;

@@ -257,6 +257,7 @@ scanRecords network groupSize expected height firstTx previous root bytes undoRe
             },
         txPlaces = VS.fromList [TxPlace (fromIntegral at.offset) (fromIntegral first) | (at, first) <- zip block.records firstOutputs],
         txIds = VS.fromList [prefixOf (encode at.txid) | at <- block.records],
+        wholeIds = VS.fromList [WholeId (toShort (encode at.txid)) | at <- block.records],
         spends = VS.fromList spends,
         fundings = VS.fromList fundings,
         histories = VS.fromList histories,

@@ -37,6 +37,7 @@
 -- > outputs 4038170522
 -- > blocks blocks.dat
 -- > txs txs.dat
+-- > ids ids.dat
 -- > spenders spenders.dat
 -- > undo-groups undo-groups.dat 16 93765432
 -- > txids-base txids.1 txids.1.keys 17870532408
@@ -117,6 +118,8 @@ data Manifest = Manifest
     blocks :: !FileName,
     -- | the file of transactions
     txs :: !FileName,
+    -- | the table of ids
+    ids :: !FileName,
     -- | the file of spenders
     spenders :: !FileName,
     -- | the file of undo groups
@@ -221,6 +224,7 @@ encodeManifest manifest =
             ["outputs", decimal manifest.outputCount],
             ["blocks", name manifest.blocks],
             ["txs", name manifest.txs],
+            ["ids", name manifest.ids],
             ["spenders", name manifest.spenders],
             ["undo-groups", name manifest.undoGroups.name, decimal manifest.undoGroups.groupSize, decimal manifest.undoGroups.groups]
           ]
@@ -250,7 +254,7 @@ decodeManifest bytes = do
     final : before | final == lastLine && BC.last bytes == '\n' -> Right (map BC.words (reverse before))
     _ -> Left "the manifest is cut short"
   let labels = [label | label : _ <- values]
-      known = ["height", "block", "transactions", "outputs", "blocks", "txs", "spenders", "undo-groups", "txids-base", "txids-recent", "addresses-base", "addresses-recent"]
+      known = ["height", "block", "transactions", "outputs", "blocks", "txs", "ids", "spenders", "undo-groups", "txids-base", "txids-recent", "addresses-base", "addresses-recent"]
       duplicates = [a | (a, b) <- zip (sort labels) (drop 1 (sort labels)), a == b]
       the :: ByteString -> Either String [ByteString]
       the label = maybe (Left ("the manifest has no line " <> BC.unpack label)) Right (lookup label [(l, v) | l : v <- values])
@@ -274,11 +278,12 @@ decodeManifest bytes = do
   outputCount <- one number "outputs"
   blocks <- one parseName "blocks"
   txs <- one parseName "txs"
+  ids <- one parseName "ids"
   spenders <- one parseName "spenders"
   undoGroups <- undoGroupsFile =<< the "undo-groups"
   txids <- sorted "txids"
   addresses <- sorted "addresses"
-  pure Manifest {height, hash, txCount, outputCount, blocks, txs, spenders, undoGroups, txids, addresses}
+  pure Manifest {height, hash, txCount, outputCount, blocks, txs, ids, spenders, undoGroups, txids, addresses}
   where
     parseName = fileName . BC.unpack
     -- A group size of 0 would put every entry in no group

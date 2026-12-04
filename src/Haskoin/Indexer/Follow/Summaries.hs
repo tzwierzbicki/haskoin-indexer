@@ -25,7 +25,7 @@
 --
 -- The follower writes the summary of each block that it summarises, when
 -- it summarises it, in a file of its own named after the hash of the
--- block: one write of about 0.6 MB a block, and nothing to rewrite when
+-- block: one write of about 0.8 MB a block, and nothing to rewrite when
 -- a block comes or goes. A fold deletes the files of the blocks that it
 -- settled, a call the files of the blocks that left the chain
 -- ('removeSummaries'), and a start the files of the blocks that are not
@@ -83,7 +83,7 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..), decodeEntry, encodeEntry, 
 import Haskoin.Indexer.Files.Txids (txidSize)
 import Haskoin.Indexer.Follow.Remembered (followerFolder, getPlace, putPlace, readChecked, writeChecked)
 import Haskoin.Indexer.Node.BlockFiles (Place)
-import Haskoin.Indexer.Scan.BuildRecord (TxPlace, UndoGroup, groupCount)
+import Haskoin.Indexer.Scan.BuildRecord (TxPlace, UndoGroup, WholeId, groupCount, wholeIdSize)
 import Haskoin.Indexer.Scan.Summary (Summary (..), spenderSize, spentSize, storedBytes, storedRecords)
 import System.Directory (listDirectory, removeFile)
 import System.FilePath ((</>))
@@ -169,11 +169,12 @@ summaryMagic = "HIXSUMM1"
 --   undo entries of a group, 4 bytes. A place is its file, 4 bytes, its
 --   offset and its size, 8 each;
 -- * the entry of the block, as the table of blocks holds it, 180 bytes;
--- * the places of its transactions, its groups of undo entries, the ids
---   of its transactions, the outputs that it spends with their spenders,
---   its outputs that have an address, and the outputs with an address
---   that it spends: each a count of bytes, 8 bytes, then the records, as
---   the tip layer keeps them.
+-- * the places of its transactions, their whole ids, its groups of undo
+--   entries, the records of the ids of its transactions, the outputs
+--   that it spends with their spenders, its outputs that have an
+--   address, and the outputs with an address that it spends: each a
+--   count of bytes, 8 bytes, then the records, as the tip layer keeps
+--   them.
 encodeSummary :: SummaryKey -> Summary -> Maybe ByteString
 encodeSummary key summary = either (const Nothing) (Just . bytes) (encodeEntry summary.entry)
   where
@@ -185,14 +186,14 @@ encodeSummary key summary = either (const Nothing) (Just . bytes) (encodeEntry s
       mapM_ putPlace key.undo
       putWord32le (fromIntegral key.groupSize)
       putByteString entry
-      mapM_ putPart [storedBytes summary.places, storedBytes summary.undoGroups, summary.txids, summary.spenders, summary.fundings, summary.spent]
+      mapM_ putPart [storedBytes summary.places, storedBytes summary.wholeIds, storedBytes summary.undoGroups, summary.txids, summary.spenders, summary.fundings, summary.spent]
     putPart part = putWord64le (fromIntegral (BS.length part)) >> putByteString part
 
 -- | The key and the summary of a block from the bytes of its file,
 -- without the checksum: what 'encodeSummary' writes, and nothing after
--- it. Records of a wrong size are refused, and so are places and ids
--- that are not one for each transaction of the block, and groups of undo
--- entries that are not those of its transactions.
+-- it. Records of a wrong size are refused, and so are places, whole ids
+-- and records of ids that are not one for each transaction of the block,
+-- and groups of undo entries that are not those of its transactions.
 decodeSummary :: ByteString -> Either String (SummaryKey, Summary)
 decodeSummary = runGet $ do
   magic <- getByteString (BS.length summaryMagic)
@@ -203,6 +204,7 @@ decodeSummary = runGet $ do
   groupSize <- fromIntegral <$> getWord32le
   entry <- either fail pure . decodeEntry =<< getByteString entrySize
   placeBytes <- getPart 8
+  idBytes <- getPart wholeIdSize
   groupBytes <- getPart 8
   txids <- getPart txidSize
   spenders <- getPart spenderSize
@@ -211,11 +213,12 @@ decodeSummary = runGet $ do
   done <- isEmpty
   unless done (fail "bytes after the summary of a block")
   let places = storedRecords placeBytes :: VS.Vector TxPlace
+      wholeIds = storedRecords idBytes :: VS.Vector WholeId
       undoGroups = storedRecords groupBytes :: VS.Vector UndoGroup
       txCount = fromIntegral entry.txCount
-  unless (VS.length places == txCount && BS.length txids == txCount * txidSize) (fail "the summary of a block has not one place and one id for each transaction")
+  unless (VS.length places == txCount && VS.length wholeIds == txCount && BS.length txids == txCount * txidSize) (fail "the summary of a block has not one place and one id for each transaction")
   unless (VS.length undoGroups == groupCount groupSize txCount) (fail "the summary of a block has not the groups of undo entries of its transactions")
-  pure (SummaryKey {hash, block, undo, groupSize}, Summary {entry, places, undoGroups, txids, spenders, fundings, spent})
+  pure (SummaryKey {hash, block, undo, groupSize}, Summary {entry, places, wholeIds, undoGroups, txids, spenders, fundings, spent})
   where
     -- Bytes after their count, a whole number of records of a size
     getPart :: Int -> Get ByteString

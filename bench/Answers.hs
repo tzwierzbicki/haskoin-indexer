@@ -69,7 +69,7 @@ import Data.ByteString qualified as BS
 import Data.Containers.ListUtils (nubOrd)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
-import Data.Serialize (decode, encode)
+import Data.Serialize (decode)
 import Data.Word (Word64)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr, plusPtr)

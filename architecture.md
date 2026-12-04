@@ -7,17 +7,17 @@ This document proposes the design of an indexer that answers every question
 
 - The indexer keeps **no copy of the chain**. Bitcoin Core's block files
   (`blk*.dat`) and undo files (`rev*.dat`) stay the only place where
-  transactions are stored. The indexer adds about 96 GB of small files that
-  say where things are.
+  transactions are stored. The indexer adds about 144 GB of files that say
+  where things are, a third of them the id of each transaction.
 - The indexer has **no database, no write-ahead log and no undo log of
   blocks**: a reorganisation changes only memory. It has a few large files
   that are written once, one flat file that is updated in place, a small
   journal while a fold writes, and the last blocks in memory.
 - The **first build** reads every block once, in parallel on all cores, and
-  never writes at a random place. On mainnet it took 7 to 7.5 minutes on
-  the machine it is developed on (24 cores, 60 GB of memory, NVMe), and 11
-  minutes when it may use 4 cores and 8 GB only ("Expected cost of the
-  first build"). The indexer is not made for that machine (principle 7).
+  never writes at a random place. On mainnet it took 7.3 to 7.7 minutes
+  on the machine it is developed on (24 cores, 60 GB of memory, NVMe),
+  and 12 minutes when it may use 4 cores and 8 GB only ("Expected cost of
+  the first build"). The indexer is not made for that machine (principle 7).
 - A **question of the wallet** costs a fixed, small number of disk reads:
   2 for the balance of an address, about 10 for a full transaction.
 - The indexer serves **the same HTTP routes and the same JSON as
@@ -93,7 +93,10 @@ blockchain.info routes of haskoin-store. They are not part of this design.
    end.
 4. **Numbers, not hashes.** Inside the index, a transaction is a 4-byte
    number. A hash is kept as a short prefix, and an answer is always checked
-   against the full hash.
+   against the full hash. One exception: the table of ids (`ids.dat`)
+   keeps the whole id of each settled transaction, by its number, so that
+   an answer that lists transactions by number does not read and hash
+   each of them ("Why these choices").
 5. **Old blocks in files, new blocks in memory.** A reorganisation only
    changes memory.
 6. **Every answer is exact.** A short hash only makes the index smaller. It
@@ -151,13 +154,14 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 |---|---|---|---|
 | `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, counts of transactions, inputs and outputs, totals (weight, fees, output value), chain work (180 bytes) | 0.2 GB, held in memory |
 | `txs.dat` | transaction, by transaction number | offset of the transaction in its block (4 bytes), position of its first output in the block (4 bytes) | 11.9 GB |
+| `ids.dat`, the table of ids | transaction, by transaction number | its whole id (32 bytes) | 47.7 GB |
 | `spenders.dat` | output, by output number | transaction number of the spender, or "none" (4 bytes) | 16.2 GB |
 | `undo-groups.dat` | group of 16 undo entries of a block, in the order of the blocks | offset of its first entry in the undo data of its block (4 bytes), CRC-32C of its bytes (4 bytes) | 0.75 GB |
 | `txids` (base and recent) | transaction, sorted by id | first 8 bytes of the id, transaction number (12 bytes) | 17.9 GB |
 | `addresses` (base and recent) | address, sorted by address key | see below | about 50 GB |
 | `manifest` | | names of the current files, last settled block, counts, as lines of text | 1 kB |
 
-The first four files are flat arrays: the place of a record is its number
+The first five files are flat arrays: the place of a record is its number
 times its size. A lookup is arithmetic, with no search. Their numbers have
 the least significant byte first.
 
@@ -236,6 +240,23 @@ whose size the table of blocks holds. The manifest holds K and the count
 of groups: an index keeps the K that it was built with. "Why these
 choices" says why the CRC, why K = 16 and why a file of its own.
 
+**The table of ids.** `ids.dat` holds the whole id of each settled
+transaction at 32 times its number: the double SHA-256 of the
+transaction without its witness, its 32 bytes in the order of the hash,
+which is the reverse of the order in which the node prints an id. The
+`txids` file goes from an id to a number; the table of ids goes back,
+from a number to an id. Without it, an answer that lists transactions by
+number, such as the history of an address or the ids of a block, finds
+each id by reading the transaction from the node's block file and
+hashing it ("Against haskoin-store"). The two pairs of coinbases with
+the same id (edge case 6) have the same 32 bytes at their two numbers.
+Step 2 of the first build writes each id that the scanner computes at
+its place, and a fold appends the ids of its blocks, which the tip layer
+keeps for it. The index refuses a table with fewer than 32 bytes for
+each settled transaction of the manifest. The table has no checksum, and
+no answer reads it yet: "Why these choices" says why it exists and why
+it has no checksum.
+
 **The folder `follower`** beside these files holds what the follower
 remembers from one start to the next (see "Following the chain", "A
 start"): `walk`, its walk of the node's files, and one file for each
@@ -265,18 +286,19 @@ layers once and answers from it, so an answer never mixes two states of the
 chain.
 
 The tip layer (`Layers.Tip`) keeps, for each block, its record as
-`blocks.dat` would hold it, its hash, and the place of each transaction in
-the block. The other facts of all its blocks are in four arrays of sorted
-records: the transaction ids, as in the `txids` file; the spender of each
-output that a block of the layer spends; the outputs that pay an address,
-as the funding records of step 2; and the spent outputs of an address. One
-binary search finds the facts of a key in all the blocks of the layer. Each
-fact carries the number of a transaction, so the facts above a height are
-those from a number on: a reorganisation and a fold cut the arrays there.
-The arrays are sorted again by the sort kernel when blocks join the layer.
-On mainnet, a layer of 100 blocks takes 62 to 68 MB of live data, and a
-layer of 243 blocks 160 MB, with what the follower keeps of the node's
-files ("Following the chain", "Measured").
+`blocks.dat` would hold it, its hash, the place of each transaction in the
+block, and, for the fold, its groups of undo entries and the whole id of
+each transaction. The other facts of all its blocks are in four arrays of
+sorted records: the transaction ids, as in the `txids` file; the spender of
+each output that a block of the layer spends; the outputs that pay an
+address, as the funding records of step 2; and the spent outputs of an
+address. One binary search finds the facts of a key in all the blocks of
+the layer. Each fact carries the number of a transaction, so the facts
+above a height are those from a number on: a reorganisation and a fold cut
+the arrays there. The arrays are sorted again by the sort kernel when
+blocks join the layer. On mainnet, a layer of 100 blocks takes 62 to 68 MB
+of live data, and a layer of 243 blocks 160 MB, with what the follower
+keeps of the node's files ("Following the chain", "Measured").
 
 A transaction of the tip layer is read as a settled one is: its block in
 the node's files, its place in the block, the undo data, and the spenders
@@ -341,8 +363,11 @@ the file, the scanner finds the limits of each transaction without building
 a value for it, and computes its id. It writes:
 
 - the two fields of each transaction, at their final place in `txs.dat`;
+- the whole id of each transaction, at its final place in `ids.dat`;
 - the first 8 bytes of each transaction id, in a temporary flat file by
-  transaction number;
+  transaction number, `txids.dat`. Steps 3 and 5 read these 12 GB, and
+  not the 48 GB of the table of ids: step 5 reads them two to six
+  times;
 - for each input, a spend record of 20 bytes: the height of the block that
   made the output it spends, the first 8 bytes of the id of the transaction
   that made it, the output index, and the number of the spending
@@ -594,7 +619,7 @@ blocks. A bucket is planned at half of that share, so that the true counts
 can be twice the estimate without harm. The estimate comes from the bytes
 of the block files: 4,600 inputs and 5,200 outputs for each million bytes,
 where mainnet has 4,550 and 5,130. A scan with records holds 170 MB: its
-block file, its undo file and 13 MB of arrays.
+block file, its undo file and 16 MB of arrays.
 
 Steps 3, 4 and 5 were measured alone on the files that step 2 left for the
 whole chain, with the machine idle and those files not in the memory of the
@@ -782,9 +807,18 @@ Since 2026-12-02, step 2 also writes `undo-groups.dat`, 0.75 GB, which
 stays to the end: each row from step 2 on is 0.75 GB more, and the index
 alone is 95.9 GB, measured.
 
-A build that keeps its temporary files needs about 341 GB at its end: the
+Since 2026-12-04, step 2 also writes the table of ids, `ids.dat`, which
+stays to the end too: 47.6 GB at this height (1,488,907,589 transactions
+× 32 bytes). Each row from step 2 on is 47.6 GB more again. A build of
+that day, with the room of the drive read each second, peaked at 322.6
+GB above its start, at the end of step 3, where 273.7 + 0.75 + 47.6 =
+322.1 GB was expected, and the index alone is 143.6 GB (143,590,235,019
+bytes). On testnet4 at 164,607, the build peaked at 3.53 GB, and the
+index is 1.48 GB, of which 0.48 GB are the table of ids.
+
+A build that keeps its temporary files needs about 390 GB at its end: the
 peak above, the file of ids and the address file. With the 897 GB of the
-node's blocks folder, the build needs 1.17 TB at its peak.
+node's blocks folder, the build needs 1.22 TB at its peak.
 
 **Measures of the whole build.** Measured on mainnet to height 978,084:
 978,085 blocks, 1,488,907,589 transactions and 4,038,492,113 outputs. Each
@@ -893,6 +927,48 @@ trim too, the first build with the groups took 510 seconds on 24 cores,
 and the build before, right after it, 439: the runs of both after the
 trim show that the drive made the difference.
 
+**The table of ids in the build.** Since 2026-12-04 the scanner also
+gives the whole id of each transaction, which it computes anyway, in an
+array of its own, and step 2 writes it at its place in `ids.dat`, as it
+writes `txs.dat`: on mainnet at 978,084, 72.3 GB of flat files in place
+of 24.6, and 305.8 GB of writes in all in place of 258.1. The step
+allocates the file whole at its start, as `txs.dat`. A scan holds 32
+bytes more for each transaction of its arrays, 2.1 MB, which the plan
+counts. The build of the commit before (c9d6be4) and this one were
+timed in turn, A B B A (before, this one, this one, before), with the
+nodes stopped, the node's files dropped from the cache before each run,
+and a load average of 1.40 to 1.47 before each run:
+
+| Build | Step 2 | Whole build | Room on the drive at the peak |
+|---|---|---|---|
+| 24 cores: before | 276 and 301 seconds | 411 and 436 seconds | 274.5 and 275.0 GB |
+| 24 cores: with the table | 319 and 328 seconds | 454 and 461 seconds | 322.6 and 322.1 GB |
+| 4 cores, 8 GB allowed: before | 415 seconds | 659 seconds | 274.5 GB |
+| 4 cores, 8 GB allowed: with the table | 464 seconds | 710 seconds | 322.1 GB |
+
+On 24 cores, step 2 took 35 seconds more on average, 12%, and the
+whole build 8%; steps 3, 5 and 4 took the same time, 41, 18 and 66 to
+69 seconds. The threads of step 2 spent as long in the scanner, 993 to
+1,011 seconds summed, and 1,700 to 2,500 seconds more in the writes:
+2,925 and 2,956 before, 5,411 and 4,606 with the table. The step writes
+48 GB more on the drive that it reads 897 GB from, and the drive limits
+it. The drive reached 81 to 82 °C in every run, its limit of warning
+being 81.85 °C. The most memory of each step stayed within 0.4 GB: 13.3
+to 13.6 GB in step 2, 14.0 to 14.1 GB in step 5. The series slowed as
+it went, as the series of 2026-12-01 did ("The drive decides step 2"):
+the build before took 25 seconds more in step 2 in its second run. A
+build with the table before the series, at a load of 0.56, took 304
+seconds in step 2 and 438 in all. Every build with the table wrote the
+same bytes, and the builds before wrote the same bytes but for the
+table and the line of the manifest that names it.
+
+Inside 4 cores and 8 GB, with a budget of 5 GB, one run of each, the
+build with the table first: step 2 took 50 seconds more, 12%, and the
+whole build 52 seconds more, 8%. The threads spent as long in the
+scanner, 1,026 and 1,024 seconds, and 609 seconds in the writes in place
+of 366. The most memory was 4.6 GB in both, in step 5, and the drive
+stayed at 76 to 77 °C at most.
+
 What the steps leave is mostly memory that the C library keeps free in
 its arenas after the threads of a step freed it, and the next step reuses
 it in part: given the whole budget, step 5 held 5.51 GB, 0.14 GB more
@@ -945,29 +1021,33 @@ measured again with one.
 |---|---|
 | Read from the node's files | 897 GB |
 | Temporary files, written then read | 257.4 GB from step 2 and 0.5 GB from step 3, measured |
-| Final files written | 95.9 GB, measured |
+| Final files written | 143.6 GB, measured |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
-The disk decides the time: about 1.5 TB of sequential reads and writes. At 2
-to 3 GB per second this is 10 to 15 minutes, when every step keeps the disk
-busy. No build does that all the time, hence my estimate of 15 to 30 minutes
-for the whole build. The measure is 7 to 7.5 minutes with 24 cores on a
-drive that receives TRIM, up to 12 minutes on the same drive after a
-night of builds without TRIM, and 11 minutes inside 4 cores and 8 GB
-with TRIM ("Steps 3, 4 and 5 past the cache"), where the builds without
-TRIM that read every file through the cache took 13 to 14.5 minutes ("The
-build as one run"). A slower drive or fewer cores make the build longer in
-proportion, and an encrypted drive can lower the rate. The rate of the reads
-is measured: on the development machine, whose drive is encrypted, the scan
-of ids read the 787 GB of the block files at 4.0 GB a second, with 24 tasks.
-The rate of the writes is not measured yet. The folder of the temporary
-files is an option: on a machine with a second drive, they can go there,
-which removes most of the writes from the drive that holds the blocks.
+The disk decides the time: about 1.5 TB of sequential reads and writes. At
+2 to 3 GB per second this is 10 to 15 minutes, when every step keeps the
+disk busy. No build does that all the time, hence my estimate of 15 to 30
+minutes for the whole build. The measure is 7 to 7.5 minutes with 24 cores
+on a drive that receives TRIM, up to 12 minutes on the same drive after a
+night of builds without TRIM, and 11 minutes inside 4 cores and 8 GB with
+TRIM ("Steps 3, 4 and 5 past the cache"), where the builds without TRIM
+that read every file through the cache took 13 to 14.5 minutes ("The build
+as one run"). Since step 2 writes the table of ids, the build takes 7.3 to
+7.7 minutes on 24 cores, and 12 minutes inside 4 cores and 8 GB ("The table
+of ids in the build"). A slower drive or fewer cores make the build longer
+in proportion, and an encrypted drive can lower the rate. The rate of the
+reads is measured: on the development machine, whose drive is encrypted,
+the scan of ids read the 787 GB of the block files at 4.0 GB a second, with
+24 tasks. The rate of the writes is not measured yet. The folder of the
+temporary files is an option: on a machine with a second drive, they can go
+there, which removes most of the writes from the drive that holds the
+blocks.
 
 The node's blocks folder and the build took 1.17 TB together at the peak
 of the build, at the end of step 3, and 0.99 TB after it: 897 GB of the
 node, and 273.7 GB, then 95.2 GB, of the build, before the file of undo
-groups added 0.75 GB to both.
+groups added 0.75 GB to both, and the table of ids 47.6 GB: 897 GB and
+322.6 GB, 1.22 TB, then 1.04 TB, with the table, measured.
 
 ## Following the chain
 
@@ -1147,9 +1227,10 @@ In this order:
 1. It writes a journal: the block that the fold ends at, and the old
    outputs whose spender the fold writes in place.
 2. It adds the records of the blocks at the end of `txs.dat`,
-   `spenders.dat`, `undo-groups.dat` and `blocks.dat`, after the counts
-   of the manifest. The summary of each block of the tip layer holds its
-   groups of undo entries, which the scanner gave it.
+   `ids.dat`, `spenders.dat`, `undo-groups.dat` and `blocks.dat`, after
+   the counts of the manifest. The summary of each block of the tip
+   layer holds its groups of undo entries and the whole id of each of
+   its transactions, which the scanner gave it.
 3. It writes the spenders of the old outputs in `spenders.dat`, in place.
    It first asks the system to read the pages of these writes, all at
    once (`Build.Drive.readAhead`): a write of 4 bytes into a page that is
@@ -1168,21 +1249,21 @@ In this order:
 5. It replaces the manifest, in one rename.
 6. It deletes the journal and the recent files before.
 
-The follower then opens the new index, which shares the base files with
-the one before, and publishes the layers with the shorter tip layer. A
-question that took the layers before keeps the index before, and its
-recent files, open until it ends: a file that is deleted while it is open
-stays on the drive until it is closed. One fold a day, and not one for
-each block, keeps the writes low. On mainnet a fold of 144 blocks adds
-5.3 MB to `txs.dat`, 6.3 MB to `spenders.dat` and 0.24 MB to
-`undo-groups.dat` (30,592 groups, for blocks 978,085 to 978,228),
-writes the spenders of 330,000 to 437,000 older outputs in place, at most
-as many pages of 4 kB, and writes the recent files again: 33 MB after the
-first fold, 192 MB after the seventh. It took 10 to 13 s, of which 4 to 8 s wrote the
-spenders in place. Since the fold reads their pages ahead (step 3), the
-spenders in place take under 1 s ("Measured" below). A fold reads the
-recent files before it part by part, so its memory does not grow with
-them.
+The follower then opens the new index, which shares the base files with the
+one before, and publishes the layers with the shorter tip layer. A question
+that took the layers before keeps the index before, and its recent files,
+open until it ends: a file that is deleted while it is open stays on the
+drive until it is closed. One fold a day, and not one for each block, keeps
+the writes low. On mainnet a fold of 144 blocks adds 5.3 MB to `txs.dat`,
+6.3 MB to `spenders.dat` and 0.24 MB to `undo-groups.dat` (30,592 groups,
+for blocks 978,085 to 978,228), and 4 times as much to `ids.dat` as to
+`txs.dat` (21.2 MB for blocks 977,941 to 978,084), writes the spenders of
+330,000 to 437,000 older outputs in place, at most as many pages of 4 kB, and
+writes the recent files again: 33 MB after the first fold, 192 MB after the
+seventh. It took 10 to 13 s, of which 4 to 8 s wrote the spenders in place.
+Since the fold reads their pages ahead (step 3), the spenders in place take
+under 1 s ("Measured" below). A fold reads the recent files before it part
+by part, so its memory does not grow with them.
 
 **A join of base and recent** (`Follow.Join`). When the recent files of
 ids and addresses hold 2 GiB together, the follower joins base and recent
@@ -1236,7 +1317,7 @@ when R is the square root of 2Bg. On mainnet, B is 67 GB and g 22 MB
 join about every 14 weeks. The best R grows as the square root of the
 base, slowly.
 
-The flat files, `blocks.dat`, `txs.dat`, `spenders.dat` and
+The flat files, `blocks.dat`, `txs.dat`, `ids.dat`, `spenders.dat` and
 `undo-groups.dat`, are not touched: they have no base and no recent part. The join reads the files
 of the index that the questions read, through the same open index, and
 holds it open as a question does. A question that took the layers before
@@ -1287,13 +1368,15 @@ of the block. A restart then takes 0.8 to 1.6 s on mainnet, of which
 about 0.6 s opens the index, and 1.2 to 1.8 s with 3 new blocks to
 summarise.
 
-A summary file holds 0.63 MB on average and 1.07 MB at most, so the
-folder holds 64 to 154 MB. A fold deletes the files of the blocks that
-it settles, a call the files of the blocks that left the chain, and a
-start the files of the blocks outside its tip layer, which a stop may
-have left. Rejected: one file for all the summaries, which each new block
-would write again whole, and a file that only grows, which a fold would
-have to cut. A file for each block is written once, and deleted once.
+A summary file holds 0.63 MB on average and 1.07 MB at most, so the folder
+holds 64 to 154 MB. Since the table of ids, a summary holds the whole id of
+each transaction too, 32 bytes each: the files of blocks 978,085 to 978,184
+hold 0.72 MB on average and 1.32 MB at most. A fold deletes the files of
+the blocks that it settles, a call the files of the blocks that left the
+chain, and a start the files of the blocks outside its tip layer, which a
+stop may have left. Rejected: one file for all the summaries, which each
+new block would write again whole, and a file that only grows, which a fold
+would have to cut. A file for each block is written once, and deleted once.
 
 Before the start remembered, a follower that was stopped for a week,
 1,108 blocks, started in 138 s on 24 cores and 151 s on 4 cores, with
@@ -1970,9 +2053,9 @@ second regtest node costs nothing, but a rule with an exception is
 harder to tell.
 
 **The room.** Before the first start of its node, the indexer refuses a
-drive with less room than the network took when it was measured
-(`needOf`): 910 GB for the node of mainnet and 275 GB for the first
-build. These are lower bounds, which the chain outgrows: they refuse for
+drive with less room than the network took when it was measured (`needOf`):
+910 GB for the node of mainnet and 323 GB for the first build ("Room on the
+drive"). These are lower bounds, which the chain outgrows: they refuse for
 certain, and accept without a promise.
 
 **The program.** The indexer takes `--bitcoind`, then the `bitcoind` of
@@ -2525,6 +2608,10 @@ between the servers. Above it:
   118 ms, against 60 ms on 4 cores, as "Through HTTP" found on mainnet,
   and haskoin-store 45 ms.
 
+The first three items of this list are why the index keeps the table
+of ids, since 2026-12-04 ("The settled files", "Why these choices"). The
+answers that read it are not written yet (build-order step 8).
+
 **The raw transactions and the unspent outputs after an offset, since
 2026-12-03.** A raw transaction is now the bytes of its block file, which
 the scanner kernel checks and hashes, with nothing decoded (`findRaw` of
@@ -2699,7 +2786,7 @@ src/Haskoin/Indexer/
     Addresses    input/output: step 4, from the buckets to the address file
     FirstBuild   input/output: the whole build, its states and its events
   Files/       pure: one module for each settled file, its format, read and write
-    Blocks, Txs, Spenders, Txids, UndoGroups, Manifest
+    Blocks, Txs, IdTable, Spenders, Txids, UndoGroups, Manifest
     Sorted       the blocks of a sorted file and the table of first keys
     Vlq          numbers of variable length
     Address/     the record of an address: Record, Build, Pack, Lookup, Join, Fold
@@ -2774,23 +2861,23 @@ haskoin-store does for its own.
   in plain C when it has not. The scanner of step 2 calls it, and a
   question calls it through a binding of its own.
 - **The scanner of step 2.** It takes one block file and its undo file in
-  memory, and fills arrays with the records of step 2: the place and the
-  start of the id of each transaction, the spend records, the funding and
-  history records with their address keys, the totals of each block with
-  its fees, and the place and the CRC of each group of undo entries. It
-  reads the format as Bitcoin Core does, and refuses what
+  memory, and fills arrays with the records of step 2: the place, the start
+  of the id and the whole id of each transaction, the spend records, the
+  funding and history records with their address keys, the totals of each
+  block with its fees, and the place and the CRC of each group of undo
+  entries. It reads the format as Bitcoin Core does, and refuses what
   Bitcoin Core refuses. It checks the undo record against its block: the
   checksum, the count of the transactions and of the inputs of each, the
   heights and the amounts. It computes the merkle root of each block from
   the ids, and a block with a root that is not the one of its header leaves
   no record. A second scan of the same code computes the ids only, and a
-  third scans one transaction alone, for a raw transaction asked by its
-  id ("Against haskoin-store"). With
-  that scan, every merkle root of the whole of mainnet, 978,161 blocks, was
-  the one of its header, and the 787 GB of the chain took 8 minutes of one
-  core in the kernel: 1.6 GB a second for one thread. The scan with records
-  agrees with the Haskell reference on 147,981 blocks of 48 files of
-  mainnet, from 2009 to 2026, and one thread scans about 1 GB a second.
+  third scans one transaction alone, for a raw transaction asked by its id
+  ("Against haskoin-store"). With that scan, every merkle root of the whole
+  of mainnet, 978,161 blocks, was the one of its header, and the 787 GB of
+  the chain took 8 minutes of one core in the kernel: 1.6 GB a second for
+  one thread. The scan with records agrees with the Haskell reference on
+  147,981 blocks of 48 files of mainnet, from 2009 to 2026, and one thread
+  scans about 1 GB a second.
 - **The router of step 2.** It copies each record of an array to the
   buffer of its bucket: by the first bits of the address key, in ranges of
   the same width, or by a table from the height to its range. It stops when
@@ -2910,7 +2997,13 @@ shows that it limits the build.
   computed with the walk of the entries and the CRC in Haskell
   (`Node.UndoFiles.entryOffsets`, `Kernel.Crc32c`). A fold of 144 blocks
   of that index to 978,228 wrote the file that the throwaway program
-  computes for that height.
+  computes for that height. The table of ids came later still: on
+  regtest the folds write the `ids.dat` of the first build, also from
+  summaries that a restart read from their files, and the repair of a
+  fold stopped after each of its steps cuts it back to the table of the
+  index before the fold. On mainnet, an index built at 977,940 and
+  followed to 978,184 folded 144 blocks, and its five flat files are
+  those of the index built at 978,084, `ids.dat` included, byte for byte.
 - **Join against build** (build-order step 6): on the regtest chain, the
   join of base and recent after the folds to 224 writes the file of ids,
   the address file and their tables of an index built at 224, byte for
@@ -2998,6 +3091,22 @@ the totals as they are, and fails this check in both blocks. Every block
 passed it. The address file holds 159,858,066
 of the unspent outputs, 18,401,631.51921205 BTC, and the 2,635,195
 others, 1,717,153.95351267 BTC, have no address.
+
+- **The table of ids against the blocks**: on the regtest chain, the
+  scanner gives each transaction the id that the node gives in
+  `chain.json` (`Scan.RecordCases`), and step 2 writes it at 32 times its
+  number (`Build.ScanSpec`). `bench/check/ids_check.py` shares no code
+  with the indexer: it maps the chain from the node's block files, parses
+  sample blocks (the first and the last, one in each sixteenth of the
+  chain, the three with the most transactions and, on mainnet, the
+  blocks of the two pairs of coinbases with the same id), checks the
+  merkle root of each, and compares the id of each transaction with its
+  record of `ids.dat`. It passes on the regtest index, and fails when one
+  byte of the table is changed. On mainnet at 978,084 it checked 68,445
+  transactions of 24 blocks, the block of 12,239 transactions at 367,853
+  among them, with no failure, and found the same 32 bytes at the two
+  numbers of each pair of coinbases with the same id. It took 4 minutes
+  with the node's files out of the cache.
 
 ### The trial on testnet4
 
@@ -3316,6 +3425,13 @@ afterwards.
    stops it. It is written, and tried on regtest and on testnet4 ("The
    node that the indexer runs"). This step is complete. A node of mainnet
    that the indexer runs was not tried.
+8. **The table of ids**: the whole id of each settled transaction, by its
+   number, then the answers that read it. The table is written: step 2
+   writes it, a fold appends to it, the repair of a stopped fold cuts it
+   and the index checks its size, tested on regtest and checked on
+   mainnet, where it costs 8% of the time of the first build and 48 GB
+   ("The table of ids in the build"). The answers that read it are not
+   written.
 
 ## Why these choices
 
@@ -3355,6 +3471,33 @@ afterwards.
   of `txs.dat`: a record for each group of K entries is K times smaller
   than one for each transaction, `txs.dat` keeps its format and its
   bytes, and the tip layer keeps the groups of its blocks for the fold.
+- **Why the whole id of each transaction, against principle 4.** The
+  index found an id from a number by reading the transaction from the
+  node's block file and hashing it. The comparison with haskoin-store
+  ("Against haskoin-store") showed three answers slower for that
+  reason: a page of 200,000 transactions of an address (1.2 s against
+  0.23 s on 4 cores), the ids of a block of 12,475 transactions (5.8 ms
+  against 1.7 ms), and the spenders of a transaction with many spent
+  outputs (52 ms against 13 ms). The table of ids gives an id with one
+  read of 32 bytes, and the ids of a block or of a page of history with
+  one read of records next to each other. Its price is 48 GB of drive on
+  mainnet, half of the index before it. The scanner computes every id
+  anyway, so step 2 writes the table with no more work of the
+  processor. The build keeps `txids.dat`, the first 8 bytes of each id,
+  for steps 3 and 5: they read 12 GB of it, where the starts in the
+  table would be 48 GB, and step 5 reads its file two to six times; it
+  costs 12 GB of writes in step 2 and of room until step 5.
+- **Why the table of ids has no checksum.** The records of the index
+  are trusted as the indexer wrote them, as are the history numbers of
+  the address file: a record of the table that the drive damaged gives
+  a wrong id, as a damaged history gives a wrong transaction. A check of
+  an id against its transaction costs the read and the hash that the
+  table saves, and a checksum of the records would guard the table
+  against a damage that no other file of the index is guarded against.
+  The checks are on the node's files instead: the
+  merkle root, the checksum of the undo records and the CRC of the
+  groups, because another program writes them, and writes them again at
+  a reindex.
 - **Why the runtime keeps its default options.** On 2026-12-01 the
   options of the collector that the GHC user guide suggests were
   measured against the defaults on mainnet, on 24 cores and inside 4

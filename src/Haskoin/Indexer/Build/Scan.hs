@@ -17,8 +17,9 @@
 -- == What it does
 --
 -- 'scanToFiles' takes the map of a chain and leaves, on the drive, all
--- that the later steps need from the blocks: the place and the start of
--- the id of each transaction in two flat files, the spend records in a
+-- that the later steps need from the blocks: the place, the start of the
+-- id and the whole id of each transaction in three flat files, the
+-- groups of undo entries in a fourth, the spend records in a
 -- file for each range of heights, the funding and the history records in
 -- a file for each bucket of address keys, the totals of each block, and
 -- a marker. The later steps read a block again in two rare cases only:
@@ -37,15 +38,16 @@
 -- * the router kernel copies each spend, funding and history record to
 --   the buffer of its bucket, and a buffer that is full is written at the
 --   end of its bucket file ("Haskoin.Indexer.Build.BucketFiles");
--- * the places and the starts of the ids are written as they are, at 8
---   times the number of their first transaction. The blocks of a file
---   are scanned in the order of their heights, so that those of many
---   blocks are one write;
+-- * the places, the starts of the ids and the whole ids are written as
+--   they are, at 8, 8 and 32 times the number of their first
+--   transaction, and the groups of undo entries at 8 times the number of
+--   their first group. The blocks of a file are scanned in the order of
+--   their heights, so that those of many blocks are one write;
 -- * the totals of each block go to an array in memory, 48 bytes for each
 --   block of the chain, which is written once at the end.
 --
 -- Haskell works for each file, each batch of the kernel, each block and
--- each full buffer, and never for a record. The two flat files get their
+-- each full buffer, and never for a record. The flat files get their
 -- whole size when they are created, so that the file system lays them
 -- out in one piece where it can, and a drive that is too small is seen
 -- at the start.
@@ -61,8 +63,8 @@
 -- nothing. Any other run starts step 2 from nothing: it deletes the
 -- manifest of the index and the markers of the later steps, then its
 -- own marker, then the folder @scan@ of the build folder with all that
--- is in it, and @txs.dat@ and @undo-groups.dat@ of the index folder
--- ('Haskoin.Indexer.Build.Step.startOver'). Nothing of a run that
+-- is in it, and @txs.dat@, @ids.dat@ and @undo-groups.dat@ of the index
+-- folder ('Haskoin.Indexer.Build.Step.startOver'). Nothing of a run that
 -- stopped is used again: a file that was half written has no record of
 -- where it stopped, and the step is a few minutes.
 --
@@ -145,6 +147,7 @@ import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, readBlock)
 import Haskoin.Indexer.Node.ChainMap (ChainBlock (..), ChainMap, Doubt (..), LinkedBlock (..), chainBlock, chainLength, chainTip)
 import Haskoin.Indexer.Node.UndoFiles (checksumSize, decodeUndo)
+import Haskoin.Indexer.Files.IdTable (idRecordSize)
 import Haskoin.Indexer.Files.UndoGroups (buildGroupSize, undoGroupSize)
 import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..), groupCount)
 import Haskoin.Indexer.Scan.Plan (FileBlocks (..), fileBlocks, fileJobs, filesOfChain, firstGroupNumbers, firstTxNumbers, recordCapacity, recordsEnd, undoEnd)
@@ -176,8 +179,7 @@ data ScanCost = ScanCost
     undoRead :: !Int,
     -- | the bytes written to the bucket files
     bucketsWritten :: !Int,
-    -- | the bytes written to the two flat files and to the file of the
-    -- totals
+    -- | the bytes written to the flat files and to the file of the totals
     flatWritten :: !Int,
     -- | the time of the reads of the node's files
     reading :: !Double,
@@ -385,6 +387,7 @@ scanFromNothing plan folders node chain doubts files seal report = do
   totals <- VSM.new blocks
   settled <- newIORef []
   createFlat (txsFile folders) (8 * transactions)
+  createFlat (idTableFile folders) (idRecordSize * transactions)
   createFlat (undoGroupsFile folders) (undoGroupSize * VU.last firstGroups)
   createFlat (txIdsFile folders) (8 * transactions)
   withBucketFiles Spends $ \spends -> withBucketFiles Fundings $ \fundings -> withBucketFiles Histories $ \histories -> withArena $ \arena -> do
@@ -414,7 +417,7 @@ scanFromNothing plan folders node chain doubts files seal report = do
       seal marker
       pure marker
     let bucketsWritten = sum [recordSize kind * VU.sum counts | (kind, counts) <- [(Spends, marker.spendCounts), (Fundings, marker.fundingCounts), (Histories, marker.historyCounts)]]
-    pure (marker, scanCost <> mempty {bucketsWritten, flatWritten = 16 * marker.transactions + undoGroupSize * marker.groups + 48 * blocks, finishing})
+    pure (marker, scanCost <> mempty {bucketsWritten, flatWritten = (16 + idRecordSize) * marker.transactions + undoGroupSize * marker.groups + 48 * blocks, finishing})
   where
     blocks = chainLength chain
     firstTxs = firstTxNumbers chain
@@ -502,33 +505,35 @@ scanner run nextLoaded freed told =
       withBuckets (bucketsOf run.plan Histories) run.plan.bufferBytes $ \historyBuffers ->
         withFlat (txsFile run.folders) $ \txs ->
           withFlat (txIdsFile run.folders) $ \txIds ->
-            withFlat (undoGroupsFile run.folders) $ \undoGroups -> do
-              cost <- newIORef mempty
-              let task = Task {spendBuffers, fundingBuffers, historyBuffers, txs, txIds, undoGroups, cost}
-                  go =
-                    nextLoaded >>= \case
-                      Nothing -> pure ()
-                      Just loaded -> do
-                        scanLoaded run task loaded `finally` freed loaded
-                        told loaded
-                        go
-              go
-              ((), writing) <- timed $ do
-                drain spendBuffers (appendTo run.spends)
-                drain fundingBuffers (appendTo run.fundings)
-                drain historyBuffers (appendTo run.histories)
-              (<> mempty {writing}) <$> readIORef cost
+            withFlat (idTableFile run.folders) $ \wholeIds ->
+              withFlat (undoGroupsFile run.folders) $ \undoGroups -> do
+                cost <- newIORef mempty
+                let task = Task {spendBuffers, fundingBuffers, historyBuffers, txs, txIds, wholeIds, undoGroups, cost}
+                    go =
+                      nextLoaded >>= \case
+                        Nothing -> pure ()
+                        Just loaded -> do
+                          scanLoaded run task loaded `finally` freed loaded
+                          told loaded
+                          go
+                go
+                ((), writing) <- timed $ do
+                  drain spendBuffers (appendTo run.spends)
+                  drain fundingBuffers (appendTo run.fundings)
+                  drain historyBuffers (appendTo run.histories)
+                (<> mempty {writing}) <$> readIORef cost
   where
     withFlat path = bracket (openFd path WriteOnly defaultFileFlags) closeFd . (. (path,))
 
 -- | What one scan holds: its buffers for the buckets of each kind, its
--- own descriptors of the three flat files, and its cost so far.
+-- own descriptors of the four flat files, and its cost so far.
 data Task = Task
   { spendBuffers :: !Buckets,
     fundingBuffers :: !Buckets,
     historyBuffers :: !Buckets,
     txs :: !(FilePath, Fd),
     txIds :: !(FilePath, Fd),
+    wholeIds :: !(FilePath, Fd),
     undoGroups :: !(FilePath, Fd),
     cost :: !(IORef ScanCost)
   }
@@ -582,6 +587,7 @@ storeBatch run task blocks batch = do
     forM_ (placedRuns [(job.firstTx, result.txCount) | (job, result) <- blocks]) $ \(firstTx, from, count) -> do
       VS.unsafeWith batch.txPlaces (\places -> uncurry writeAt task.txs (8 * firstTx) (places `plusPtr` (8 * from)) (8 * count))
       VS.unsafeWith batch.txIds (\ids -> uncurry writeAt task.txIds (8 * firstTx) (ids `plusPtr` (8 * from)) (8 * count))
+      VS.unsafeWith batch.wholeIds (\ids -> uncurry writeAt task.wholeIds (idRecordSize * firstTx) (ids `plusPtr` (idRecordSize * from)) (idRecordSize * count))
     forM_ (placedRuns [(run.firstGroups VU.! fromIntegral job.height, groupCount run.groupSize result.txCount) | (job, result) <- blocks]) $ \(firstGroup, from, count) ->
       VS.unsafeWith batch.undoGroups (\groups -> uncurry writeAt task.undoGroups (undoGroupSize * firstGroup) (groups `plusPtr` (undoGroupSize * from)) (undoGroupSize * count))
     forM_ blocks $ \(job, result) -> VSM.write run.totals (fromIntegral job.height) result
@@ -682,7 +688,7 @@ finish run transactions = do
   settled <- sortOn (.height) <$> readIORef run.settled
   unless (null settled) (writeDurably (settledFile run.folders) (encodeSettled settled))
   mapConcurrently_ syncBuckets [run.spends, run.fundings, run.histories]
-  mapConcurrently_ syncFile [txsFile run.folders, undoGroupsFile run.folders, txIdsFile run.folders]
+  mapConcurrently_ syncFile [txsFile run.folders, idTableFile run.folders, undoGroupsFile run.folders, txIdsFile run.folders]
   mapM_ syncFolder (run.folders.index : scanFolder run.folders : map (kindFolder run.folders) kinds)
   pure
     Marker

@@ -102,6 +102,7 @@ library
       Haskoin.Indexer.Files.Address.Pack
       Haskoin.Indexer.Files.Address.Record
       Haskoin.Indexer.Files.Blocks
+      Haskoin.Indexer.Files.IdTable
       Haskoin.Indexer.Files.Manifest
       Haskoin.Indexer.Files.Sorted
       Haskoin.Indexer.Files.Spenders
@@ -303,6 +304,7 @@ test-suite spec
       Haskoin.Indexer.Files.Address.PackSpec
       Haskoin.Indexer.Files.Address.RecordSpec
       Haskoin.Indexer.Files.BlocksSpec
+      Haskoin.Indexer.Files.IdTableSpec
       Haskoin.Indexer.Files.ManifestSpec
       Haskoin.Indexer.Files.SortedSpec
       Haskoin.Indexer.Files.SpendersSpec

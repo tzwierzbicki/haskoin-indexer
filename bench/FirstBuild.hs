@@ -67,6 +67,7 @@ import Haskoin.Indexer.Build.Step qualified as Step
 import Haskoin.Indexer.Build.Tip (buildChain, unsettled)
 import Haskoin.Indexer.Build.Txids qualified as Txids
 import Haskoin.Indexer.Build.TxidsFiles (TxidsMarker (..))
+import Haskoin.Indexer.Files.IdTable (idRecordSize)
 import Haskoin.Indexer.Files.Manifest (encodeManifest)
 import Haskoin.Indexer.Node.BlocksFolder
 import Haskoin.Indexer.Node.ChainMap
@@ -424,6 +425,7 @@ printMarker marker = do
   line "records: inputs" marker.inputs
   line "records: outputs" marker.outputs
   line "files: bytes of txs.dat and of txids.dat, each" (8 * marker.transactions)
+  line "files: bytes of ids.dat" (idRecordSize * marker.transactions)
   forM_ [(Spends, marker.spendCounts), (Fundings, marker.fundingCounts), (Histories, marker.historyCounts)] $ \(kind, counts) -> do
     let name = show kind
         bytes = recordSize kind

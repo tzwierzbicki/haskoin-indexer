@@ -29,7 +29,8 @@
 -- took when it started, whatever the chain does meanwhile.
 --
 -- For each block the layer keeps its entry, as the table of blocks would
--- hold it, its hash, and the place of each of its transactions. The other
+-- hold it, its hash, and the place and the whole id of each of its
+-- transactions. The other
 -- facts of all its blocks are in four arrays of sorted records
 -- ("Haskoin.Indexer.Layers.Packed"), whose formats are those of
 -- "Haskoin.Indexer.Scan.Summary": one search finds the facts of a key in
@@ -87,7 +88,7 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Files.Txids (txidSize)
 import Haskoin.Indexer.Layers.Packed
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
-import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), TxPlace, UndoGroup)
+import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), TxPlace, UndoGroup, WholeId)
 import Haskoin.Indexer.Scan.Summary (Spent, Summary (..), decodeSpent, spenderSize, spentSize)
 
 -- | The last settled block, which the first block of the layer extends.
@@ -119,6 +120,9 @@ data TipBlock = TipBlock
     entry :: !BlockEntry,
     -- | the place of each transaction, as @txs.dat@ has it
     places :: !(VS.Vector TxPlace),
+    -- | the whole id of each transaction, as @ids.dat@ has it, for the
+    -- fold that settles the block
+    wholeIds :: !(VS.Vector WholeId),
     -- | the groups of its undo entries, as @undo-groups.dat@ has them,
     -- for the fold that settles the block
     undoGroups :: !(VS.Vector UndoGroup)
@@ -186,7 +190,7 @@ addSummaries [] tip = tip
 addSummaries added tip =
   Tip
     { below = tip.below,
-      blocks = tip.blocks <> V.fromList [TipBlock {hash, entry = summary.entry, places = summary.places, undoGroups = summary.undoGroups} | (hash, summary) <- added],
+      blocks = tip.blocks <> V.fromList [TipBlock {hash, entry = summary.entry, places = summary.places, wholeIds = summary.wholeIds, undoGroups = summary.undoGroups} | (hash, summary) <- added],
       txids = joinRecords tip.txids (BS.concat [summary.txids | (_, summary) <- added]),
       spenders = joinRecords tip.spenders (BS.concat [summary.spenders | (_, summary) <- added]),
       fundings = joinRecords tip.fundings (BS.concat [summary.fundings | (_, summary) <- added]),

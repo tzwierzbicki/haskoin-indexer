@@ -27,7 +27,7 @@
 -- 'openIndex' reads the manifest, then holds in memory what is small and
 -- is asked at every question: the table of blocks, the two tables of
 -- first keys, and the first undo group of each block, about 0.5 GB on
--- mainnet. The five large files are open, and each read is one call of
+-- mainnet. The six large files are open, and each read is one call of
 -- @pread@ at a place ('positionedFile'): no descriptor has a place of
 -- its own that a read moves, so any count of threads reads the same
 -- descriptor at once. The node's files are opened
@@ -132,6 +132,7 @@ import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, plusPtr)
 import Haskoin.Block.Common (BlockHeader (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, blocksTable, heightOfHash, settledOutputCount, settledTxCount, txCounts)
+import Haskoin.Indexer.Files.IdTable (idRecordSize)
 import Haskoin.Indexer.Files.Manifest (FileName, GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText, manifestPath)
 import Haskoin.Indexer.Files.Sorted (FirstKeys, loadKeys)
 import Haskoin.Indexer.Files.Spenders (spenderSize)
@@ -175,6 +176,8 @@ data Index = Index
     blocks :: !Blocks,
     -- | the file of transactions
     txs :: !(File IO),
+    -- | the table of ids
+    ids :: !(File IO),
     -- | the file of spenders
     spenders :: !(File IO),
     -- | the file of undo groups
@@ -300,18 +303,20 @@ openWith settings node before = runExceptT $ do
   opened <-
     ExceptT . openParts $
       [ (path manifest.txs, AtLeast (txPlaceSize * fromIntegral manifest.txCount)),
+        (path manifest.ids, AtLeast (idRecordSize * fromIntegral manifest.txCount)),
         (path manifest.spenders, AtLeast (spenderSize * fromIntegral manifest.outputCount)),
         (path manifest.undoGroups.name, AtLeast (undoGroupSize * fromIntegral manifest.undoGroups.groups))
       ]
         <> concatMap sortedParts [manifest.txids, manifest.addresses]
-  case (opened, pair txidKeys (drop 3 opened)) of
-    ((_, txs) : (_, spenders) : (_, undoGroups) : _, Just (txids, rest)) | Just (addresses, []) <- pair addressKeys rest ->
+  case (opened, pair txidKeys (drop 4 opened)) of
+    ((_, txs) : (_, ids) : (_, spenders) : (_, undoGroups) : _, Just (txids, rest)) | Just (addresses, []) <- pair addressKeys rest ->
       pure
         ( Index
             { network = node.network,
               manifest,
               blocks,
               txs,
+              ids,
               spenders,
               undoGroups,
               firstGroups = groups,
@@ -488,6 +493,7 @@ data IndexFile
   | TxidsFile
   | AddressFile
   | UndoGroupsFile
+  | TableOfIds
   deriving (Eq, Show, Enum, Bounded)
 
 -- | A sentence that says why a lookup gives no answer.
@@ -504,6 +510,7 @@ describeFailure = \case
       TxidsFile -> "file of transaction ids"
       AddressFile -> "address file"
       UndoGroupsFile -> "file of undo groups"
+      TableOfIds -> "table of ids"
 
 -- | The result of a lookup. A read that the system refused is a
 -- 'Unreadable' failure.

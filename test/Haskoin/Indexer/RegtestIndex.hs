@@ -16,6 +16,7 @@ module Haskoin.Indexer.RegtestIndex
     countedIndex,
     settledAt,
     followerSettings,
+    flatFiles,
   )
 where
 
@@ -115,6 +116,7 @@ countedIndex index = do
           manifest = index.manifest,
           blocks = index.blocks,
           txs,
+          ids = index.ids,
           spenders,
           undoGroups,
           firstGroups = index.firstGroups,
@@ -141,3 +143,9 @@ settledAt height settings = settings {FirstBuild.unsettledBlocks = 240 - height}
 -- 10 blocks and folds of 12, so that the 40 blocks above 200 fold twice.
 followerSettings :: FilePath -> FollowSettings
 followerSettings folder = (followSettings (settingsFor folder)) {keep = 10, foldSize = 12}
+
+-- | The flat files of an index, which a fold appends to and a first
+-- build writes whole: a spec of the follower compares them, byte for
+-- byte, with those of a first build.
+flatFiles :: [FilePath]
+flatFiles = ["blocks.dat", "txs.dat", "ids.dat", "spenders.dat", "undo-groups.dat"]

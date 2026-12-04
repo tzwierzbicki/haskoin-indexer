@@ -50,9 +50,9 @@ build, how the indexer follows the chain, the tests and the build order.
 
 - Linux.
 - Room on the drive. For mainnet in December 2026, the node that the
-  indexer runs takes 910 GB, and the index 96 GB, with 275 GB at the peak
-  of its first build: "The node that the indexer runs", "Room on the
-  drive". For testnet4: 15 GB and 1 GB, with 3 GB at the peak.
+  indexer runs takes 910 GB, and the index 144 GB, with 323 GB at the
+  peak of its first build: "The node that the indexer runs", "Room on the
+  drive". For testnet4: 15 GB and 1.5 GB, with 3.5 GB at the peak.
 - The C library `libsecp256k1`, which haskoin-core needs.
 - No node to install or to set up, by default. To use a node that you
   run: Bitcoin Core 32.1 on the same machine, not pruned, with its ZeroMQ
@@ -343,18 +343,18 @@ with what the network took when it was measured:
 
 | Network | The node | The first build of the index, at its peak | Measured |
 |---|---|---|---|
-| `btc` | 910 GB | 275 GB | December 2026, height 978,160 |
-| `btctest4` | 15 GB | 3 GB | December 2026, height 164,707 |
+| `btc` | 910 GB | 323 GB | December 2026, height 978,160 |
+| `btctest4` | 15 GB | 4 GB | December 2026, height 164,707 |
 | `btcreg` | nothing | nothing | |
 
 The chain only grows: a drive with less cannot hold it, and the indexer
 ends with the numbers, such as `The drive of /home/u/.haskoin-indexer/btc/node
 has 719 GB free. The node of btc needs 910 GB there or more, and the first
-build of the index 275 GB: 1185 GB in all. Free some room, or give folders
+build of the index 323 GB: 1233 GB in all. Free some room, or give folders
 on other drives with --node-data and --dir.` A drive with a little more
 may still fill up later. When the node and the index are on two drives,
 each drive is compared with its part. After the build, the index of
-mainnet keeps 96 GB: see `--dir`.
+mainnet keeps 144 GB: see `--dir`.
 
 ## Configure a node that you run
 
@@ -561,11 +561,11 @@ The program `haskoin-indexer` has one command. With no option, it runs a
 node of mainnet for itself, and the first start waits until that node has
 downloaded the chain: "The node that the indexer runs". The first start
 then builds the
-index from the files of the node. For mainnet this took 7 to 7.5 minutes
-on a machine of 24 cores with a drive of flash, and 11 minutes inside 4
-cores and 8 GB of the same machine. A drive of flash that receives no
-TRIM, such as one under disk encryption without discards, gets slower
-from one build to the next: up to 12 minutes on 24 cores.
+index from the files of the node. For mainnet this took 7.3 to 7.7
+minutes on a machine of 24 cores with a drive of flash, and 12 minutes
+inside 4 cores and 8 GB of the same machine. A drive of flash that
+receives no TRIM, such as one under disk encryption without discards,
+gets slower from one build to the next.
 The index holds the blocks up to 100 below
 the best block of the node. The program then opens the index, and reads
 the blocks of the node's files above it into memory: on mainnet, 8 to 30
@@ -694,7 +694,7 @@ memory, and 1.5 to 1.7 ms when it read them from the drive.
 | `--node DIR` | the indexer runs a node of its own | The data folder, or the `-blocksdir`, of a node that you run: `--node ~/.bitcoin` for the default folder of Bitcoin Core. The block files are in `DIR/blocks` for `btc`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others. The indexer then starts and stops no node. Not with `--node-data` or `--bitcoind` |
 | `--node-data DIR` | the folder `node` of the index | The data folder of the node that the indexer runs: 910 GB for mainnet in December 2026 |
 | `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs |
-| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 96 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it |
+| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 144 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
