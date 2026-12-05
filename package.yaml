@@ -110,10 +110,12 @@ dependencies:
   - zlib ^>= 0.7.1.1
 library:
   source-dirs: src
-  # The kernels in C, and the room on a drive, which no Haskell library
-  # of the package gives. -O2 so that the C is always optimised, also when
+  # The kernels in C, and the calls of the system that no Haskell library
+  # of the package gives: the room on a drive, reads past the page cache
+  # and reads from it only. -O2 so that the C is always optimised, also when
   # the Haskell is built without optimisation, as haskell-dev does.
   c-sources:
+    - cbits/haskoin_indexer_cached.c
     - cbits/haskoin_indexer_crc32c.c
     - cbits/haskoin_indexer_ids.c
     - cbits/haskoin_indexer_mark.c

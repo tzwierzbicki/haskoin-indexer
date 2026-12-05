@@ -7,7 +7,7 @@
 -- @stale.json@ and @files.json@.
 module Haskoin.Indexer.Node.BlocksFolderSpec (spec) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (myThreadId, threadDelay)
 import Control.Monad (forM, forM_)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.ByteString qualified as BS
@@ -181,6 +181,12 @@ spec = do
       snd <$> readIORef running >>= (`shouldSatisfy` (<= 3))
     it "gives no result for no item" $
       pooled 4 ([] :: [Int]) pure `shouldReturn` []
+    it "runs the items in the thread of the caller when one is run at once" $ do
+      caller <- myThreadId
+      pooled 1 [1 .. 3 :: Int] (const myThreadId) `shouldReturn` [caller, caller, caller]
+    it "runs a single item in the thread of the caller" $ do
+      caller <- myThreadId
+      pooled 4 [1 :: Int] (const myThreadId) `shouldReturn` [caller]
 
   describe "pairAgain" $ do
     it "gives by the checksums the pairing that the order gave for file 2" $ do

@@ -198,8 +198,9 @@ blockTxs :: Confirmed -> BlockHeight -> Lookup (Maybe [(TxHash, TxData)])
 blockTxs confirmed height = case confirmed.entryAt height of
   Nothing -> pure Nothing
   Just entry -> do
+    let txCount = fromIntegral entry.txCount
     (txs, (undo, numbers)) <-
-      together (wholeBlock confirmed.index height entry) . together (blockUndo confirmed.index entry) $
+      togetherFor txCount (wholeBlock confirmed.index height entry) . togetherFor txCount (blockUndo confirmed.index entry) $
         confirmed.spenders entry.firstOutput (fromIntegral entry.outputCount)
     prevs <- sequence (zipWith restore txs (Nothing : map Just undo))
     let byNumber = IntMap.fromList [(fromIntegral found.number, found) | found <- txs]

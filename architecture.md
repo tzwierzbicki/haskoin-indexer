@@ -2368,6 +2368,82 @@ garbage collector: the
 reads are many short calls of the system, and the runtime spends more on
 handing them between many cores. Decision 8.
 
+**Reads from memory first, since 2026-12-05.** A question ran its reads
+on threads of its own at each level: its items (`inParallel`), the two
+halves of a full transaction (`together`), the spenders of each output
+and the runs of their ids. On a drive, the reads that wait at once take
+little more time than one. From memory, nothing waits, and the threads
+only cost: on testnet4, warm, a full transaction took 84 µs of processor
+time with them and 43.5 µs without, and 100 of them 7.8 ms against
+4.65 ms on 4 threads of 25, for the same JSON. Each read was also a
+`safe` call of the system, which hands the core of the runtime over to
+another system thread. Now each read asks the system first for its
+bytes from the page cache only (`preadv2` with `RWF_NOWAIT`, Linux
+4.14), in an `unsafe` call, which never waits (`Haskoin.Indexer.CacheFirst`).
+Each part of a question first runs in an attempt, in the thread of its
+caller: a read whose bytes are not in memory ends the attempt instead
+of waiting. The part that ended, and those after it, which skip their
+attempt since the next reads are mostly cold too, then run on threads
+of their own, with reads that wait for the drive as before. Warm, a
+question starts no thread, but for its items when it has more than 8,
+which share the cores, each core with one attempt for all its items: an
+attempt costs a few hundred nanoseconds, as much as a small item, and a
+page of 200,000 transactions has tens of thousands of them. Cold, the
+first part stops at its first read, and the parts then run as they did.
+A lone item, such as the one transaction of a question, runs once, with
+no attempt: it has no other part to wait with. Two halves about more
+than 1,000 transactions, which take milliseconds each, still run at
+once on two threads (`togetherFor`): the ids and the places of a page
+of an address, and a block, its undo data and its spenders. The system
+cannot say on tmpfs, which holds its files in memory, and on file
+systems that refuse such reads: tmpfs is read as memory, and the others
+as a drive.
+
+The program before (6da1727) and after, on testnet4 inside 4 cores, in
+turn A B B A, on 2026-12-05: the sync of a wallet got 1,817 answers a
+second instead of 1,507 with 1 client, 2,536 instead of 1,978 with 4,
+2,428 instead of 1,964 with 16 and 2,422 instead of 1,952 with 64; one
+full transaction 14,552 instead of 12,385 with 1 client, 51,409 instead
+of 26,057 with 4 and 56,616 instead of 37,751 with 16; 100 full
+transactions 574, 654 and 631 instead of 358, 431 and 430; the balances
+of 100 addresses 1,532, 2,760 and 2,576 instead of 1,259, 2,249 and
+2,300; the newest transactions of an address 13,705, 37,471 and 36,492
+instead of 10,509, 22,992 and 25,068; and the unspent outputs of 100
+addresses 290, 536 and 518 instead of 235, 362 and 364. The processor
+time of an answer that reads the index fell by 11 to 42 %. Beside 2 and 8 clients that ask
+pages of 200,000 transactions, light requests at 12,666 a second had a
+median of 1.2 to 1.7 ms instead of 7.1 to 8.2, and a 99th percentile
+of 29 to 47 ms instead of 63 to 74. The 99th percentile rose where a
+request now waits for the others of its core ("Each connection held on
+a core"): one transaction with 1 client, 0.24 ms against 0.16, and with
+16, 1.67 against 1.30; light requests alone, 0.45 to 0.47 ms against
+0.31 to 0.33. Two changes of the same day came after these measures:
+the halves about more than 1,000 transactions at once (`togetherFor`),
+and a first pass that writes the result of each item at its rank, with
+no pass to join the results. At the points measured again, the final
+program got as many answers a second or more: 100 full transactions
+592, 657 and 634 with 1, 4 and 16 clients; the balances of 100
+addresses 1,527 and 2,562 with 1 and 16; their unspent outputs 293 and
+527; the sync 1,828 and 2,412 with 1 and 64; the newest transactions of
+an address 13,851 and 36,962 with 1 and 16. One question at a time, a
+page of the 200,000 newest transactions of an address still takes
+longer than before: 61.4 ms against 56.6 for the busiest address of
+testnet4, and 56.5 against 54.3 for another, where a page of 200,000
+unspent outputs takes 187 ms against 202, and 175 against 181. On
+mainnet inside 4 cores and 8 GB, with the benchmark `answers`, 64
+clients got 10,305 to 10,824 single transactions a second instead of
+4,752 to 4,946 warm (the final program 10,028 to 10,118 against 5,047
+to 8,710), and 4,661 to 5,412 against 4,878 to 5,014 cold, with the
+pages of the files dropped first; 165 to 167 questions of 100 transactions instead of 139 to 158
+warm, and 95 to 98 against 96 to 107 cold: the same, within the noise
+of cold runs. One question at a time costs a little more cold, as each
+part first tries memory: one transaction 0.59 to 0.60 ms against 0.51
+to 0.54, and the payout of 1,298 spenders 28.3 to 28.7 ms against 26.4
+to 26.9, where warm it takes 9.5 ms against 12.9 to 13.2. The page of
+the 200,000 newest transactions of the largest record took 82 to 84 ms
+against 75 to 76 warm, and 202 to 209 ms against 193 to 198 cold; that
+of another address, 45 ms against 42 warm.
+
 **The answers that read the table of ids, since 2026-12-04.** The history
 of an address takes the id of each transaction from the table of ids,
 with one read for each run of numbers near each other (`idsOf` of
@@ -2950,6 +3026,37 @@ indexer keeps time-manager 0.4.2, as haskoin-store does, and Warp
 `Host`. Warp speaks HTTP/2 on the same port to a client that opens with
 its preface, and `hw` asks in HTTP/1.1.
 
+**Each connection held on a core, since 2026-12-05.** When the reads
+from memory first came ("The cost of each question"), one client that
+asked one full transaction at a time, on testnet4 inside 4 cores, got
+4,100 answers a second, where it got 11,600 before, while 4 and 16
+clients got 42,000 and 51,600 instead of 25,000 and 35,800. The cause
+is a move of threads by GHC's runtime: when a thread waits for its
+core, the runtime moves it to a core that has nothing to run, and wakes
+that core. The thread of the one connection so ran each request on a
+core that had slept, with its caches emptied in a deep sleep of the
+processor, and took 148 to 158 µs of processor time where it took 74
+µs among 4 clients; the dozen threads that each request started before
+had kept the 4 cores awake. Neither the parallel collector (`-qg`), a
+larger nursery (`-A64m`) nor a cold read explained it: each request
+made the same 11.1 calls of the system to read. With `+RTS -qm`, which
+stops the moves, the request took 77 µs; but with `-qm` every thread
+that a question starts stays on the core of its question too. So Warp
+starts the thread of each connection on the next core in turn, held
+there (`connectionsInTurn` of `app/Main.hs`), and the threads of the
+parts of a question still move: a thread that a held thread starts is
+not held (`threadCapability`), and a page of 200,000 transactions,
+which runs on every core, took 64.7 and 63.4 ms with held connections
+against 65.0 and 61.3 ms without. On testnet4 inside 4 cores, a full
+transaction, against 6da1727, in turn A B B A: with 1 client 14,633
+to 14,650 answers a second instead of 12,385 to 12,425; with 4, 51,343
+to 51,767 instead of 26,153 to 26,215; with 16, 57,145 to 57,229
+instead of 37,827 to 37,911. The median is lower at each point, but
+the 99th percentile is higher with 1 client (0.24 ms against 0.16) and
+with 16 (1.65 to 1.67 ms against 1.29 to 1.31): a request waits for
+the others of its core, where it could take any core that had nothing
+to run.
+
 **The unspent outputs from a height, since 2026-12-04.** A page of
 unspent outputs from a height or a transaction read every unspent output
 of the address to find where the page starts: 35 MB for the 2,227,769
@@ -3093,6 +3200,22 @@ on the heavy ones. Each client waits for its answer before it asks
 again, so the mean time of a request is the clients over the answers a
 second: with 64 clients, 33.4 ms against 38.7 ms with 37b9d66, and
 34.5 ms against 35.4 ms with b70b74c. A wallet syncs in less time.
+
+Both losses were measured again on a quiet machine, 2026-12-05, and
+are real: 2,338 balances of 100 addresses a second with 16 clients
+against 2,424 with b70b74c, with 3.23 cores busy against 3.40, and
+25,500 histories against 27,224. Two other thresholds were tried, and
+neither was kept. With balances of at most 100 addresses light, 16
+clients got 2,445 answers a second, but with 64 the 99th percentile
+went from 31 to 60 and 67 ms, and that of the sync from 194 to 288 ms.
+With pages of at most 1,000 items light, 16 clients got 27,395
+histories a second, but beside 8 clients that ask pages of 1,000
+transactions, the small requests waited more (median 0.58 ms against
+0.36, 99th percentile 2.3 against 1.5): such pages no longer waited
+for a turn. The reads from memory first (in "The cost of each
+question") remove both losses: with 16 clients, 2,603 balances a
+second against 2,443 with b70b74c, and 35,700 histories against
+27,000.
 
 On the mainnet index, inside 4 cores and 8 GB, 64 clients asked 800
 questions of 100 full transactions each through the gate (the mode
@@ -3496,6 +3619,7 @@ src/Haskoin/Indexer/
     Txs          a transaction by number or by id, the outputs it spends, its spenders
     Blocks       a block as haskoin-store gives it, and its transactions
     Addresses    the record of an address, its history, its unspent outputs
+  CacheFirst   input/output: reads from the page cache first, and the parts of a question tried with their bytes in memory only
   Answers      the questions of the wallet, as values of haskoin-store-data
   Options      the command line of the program
   Managed/     the node that the indexer runs
@@ -3532,7 +3656,7 @@ src/Haskoin/Indexer/
     Gate         input/output: the questions admitted and the turns of those that run, in order of arrival
     Application  the application of WAI: turns, bodies, encoding, failures to the log
 app/           the program: the node that it runs, the first build with its progress, the follower, the server
-cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache
+cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache and from it only
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 ```
 

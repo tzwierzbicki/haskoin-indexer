@@ -20,6 +20,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
+    cbits/haskoin_indexer_cached.h
     cbits/haskoin_indexer_crc32c.h
     cbits/haskoin_indexer_ids.h
     cbits/haskoin_indexer_mark.h
@@ -95,6 +96,7 @@ library
       Haskoin.Indexer.Build.TxidsPlan
       Haskoin.Indexer.Build.UnspentBits
       Haskoin.Indexer.Build.UnspentMark
+      Haskoin.Indexer.CacheFirst
       Haskoin.Indexer.Files.Address.Build
       Haskoin.Indexer.Files.Address.Fold
       Haskoin.Indexer.Files.Address.Join
@@ -183,6 +185,7 @@ library
   include-dirs:
       cbits
   c-sources:
+      cbits/haskoin_indexer_cached.c
       cbits/haskoin_indexer_crc32c.c
       cbits/haskoin_indexer_ids.c
       cbits/haskoin_indexer_mark.c
@@ -298,6 +301,7 @@ test-suite spec
       Haskoin.Indexer.Build.TxidsSpec
       Haskoin.Indexer.Build.UnspentBitsSpec
       Haskoin.Indexer.Build.UnspentMarkSpec
+      Haskoin.Indexer.CacheFirstSpec
       Haskoin.Indexer.CommandLine
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.Files.Address.BuildSpec

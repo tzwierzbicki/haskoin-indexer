@@ -3,15 +3,19 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | An index opened by its manifest on the regtest chain: what it holds,
--- what it refuses to open, its reads at a place, and the failure of a
--- read that the system refuses.
+-- what it refuses to open, its reads at a place, the failure of a read
+-- that the system refuses, and the lookups that run several at once.
 module Haskoin.Indexer.Settled.IndexSpec (spec) where
 
+import Control.Concurrent (myThreadId)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar)
 import Control.Exception (IOException, bracket, try)
 import Control.Monad.Trans.Class (lift)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isSuffixOf)
+import Haskoin.Indexer.CacheFirst (fromDrive, fromMemory)
 import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Indexer.RegtestData (changeByte, cutFile, withFolderOf)
@@ -20,6 +24,7 @@ import Haskoin.Indexer.Settled.Index
 import System.Directory (removeFile)
 import System.FilePath ((</>))
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
+import System.Timeout (timeout)
 import Test.Hspec
 
 spec :: Spec
@@ -27,6 +32,7 @@ spec = do
   openSpec
   positionedSpec
   failureSpec
+  severalSpec
 
 openSpec :: Spec
 openSpec = aroundAll withRegtestIndex . describe "withIndex" $ do
@@ -131,3 +137,80 @@ failureSpec = describe "runLookup" $ do
       _ -> False
   it "gives the failure of a lookup that finds a defect" $
     runLookup (defect TxsFile "a record is cut" :: Lookup ()) `shouldReturn` Left (IndexDefect TxsFile "a record is cut")
+
+severalSpec :: Spec
+severalSpec = aroundAll withRegtestIndex $ do
+  describe "inParallel" $ do
+    it "gives the result of each item, in the order of the items" $ \regtest ->
+      runLookup (inParallel regtest.index (pure . (* 2)) [1 .. 20 :: Int])
+        `shouldReturn` Right [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40]
+    it "runs a few items whose bytes are in memory in the thread of the caller" $ \regtest -> do
+      caller <- myThreadId
+      runLookup (inParallel regtest.index (\_ -> lift myThreadId) [1 .. 3 :: Int]) `shouldReturn` Right [caller, caller, caller]
+    it "gives the result of each item that would wait for the drive, in the order of the items" $ \regtest ->
+      runLookup (inParallel regtest.index (lift . fromDrive . pure) [5, 6, 7 :: Int]) `shouldReturn` Right [5, 6, 7]
+    it "gives the result of each of many items that would wait for the drive, in the order of the items" $ \regtest ->
+      runLookup (inParallel regtest.index (lift . fromDrive . pure) [1 .. 20 :: Int])
+        `shouldReturn` Right [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    it "gives the result of each of many items, in the order of the items, when only some would wait for the drive" $ \regtest ->
+      runLookup (inParallel regtest.index (\item -> lift (if even item then fromDrive (pure item) else pure item)) [1 .. 20 :: Int])
+        `shouldReturn` Right [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    it "runs each of many items whose bytes are in memory once" $ \regtest -> do
+      runs <- newIORef (0 :: Int)
+      let item one = lift (atomicModifyIORef' runs (\count -> (count + 1, one)))
+      runLookup (inParallel regtest.index item [1 .. 20 :: Int]) `shouldReturn` Right [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+      readIORef runs `shouldReturn` 20
+    it "runs the items that would wait for the drive at once" $ \regtest -> do
+      meet <- meeting 2
+      timeout 10_000_000 (runLookup (inParallel regtest.index (\item -> lift (fromDrive (meet >> pure item))) [1, 2 :: Int]))
+        `shouldReturn` Just (Right [1, 2])
+    it "gives the failure of the first item that fails, in the order of the items" $ \regtest ->
+      runLookup (inParallel regtest.index (\item -> if item >= 2 then defect TxsFile (show item) else pure item) [1, 2, 3 :: Int])
+        `shouldReturn` Left (IndexDefect TxsFile "2")
+    it "ends the attempt of its caller when an item would wait for the drive" $ \regtest ->
+      fromMemory (runLookup (inParallel regtest.index (lift . fromDrive . pure) [1, 2 :: Int])) `shouldReturn` Nothing
+    it "runs the items after the first that would wait for the drive once each, with no attempt from memory" $ \regtest -> do
+      runs <- newIORef (0 :: Int)
+      let item one = lift (atomicModifyIORef' runs (\count -> (count + 1, ())) >> fromDrive (pure one))
+      runLookup (inParallel regtest.index item [1, 2, 3 :: Int]) `shouldReturn` Right [1, 2, 3]
+      -- the attempt of item 1, then a run of each of the 3 items: 1 + 3 = 4
+      readIORef runs `shouldReturn` 4
+    it "runs a single item that would wait for the drive once, in the thread of the caller" $ \regtest -> do
+      caller <- myThreadId
+      runs <- newIORef (0 :: Int)
+      let item _ = lift (atomicModifyIORef' runs (\count -> (count + 1, ())) >> fromDrive myThreadId)
+      runLookup (inParallel regtest.index item [1 :: Int]) `shouldReturn` Right [caller]
+      readIORef runs `shouldReturn` 1
+    it "ends the attempt of its caller when a single item would wait for the drive" $ \regtest ->
+      fromMemory (runLookup (inParallel regtest.index (lift . fromDrive . pure) [1 :: Int])) `shouldReturn` Nothing
+  describe "together" $ do
+    it "runs two lookups whose bytes are in memory in the thread of the caller" $ \_ -> do
+      caller <- myThreadId
+      runLookup (together (lift myThreadId) (lift myThreadId)) `shouldReturn` Right (caller, caller)
+    it "gives both results when one of the two would wait for the drive" $ \_ ->
+      runLookup (together (pure 'a') (lift (fromDrive (pure 'b')))) `shouldReturn` Right ('a', 'b')
+    it "runs the second lookup once, with no attempt from memory, when the first would wait for the drive" $ \_ -> do
+      runs <- newIORef (0 :: Int)
+      runLookup (together (lift (fromDrive (pure 'a'))) (lift (atomicModifyIORef' runs (\count -> (count + 1, 'b')))))
+        `shouldReturn` Right ('a', 'b')
+      readIORef runs `shouldReturn` 1
+    it "runs two lookups about many transactions on two threads of their own" $ \_ -> do
+      caller <- myThreadId
+      Right (first', second') <- runLookup (togetherFor 1001 (lift myThreadId) (lift myThreadId))
+      (first' == caller, second' == caller, first' == second') `shouldBe` (False, False, False)
+    it "runs two lookups about 1,000 transactions in the thread of the caller" $ \_ -> do
+      caller <- myThreadId
+      runLookup (togetherFor 1000 (lift myThreadId) (lift myThreadId)) `shouldReturn` Right (caller, caller)
+    it "runs two lookups that would wait for the drive at once" $ \_ -> do
+      meet <- meeting 2
+      timeout 10_000_000 (runLookup (together (lift (fromDrive (meet >> pure 'a'))) (lift (fromDrive (meet >> pure 'b')))))
+        `shouldReturn` Just (Right ('a', 'b'))
+  where
+    -- An action that returns once as many threads as the count run it:
+    -- threads that run it one after the other never all return
+    meeting :: Int -> IO (IO ())
+    meeting count = do
+      arrived <- newTVarIO 0
+      pure $ do
+        atomically (modifyTVar' arrived (+ 1))
+        atomically (readTVar arrived >>= check . (>= count))

@@ -67,9 +67,8 @@ A trial of `hw` against the indexer: `hw.md`.
   inside, `--peer 127.0.0.1:48333 --node-rpc http://COOKIE@127.0.0.1:48332
   --no-blockchain-info`. It synced in 15 minutes to 17 GB. Until it ends,
   it answers from block 0: `/health` `blocks.blocks` gives its height.
-- Rootless podman has no cpuset controller: `--cpuset-cpus` fails. Pin
-  with `taskset -c CPUS podman run`, and limit with `--memory M
-  --memory-swap M`: the container inherits the affinity.
+- Rootless podman has no cpuset controller: pin with `taskset -c CPUS
+  podman run` (inherited), limit with `--memory M --memory-swap M`.
 - `store_timing.py` gives a request no time limit and prints a case only
   when it ends: a request that never ends stops the run with no message.
   Watch that its output grows (a monitor on the line count).
@@ -85,11 +84,12 @@ A trial of `hw` against the indexer: `hw.md`.
 - A knee past as many clients as cores, even on `/health`: time-manager
   0.3 in the binary (`strings` shows it), or a `registerDelay` a request.
 - haskoin-store answers 429 in 0.1 ms past about 112 long requests at
-  once: a point with refusals gives no capacity (128 clients: 96 %).
-- haskoin-store loads the node's mempool in the first minute after a
-  start: until then its balances differ from the indexer's.
-- GHC's system threads come and go: count context switches over every
-  thread ever seen in `/proc/PID/task`, keeping the counts of the ended.
+  once: such a point gives no capacity. It loads the node's mempool in
+  its first minute: until then its balances differ from the indexer's.
+- One client back to back is slow when the runtime moves the request's
+  thread to a core that slept (`connectionsInTurn` of `app/Main.hs`): `+RTS
+  -qm` tells it. A request's reads: `syscr` of `/proc/PID/io`; its switches
+  and run time: `/proc/PID/task/*/sched`, over every thread ever seen.
 - `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace
   only of a child: start the indexer under `strace -f -c`.
 

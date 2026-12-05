@@ -19,8 +19,9 @@
 -- nothing else. What the bytes mean is in the pure modules
 -- "Haskoin.Indexer.Node.BlockFiles", "Haskoin.Indexer.Node.UndoFiles" and
 -- "Haskoin.Indexer.Node.ChainMap", which read through the two actions of a
--- t'File'. Here these actions are a seek and a read of a file that is open
--- for reading only.
+-- t'File'. Here these actions are a read at a place of a file that is
+-- open for reading only, from the page cache first
+-- ("Haskoin.Indexer.CacheFirst").
 --
 -- == The node is never disturbed
 --
@@ -99,6 +100,9 @@ module Haskoin.Indexer.Node.BlocksFolder
     -- * Actions several at once
     pooled,
     walksAtOnce,
+    Counter,
+    newCounter,
+    takeNext,
   )
 where
 
@@ -125,6 +129,7 @@ import Data.Word (Word64)
 import Foreign.Ptr (plusPtr)
 import GHC.Exts (Int (..), MutableByteArray#, RealWorld, fetchAddIntArray#, newByteArray#, writeIntArray#)
 import GHC.IO (IO (..))
+import Haskoin.Indexer.CacheFirst (readAt)
 import Haskoin.Indexer.Kernel.Scan (unmask)
 import Haskoin.Indexer.Node.BlockFiles hiding (unmask)
 import Haskoin.Indexer.Node.BlockTable (blockTable)
@@ -133,9 +138,8 @@ import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Network.Data (Network)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
-import System.IO (SeekMode (AbsoluteSeek))
 import System.Posix.Files (FileStatus, deviceID, fileID, fileSize, getFdStatus, getFileStatus, modificationTimeHiRes, statusChangeTimeHiRes)
-import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, openFd)
+import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
@@ -204,12 +208,14 @@ fileNumbers folder kind = sort . mapMaybe number <$> listDirectory folder.path
 -- places, and a handle makes a new buffer of 2 kB or more at each place.
 withNodeFile :: BlocksFolder -> Kind -> Int -> (File IO -> IO a) -> IO a
 withNodeFile folder kind number action =
-  bracket (openFd (folder.path </> fileName kind number) ReadOnly defaultFileFlags) closeFd $ \descriptor ->
+  bracket (openFd path ReadOnly defaultFileFlags) closeFd $ \descriptor ->
     action
       File
         { size = fromIntegral . fileSize <$> getFdStatus descriptor,
-          range = readRange descriptor
+          range = readRange path descriptor
         }
+  where
+    path = folder.path </> fileName kind number
 
 -- | What the system says of a file, which changes with its bytes: if a
 -- file has the same stamp at two moments, and it was not changed shortly
@@ -264,20 +270,19 @@ nanoseconds :: POSIXTime -> Int64
 nanoseconds time = floor (toRational time * 1000000000)
 
 -- | At most this count of bytes of an open file from this offset: fewer
--- at the end of the file, and none past it.
-readRange :: Fd -> Int -> Int -> IO ByteString
-readRange descriptor offset count = do
-  _ <- fdSeek descriptor AbsoluteSeek (fromIntegral offset)
-  createAndTrim count (fill 0)
+-- at the end of the file, and none past it. The path names the file in
+-- the errors.
+readRange :: FilePath -> Fd -> Int -> Int -> IO ByteString
+readRange path descriptor offset count = createAndTrim count (fill 0)
   where
     -- A read may give fewer bytes than it was asked for before the end of
     -- the file: only a read that gives none says that the file ends
     fill got buffer
       | got == count = pure got
       | otherwise =
-          fdReadBuf descriptor (buffer `plusPtr` got) (fromIntegral (count - got)) >>= \case
+          readAt path descriptor (buffer `plusPtr` got) (count - got) (offset + got) >>= \case
             0 -> pure got
-            more -> fill (got + fromIntegral more) buffer
+            more -> fill (got + more) buffer
 
 -- | The bytes of the block at this place, unmasked. Nothing checks them:
 -- the node can still be writing the last block of a file, so the reader
@@ -455,19 +460,26 @@ pairAgain number folder survey = runExceptT $ do
 -- 26 ms this way. A change of such a reference is tried again when
 -- another thread changed it meanwhile, and 32 workers on a few cores try
 -- again and again.
+--
+-- One worker is the thread of the caller: a thread started for it would
+-- cost and gain nothing.
 pooled :: Int -> [a] -> (a -> IO b) -> IO [b]
-pooled atOnce items action = do
-  let work = V.fromList items
-      count = V.length work
-  next <- newCounter
-  results <- MV.new count
-  let worker = do
-        rank <- takeNext next
-        when (rank < count) $ do
-          MV.write results rank =<< action (work V.! rank)
-          worker
-  replicateConcurrently_ (max 1 (min atOnce count)) worker
-  V.toList <$> V.unsafeFreeze results
+pooled atOnce items action
+  | workers == 1 = mapM action items
+  | otherwise = do
+      next <- newCounter
+      results <- MV.new count
+      let worker = do
+            rank <- takeNext next
+            when (rank < count) $ do
+              MV.write results rank =<< action (work V.! rank)
+              worker
+      replicateConcurrently_ workers worker
+      V.toList <$> V.unsafeFreeze results
+  where
+    work = V.fromList items
+    count = V.length work
+    workers = max 1 (min atOnce count)
 
 -- | A count that threads take numbers from: each number once, with no
 -- lock and no retry.

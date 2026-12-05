@@ -47,7 +47,9 @@
 -- server then answers with fewer, @--cores@: a question runs its reads in
 -- parallel already, and more cores made the transactions of a block and
 -- the balances of a wallet slower (decision 8 and "Through HTTP" of
--- @architecture.md@).
+-- @architecture.md@). Each connection runs on one of these cores, the
+-- next in turn ('connectionsInTurn'): the runtime would move it to a core
+-- that sleeps.
 --
 -- __Memory.__ While it serves, a thread collects the whole heap every 10
 -- seconds ('freeReceiveBuffers'): else the memory that Warp receives the
@@ -63,11 +65,11 @@
 -- closes the index. The next start undoes what a fold that stopped left.
 module Main (main) where
 
-import Control.Concurrent (MVar, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, threadDelay, throwTo, withMVar)
+import Control.Concurrent (MVar, forkOnWithUnmask, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, threadDelay, throwTo, withMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, fromException, throwIO, try)
-import Control.Monad (forever, join, unless, when)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Control.Monad (forever, join, unless, void, when)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
@@ -355,6 +357,7 @@ serveFollower :: Options -> MVar () -> Int -> Linking -> Follower -> (IO () -> I
 serveFollower options logLock cores linking follower onSignal = do
   node <- newNode options.network linking.rpc linking.version
   gate <- newGate (turnsOn cores)
+  turn <- newIORef 0
   -- What closes the server, once it listens
   closer <- newEmptyMVar
   stopped <- newIORef Nothing
@@ -369,6 +372,7 @@ serveFollower options logLock cores linking follower onSignal = do
           . Warp.setBeforeMainLoop ready
           . Warp.setInstallShutdownHandler (\close -> putMVar closer close >> onSignal (stopping >> close))
           . Warp.setGracefulShutdownTimeout (Just 5)
+          . Warp.setFork (connectionsInTurn turn)
           $ Warp.defaultSettings
       limits = HealthLimits {blockTimeout = options.blockTimeout, txTimeout = options.txTimeout}
       answers = nodeAnswers limits (showVersion version) node
@@ -387,6 +391,32 @@ serveFollower options logLock cores linking follower onSignal = do
       -- the kind of the error alone ("resource busy") says less
       failWith ("Cannot serve on " <> address <> ": " <> e.ioe_description <> ".")
   readIORef stopped
+
+-- | How Warp starts the thread of each connection: on the cores of the
+-- runtime in turn, and held on its core.
+--
+-- GHC's runtime moves a thread that waits for its core to a core that has
+-- nothing to run, and wakes that core. When one client asks one
+-- transaction at a time, the thread of its connection so ran each
+-- request on a core that had slept, slower, with its caches emptied in
+-- the deep sleep. On testnet4 inside 4 cores, one such request took 148
+-- to 158 µs of processor time, and 308 to 329 µs from the client's
+-- side; held on its core, 72 µs and 89 to 90 µs (2026-12-05). The
+-- threads that a question started for each of its reads had kept every
+-- core awake, at a cost under load: since the reads from memory start
+-- none ("Haskoin.Indexer.CacheFirst"), the one client had lost two
+-- thirds of its answers a second. Held, the connections share the cores
+-- by their count; the threads that a question starts for its parts
+-- still move to the cores that have nothing to run.
+connectionsInTurn ::
+  -- | the count of connections started, which gives the next core
+  IORef Int ->
+  -- | what the thread of the connection runs
+  ((forall a. IO a -> IO a) -> IO ()) ->
+  IO ()
+connectionsInTurn started connection = do
+  core <- atomicModifyIORef' started (\count -> (count + 1, count))
+  void (forkOnWithUnmask core connection)
 
 -- | Collects the whole heap every 10 seconds while the server runs, so
 -- that the memory that Warp received the requests in goes back to the

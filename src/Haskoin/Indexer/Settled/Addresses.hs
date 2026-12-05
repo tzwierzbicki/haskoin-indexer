@@ -140,8 +140,8 @@ settledHistory index records = newestOfBoth (pageIn index.addresses.recent recor
 -- s.
 txRefs :: Confirmed -> [Word32] -> Lookup [TxRef]
 txRefs confirmed numbers = do
-  -- The places on one thread while the ids are read on others
-  (ids, places) <- together (idsOf confirmed AddressFile numbers) (sequence (blockRefs confirmed numbers) >>= lift . evaluate . force)
+  -- Many: the places on one thread while the ids are read on others
+  (ids, places) <- togetherFor (length numbers) (idsOf confirmed AddressFile numbers) (sequence (blockRefs confirmed numbers) >>= lift . evaluate . force)
   pure (zipWith (\block txid -> TxRef {block, txid}) places ids)
 
 -- | The place in the chain of transactions by their numbers, in the order

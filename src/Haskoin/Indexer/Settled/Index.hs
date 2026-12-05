@@ -27,21 +27,25 @@
 -- 'openIndex' reads the manifest, then holds in memory what is small and
 -- is asked at every question: the table of blocks, the two tables of
 -- first keys, and the first undo group of each block, about 0.5 GB on
--- mainnet. The six large files are open, and each read is one call of
--- @pread@ at a place ('positionedFile'): no descriptor has a place of
--- its own that a read moves, so any count of threads reads the same
--- descriptor at once. The node's files are opened
--- for each read, as "Haskoin.Indexer.Node.BlocksFolder" reads them: a
--- node has thousands of them.
+-- mainnet. The six large files are open, and each read is a read at a
+-- place ('positionedFile'), from the page cache first
+-- ("Haskoin.Indexer.CacheFirst"): no descriptor has a place of its own
+-- that a read moves, so any count of threads reads the same descriptor
+-- at once. The node's files are opened for each read, as
+-- "Haskoin.Indexer.Node.BlocksFolder" reads them: a node has thousands of
+-- them.
 --
--- A question runs its reads together, @readsAtOnce@ at a time
--- ('inParallel'), so that the drive has many of them in its queue: a
--- drive of flash answers 32 reads at once in little more time than one.
--- A question about several items, such as the transactions of several
--- ids, runs its items so many at a time, and each item its own reads so
--- many at a time: @readsAtOnce@ squared at most, 1,024 with the default.
--- What serves the questions bounds the count of questions at once, and
--- so the count of reads at once for the whole index.
+-- A question runs the reads that wait for the drive together,
+-- @readsAtOnce@ at a time ('inParallel', 'together'), so that the drive
+-- has many of them in its queue: a drive of flash answers 32 reads at
+-- once in little more time than one. A question about several items,
+-- such as the transactions of several ids, runs its items so many at a
+-- time, and each item its own reads so many at a time: @readsAtOnce@
+-- squared at most, 1,024 with the default. What serves the questions
+-- bounds the count of questions at once, and so the count of reads at
+-- once for the whole index. The reads whose bytes are in memory wait for
+-- nothing: each part first runs in the thread of the question, and only
+-- the parts that would wait for the drive get threads of their own.
 --
 -- No gate bounds the reads of all questions together. A gate was
 -- measured on mainnet with 100 questions of 135 reads at once
@@ -109,28 +113,35 @@ module Haskoin.Indexer.Settled.Index
     nodeUndoPart,
     inParallel,
     together,
+    togetherFor,
+    manyTransactions,
 
     -- * Reads at a place
     positionedFile,
   )
 where
 
-import Control.Concurrent.Async (concurrently)
+import Control.Concurrent (getNumCapabilities)
+import Control.Concurrent.Async (concurrently, replicateConcurrently_, wait, withAsync)
 import Control.Exception (IOException, bracket, try)
-import Control.Monad (unless)
+import Control.Monad (unless, void, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (createAndTrim)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (sort)
+import Data.Maybe (isNothing)
 import Data.Serialize (encode)
+import Data.Vector qualified as V
+import Data.Vector.Mutable qualified as MV
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32, Word8)
-import Foreign.C.Error (throwErrnoIfMinus1Retry)
-import Foreign.C.Types (CInt (..), CSize (..))
-import Foreign.Ptr (Ptr, plusPtr)
+import Data.Word (Word32)
+import Foreign.Ptr (plusPtr)
 import Haskoin.Block.Common (BlockHeader (..))
+import Haskoin.Indexer.CacheFirst (fromDrive, fromMemory, readAt)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, blocksTable, heightOfHash, settledOutputCount, settledTxCount, txCounts)
 import Haskoin.Indexer.Files.IdTable (idRecordSize)
 import Haskoin.Indexer.Files.Manifest (FileName, GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText, manifestPath)
@@ -140,14 +151,14 @@ import Haskoin.Indexer.Files.Txids (txidKeySize)
 import Haskoin.Indexer.Files.Txs (txPlaceSize)
 import Haskoin.Indexer.Files.UndoGroups (firstGroups, undoGroupSize)
 import Haskoin.Indexer.Node.BlockFiles (File (..), Place (..), headerSize)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo, readUndoPart)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), newCounter, pooled, readBlock, readUndo, readUndoPart, takeNext)
 import Haskoin.Indexer.Node.UndoFiles (checkUndo)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (Network)
 import System.FilePath ((</>))
 import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
-import System.Posix.Types (COff (..), CSsize (..), Fd (..))
+import System.Posix.Types (Fd (..))
 
 -- | How to open an index.
 data Settings = Settings
@@ -437,12 +448,8 @@ openPart (name, expected) =
       Exactly bytes | size /= bytes -> Just ("it has " <> show size <> " bytes, and the manifest says " <> show bytes)
       _ -> Nothing
 
--- | The call of the C library that reads at a place of a file. @safe@:
--- it waits for the drive, and the runtime goes on meanwhile.
-foreign import ccall safe "pread"
-  c_pread :: CInt -> Ptr Word8 -> CSize -> COff -> IO CSsize
-
--- | A file that is read at a place, by any count of threads at once.
+-- | A file that is read at a place, by any count of threads at once,
+-- from the page cache first ('readAt').
 --
 -- The size of the file is the one that it had when it was opened. A read
 -- gives no byte past it: a file of the index does not change while it is
@@ -457,7 +464,7 @@ positionedFile ::
   Int ->
   Fd ->
   File IO
-positionedFile name size (Fd descriptor) = File {size = pure size, range}
+positionedFile name size descriptor = File {size = pure size, range}
   where
     range offset count
       | offset < 0 || wanted <= 0 = pure BS.empty
@@ -467,8 +474,8 @@ positionedFile name size (Fd descriptor) = File {size = pure size, range}
         fill got buffer
           | got >= wanted = pure got
           | otherwise = do
-              more <- throwErrnoIfMinus1Retry ("pread of " <> name) (c_pread descriptor (buffer `plusPtr` got) (fromIntegral (wanted - got)) (fromIntegral (offset + got)))
-              if more == 0 then pure got else fill (got + fromIntegral more) buffer
+              more <- readAt name descriptor (buffer `plusPtr` got) (wanted - got) (offset + got)
+              if more == 0 then pure got else fill (got + more) buffer
 
 -- | A lookup in an index: reads that can end with a t'Failure'.
 type Lookup = ExceptT Failure IO
@@ -552,15 +559,128 @@ nodeUndo index place = ExceptT (first (NodeDefect place . show) <$> tryIO (index
 nodeUndoPart :: Index -> Place -> Lookup ByteString
 nodeUndoPart index place = ExceptT (first (NodeDefect place . show) <$> tryIO (index.node.undoPart place))
 
--- | A lookup of each item, @readsAtOnce@ at a time, in the order of the
--- items, or the failure of the first item that has one. The lookup of an
--- item may run its own reads several at once too: see the head of the
--- module.
+-- | A lookup of each item, in the order of the items, or the failure of
+-- the first item that has one. The lookup of an item may run its own
+-- reads several at once too: see the head of the module.
+--
+-- The items first run with their bytes in memory only
+-- ('Haskoin.Indexer.CacheFirst.fromMemory'): in the thread of the
+-- caller, or, for more than @inThread@ items, on as many threads as the
+-- runtime has cores (@fromMemoryFirst@). The items whose reads would wait
+-- for the drive then run again, @readsAtOnce@ at a time. In an attempt of
+-- the caller, such an item ends that attempt instead, so that the caller
+-- runs its own parts at once.
+--
+-- Once an item would wait, the items not tried yet skip their attempt
+-- and run with the others that wait: when one read is cold, the next
+-- ones mostly are too, and each attempt that ends costs a call of the
+-- system and runs its item twice. A single item runs once, in the
+-- thread of the caller: it has no other to wait with.
 inParallel :: Index -> (a -> Lookup b) -> [a] -> Lookup [b]
-inParallel index action items = ExceptT (sequence <$> pooled (min index.readsAtOnce (length items)) items (runLookup . action))
+inParallel _ action [one] = (: []) <$> action one
+inParallel index action items = ExceptT $ do
+  cores <- getNumCapabilities
+  let work = V.fromList items
+      count = V.length work
+  -- Each item writes its result at its rank, in the first pass or in the
+  -- second: no pass over the results joins the two
+  results <- MV.new count
+  let item rank = MV.write results rank =<< runLookup (action (work V.! rank))
+  waiting <- fromMemoryFirst (if count > inThread then cores else 1) count item
+  unless (null waiting) $ void (fromDrive (pooled (min index.readsAtOnce (length waiting)) waiting item))
+  sequence . V.toList <$> V.unsafeFreeze results
+
+-- | The first pass of 'inParallel': the items of ranks 0 to the count,
+-- less 1, with their bytes in memory only, on a count of threads; it
+-- gives the ranks of the items that did not run, in order. One thread
+-- is the thread of the caller.
+--
+-- Each thread runs all its items in one attempt ('fromMemory'): an
+-- attempt costs a few hundred nanoseconds, as much as an item that reads
+-- the ids of a few transactions, and a page of 200,000 transactions has
+-- tens of thousands of such items. Once an item would wait for the
+-- drive, its thread stops, and the others stop before their next item.
+--
+-- The ranks left are those of the items that stopped their thread and
+-- those that no thread took: no mark for each item, and no pass over
+-- them. With such marks, a result of @Maybe@ for each item and a pass
+-- that joined the two passes, the fan-out of 200,000 items that do
+-- almost nothing took 36 to 38 ms on 4 cores, against 29 to 30 ms
+-- without them, and 34 ms on 32 threads with no attempt, as before
+-- the attempts (2026-12-05).
+fromMemoryFirst :: Int -> Int -> (Int -> IO ()) -> IO [Int]
+fromMemoryFirst threads count item = do
+  next <- newCounter
+  cold <- newIORef False
+  stopped <- newIORef []
+  let walk current = do
+        stop <- readIORef cold
+        unless stop $ do
+          rank <- takeNext next
+          when (rank < count) $ writeIORef current rank >> item rank >> walk current
+      worker = do
+        current <- newIORef 0
+        done <- fromMemory (walk current)
+        when (isNothing done) $ do
+          writeIORef cold True
+          rank <- readIORef current
+          atomicModifyIORef' stopped (\ranks -> (rank : ranks, ()))
+  if workers <= 1 then worker else replicateConcurrently_ workers worker
+  -- The first rank that no thread took
+  untaken <- takeNext next
+  ranks <- readIORef stopped
+  pure (sort ranks ++ [untaken .. count - 1])
+  where
+    workers = min threads count
+
+-- | The most items of 'inParallel' that run their attempts in the
+-- thread of the caller. A thread costs a few microseconds, and an item
+-- some tens: the spenders of a transaction run in its thread, and the
+-- 100 transactions of a question share the cores.
+inThread :: Int
+inThread = 8
 
 -- | Two lookups at once, or the failure of the first that has one.
+--
+-- The first runs with its bytes in memory only, in the thread of the
+-- caller, as in 'inParallel'. When it would wait for the drive, the two
+-- run at once, the second in a thread of its own, with no attempt: when
+-- one read is cold, the other mostly is too. Else the second runs in an
+-- attempt too, and again alone when it would wait.
 together :: Lookup a -> Lookup b -> Lookup (a, b)
-together one other = ExceptT (both <$> concurrently (runLookup one) (runLookup other))
+together one other = ExceptT $ do
+  first' <- fromMemory (runLookup one)
+  both <$> case first' of
+    Nothing -> withAsync (runLookup other) (\later -> (,) <$> runLookup one <*> wait later)
+    Just a -> (a,) <$> (maybe (runLookup other) pure =<< fromMemory (runLookup other))
   where
     both (a, b) = (,) <$> a <*> b
+
+-- | Two lookups about a count of transactions: 'together' for a few, and
+-- for many, two at once, each on a thread of its own.
+--
+-- 'together' runs two parts whose bytes are in memory one after the
+-- other, in the thread of the caller: for parts of tens of microseconds,
+-- a thread costs more than it gains. Parts about many transactions take
+-- milliseconds each: the places of a page of 200,000 transactions are
+-- worked out while their ids are read. On testnet4 inside 4 cores
+-- (2026-12-05), such pages of two addresses took 66.6 and 69.4 ms with
+-- their parts one after the other; 60.8 and 69.3 ms at once, with the
+-- first part in the thread of the caller; 56.5 and 61.4 ms with each
+-- part on a thread of its own, as before the attempts from memory; and
+-- 54.3 to 60.5 ms before the attempts. Why the thread of the caller is
+-- slower for the first part was not found.
+togetherFor :: Int -> Lookup a -> Lookup b -> Lookup (a, b)
+togetherFor count one other
+  | count > manyTransactions = ExceptT (both <$> concurrently (runLookup one) (runLookup other))
+  | otherwise = together one other
+  where
+    both (a, b) = (,) <$> a <*> b
+
+-- | The count of transactions past which 'togetherFor' runs its two
+-- lookups at once. On testnet4, a page of 1,000 transactions took 0.24
+-- ms with its two parts one after the other, and 0.26 ms before, at once
+-- (inside the noise); a block of 112 transactions 1.05 ms against 1.20.
+-- No count between 1,000 and 12,475 was measured.
+manyTransactions :: Int
+manyTransactions = 1000

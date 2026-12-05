@@ -47,10 +47,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   (`Settled.Txs.groupEntry`). The tip layer reads the whole record and
   decodes only its entry (`storedOutputsOf`); the transactions of a block
   decode it whole (`decodeStored`, 3 ms for a block).
-- The median of the bench `answers` is printed to 10 µs, and its `gate`
-  on mainnet gave 4,607 to 7,537 answers a second for one binary: a change
-  of a few µs (the K of the groups, the lookup of an id) needs a throwaway
-  timing of the part alone, on the fields of `Settled.Index.Index`.
+- The bench `answers` prints its median to 10 µs, and its `gate` swung
+  from 4,607 to 7,537 answers a second for one binary: time a change of a
+  few µs alone, on the fields of `Settled.Index.Index`.
 - Time the walk to an entry on records seen once: on one record walked
   again and again, the processor learns its branches (23 µs, 105 µs on a
   first pass). Time `decodeStored` alone: after code that allocates, the
@@ -69,16 +68,18 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   read for each run of `nearRuns`), never from a read and a hash. Give
   `Confirmed.ids` numbers near each other: one settled read spans the
   lowest to the highest.
-- `inParallel` has a cost of its own: time it with items that do nothing.
-  `pooled` with a list in an `IORef` and a `Map` cost 373 ms for 200,000
-  items on 4 cores; a fetch-add counter and an array, 26 ms.
-- A probe that times a pure computation in rounds: pass the round into
-  it and compile with `-fno-full-laziness`, or GHC computes it once.
+- `inParallel` costs on its own: time it alone, on items that do nothing
+  (200,000 on 4 cores: 29 ms; a `Maybe` per item and a pass to join them,
+  7 ms more). A spec makes a read cold with `fromDrive`; tmpfs counts as
+  memory, so a cold file needs a drive and DONTNEED.
+- Warm, `together` runs its parts in turn: parts of ms go through
+  `togetherFor`, both on new threads (one in the caller's: 5 to 9 ms lost).
+- A probe that times a pure computation in rounds: pass the round in and
+  build with `-fno-full-laziness`, or GHC computes it once.
 - A small `ByteString` kept from many reads, even a `BS.copy`, is pinned
   and keeps the block of memory it shares with the reads: 4 GB of live
   data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
-- Measure the memory with `+RTS -s` (most live data) and `-hT` (census by
-  type); the census does not show the pinned blocks that are held.
+  `+RTS -s` gives the most live data; the census of `-hT` misses pins.
 - Facts of a page read for all its transactions first (ids, places,
   blocks) are all held at once. Run by run (`unspentsOf`): 1.5 million
   outputs 0.82 GB live, not 1.0, and 1.2 s, not 1.9; 10,000 outputs 15 to
@@ -91,10 +92,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   binary is `$(stack path --dist-dir)/build/answers/answers`.
 - `answers ... time ROUNDS QUESTION` asks one question alone (a page, a
   block with its ids, a transaction in full), for `+RTS -s` of it.
-- Its KEY is the first 12 bytes of the SHA-256 of the output script, in
-  hex. Busy keys: mainnet `a51e12c0be17fb8a659556b5` (the largest record,
-  1.5 million unspent outputs), testnet4 `86be243a567dfeb71f040547`
-  (`tb1p0nh8s5ap…`, 2.2 million).
+- Its KEY: the first 12 bytes of the SHA-256 of the output script, in
+  hex. Busy keys: mainnet `a51e12c0be17fb8a659556b5` (1.5 million unspent
+  outputs), testnet4 `86be243a567dfeb71f040547` (2.2 million).
 - `answers ... --cold gate 64 RUNS 800 SEED tx100` asks through the gate
   of the server: the cost of a bound on a drive. Give each bound the same
   SEED, so that each cold run reads the same places.
