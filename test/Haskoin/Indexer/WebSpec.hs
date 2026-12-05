@@ -83,6 +83,12 @@ listSpec = describe "lists" $ do
     app <- serveLayers defaultLimits regtest.layers
     (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=2"
       `shouldReturn` "[{\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"block\":{\"height\":209,\"position\":1}},{\"txid\":\"831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b\",\"block\":{\"height\":206,\"position\":1}}]"
+  it "gives in a huge question, which runs on a thread of its own, the transactions of a light page of 100 first" $ \regtest -> do
+    app <- serveLayers defaultLimits regtest.layers
+    light <- decode @[Value] . (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=100"
+    huge <- decode @[Value] . (.body) <$> get app "/address/mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx/transactions?limit=0"
+    fmap length light `shouldBe` Just 100
+    fmap (take 100) huge `shouldBe` light
   it "starts a list at the last block at or before a time" $ \regtest -> do
     app <- serveLayers defaultLimits regtest.layers
     -- In chain.json, block 206 has the time 1,750,127,800 and block 207

@@ -40,7 +40,10 @@
 --   a question about many items waits for one of a few turns to run. A
 --   question keeps its turn, and its state of the chain, until its
 --   answer is read and encoded whole; only the bytes wait for the client
---   outside them. A health check takes no turn: it reads nothing.
+--   outside them. A huge question runs in its turn on a thread of its
+--   own, so that the light questions of the core of its connection do
+--   not wait behind it. A health check takes no turn: it
+--   reads nothing.
 -- * __A bound on each body.__ A form is read up to the bytes that its
 --   items may take ('formBytes'), and a transaction to publish up to
 --   twice the longest transaction in hex, as in haskoin-store. More is

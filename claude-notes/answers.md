@@ -53,9 +53,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   quadratic for one key of many values. A grouping of 200,000 unspent
   outputs of one address so ran for hours: prepend with `(<>)`, over the
   list reversed if the order counts. Regtest has 44 outputs per address.
-- Versions of an answer: copy each `Answers.hs` under another module name,
-  build them with a `Main` against the release library (working notes),
-  time each call between two `performMajorGC` with `getRTSStats`. A page's
+- Versions (copies of `Answers.hs`) or steps of an answer: a `Main` on
+  the release library (working notes), each between two `performMajorGC`,
+  `getRTSStats` under `+RTS -T` (or "GC stats not enabled"). A page's
   wall time swung 30% with its reads; collector time and bytes did not.
 - `spendersFrom` keeps only the id and the inputs asked of each spender
   (whole, a payout's held 1 GB). One spender can be asked for 7,607 of them
@@ -69,8 +69,8 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   (200,000 on 4 cores: 29 ms; a `Maybe` per item and a pass to join them,
   7 ms more). A spec makes a read cold with `fromDrive`; tmpfs counts as
   memory, so a cold file needs a drive and DONTNEED.
-- Warm, `together` runs its parts in turn: parts of ms go through
-  `togetherFor`, both on new threads (one in the caller's: 5 to 9 ms lost).
+- Warm, `together` runs its parts in turn; `togetherFor` both on new threads
+  (one in the caller's: 5 to 9 ms lost), which triples light waits in a mix.
 - A probe that times a pure computation in rounds: pass the round in and
   build with `-fno-full-laziness`, or GHC computes it once. Library code
   copied in a probe builds at `-O2`, the library at `-O1`, where a `foldr`

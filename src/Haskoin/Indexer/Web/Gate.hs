@@ -66,6 +66,33 @@
 --
 -- A question keeps its turn until its action ends, and gives it back
 -- when the action throws, or when it is stopped while it waits.
+--
+-- == The threads
+--
+-- The program holds the thread of each connection on a core
+-- (@connectionsInTurn@ of the program), so that one client that asks one
+-- small question at a time keeps its core awake. GHC's runtime hands a
+-- thread that waits behind another on a busy core to a core that has
+-- nothing to run, but never a held thread: a light question that came on
+-- the core of a page of 200,000 items waited until the page gave the core
+-- back, at the end of its slice of 20 ms. So a huge question runs its
+-- turn, its reads and its encoding, on a thread of its own that no core
+-- holds (@apart@), and the thread of its connection waits for it: the
+-- runtime hands the page to a core that has nothing to run, and the
+-- light question takes its own core. Beside 4 clients that asked
+-- pages of 200,000 unspent outputs on 4 cores, light questions asked at
+-- 1,000 a second waited 1.4 ms at the median instead of 4.3, as when no
+-- connection is held (@architecture.md@, \"A huge question on a thread
+-- of its own\"). A light or heavy question runs on the thread of its
+-- connection: it ends within milliseconds, well before a slice, and a
+-- thread of its own cost the balances of 100 addresses 1.3 to 2.3 % of
+-- their answers a second with 1 and 4 clients.
+--
+-- When the thread of the connection is stopped, as Warp stops it at its
+-- time limit or when the server stops, the thread of the question is
+-- stopped too, and the gate gives its turns back only once that thread
+-- ended: a stopped question never runs beside the one that took its
+-- turns.
 module Haskoin.Indexer.Web.Gate
   ( Gate,
     Weight (..),
@@ -78,6 +105,8 @@ module Haskoin.Indexer.Web.Gate
   )
 where
 
+import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.Async qualified as Async
 import Control.Concurrent.STM (STM, TVar, atomically, check, newTVar, newTVarIO, orElse, readTVar, readTVarIO, registerDelay, writeTVar)
 import Control.Exception (finally, mask, onException)
 import Control.Monad (when)
@@ -200,8 +229,17 @@ inTurn limits gate weight action = mask $ \restore -> do
     Nothing -> pure True
     Just place -> waitAt limits place `onException` atomically (giveUp limits gate weight place)
   if turn
-    then Just <$> restore action `finally` atomically (leave limits gate weight)
+    then Just <$> restore (apart weight action) `finally` atomically (leave limits gate weight)
     else pure Nothing
+
+-- | Runs the action of a huge question on a thread of its own, and waits
+-- for it; a light or heavy one on the thread that asks it. See the head
+-- of the module. A stop of the thread that waits stops the action and
+-- waits until it ended, so that its turns are free only once it ran out.
+apart :: Weight -> IO a -> IO a
+apart = \case
+  Huge -> \action -> withAsync action Async.wait
+  _ -> id
 
 -- | Admits a question that runs at once ('Nothing'), or gives its place
 -- in a queue. A heavy or huge question runs at once only when none waits

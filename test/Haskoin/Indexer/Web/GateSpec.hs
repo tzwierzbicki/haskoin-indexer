@@ -4,13 +4,13 @@
 -- | The gate of the questions: how many it admits, how many heavy ones
 -- run at once, the light ones that run at once, the two turns of a huge
 -- one, the order in which those that wait get room or a turn, and the
--- turn of a question that throws or is stopped; and the weight of a
--- question. The questions are
+-- turn of a question that throws or is stopped, the thread of its own
+-- of a huge question; and the weight of a question. The questions are
 -- actions that the test holds in their turn until it lets them end.
 module Haskoin.Indexer.Web.GateSpec (spec) where
 
-import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar, threadDelay)
-import Control.Exception (ErrorCall (..), throwIO, try)
+import Control.Concurrent (forkIO, forkOn, killThread, myThreadId, newEmptyMVar, putMVar, takeMVar, threadCapability, threadDelay, tryReadMVar)
+import Control.Exception (ErrorCall (..), finally, throwIO, try)
 import Control.Monad (unless, void)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text qualified as T
@@ -148,6 +148,22 @@ gateSpec = describe "the gate" $ do
     gate <- newGate 1
     _ <- try @ErrorCall (inTurn (admitting 1) gate Heavy (throwIO (ErrorCall "a failure in the question")))
     inTurn (admitting 1) gate Heavy (pure "answered") `shouldReturn` Just "answered"
+  it "runs a light or heavy question on the thread that asks it, held on its core, and a huge one on a thread that no core holds" $ do
+    gate <- newGate 4
+    seen <- newEmptyMVar
+    _ <- forkOn 0 (mapM (\weight -> inTurn (admitting 4) gate weight (myThreadId >>= threadCapability)) [Light, Heavy, Huge] >>= putMVar seen)
+    map (fmap snd) <$> takeMVar seen `shouldReturn` [Just True, Just True, Just False]
+  it "stops the thread of a question whose asker is stopped while it runs, and frees its turns once that thread ended" $ do
+    gate <- newGate 4
+    running <- newEmptyMVar
+    ended <- newEmptyMVar
+    asker <- forkIO (void (inTurn (admitting 4) gate Huge ((putMVar running () >> threadDelay 100000000) `finally` putMVar ended ())))
+    takeMVar running
+    killThread asker
+    waitAdmitted gate 0
+    -- the thread of the question ended before its turns came back
+    tryReadMVar ended `shouldReturn` Just ()
+    countsOf gate `shouldReturn` (0, 0, 0)
   it "gives the turn of a question stopped while it waits to the one after it" $ do
     gate <- newGate 1
     release <- held gate (admitting 3)

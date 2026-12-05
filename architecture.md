@@ -2425,7 +2425,11 @@ program got as many answers a second or more: 100 full transactions
 592, 657 and 634 with 1, 4 and 16 clients; the balances of 100
 addresses 1,527 and 2,562 with 1 and 16; their unspent outputs 293 and
 527; the sync 1,828 and 2,412 with 1 and 64; the newest transactions of
-an address 13,851 and 36,962 with 1 and 16. One question at a time, a
+an address 13,851 and 36,962 with 1 and 16. Beside the pages of 200,000
+transactions, the light requests of the final program had a median of
+3.2 to 4.4 ms, not 1.2 to 1.7: the halves at once of `togetherFor` keep
+every core busy ("A huge question on a thread of its own"). One
+question at a time, a
 page of the 200,000 newest transactions of an address still takes
 longer than before: 61.4 ms against 56.6 for the busiest address of
 testnet4, and 56.5 against 54.3 for another, where a page of 200,000
@@ -3115,6 +3119,67 @@ the 99th percentile is higher with 1 client (0.24 ms against 0.16) and
 with 16 (1.65 to 1.67 ms against 1.29 to 1.31): a request waits for
 the others of its core, where it could take any core that had nothing
 to run.
+
+**A huge question on a thread of its own, since 2026-12-05.** Held
+connections ("Each connection held on a core") made the light requests
+wait behind the pages of 200,000 items. GHC's runtime lets a thread run
+for a slice of 20 ms before the next thread of its core runs, and it
+hands a thread that waits for its core to a core that has nothing to
+run, but it never moves a held thread. A page ran on the held thread of
+its connection, so a light request that came on that core waited until
+the slice of the page ended. Now a huge question, about more than 5,000
+items, runs its turn, its reads and the encoding of its answer, on a
+thread of its own that no core holds (`apart` of
+`Haskoin.Indexer.Web.Gate`), and the thread of its connection waits for
+it. A light or heavy question keeps the thread of its connection: it
+ends within milliseconds, and a thread of its own for the heavy ones
+too cost the balances of 100 addresses 1.3 to 2.3 % of their answers a
+second with 1 and 4 clients.
+
+Light requests at 1,000 a second on 64 connections (the balance of one
+address, a transaction by its id), beside pages of 200,000 items asked
+back to back by 4 clients or by 1, on testnet4 inside 4 cores: the
+median and the 99th percentile in ms, and the pages answered a second.
+"Own thread" is this change. With no connection held, one client that
+asks one transaction at a time lost two thirds of its answers. The
+slices are an option of the runtime, measured and not set ("Why the
+runtime keeps its default options"):
+
+| Pages beside | 6da1727 | d7b3b10 | Own thread | No connection held | Slice of 5 ms | Slice of 1 ms |
+|---|---|---|---|---|---|---|
+| Transactions, 4 clients | 5.28, 51.3; 23.6 | 5.39, 34.5; 21.9 | 3.85, 27.9; 21.6 | 3.36, 30.2; 22.2 | 3.25, 18.6; 22.5 | 1.74, 11.9; 22.5 |
+| Transactions, 1 client | 0.50, 19.0; 17.1 | 0.53, 19.7; 15.3 | 0.42, 17.6; 15.3 | 0.48, 17.8; 16.0 | 0.69, 12.5; 15.3 | 0.61, 9.6; 15.1 |
+| Unspent outputs, 4 clients | 0.25, 16.6; 6.0 | 4.29, 33.6; 10.8 | 1.43, 29.4; 9.9 | 1.36, 30.4; 10.2 | 2.65, 17.6; 10.7 | 1.52, 14.6; 10.6 |
+| Unspent outputs, 1 client | 0.21, 12.3; 5.2 | 0.34, 16.8; 7.0 | 0.50, 17.2; 6.3 | 0.41, 17.1; 6.7 | 0.34, 12.7; 7.0 | 0.30, 11.2; 7.1 |
+
+Among light requests at 12,666 a second on 64 connections, beside 2 or 8
+clients that ask pages of 200,000 transactions (the mix of "The turns of
+the questions"), the median of the light requests was 7.2 to 7.6 ms with
+6da1727, 3.2 to 4.4 with d7b3b10, 3.2 to 4.3 on its own thread, 3.7 to
+4.7 with no connection held, 1.8 to 3.0 with a slice of 5 ms, and 1.1 to
+1.3 with a slice of 1 ms; the 99th percentile 64 to 94, 32 to 43, 32 to
+40, 33 to 37, 18 to 24, and 12 to 13 ms. There no core is free for a
+light request, held or not, until a slice ends. Beside 4 clients that
+ask pages of unspent outputs, the median stays above that of 6da1727,
+whose pages took longer: the server answers 1.8 times as many pages a
+second, and the collector stops the program 38 to 44 % of the time
+against 24 %.
+
+Against d7b3b10, in turn A B B A, the thread of its own cost nothing
+else: the balances of 100 addresses gave 1,524 to 1,565 answers a
+second with 1 client against 1,532 to 1,563, 2,817 to 2,827 with 4
+against 2,780 to 2,821, and 2,608 to 2,615 with 16 against 2,597 to
+2,601; 100 full transactions 572 to 599 with 1 client against 577 to
+597, and 658 to 660 with 4 against 658 to 659. The sync and one
+transaction did not change. Alone, a page of 200,000 transactions took
+60.0 to 60.1 ms against 58.4 to 59.1, and one of 200,000 unspent
+outputs 137 to 139 ms against 141 to 142, measured with the heavy
+questions on their own threads too, which run a huge one the same way.
+
+Without the halves of `togetherFor` at once, the median of the mix was
+1.2 to 2.0 ms against 3.4 to 3.7, its 99th percentile the same, but a
+page of 200,000 transactions alone took 68 to 70 ms instead of 60, and
+74 instead of 65 beside the light requests: not kept.
 
 **The unspent outputs from a height, since 2026-12-04.** A page of
 unspent outputs from a height or a transaction read every unspent output
@@ -4504,6 +4569,44 @@ the mempool. So the defaults stay: what the forks of the transactions
 cost is for the code to remove. Neither `-n` (chunks of a large
 allocation area) nor `-I` (the collection after 0.3 s without work,
 which frees Warp's blocks after a burst) was measured.
+
+On 2026-12-05 a shorter slice was measured, and is not set: its gain
+comes with a cost, and the choice is the maintainer's. A thread runs
+for a slice, 20 ms by default (`-C`), before the next thread of its
+core. Only `-C` counts: the runtime ticks as often as the slice needs
+it, and `-V0.001` alone, ticks of 1 ms with a slice of 20, changed
+nothing. Beside pages of 200,000 items, a light request waits for the
+slice of a thread of a page to end ("A huge question on a thread of its
+own" has the table). The slice was measured on d7b3b10. With a slice
+of 1 ms (`+RTS -C0.001`), beside 4 clients that ask pages of
+transactions, the light requests had a median of 1.74 ms and a 99th
+percentile of 11.9 ms, against 5.39 and 34.5 (3.85 and 27.9 with a huge
+question on its own thread); in the mix, 1.1 to 1.3 and 12 to 13 ms
+against 3.2 to 4.4 and 32 to 43.
+
+The slice of 1 ms costs the questions that run on several threads at
+once with several clients: each core goes through the scheduler of the
+runtime 1,000 times a second, and the threads of its requests take turns
+more often. Against d7b3b10, in turn A B B A: the balances of 100
+addresses gave 2,732 to 2,746 answers a second instead of 2,840 to 2,848
+with 4 clients (3.7 % fewer), 1.9 % fewer with 16 and 1.7 % with 64, for
+2 to 3 % more processor time an answer; one transaction with 64 clients
+1.4 % fewer (99th percentile 3.3 ms against 2.9); `/health` 0.5 to 1 %
+fewer with 16 and 64. Ticks of 1 ms without the slice cost nothing. With
+1 client, one transaction gave 14,709 to 14,829 answers a second against
+14,589 to 14,614, both with a median of 58 µs, and the sync 3 % more.
+The sync with 4 to 64 clients, 100 transactions, and a page of 200,000
+alone did not change beyond the noise. A slice of 5 ms halves both the
+gain and the cost: the balances of 100 addresses 1.0 to 1.8 % fewer, one
+transaction with 64 clients 0.8 % fewer. Idle, the server woke 70 times
+a second instead of 15 (4,197 switches of its threads in 60 s, against
+918), for 50 ms of processor in 60 s against 40: the runtime stops its
+ticks once the program is idle, and starts them again at each request or
+block. The first build of testnet4 inside 4 cores took 10.7 to 12.7 s
+against 9.4 to 11.2 s, in turn A B B A twice: its first step, which
+reads the blocks on every core, 5.8 to 6.4 s against 5.0 to 6.8, so up
+to a tenth more, near the noise of the machine. To try it, start the
+program with `+RTS -C0.001 -RTS`.
 
 ## Decisions for you
 

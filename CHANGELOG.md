@@ -239,9 +239,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   instead of 12,400 with 1 client and 56,600 instead of 37,800 with 16;
   100 full transactions 574 instead of 358 and 631 instead of 430; the
   sync of a wallet 20 to 28 % more answers with 1 to 64 clients; light
-  requests beside pages of 200,000 a median of 1.2 to 1.7 ms instead of
-  7.1 to 8.2. On mainnet inside 4 cores and 8 GB, 64 clients get 10,000
+  requests beside pages of 200,000 a median of 3.2 to 4.4 ms instead of
+  7.2 to 7.6. On mainnet inside 4 cores and 8 GB, 64 clients get 10,000
   to 10,800 single transactions a second instead of 4,750 to 8,700 when
   the files are in memory, and as many as before when they are not. A
   page of the 200,000 newest transactions of an address, alone, takes 4
   to 12 % longer.
+- A question about more than 5,000 items runs on a thread of its own,
+  which the runtime can move to a free core: on the held thread of its
+  connection, a page of 200,000 items kept the light requests of that
+  core waiting. On testnet4 inside 4 cores, beside 4 clients that ask
+  such pages, light requests have a median of 3.9 ms instead of 5.4
+  beside pages of transactions, and 1.4 ms instead of 4.3 beside pages
+  of unspent outputs.

@@ -86,10 +86,10 @@ A trial of `hw` against the indexer: `hw.md`.
 - haskoin-store answers 429 in 0.1 ms past about 112 long requests at
   once: such a point gives no capacity. It loads the node's mempool in
   its first minute: until then its balances differ from the indexer's.
-- One client back to back is slow when the runtime moves the request's
-  thread to a core that slept (`connectionsInTurn` of `app/Main.hs`): `+RTS
-  -qm` tells it. A request's reads: `syscr` of `/proc/PID/io`; its switches
-  and run time: `/proc/PID/task/*/sched`, over every thread ever seen.
+- The runtime hands a waiting thread to an idle core, never a held one
+  (`connectionsInTurn`, `apart` of `Web.Gate`; `-qm` stops all moves). Light
+  requests beside pages wait for a slice (`+RTS -C`; `-V` alone does nothing).
+  Waits: `+RTS -l`; reads: `syscr` of `/proc/PID/io`; `/proc/PID/task/*/sched`.
 - `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace
   only of a child: start the indexer under `strace -f -c`.
 
