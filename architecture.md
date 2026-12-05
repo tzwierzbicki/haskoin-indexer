@@ -2893,6 +2893,28 @@ less with 16 clients than with 4 (0.6 moves an answer against 1.0).
 With `-qm` every thread ran on one core, where no edit waits for
 another core.
 
+**The versions of time-manager and Warp, checked on 2026-12-05.**
+time-manager 0.5.1 fixed a timeout that, renewed just before it ran,
+ran at once: 0.4.0 compared nanoseconds with microseconds there. 0.4.1
+has the same fix, and the code of the timeouts is the same in 0.4.2 and
+0.5.2 on Linux. With each of the three versions, a timeout of 30 s
+renewed 0.5 s before it ran: 0.4.0 killed its thread, 0.4.2 and 0.5.2
+scheduled it again. Since 0.4.0, a timeout is renewed at most once a
+second, so it may run up to a second early: a kept-alive connection was
+closed 29.1 to 30.0 s after its last answer with 0.4.2 and with 0.5.2,
+idle or under 16 clients, and 30.0 s after it with 0.3.2. No connection
+was closed earlier. Warp 3.4.18 and later need time-manager 0.5, which
+needs http2 5.4.10 or later. The three, at time-manager 0.5.2, http2
+5.4.14 and Warp 3.4.22, cost 1 to 3 µs more a request: on 4 cores, 3 to
+6 % fewer answers of `/health` with 4 to 64 clients, up to 2 % fewer of
+one transaction or one balance, and the same on the sync and on 100
+transactions. time-manager 0.5.2 and http2 5.4.14 with Warp 3.4.17
+gave about 1 % fewer answers, inside the noise at most points. So the
+indexer keeps time-manager 0.4.2, as haskoin-store does, and Warp
+3.4.17. Warp 3.4.19 to 3.4.22 fix defects of HTTP/2 and of the header
+`Host`. Warp speaks HTTP/2 on the same port to a client that opens with
+its preface, and `hw` asks in HTTP/1.1.
+
 **The unspent outputs from a height, since 2026-12-04.** A page of
 unspent outputs from a height or a transaction read every unspent output
 of the address to find where the page starts: 35 MB for the 2,227,769
@@ -3016,6 +3038,70 @@ with 16 and 64 clients. A count of the users with atomic instructions of
 the processor, in place of STM, gave nothing to the other questions (the
 balances of one address with 64 clients: 149,829 answers a second
 against 149,513), and was not kept.
+
+**Memory under a load of small requests, since 2026-12-05.** With 16
+clients that asked `/health` without a pause, the resident memory of the
+indexer grew by 20 MiB a second, from 150 to 1,852 MiB in 90 s on
+testnet4 (4 cores, 8 GiB), and fell back to 142 MiB when the load
+stopped; the answers a second fell from 283,000 to 224,000 in the same
+90 s. Its cause is not time-manager: with 0.3.2, the memory grew by the
+same 81 bytes a request, at its lower rate. Warp reads each connection
+into blocks of 16 KiB that the package recv takes with `malloc`, outside
+GHC's heap, and that a finalizer frees once the collector finds a block
+dead. A connection fills a block with about 200 requests of 71 bytes, in
+some 13 ms, and a minor collection came every millisecond: each block
+outlived the minor collections, and only a major one could free it. A
+major collection comes when the old generation has doubled since the
+last one, and each of these requests added about 2 bytes to it: in 90 s,
+112,252 blocks (1.7 GiB) waited, and no major collection came. A bare
+Warp server with 50 MiB of live data grew the same way, by 33 MiB a
+second, until a major collection at 50 s; with less than 1 MiB of live
+data, it made a major collection every second and stayed under 70 MiB.
+The pile also slowed the answers: each minor collection copied 49 KiB at
+the start and 290 KiB at the end, and the minor collections took 40.2 s
+of processor time in all, against 6.0 s for the same load with a major
+collection every second. On mainnet, whose live data is about 650 MB
+instead of 42 MB, the old generation takes some 15 times as long to
+double: the blocks would pass 8 GiB first (an estimate, not measured).
+
+Since then, while it serves, the program makes a major collection every
+10 seconds (`freeReceiveBuffers` in `app/Main.hs`). Under the same load,
+the server stayed at 330 MiB, and gave 283,000 answers a second to the
+end. Through 5 minutes of `/health` with 16 clients, it held 333 to 373
+MiB, and 553 MiB for the 18 s that a new block took, where it reached
+3,253 MiB before; it gave 289,000 answers a second in every 30 s, where
+it fell to 219,000 before. Each collection took 1 to 2 ms of processor
+time on testnet4, whose index the collector does not copy: its arrays
+are not made of pointers. On mainnet, the collector also copies the tip
+layer and the mempool layer, some 120 MB: about 40 ms a collection, by
+the 17 ms that a bare server took for 52 MB of small objects (an
+estimate). GHC's own major collection after 0.3 s without work frees the
+blocks after a burst: the collection every 10 seconds is for a load
+without a pause. Warp has no setting for these blocks, and a shorter
+timeout does not help: a dead block waits for a major collection all the
+same. `+RTS -A64m` left fewer blocks to the old generation (29 MiB after
+90 s), but took 470 MiB from the start and gave 16 % fewer answers. The
+fix belongs to recv: blocks taken in GHC's heap
+(`mallocPlainForeignPtrBytes`), where the collector counts them, kept
+the same load at 137 MiB and 285,000 answers a second, in a build with a
+patched recv.
+
+The blocks that waited for a major collection, on testnet4, with
+`/health` asked on 16 connections at a fixed rate, or by 16 clients
+without a pause:
+
+| Requests a second | Without the collection every 10 seconds | With it: 10 seconds of blocks at most |
+|---|---|---|
+| 1,000 | 10 MiB after 2 minutes, growing, no major collection | 0.8 MiB |
+| 10,000 | 92 MiB after 2 minutes, growing, no major collection | 8 MiB |
+| 100,000 | 477 MiB at most, with major collections at 53 and 115 s | 77 MiB |
+| 16 clients: 224,000 to 286,000 | 1.7 GiB after 90 s, growing, no major collection | 210 MiB, measured |
+
+The blocks grew by 79 to 87 bytes a request at each rate. A wallet that
+syncs now and then leaves pauses, after which GHC's own collection frees
+them. Without a pause of 0.3 s, at 1,000 requests a second, they would
+reach 0.3 GiB in an hour, and 2.7 GiB at 10,000, unless a major
+collection came first.
 
 ## The code
 

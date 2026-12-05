@@ -49,6 +49,11 @@
 -- the balances of a wallet slower (decision 8 and "Through HTTP" of
 -- @architecture.md@).
 --
+-- __Memory.__ While it serves, a thread collects the whole heap every 10
+-- seconds ('freeReceiveBuffers'): else the memory that Warp receives the
+-- requests in waits for a major collection, which a load of small
+-- requests brings too seldom.
+--
 -- __Stopping.__ SIGINT and SIGTERM stop the program, which says so at
 -- once. During the build, they stop it where it is, and the next start
 -- goes on from the last step that the build completed. During the start
@@ -58,10 +63,10 @@
 -- closes the index. The next start undoes what a fold that stopped left.
 module Main (main) where
 
-import Control.Concurrent (MVar, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, throwTo, withMVar)
+import Control.Concurrent (MVar, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, threadDelay, throwTo, withMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, fromException, throwIO, try)
-import Control.Monad (join, unless, when)
+import Control.Monad (forever, join, unless, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe)
@@ -113,6 +118,7 @@ import System.FilePath (dropTrailingPathSeparator, takeDirectory, (</>))
 import System.IO (BufferMode (..), hFlush, hIsTerminalDevice, hPutStrLn, hSetBuffering, stderr, stdin, stdout)
 import System.IO.Error (catchIOError)
 import System.Info (arch)
+import System.Mem (performMajorGC)
 import System.Posix.Files (deviceID, getFileStatus)
 import System.Posix.Signals (Handler (..), installHandler, sigINT, sigTERM)
 import System.Timeout (timeout)
@@ -374,12 +380,36 @@ serveFollower options logLock cores linking follower onSignal = do
         writeIORef stopped (Just why)
         logLine logLock why
         join (readMVar closer)
-  withAsync following $ \_ ->
+  withAsync following $ \_ -> withAsync freeReceiveBuffers $ \_ ->
     Warp.runSettings settings app `catch` \(e :: IOException) ->
       -- The description of the system, such as "Address already in use":
       -- the kind of the error alone ("resource busy") says less
       failWith ("Cannot serve on " <> address <> ": " <> e.ioe_description <> ".")
   readIORef stopped
+
+-- | Collects the whole heap every 10 seconds while the server runs, so
+-- that the memory that Warp received the requests in goes back to the
+-- system.
+--
+-- Warp reads each connection into blocks of 16 KiB that the package recv
+-- takes with @malloc@, outside GHC's heap, and that a finalizer frees once
+-- the collector finds a block dead. A connection fills a block with some
+-- 200 small requests, so the block outlives the minor collections, and
+-- only a major collection frees it. Major collections come when the old
+-- generation has doubled, and small requests add little to it: on
+-- testnet4, 90 s of @\/health@ at 250,000 answers a second left 1.7 GiB
+-- of blocks to free, and each minor collection copied more as they piled
+-- up, so that the answers a second fell by a fifth. With this collection,
+-- the same load kept the server at 330 MiB, at 283,000 answers a second
+-- to the end, for 1 to 2 ms of processor time a collection (about 40 ms on
+-- mainnet, whose tip and mempool layers the collector copies: an
+-- estimate). GHC's own major collection after 0.3 s without work frees
+-- the blocks after a burst; this one is for a load with no pause. No
+-- setting of Warp reaches the blocks, and recv taking them in GHC's heap
+-- would make this collection needless (@architecture.md@, "The cost of
+-- each question").
+freeReceiveBuffers :: IO ()
+freeReceiveBuffers = forever (threadDelay 10_000_000 >> performMajorGC)
 
 -- | Says that a signal stops the program.
 stopping :: IO ()

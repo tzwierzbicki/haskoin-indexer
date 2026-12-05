@@ -39,8 +39,7 @@ A trial of `hw` against the indexer: `hw.md`.
 - Amounts go to the RPC as strings of 8 decimals: a float is refused.
 - A difference with a cause that `architecture.md` lists is counted by
   `known`; only the others go to `WORK/differences.txt`.
-- `--reuse --mempool-only` asks the stages of the mempool again on a kept
-  WORK; a whole run took 13 minutes at a load of 1 to 3.
+- `--reuse --mempool-only` asks the mempool stages again on a kept WORK.
 
 ## Measures
 
@@ -54,6 +53,9 @@ A trial of `hw` against the indexer: `hw.md`.
 - Inside 4 cores and 8 GB, the server held 4.6 GB after 100 to 200 large
   answers at once, and gave it back only when the next questions came;
   64 pages of 200,000 unspent outputs at once killed it (haskoin-store: 16).
+- Memory that grows under small requests, in `[heap]`: recv's 16 KiB
+  blocks wait for a major collection (`freeReceiveBuffers`); an `LD_PRELOAD`
+  counter of `malloc(16384)` and `+RTS -S` (no `Gen:  1`) show it.
 - The program folds into its index once its tip layer holds 244 blocks:
   to time HTTP on a shared index, serve `application` with `fixedSource`
   of `layerAnswers (noNode ...)` over `settledLayers` of `withIndex`,
@@ -90,9 +92,6 @@ A trial of `hw` against the indexer: `hw.md`.
   thread ever seen in `/proc/PID/task`, keeping the counts of the ended.
 - `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace
   only of a child: start the indexer under `strace -f -c`.
-- Charts open in Chromium from `~/snap/chromium/common`, never in a series.
-- `/health` at 250,000 a second grows the resident memory 20 MB/s, freed
-  once idle: Warp's receive buffers are malloc'd, freed at major GCs only.
 
 ## The gate
 

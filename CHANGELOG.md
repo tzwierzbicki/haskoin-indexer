@@ -188,3 +188,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   answers a second instead of 357, and with 64 clients 406 instead of
   302. Beside 8 clients that ask pages of 200,000 transactions, the
   server answers all of 12,666 small requests a second, instead of 290.
+- The server's memory stays bounded under a load of small requests
+  without a pause. Warp receives the requests in memory that only a major
+  collection of GHC's heap frees, and such a load brings one too seldom:
+  on testnet4, 16 clients that asked `/health` took the server from 150
+  to 1,852 MiB in 90 s, while its answers a second fell from 283,000 to
+  224,000. The server now makes a major collection every 10 seconds: the
+  same load holds it at 330 MiB, with 283,000 answers a second to the end.

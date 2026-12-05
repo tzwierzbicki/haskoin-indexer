@@ -21,5 +21,7 @@ extra-deps:
   # edits of the cores wait for each other, and /health fell from 131,000
   # answers a second with 4 clients to 43,000 with 16. 0.4.2 renews a
   # timeout at most once a second and pauses without the queue: 282,000.
-  # It is the version that haskoin-store pins.
+  # It is the version that haskoin-store pins. 0.5.2 has the same timeouts;
+  # with Warp 3.4.22, which needs it, a request cost 1 to 3 microseconds more
+  # (architecture.md, "The versions of time-manager and Warp").
   - time-manager-0.4.2
