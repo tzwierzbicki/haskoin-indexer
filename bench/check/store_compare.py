@@ -5,7 +5,7 @@
 #
 #   python3 -I bench/check/store_compare.py WORK --indexer BIN
 #       [--bitcoind DIR] [--image IMAGE] [--ports FIRST] [--reuse] [--keep]
-#       [--mempool-only]
+#       [--mempool-only] [--store-memory SIZE] [--valkey-memory SIZE]
 #
 # WORK is a new folder for everything that the run makes: the node, the
 # database of haskoin-store, the index, the logs and differences.txt.
@@ -13,7 +13,12 @@
 # DIR, or from the PATH. haskoin-store
 # and Valkey come from the image IMAGE (default
 # localhost/hw-regtest-services, the image of the regtest of
-# haskoin-wallet), which podman runs on the network of the machine.
+# haskoin-wallet), which podman runs on the network of the machine. Each
+# container has a limit of memory, with no swap: SIZE as podman reads it,
+# 4g for haskoin-store and 1g for Valkey by default, so that a run fits a
+# machine of 8 GB beside the node and the indexer. haskoin-store keeps a
+# cache of 1 GB and 64 MB to allocate in for each core of the machine
+# (+RTS -A64m), and is killed at its limit.
 #
 # The run:
 #
@@ -65,6 +70,8 @@ def option(name, default=None):
 INDEXER = option("--indexer")
 BITCOIN = option("--bitcoind")
 IMAGE = option("--image", "localhost/hw-regtest-services")
+STORE_MEMORY = option("--store-memory", "4g")
+VALKEY_MEMORY = option("--valkey-memory", "1g")
 FIRST = int(option("--ports", "39201"))
 RPC, P2P, VALKEY, STORE, INDEX, ZMQ = FIRST, FIRST + 1, FIRST + 2, FIRST + 3, FIRST + 4, FIRST + 5
 # The user of the RPC that haskoin-store is given: it takes no cookie
@@ -235,6 +242,11 @@ def make_chain():
 # ---------------------------------------------------------------- haskoin-store
 
 
+def limit(size):
+    """The options of podman for a limit of memory with no swap."""
+    return ["--memory", size, "--memory-swap", size]
+
+
 def podman(*command, **options):
     return subprocess.run(["podman", *command], check=True, capture_output=True, text=True, **options).stdout
 
@@ -244,9 +256,9 @@ def start_store():
     os.makedirs(f"{WORK}/valkey", exist_ok=True)
     for name in CONTAINERS:
         subprocess.run(["podman", "rm", "-f", name], capture_output=True)
-    podman("run", "-d", "--rm", "--name", CONTAINERS[0], "--network=host", "-v", f"{WORK}/valkey:/data:Z", "--entrypoint", "valkey-server",
+    podman("run", "-d", "--rm", "--name", CONTAINERS[0], "--network=host", *limit(VALKEY_MEMORY), "-v", f"{WORK}/valkey:/data:Z", "--entrypoint", "valkey-server",
            IMAGE, "--bind", "127.0.0.1", "--port", str(VALKEY), "--save", "", "--appendonly", "no", "--dir", "/data")
-    podman("run", "-d", "--rm", "--name", CONTAINERS[1], "--network=host", "-v", f"{WORK}/store:/data:Z", "--entrypoint", "haskoin-store",
+    podman("run", "-d", "--rm", "--name", CONTAINERS[1], "--network=host", *limit(STORE_MEMORY), "-v", f"{WORK}/store:/data:Z", "--entrypoint", "haskoin-store",
            IMAGE, "--net", "btcreg", "--dir", "/data", "--host", "127.0.0.1", "--port", str(STORE), "--peer", f"127.0.0.1:{P2P}",
            "--peer-permission", "noban", "--peer-permission", "mempool", "--peer-permission", "relay",
            "--redis-url", f"redis://127.0.0.1:{VALKEY}", "--block-timeout", "3153600000", "--tx-timeout", "3153600000",
