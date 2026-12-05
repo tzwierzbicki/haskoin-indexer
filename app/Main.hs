@@ -52,9 +52,10 @@
 -- that sleeps.
 --
 -- __Memory.__ While it serves, a thread collects the whole heap every 10
--- seconds ('freeReceiveBuffers'): else the memory that Warp receives the
--- requests in waits for a major collection, which a load of small
--- requests brings too seldom.
+-- seconds ('freeReceiveBuffers'): else, with the recv of Hackage, the
+-- memory that Warp receives the requests in waits for a major collection,
+-- which a load of small requests brings too seldom. The copy of recv that
+-- this repository builds with does not need it.
 --
 -- __Stopping.__ SIGINT and SIGTERM stop the program, which says so at
 -- once. During the build, they stop it where it is, and the next start
@@ -435,13 +436,18 @@ connectionsInTurn started connection = do
 -- of blocks to free, and each minor collection copied more as they piled
 -- up, so that the answers a second fell by a fifth. With this collection,
 -- the same load kept the server at 330 MiB, at 283,000 answers a second
--- to the end, for 1 to 2 ms of processor time a collection (about 40 ms on
--- mainnet, whose tip and mempool layers the collector copies: an
--- estimate). GHC's own major collection after 0.3 s without work frees
--- the blocks after a burst; this one is for a load with no pause. No
--- setting of Warp reaches the blocks, and recv taking them in GHC's heap
--- would make this collection needless (@architecture.md@, "The cost of
--- each question").
+-- to the end, for 1 to 2 ms of processor time a collection (18 to 119 ms
+-- on mainnet, by the size of the mempool layer, which the collector
+-- copies). GHC's own major collection after 0.3 s without work frees the
+-- blocks after a burst; this one is for a load with no pause. No setting
+-- of Warp reaches the blocks (@architecture.md@, "The cost of each
+-- question").
+--
+-- The @stack.yaml@ of this repository links a copy of recv that takes the
+-- blocks in GHC's heap, where the collector counts them and frees them
+-- without this collection (@vendor\/README.md@). It stays for a build
+-- without that file, such as one of the package from Hackage, which links
+-- the recv of Hackage.
 freeReceiveBuffers :: IO ()
 freeReceiveBuffers = forever (threadDelay 10_000_000 >> performMajorGC)
 

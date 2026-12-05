@@ -195,6 +195,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   to 1,852 MiB in 90 s, while its answers a second fell from 283,000 to
   224,000. The server now makes a major collection every 10 seconds: the
   same load holds it at 330 MiB, with 283,000 answers a second to the end.
+  The build of `stack.yaml` also links a copy of recv, in `vendor/`, that
+  takes this memory in GHC's heap, where the collector counts it: through
+  5 minutes of that load, the server stays at the 152 MiB of an idle one,
+  with 1.3 to 1.7 % more answers a second.
 - The unspent outputs of an address come from the index alone: the id
   of each transaction from the table of ids, where its outputs start
   from `txs.dat`, and the script from the address asked, with no read of

@@ -49,9 +49,9 @@ A trial of `hw` against the indexer: `hw.md`.
   `Application`). A lazy body is encoded by Warp after the turn: 200
   answers of blocks at once took 7 GB, and an error in it had no log line.
 - Many pages of 200,000 at once: flat memory, each takes 2 turns of 4.
-- Memory that grows under small requests, in `[heap]`: recv's 16 KiB
-  blocks wait for a major collection (`freeReceiveBuffers`); an `LD_PRELOAD`
-  counter of `malloc(16384)` and `+RTS -S` (no `Gen:  1`) show it.
+- Memory that grows under small requests, in `[heap]`: the 16 KiB blocks
+  of the recv of Hackage, not of `vendor/`, wait for a major collection:
+  an `LD_PRELOAD` counter of `malloc(16384)` and `+RTS -S` show it.
 - The program folds into its index once its tip layer holds 244 blocks:
   to time HTTP on a shared index, serve `application` with `fixedSource`
   of `layerAnswers (noNode ...)` over `settledLayers` of `withIndex`,

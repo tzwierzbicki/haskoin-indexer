@@ -3534,14 +3534,13 @@ every 10 seconds is for a load without a pause. Warp has no setting for
 these blocks, and a shorter timeout does not help: a dead block waits
 for a major collection all the same. `+RTS -A64m` left fewer blocks to
 the old generation (29 MiB after 90 s), but took 470 MiB from the start
-and gave 16 % fewer answers. The fix belongs to recv: blocks taken in
-GHC's heap (`mallocPlainForeignPtrBytes`), where the collector counts
-them, kept the same load at 137 MiB and 285,000 answers a second, in a
-build with a patched recv.
+and gave 16 % fewer answers. The fix belongs to recv, and the build of
+this repository has it since then ("The receive buffers in GHC's heap",
+below).
 
-The blocks that waited for a major collection, on testnet4, with
-`/health` asked on 16 connections at a fixed rate, or by 16 clients
-without a pause:
+The blocks of the recv of Hackage that waited for a major collection, on
+testnet4, with `/health` asked on 16 connections at a fixed rate, or by
+16 clients without a pause:
 
 | Requests a second | Without the collection every 10 seconds | With it: 10 seconds of blocks at most |
 |---|---|---|
@@ -3555,6 +3554,47 @@ syncs now and then leaves pauses, after which GHC's own collection frees
 them. Without a pause of 0.3 s, at 1,000 requests a second, they would
 reach 0.3 GiB in an hour, and 2.7 GiB at 10,000, unless a major
 collection came first.
+
+**The receive buffers in GHC's heap, since 2026-12-05.** The build of
+`stack.yaml` links a copy of recv 0.1.3, the version of the snapshot, in
+`vendor/recv-0.1.3`. It differs from the release in one function: it
+takes each block with `mallocPlainForeignPtrBytes`, pinned in GHC's
+heap, where the collector counts its 16 KiB. A block that dies before a
+minor collection goes with it, with no finalizer to run. The blocks that
+reach the old generation fill it, and the major collection comes when
+they have doubled it: 247 and 252 times in a run of 5 minutes of
+`/health` with 16 clients, where the recv of Hackage with the collection
+every 10 seconds made 69 and 71. Through those 5 minutes, on testnet4
+inside 4 cores and 8 GiB, in turn A B B A for the two builds that keep
+the collection, then once each without it:
+
+| recv | Collection every 10 seconds | Resident memory: idle, median, most | Answers a second |
+|---|---|---|---|
+| Of Hackage | yes | 149, 382, 605 MiB; 146, 378, 381 MiB | 297,736; 295,175 |
+| The copy | yes | 150, 152, 152 MiB; 151, 152, 152 MiB | 301,547; 300,169 |
+| Of Hackage | no | 150, 2,369, 2,899 MiB | 256,181; 223,000 to 287,000 in each 30 s |
+| The copy | no | 156, 158, 158 MiB | 309,721 |
+
+With the copy, the memory did not move from the idle server's, with or
+without the collection, and the server gave 1.3 to 1.7 % more answers a
+second than with the recv of Hackage. In points of 10 s, A B B A, of the
+sync, `/health` and one transaction at 1, 4, 16 and 64 clients, the copy
+gave as many answers a second, 0.6 % fewer to 1.7 % more, inside the
+noise, and the same tail; the memory under `/health` fell from 249 to
+350 MiB to 148 to 151 MiB, and stayed at 175 MiB under the sync. The 62
+answers timed one at a time had the same bytes, and the two that looked
+slower took no longer when timed 200 times. A pinned block of 16 KiB is a
+large object, which GHC allocates under the lock of its storage manager:
+once a block, so once for some 200 small requests.
+
+The collection every 10 seconds stays: a build without this `stack.yaml`,
+such as one of the package from Hackage with Cabal, links the recv of
+Hackage. With the copy, the one run without the collection gave 3 % more
+answers a second than the two with it: one run is too few to tell. The
+copy goes when a release of recv has the fix, and the collection with it
+(`vendor/README.md` says how). A fork of recv in a repository of its own,
+named by commit in `stack.yaml`, was rejected: one more repository to
+keep, for one function.
 
 On mainnet, the collector copies the mempool layer, and almost nothing
 else. A throwaway program measured one major collection on 2026-12-05,
@@ -3835,6 +3875,7 @@ src/Haskoin/Indexer/
 app/           the program: the node that it runs, the first build with its progress, the follower, the server
 cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache and from it only
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
+vendor/        packages of Hackage with a fix that no release has yet, linked by stack.yaml: recv
 ```
 
 Pure code and input/output are apart. The formats, the block summary, the
