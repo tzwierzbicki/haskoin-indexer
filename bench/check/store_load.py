@@ -9,8 +9,8 @@
 #       --workload NAME --server NAME URL PID [--server NAME URL PID]
 #       (--clients N,... | --rates R,... | --mixed WORKLOAD RATE N,...)
 #       [--duration S] [--warmup S] [--repeat N] [--connections N]
-#       [--timeout S] [--gzip] [--client-cpus CPUS] [--server-cpus CPUS]
-#       [--max-other CORES] [--label TEXT] [--samples]
+#       [--timeout S] [--gzip] [--source ADDRESS] [--client-cpus CPUS]
+#       [--server-cpus CPUS] [--max-other CORES] [--label TEXT] [--samples]
 #   python3 -I bench/check/store_load.py quiet [--max-other CORES]
 #
 # Why this script: store_timing.py times one request at a time; this one
@@ -37,6 +37,10 @@
 #   blocks with the most), heavytxs and heavyunspent (pages of 200,000
 #   items of the busy addresses, from 100 heights each), light (balances
 #   and transactions by 1: the light part of --mixed).
+#
+# --gzip and --source go to the tool (see its head): the indexer compresses
+# no answer for a client on the loopback, so a measure of its gzip needs
+# --source, an address of another interface of this machine.
 #
 # "run" asks a workload of each --server (a name, its URL, and the pid of
 # one of its processes: the measures take every process of its cgroup, so
@@ -573,7 +577,7 @@ def expected_sizes(workload, servers):
     files, all_sizes = {}, {}
     for server in servers:
         samples = os.path.join(OUT, "files", f"{workload}-{server.name}-once.csv")
-        extra = ["--once", "--connections", "4", "--threads", "4", "--timeout", str(TIMEOUT), "--samples", samples] + (["--gzip"] if GZIP else [])
+        extra = ["--once", "--connections", "4", "--threads", "4", "--timeout", str(TIMEOUT), "--samples", samples] + client_options()
         command = ["taskset", "-c", CLIENT_CPUS, TOOL, "run", server.url, once] + extra
         summary = json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
         sizes = {}
@@ -590,6 +594,13 @@ def expected_sizes(workload, servers):
         differ = [u[2] for u in unique if len({all_sizes[s.name][u] for s in servers}) > 1 and not changing(u[2])]
         log(f"sizes of {workload}: {len(differ)} requests of other sizes on the servers" + (f", such as {differ[0][:150]}" if differ else ""))
     return files
+
+
+def client_options():
+    """The options of the tool that say how the client asks: --gzip and
+    --source."""
+    source = option("--source")
+    return (["--gzip"] if GZIP else []) + (["--source", source] if source else [])
 
 
 def measure_run(server, servers, files, point, repetition, extra, workload, mixed=None):
@@ -713,7 +724,7 @@ def run_series(folder):
     connections = option("--connections", "256")
     spec = [ARGS[i + 1:i + 4] for i, a in enumerate(ARGS) if a == "--server"]
     servers = [Server(*s) for s in spec] or sys.exit("give --server NAME URL PID")
-    common = ["--duration", str(DURATION), "--warmup", str(WARMUP), "--timeout", str(TIMEOUT)] + (["--gzip"] if GZIP else [])
+    common = ["--duration", str(DURATION), "--warmup", str(WARMUP), "--timeout", str(TIMEOUT)] + client_options()
     if "--mixed" in ARGS:
         light, rate, counts = values("--mixed")
         points = [(f"{n} heavy", common + ["--rate", rate, "--connections", connections], (light, float(rate), int(n))) for n in counts.split(",")]

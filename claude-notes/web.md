@@ -21,7 +21,7 @@ A trial of `hw` against the indexer: `hw.md`.
 - Its defaults, from `haskoin-store --help` in the image: 200,000 items,
   5,000 full items, an offset of 50,000, 100 items without a limit, a
   cache of 1 GB of RocksDB blocks; its runtime `-N -T -A64m` (`+RTS
-  --info`). It gzips an answer when asked, and `hw` asks (http-client).
+  --info`). It gzips every answer when asked, at level 1, and `hw` asks.
 
 ## The comparison
 
@@ -29,11 +29,9 @@ A trial of `hw` against the indexer: `hw.md`.
   DIR --keep` keeps the chain and the servers; `--reuse` then asks again
   without making the chain. After `--keep`, stop the node, the containers
   `compare-store-PORT` and `compare-valkey-PORT`, and the pid in
-  `WORK/indexer.pid`. The indexer's log of blocks and folds is
-  `WORK/indexer.err`.
-- The default ports, 39201 on, lie in the range that Linux gives to
-  outgoing connections (32768 to 60999): a bind failed once. `--ports
-  29201` avoids it.
+  `WORK/indexer.pid`. The indexer's log is `WORK/indexer.err`.
+- The default ports, 39201 on, lie in Linux's range of outgoing ports
+  (32768 to 60999): a bind failed once; `--ports 29201` avoids it.
 - Bitcoin Core 32 wallets skip the blocks older than their birth: with
   mocked times, call `setmocktime` before `createwallet`.
 - Amounts go to the RPC as strings of 8 decimals: a float is refused.
@@ -50,8 +48,7 @@ A trial of `hw` against the indexer: `hw.md`.
 - An answer is encoded inside its turn (`ok` in `reply` of
   `Application`). A lazy body is encoded by Warp after the turn: 200
   answers of blocks at once took 7 GB, and an error in it had no log line.
-- Memory of many pages of 200,000 at once stays flat with the clients:
-  a huge page takes two turns of four ("Large pages under load").
+- Many pages of 200,000 at once: flat memory, each takes 2 turns of 4.
 - Memory that grows under small requests, in `[heap]`: recv's 16 KiB
   blocks wait for a major collection (`freeReceiveBuffers`); an `LD_PRELOAD`
   counter of `malloc(16384)` and `+RTS -S` (no `Gen:  1`) show it.
@@ -83,6 +80,8 @@ A trial of `hw` against the indexer: `hw.md`.
   how. The bytes of each answer: `files/WORKLOAD-SERVER-once.csv`.
 - Peaks of the p99 of a second every N / R s (pool of N, R a second): the
   order of `store_load.c` repeats. Twice the pool doubles the period.
+- The indexer gzips nothing for a loopback client: measure its gzip from
+  another address of this machine to 127.0.0.1 (`store_load.py --source`).
 - A knee past as many clients as cores, even on `/health`: time-manager
   0.3 in the binary (`strings` shows it), or a `registerDelay` a request.
 - haskoin-store answers 429 in 0.1 ms past about 112 long requests at

@@ -2811,10 +2811,11 @@ cores, 31% of its processor time was in the kernel, against 20% on 4; I
 have not looked for why.
 
 `hw` asks for gzip, as http-client does by default, and haskoin-store
-then compresses its answers; the indexer never does. With gzip, the
-answers of haskoin-store were 2.5 to 10 times smaller, in the same time
-for small answers and 90 to 110 ms more for the pages of 200,000
-transactions. The table is without gzip.
+then compresses its answers; the indexer did not then (since 2026-12-05,
+it does for a client of another machine: "Compression with gzip, since
+2026-12-05" below). With gzip, the answers of haskoin-store were 2.5 to
+10 times smaller, in the same time for small answers and 90 to 110 ms
+more for the pages of 200,000 transactions. The table is without gzip.
 
 Through the runs, the resident memory of the indexer grew from 89 to
 356 MiB on 4 cores, and from 116 to 449 MiB on 24. haskoin-store held
@@ -3289,6 +3290,119 @@ heap until then. A region also refuses pinned bytes, which the mempool's
 transaction): the region would hold the maps, not the network. Neither
 is done: the pause of the mempool that mainnet holds is a few
 milliseconds.
+
+**Compression with gzip, since 2026-12-05.** `hw` asks every question
+with `Accept-Encoding: gzip`. The indexer now compresses an answer of
+1 KiB or more for a client of another machine that asks for it, at level
+1 of zlib, and gives a client on the loopback every answer plain
+(`Haskoin.Indexer.Web.Compress`). haskoin-store compresses every answer,
+83 bytes included, for every client that asks, at level 1 too: its
+answers in gzip have the bytes of zlib's level 1 (the page of 200,000
+transactions of the busiest address: 8,982,889 bytes on both).
+
+A throwaway program asked the indexer on testnet4 each request of the
+sync of 250 wallets and of the other workloads of the load benchmark,
+one at a time, and compressed each answer with the package zlib at the
+levels 1, 3 and 6, five times each (twice above 1 MB), on a core of its
+own, and took the median time. The sync, 13,877 answers of 68,978 bytes
+on average:
+
+| Level | Bytes an answer | Smaller by | Processor time an answer |
+|---|---|---|---|
+| none | 68,978 | | |
+| 1 | 24,966 | 2.76 times | 385 µs |
+| 3 | 24,682 | 2.79 times | 425 µs |
+| 6 | 23,215 | 2.97 times | 844 µs |
+
+By size, at level 1 (every workload; the time to deliver adds the
+compression, the sending at the rate of the link, and the decompression
+by the client, in series, with no latency):
+
+| Size of the answer | Answers | Smaller by | Compression | Faster to deliver on a link below | Plain against gzip at 10 Mbit/s | At 100 Mbit/s |
+|---|---|---|---|---|---|---|
+| 0 to 256 B | 7,152 | 1.27 times | 14 µs | 22 Mbit/s | 0.16 and 0.15 ms | 0.016 and 0.029 ms |
+| 256 to 512 B | 941 | 1.63 times | 24 µs | 53 Mbit/s | 0.37 and 0.26 ms | 0.037 and 0.050 ms |
+| 512 B to 1 KiB | 649 | 1.96 to 2.00 times | 14 to 26 µs | 125 to 146 Mbit/s | 0.51 to 0.75 and 0.28 to 0.40 ms | 0.051 to 0.075 and 0.044 to 0.068 ms |
+| 1 to 2 KiB | 384 | 2.22 to 2.31 times | 18 to 19 µs | 236 to 321 Mbit/s | 0.97 to 1.39 and 0.46 to 0.63 ms | 0.097 to 0.139 and 0.066 to 0.085 ms |
+| 2 to 16 KiB | 3,060 | 2.57 to 2.71 times | 25 to 77 µs | 439 to 582 Mbit/s | 2.2 to 9.8 and 0.83 to 3.9 ms | 0.22 to 0.98 and 0.11 to 0.48 ms |
+| 16 KiB to 1 MiB | 1,648 | 3.04 to 3.44 times | 0.17 to 3.0 ms | 797 to 996 Mbit/s | 34 to 483 and 10 to 163 ms | 3.4 to 48 and 1.2 to 20 ms |
+| 1 MiB and more | 324 | 2.77 to 4.91 times | 10 to 112 ms | 690 to 1,556 Mbit/s | 1.5 to 31 and 0.56 to 6.4 s | 0.15 to 3.1 and 0.07 to 0.78 s |
+
+On answers of 4 KiB or more, level 1 compressed 160 to 340 MB a second,
+and level 6 80 to 140. Level 6 arrives sooner than level 1 only on a
+link slower than some 30 Mbit/s, for 2.2 times the processor time, which
+the server takes from every other answer; level 3 gave 1 % fewer bytes
+for 10 % more time. Below 1 KiB an answer shrinks 2 times at most, and
+compression costs it 14 to 26 µs, one to two times the processor time of
+a whole answer of `/health` (282,000 a second on 4 cores: 14 µs each):
+it arrives sooner only on a link slower than 22 to 146 Mbit/s, by at
+most 0.35 ms at 10 Mbit/s. Those answers are 63 % of the answers of the
+sync and 0.25 % of its bytes. Each compression sets up zlib anew, with
+256 KiB of state by its documentation: the time of a small answer hardly
+grows with its size, from 14 µs for 205 bytes to 25 µs for 2.7 KiB.
+
+The proofs, on 2026-12-05, inside 4 cores and 8 GiB, between the
+indexer without compression and the same with it, each point run twice
+on each side (A B B A). A client of another machine was the load tool
+on the address of another interface of this machine, connecting to
+`127.0.0.1`: the server sees a client that is not on the loopback.
+
+- A client on the loopback, without gzip (the sync of a wallet at 1 to
+  64 clients, `/health`, 1 and 100 full transactions, 100 balances, the
+  history of an address, 100 unspent outputs) and with gzip (the sync):
+  every answer of the same size on both sides, and the answers a second
+  and the processor time an answer the same within the noise (the sync:
+  -0.5 to +1.0 %).
+- A client of another machine without gzip: every answer of the sync of
+  the same size, the answers a second and the processor time the same
+  within the noise (-0.2 to -0.6 %, +0.4 to +0.7 %).
+- A client of another machine with gzip: every answer of every workload,
+  opened, has the bytes of the plain answer; of the 13,877 answers of
+  the sync, the 5,186 of 1 KiB or more are compressed, the others plain,
+  and the sync sends 347 MB instead of 957. With no limit on the rate of
+  the link, the server pays for it:
+
+| Workload | Processor time an answer | Answers a second, 4 clients or more | Bytes |
+|---|---|---|---|
+| The sync of a wallet | 2.00 ms instead of 1.62 (+23 %) | 1,566 to 1,595 instead of 1,967 to 1,986 (-19 to -21 %) | 2.76 times fewer |
+| 100 full transactions | +17 to 18 % | -16 % | 2.81 times fewer |
+| 100 balances | +6 to 9 % | -5.5 to -8 % | 2.68 times fewer |
+| 100 unspent outputs | +23 to 24 % | -20 to -21 % | 4.98 times fewer |
+
+haskoin-store loses 24 % of its answers of the sync a second to
+compression, on this machine. Through a link of limited rate (a proxy in
+user space that delays the bytes to the rate, with no latency of its
+own), one client at a time:
+
+| Rate | Answer | Plain | In gzip |
+|---|---|---|---|
+| 10 Mbit/s | The sync of 5 wallets, 281 answers | 16.6 s | 6.3 s |
+| 10 Mbit/s | 100 full transactions | 156 ms | 60 ms |
+| 10 Mbit/s | 200,000 transactions of an address | 18.7 s | 7.2 s |
+| 100 Mbit/s | The sync of 5 wallets | 1.81 s | 0.79 s |
+| 100 Mbit/s | 100 full transactions | 19 ms | 9 ms |
+| 100 Mbit/s | 200,000 transactions of an address | 1.92 s | 0.77 s |
+| 100 Mbit/s | 200,000 unspent outputs of an address | 4.97 s | 0.95 s |
+| 1,000 Mbit/s | The sync of 5 wallets | 0.36 s | 0.33 s |
+| 1,000 Mbit/s | 100 full transactions | 5 ms | 5 ms |
+| 1,000 Mbit/s | 200,000 transactions of an address | 0.25 s | 0.17 s |
+| 1,000 Mbit/s | 200,000 unspent outputs of an address | 0.68 s | 0.35 s |
+
+At 1,000 Mbit/s the page of 200,000 transactions arrives sooner than the
+time to compress it and send it one after the other (0.11 s and 0.07
+s): compression runs while the first pieces are on the link.
+
+The page of 200,000 unspent outputs, 59.4 MB, went once to one client
+through a link of 10 Mbit/s, and the server printed the live data of
+its heap after each collection (`+RTS -S`). Plain, the live data stood
+52 MiB above the idle server 0.6 s after the question, and fell at the
+rate of the link as the bytes left: 20 MiB at 27 s, 8 MiB at 38 s. In
+gzip, it stood 16 MiB above the idle server at 0.9 s, 6 MiB at 2.3 s,
+and nothing at 3.6 s, while the client still received until 7.9 s:
+compression reads the plain answer a piece at a time as the socket
+takes the compressed pieces, and frees it as it goes, and the rest of
+the 9.5 MB waited in the buffers of the sockets. No collection saw both
+copies whole. The most resident memory was 214 MiB in both cases.
 
 ## The code
 
@@ -4348,8 +4462,11 @@ which frees Warp's blocks after a burst) was measured.
      A form is read up to 80 bytes for each item that it may name, 16 MB;
      more is refused with 413. haskoin-store bounds neither, and reads a
      form of a million addresses whole.
-   - No compression and no headers for the pages of other sites: the
-     middleware of haskoin-store is left out.
+   - No headers for the pages of other sites. Compression with gzip
+     only for a client of another machine that asks for it, and only of
+     the answers of 1 KiB or more; a client on the loopback gets every
+     answer plain. haskoin-store compresses every answer for every
+     client that asks ("Compression with gzip, since 2026-12-05").
 5. **A reorganisation deeper than 100 blocks rebuilds the index.** The
    alternative is code that takes blocks out of the settled files. I would
    not write it for a case that costs 30 minutes and has never happened on

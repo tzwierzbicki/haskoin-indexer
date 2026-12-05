@@ -50,10 +50,12 @@
 --   client, which says nothing of the files of the machine; the log
 --   gets the request and what went wrong.
 --
--- The middleware of haskoin-store that compresses answers and opens
--- them to the pages of any web site is left out: the server listens to
--- this machine by default, and a page in a browser has no business
--- reading what a wallet asks.
+-- The program compresses the answers around this application, for a
+-- client of another machine that asks for gzip
+-- ("Haskoin.Indexer.Web.Compress"). The headers of haskoin-store that
+-- open the answers to the pages of any web site are left out: the server
+-- listens to this machine by default, and a page in a browser has no
+-- business reading what a wallet asks.
 module Haskoin.Indexer.Web.Application
   ( -- * The application
     application,

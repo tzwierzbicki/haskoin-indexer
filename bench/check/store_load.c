@@ -7,8 +7,8 @@
  *
  *   store_load run URL FILE [--connections N] [--threads N] [--rate R]
  *       [--duration S] [--warmup S] [--timeout S] [--seed N] [--gzip]
- *       [--once] [--max-queue N] [--samples FILE] [--histogram FILE]
- *       [--seconds FILE]
+ *       [--source ADDRESS] [--once] [--max-queue N] [--samples FILE]
+ *       [--histogram FILE] [--seconds FILE]
  *   store_load serve PORT [--threads N] [--size BYTES] [--chunked]
  *
  *   cc -O2 -Wall -Wextra -pthread -o store_load bench/check/store_load.c -lm
@@ -74,6 +74,12 @@
  * is not kept: with --gzip, each request says Accept-Encoding: gzip, as
  * hw does, and the size counted is that of the compressed body.
  *
+ * --source gives the IPv4 address of this machine that the connections
+ * come from. The indexer compresses no answer for a client on the
+ * loopback: a client that connects to 127.0.0.1 from the address of
+ * another interface of the machine is, for the server, a client of
+ * another machine, while the server still listens on the loopback alone.
+ *
  * Output: a JSON object on standard output, with the counts, the
  * latencies (min, mean, percentiles, max), the statuses, the errors, the
  * time-outs, the mismatches, the dropped and queued requests, the same for
@@ -83,6 +89,7 @@
  * latencies of each second of the run.
  */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <math.h>
 #include <netdb.h>
@@ -320,11 +327,12 @@ static struct {
     double rate, duration, warmup, timeout;
     uint64_t seed;
     size_t max_queue;
-    const char *samples, *histogram, *seconds;
+    const char *samples, *histogram, *seconds, *source;
 } options = {.connections = 1, .threads = 8, .duration = 10, .warmup = 2, .timeout = 60, .seed = 1, .max_queue = 100000};
 
 static struct sockaddr_storage server;
 static socklen_t server_length;
+static struct sockaddr_in source;
 static uint32_t *order;
 static atomic_uint_fast64_t cursor;
 static uint64_t origin, measure_start, measure_end, timeout_ns;
@@ -356,6 +364,8 @@ static void open_connection(Connection *c, uint64_t now)
         die("socket: %s", strerror(errno));
     int one = 1;
     setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    if (options.source && bind(c->fd, (struct sockaddr *)&source, sizeof source) < 0)
+        die("cannot bind to %s: %s", options.source, strerror(errno));
     struct epoll_event e = {.events = EPOLLIN | EPOLLOUT, .data.u64 = (uint64_t)c->generation << 32 | c->index};
     if (epoll_ctl(c->thread->epoll, EPOLL_CTL_ADD, c->fd, &e) < 0)
         die("epoll_ctl: %s", strerror(errno));
@@ -1051,6 +1061,8 @@ static int run_main(int argc, char **argv)
             options.histogram = value, i++;
         else if (!strcmp(o, "--seconds"))
             options.seconds = value, i++;
+        else if (!strcmp(o, "--source"))
+            options.source = value, i++;
         else
             die("unknown option %s", o);
     }
@@ -1059,6 +1071,9 @@ static int run_main(int argc, char **argv)
     if (options.threads > options.connections)
         options.threads = options.connections;
     parse_url(url);
+    source.sin_family = AF_INET;
+    if (options.source && inet_pton(AF_INET, options.source, &source.sin_addr) != 1)
+        die("--source takes an IPv4 address, not %s", options.source);
     read_requests(file, options.host_header, options.gzip);
     order = grow(NULL, request_count * sizeof *order);
     for (size_t i = 0; i < request_count; i++)

@@ -5,10 +5,10 @@
 -- | Requests to the routes of the indexer, made and answered in memory:
 -- no socket and no server. A test makes the application with the
 -- answers and the bounds that it wants ('serve', 'serveLayers',
--- 'serveFollower'), asks it a request ('call', 'get', 'post'), and reads
--- the status, the headers and the bytes of the body ('Reply'). The
--- answers are those of regtest, of an indexer with no node
--- ('withoutNode') unless the test gives one.
+-- 'serveFollower'), asks it a request ('call', 'get', 'post', or
+-- 'callFrom' a client at an address), and reads the status, the headers
+-- and the bytes of the body ('Reply'). The answers are those of regtest,
+-- of an indexer with no node ('withoutNode') unless the test gives one.
 --
 -- The package @wai-extra@, whose @Network.Wai.Test@ does the same, is not
 -- among the packages that the build may use.
@@ -20,6 +20,7 @@ module Haskoin.Indexer.WebCalls
     serveFollower,
     serveLogged,
     call,
+    callFrom,
     get,
     post,
     header,
@@ -41,6 +42,7 @@ import Haskoin.Indexer.Web.Health (defaultHealthLimits)
 import Haskoin.Indexer.Web.Limits (WebLimits)
 import Haskoin.Network.Constants (btcRegTest)
 import Network.HTTP.Types (Method, RequestHeaders, ResponseHeaders, decodePathSegments, parseQuery, statusCode)
+import Network.Socket (SockAddr)
 import Network.Wai (Application, RequestBodyLength (..), defaultRequest, responseToStream, setRequestBodyChunks)
 import Network.Wai.Internal (Request (..), ResponseReceived (..))
 
@@ -85,9 +87,16 @@ serveSource limits source = do
   pure (application (\line -> atomicModifyIORef' logged (\ls -> (ls <> [line], ()))) limits gate source, readIORef logged)
 
 -- | The reply of an application to a request: a method, a target (a path
--- and its query, as a client writes them), headers and a body.
+-- and its query, as a client writes them), headers and a body. The
+-- client's address is the one of WAI's @defaultRequest@, 0.0.0.0, which
+-- is not on the loopback.
 call :: Application -> Method -> ByteString -> RequestHeaders -> L.ByteString -> IO Reply
-call app method target headers body = do
+call = callFrom (remoteHost defaultRequest)
+
+-- | The reply of an application to a request of a client at an address:
+-- see 'call'.
+callFrom :: SockAddr -> Application -> Method -> ByteString -> RequestHeaders -> L.ByteString -> IO Reply
+callFrom client app method target headers body = do
   chunks <- newIORef (L.toChunks body)
   let (path, query) = B.break (== 63) target
       next = atomicModifyIORef' chunks (\case [] -> ([], B.empty); chunk : rest -> (rest, chunk))
@@ -101,6 +110,7 @@ call app method target headers body = do
               pathInfo = decodePathSegments path,
               queryString = parseQuery query,
               requestHeaders = headers,
+              remoteHost = client,
               requestBodyLength = KnownLength (fromIntegral (L.length body))
             }
   replied <- newIORef Nothing

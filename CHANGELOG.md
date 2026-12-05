@@ -219,3 +219,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   clients get 18,261 such answers a second instead of 16,544. On
   mainnet, the JSON of the 200,000 unspent outputs of an address in
   Base58 takes 23 ms instead of 72.
+- The answers of 1 KiB or more go compressed with gzip to a client of
+  another machine that asks for it, as haskoin-wallet does: the answers
+  of the sync of a wallet are 2.8 times smaller, and arrive 2.3 to 2.6
+  times sooner through a link of 10 to 100 Mbit/s. A client on the
+  loopback of the machine gets them plain, as before: there compression
+  would only cost the server time, 23 % more an answer of the sync, and
+  19 to 21 % fewer such answers a second (haskoin-store loses 24 %).
+  Every answer to a client of another machine says `Vary:
+  Accept-Encoding`.

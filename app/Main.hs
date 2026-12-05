@@ -103,6 +103,7 @@ import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), describeRpcAddress, newRp
 import Haskoin.Indexer.Node.Version (NodeVersion, versionWarning)
 import Haskoin.Indexer.Web.Answers (followedSource, nodeAnswers)
 import Haskoin.Indexer.Web.Application (application)
+import Haskoin.Indexer.Web.Compress (compressed)
 import Haskoin.Indexer.Web.Gate (newGate, turnsOn)
 import Haskoin.Indexer.Web.Health (HealthLimits (..))
 import Haskoin.Indexer.Web.Limits (defaultLimits)
@@ -371,7 +372,7 @@ serveFollower options logLock cores linking follower onSignal = do
           $ Warp.defaultSettings
       limits = HealthLimits {blockTimeout = options.blockTimeout, txTimeout = options.txTimeout}
       answers = nodeAnswers limits (showVersion version) node
-      app = application (logLine logLock) defaultLimits gate (followedSource options.network answers follower)
+      app = compressed (application (logLine logLock) defaultLimits gate (followedSource options.network answers follower))
       -- Ends with the line of a failure, and closes the server: a stop of
       -- the server cancels it instead
       following = do

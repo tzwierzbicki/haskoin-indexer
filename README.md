@@ -767,6 +767,18 @@ The other routes of haskoin-store answer 404. The answers differ from those
 of haskoin-store in a few cases, which `architecture.md` lists under
 "Decisions for you", decision 4.
 
+A client of another machine, which reaches the server when it listens with
+`--host`, gets every answer of 1 KiB or more compressed with gzip when it
+asks for gzip (`Accept-Encoding: gzip`), as haskoin-wallet does: the
+answers of the sync of a wallet are 2.8 times smaller on average, and
+arrive 2.3 to 2.6 times sooner through a link of 10 to 100 Mbit/s. A client
+on this machine, through `127.0.0.1` or `::1`, gets every answer plain,
+even when it asks for gzip: there the bytes cost nothing to send, and
+compression would cost the server a fifth of the answers of the sync that
+it gives a second. A proxy on this machine in front of the indexer, or a
+tunnel to it, gets them plain too, and can compress them itself.
+haskoin-store compresses every answer for every client that asks.
+
 ## Limits
 
 | Limit | Value | Error |
