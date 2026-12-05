@@ -89,7 +89,7 @@ where
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Short qualified as BSS
-import Data.Containers.ListUtils (nubOrd)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortBy, sortOn)
 import Data.Map.Strict qualified as Map
@@ -97,7 +97,7 @@ import Data.Maybe (catMaybes)
 import Data.Ord (Down (..), comparing)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64, byteSwap32)
-import Haskoin.Address (Address, addressToScriptBS, scriptToAddressBS)
+import Haskoin.Address (Address, addressToScriptBS)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Address.Join (Totals (..), newestOfBoth)
 import Haskoin.Indexer.Files.Address.Lookup (Page (..), pageOf)
@@ -116,7 +116,6 @@ import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (Located (..), RawTx (..), SettledTx (..), findRaw, findTx, fullTx)
 import Haskoin.Store.Data (Balance (..), BlockData, BlockRef (..), Spender, Transaction, TxData (..), TxRef (..), Unspent (..), toTransactionWithId)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash)
-import Haskoin.Util (eitherToMaybe)
 
 -- | The best block, as haskoin-store gives it: the best block of the
 -- node's files that the layers hold.
@@ -373,10 +372,12 @@ addressTxs layers address limits = runLookup $ do
 --
 -- The records of the address files give the transaction of each output
 -- of the chain, so the offset is passed over by whole transactions with
--- no transaction read (@pageOutputs@). Only the transactions of the page
--- are read, and their outputs ordered, before the rest of the offset is
--- left out: haskoin-store orders the outputs of one transaction by the
--- bytes of their index, which the records do not give. The outputs of
+-- no fact of a transaction read (@pageOutputs@). Only the facts of the
+-- transactions of the page are read ('unspentsOf': their ids and where
+-- their outputs start, with no read of the node's files), and their
+-- outputs ordered, before the rest of the offset is left out:
+-- haskoin-store orders the outputs of one transaction by the bytes of
+-- their index, which the records do not give. The outputs of
 -- each address stay in their own list, in the order the records give
 -- them, from the records to the reads: a page of 200,000 outputs costs no
 -- sort and no grouping more than the reads. On testnet4, in one
@@ -389,8 +390,10 @@ unspents layers addresses limits = runLookup $ do
   case start of
     Nothing -> pure []
     Just from -> do
-      let keys = nubOrd [key | address <- addresses, Just key <- [keyOf address]]
-      parts <- inParallel layers.settled (partOf from) keys
+      -- The key of each address, with its script, which is the script of
+      -- each of its outputs of the chain ('unspentsOf')
+      let keyed = nubOrdOn fst [(scriptKey script, script) | address <- addresses, Just script <- [addressToScriptBS address]]
+      parts <- inParallel layers.settled (partOf from . fst) keyed
       let pooled = sortBy unspentOrder (concatMap fst parts)
           offset = fromIntegral limits.offset
           shown = take (limitOf limits) (drop offset pooled)
@@ -399,7 +402,7 @@ unspents layers addresses limits = runLookup $ do
           chainOffset = offset - min offset (length pooled)
           chainLimit = limitOf limits - length shown
           (inside, page) = pageOutputs chainOffset chainLimit (map snd parts)
-      ofChain <- if chainLimit == 0 then pure [] else concat <$> inParallel layers.settled readOutputs [(key, outputs) | (key, outputs@(_ : _)) <- zip keys page]
+      ofChain <- if chainLimit == 0 then pure [] else concat <$> inParallel layers.settled (uncurry (unspentsOf chain)) [(script, outputs) | ((_, script), outputs@(_ : _)) <- zip keyed page]
       pure (shown <> take chainLimit (drop inside (sortBy unspentOrder ofChain)))
   where
     chain = confirmed layers
@@ -439,16 +442,6 @@ unspents layers addresses limits = runLookup $ do
       let outpoints = [outpoint | outpoint <- Map.keys pool.spent, Map.notMember outpoint pool.paid]
       found <- Map.fromList . catMaybes <$> inParallel layers.settled (\txid -> fmap (\raw -> (txid, raw.located)) <$> findRaw chain txid) (nubOrd [outpoint.hash | outpoint <- outpoints])
       pure (Set.fromList [(at.number, at.firstOutput + outpoint.index) | outpoint <- outpoints, Just at <- [Map.lookup outpoint.hash found]])
-    readOutputs (key, outputs) = map unspent <$> unspentTxs chain key outputs
-    unspent output =
-      let script = BSS.fromShort output.script
-       in Unspent
-            { block = BlockRef {height = output.height, position = output.position},
-              outpoint = OutPoint {hash = output.txid, index = output.index},
-              value = output.value,
-              script,
-              address = eitherToMaybe (scriptToAddressBS layers.settled.network script)
-            }
 
 -- | The outputs of the chain that a page of unspent outputs needs, from
 -- the outputs of each address of a question, and the offset and the

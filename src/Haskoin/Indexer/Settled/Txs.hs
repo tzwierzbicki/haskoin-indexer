@@ -42,7 +42,10 @@
 -- of ids, with no read of the node's files and no hash: one read for
 -- each run of numbers near each other. A history of an address, the ids
 -- of a block and the spenders of a transaction need only the id of a
--- transaction they list.
+-- transaction they list. 'placesOf' gives the records of the file of
+-- transactions of a run of numbers with one read, which say where the
+-- outputs of each are among the outputs of its block: an unspent output
+-- of an address needs only these two and the record of the address file.
 --
 -- 'fullTx' adds the two other places, read at once: the entry of the
 -- transaction in the undo data of its block, and the spenders of the
@@ -97,8 +100,9 @@ module Haskoin.Indexer.Settled.Txs
     locateTx,
     settledTx,
 
-    -- * Ids by number
+    -- * Ids and places by number
     idsOf,
+    placesOf,
     nearRuns,
 
     -- * What an answer adds to it
@@ -126,6 +130,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Maybe (fromMaybe)
+import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Serialize (decode, encode)
 import Data.Word (Word32)
@@ -358,6 +363,42 @@ nearRuns = \case
     near a b = fromIntegral b - fromIntegral a <= gap + 1
     records :: Word32 -> Word32 -> Int
     records a b = fromIntegral b - fromIntegral a + 1
+
+-- | The records of the file of transactions of a run of transaction
+-- numbers ('nearRuns'), in the order of the numbers, each with the record
+-- of the number after it: where its outputs start among the outputs of
+-- its block, and where the outputs of the next transaction of the block
+-- start. The next record is 'Nothing' after the last transaction of the
+-- chain.
+--
+-- One read of one record more than the numbers span; the records of the
+-- tip layer come from memory. The numbers come from a file of the index,
+-- which the failure names when a number is past the transactions of the
+-- chain.
+placesOf :: Confirmed -> IndexFile -> [Word32] -> Lookup [(TxPlace, Maybe TxPlace)]
+placesOf _ _ [] = pure []
+placesOf confirmed source run = do
+  records <- V.fromList <$> from low (fromIntegral (maximum run - low) + 2)
+  -- Each record evaluated out of the records of the run, which are then
+  -- not kept: a run reads up to 129 records for each number asked
+  let taken at = case records V.!? at of
+        Just !place -> Just place
+        Nothing -> Nothing
+  forM run $ \number -> do
+    let at = fromIntegral (number - low)
+        !next = taken (at + 1)
+    place <- maybe (defect source (printf "it names transaction %d, and the chain has %d" number confirmed.txCount)) pure (taken at)
+    pure (place, next)
+  where
+    low = minimum run
+    -- So many records from a number, or fewer past the last transaction
+    -- of the chain: the settled ones and each block of the tip layer come
+    -- apart
+    from first count
+      | count <= 0 = pure []
+      | otherwise = do
+          got <- confirmed.txPlaces first count
+          if null got then pure [] else (got <>) <$> from (first + fromIntegral (length got)) (count - length got)
 
 -- | A transaction with the output that each of its inputs spends and the
 -- input that spends each of its outputs: two reads at once, then two for

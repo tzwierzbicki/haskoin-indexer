@@ -11,14 +11,13 @@
 --
 -- What the settled blocks say of an address: its totals, its
 -- transactions and its unspent outputs, from its records in the address
--- files and the transactions that the records name.
+-- files and the facts of the transactions that the records name.
 --
 -- == The problem
 --
 -- The address file says how much an address holds, and which transaction
 -- numbers pay it or spend from it. An answer of the wallet wants ids, and
--- for an unspent output its index in its transaction and its script: they
--- are in the transactions, in the node's files.
+-- for an unspent output its index in its transaction and its script.
 --
 -- == The design
 --
@@ -28,21 +27,31 @@
 -- spent ("Haskoin.Indexer.Files.Address.Join"). The totals are the start
 -- of each record, one read for each file
 -- ("Haskoin.Indexer.Files.Address.Lookup"). A list reads the records,
--- the recent one first, then each transaction that they name, several
--- at once ("Haskoin.Indexer.Settled.Txs"). Each unspent output is checked against
--- its transaction: the transaction has the output, the script of the
--- output has the key of the address, and the amount is the one of the
--- record. A record that fails is a defect of the address file.
+-- the recent one first, then the facts of the transactions that they
+-- name, several at once: the id from the table of ids, the place in the
+-- chain from the table of blocks, and for an unspent output where the
+-- outputs of its transaction start, from the file of transactions
+-- ("Haskoin.Indexer.Settled.Txs"). No transaction is read from the
+-- node's files: an address can have millions of unspent outputs, and the
+-- transactions of a page of 200,000 of them took most of its time.
 --
--- Of each transaction, only what the answer needs is kept, as soon as it
--- is read: an address can have millions of transactions and of unspent
--- outputs, and their transactions, kept whole, would not fit in the
--- memory of a small machine.
+-- The script of an unspent output is the script of the address that the
+-- question asks. The record holds the outputs whose script has the key of
+-- the address, the first 12 bytes of the SHA-256 of the script
+-- ("Haskoin.Indexer.Scan.AddressKey"). A script has a key only when
+-- haskoin-core gives it an address, and it is then the script that
+-- haskoin-core makes of that address, byte for byte: each kind of address
+-- of the Bitcoin networks is one form with the shortest pushes, and the
+-- same form with longer pushes has no address. So the script of every
+-- output of the record is the script of the address, unless two scripts
+-- share the first 12 bytes of their SHA-256, which takes about 2^48 tries
+-- to someone who makes both (@architecture.md@, "Why these choices").
+-- Each output was once checked against its transaction, but that check
+-- compared the same 12 bytes, and found no such pair either.
 --
--- The script of an unspent output is the one of the transaction, and not
--- the script that the address gives: a script can name an address with
--- pushes that are not the shortest, and haskoin-store answers with the
--- script as it is.
+-- On Bitcoin Cash, the script of an output that holds tokens starts with
+-- token data, which the address does not give (@architecture.md@, edge
+-- case 11): the unspent outputs of that network will need it.
 module Haskoin.Indexer.Settled.Addresses
   ( Records (..),
     findRecords,
@@ -52,35 +61,37 @@ module Haskoin.Indexer.Settled.Addresses
     settledUnspent,
     newestOutputs,
     wholeGroups,
-    UnspentOutput (..),
-    unspentTxs,
+    unspentsOf,
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
-import Control.Monad (forM, unless)
+import Control.Monad (forM, zipWithM)
 import Control.Monad.Trans.Class (lift)
-import Data.ByteString.Short (ShortByteString)
-import Data.ByteString.Short qualified as BSS
-import Data.IntMap.Strict qualified as IntMap
-import Data.List (mapAccumL)
-import Data.Map.Strict qualified as Map
+import Data.ByteString (ByteString)
+import Data.List (mapAccumL, zipWith4)
+import Data.List.NonEmpty qualified as NE
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
-import Data.Word (Word32, Word64)
+import Data.Word (Word32)
 import Haskoin.Indexer.Files.Address.Join (Totals (..), joinTotals, newestOfBoth)
 import Haskoin.Indexer.Files.Address.Lookup (Found (..), Page (..), findAddress, historyNumbers, spentOutputs, unspentOutputs)
 import Haskoin.Indexer.Files.Address.Record (Kind (..), Output (..), Start (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), holdsTx)
+import Haskoin.Indexer.Files.Txs (outputIndex)
 import Haskoin.Indexer.Node.BlockFiles (File)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKey)
+import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..))
+import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Txs (SettledTx (..), idsOf, readTx)
+import Haskoin.Indexer.Settled.Txs (idsOf, nearRuns, placesOf)
+import Haskoin.Address (scriptToAddressBS)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Store.Data (BlockRef (..), TxRef (..))
-import Haskoin.Transaction.Common (Tx (..), TxHash, TxOut (..))
+import Haskoin.Store.Data (BlockRef (..), TxRef (..), Unspent (..))
+import Haskoin.Transaction.Common (OutPoint (..))
+import Haskoin.Util (eitherToMaybe)
 import Text.Printf (printf)
 
 -- | The records of an address in the two address files, each with one
@@ -134,21 +145,32 @@ txRefs confirmed numbers = do
   pure (zipWith (\block txid -> TxRef {block, txid}) places ids)
 
 -- | The place in the chain of transactions by their numbers, in the order
--- of the numbers: the height of the block and the index in it. The entry
--- of a block serves the numbers after it that it holds: a page of a
--- history has many transactions of one block. The 200,000 transactions
--- above lie in 41,253 blocks: their places took 39 to 51 ms so, and 110
--- to 137 ms with a search of the table and a decoded entry for each.
+-- of the numbers: the height of the block and the index in it.
 blockRefs :: Confirmed -> [Word32] -> [Lookup BlockRef]
-blockRefs confirmed = snd . mapAccumL refOf Nothing
+blockRefs = withBlocks refAt
+
+-- | The place in the chain of a transaction, from its number and its block.
+refAt :: Word32 -> (BlockHeight, BlockEntry) -> BlockRef
+refAt number (height, entry) = BlockRef {height, position = number - entry.firstTx}
+
+-- | What a function makes of transactions by their numbers and their
+-- blocks, the height and the entry of each, in the order of the numbers.
+-- The entry of a block serves the numbers after it that it holds: a page
+-- of a history has many transactions of one block. The 200,000 newest
+-- transactions of the largest record of mainnet lie in 41,253 blocks:
+-- their places took 39 to 51 ms so, and 110 to 137 ms with a search of
+-- the table and a decoded entry for each.
+withBlocks :: (Word32 -> (BlockHeight, BlockEntry) -> a) -> Confirmed -> [Word32] -> [Lookup a]
+withBlocks make confirmed = snd . mapAccumL blockOf Nothing
   where
-    refOf before number = case before of
-      Just (height, entry) | holdsTx entry number -> (before, pure (BlockRef {height, position = number - entry.firstTx}))
+    blockOf before number = case before of
+      Just block@(_, entry) | holdsTx entry number -> (before, pure (make number block))
       _ -> case confirmed.heightOfTx number of
         Nothing -> (before, defect AddressFile (printf "it names transaction %d, and the chain has %d" number confirmed.txCount))
         Just height -> case confirmed.entryAt height of
           Nothing -> (before, defect TableOfBlocks (printf "it has no block at height %d" height))
-          Just entry -> (Just (height, entry), pure (BlockRef {height, position = number - entry.firstTx}))
+          Just entry -> (Just (height, entry), pure (make number (height, entry)))
+{-# INLINE withBlocks #-}
 
 -- | The newest unspent outputs of an address in the settled blocks, at or
 -- below a transaction number when one is given: so many at least, or all
@@ -246,52 +268,56 @@ wholeGroups atLeast whole outputs
         let (same, others) = span (\output -> output.tx == boundary.tx) after
          in if null others && not whole then Nothing else Just (take atLeast outputs <> same)
 
--- | An unspent output of an address, with what an answer needs of its
--- transaction.
-data UnspentOutput = UnspentOutput
-  { txid :: !TxHash,
-    -- | the height of the block of its transaction
-    height :: !BlockHeight,
-    -- | the place of its transaction in its block
-    position :: !Word32,
-    -- | the index of the output in its transaction
-    index :: !Word32,
-    -- | its amount, in satoshis
-    value :: !Word64,
-    -- | its script, in memory that the collector moves. A slice of the
-    -- transaction would keep the transaction, and a copy that is pinned
-    -- keeps the block of memory that it shares with the transactions
-    -- read meanwhile. For the 1.5 million unspent outputs of the largest
-    -- record of mainnet, the most live data was 4.0 GB that way, and 1.1
-    -- GB this way, the open index included.
-    script :: !ShortByteString
-  }
-
--- | The transactions of unspent outputs of an address, each read once,
--- several at once, and each output checked against its transaction: see
--- the head of the module. The outputs keep their order.
-unspentTxs :: Confirmed -> AddressKey -> [Output] -> Lookup [UnspentOutput]
-unspentTxs confirmed key outputs = do
-  -- Each output goes in front of the list of its transaction, whose order
-  -- does not count: an output put at the end copies the list, a cost that
-  -- grows as the square of the outputs that one transaction pays the
-  -- address
-  let byTx = IntMap.fromListWith (<>) [(fromIntegral output.tx, [output]) | output <- outputs]
-  checked <- Map.fromList . concat <$> inParallel confirmed.index checkTx (IntMap.toList byTx)
-  forM outputs $ \output ->
-    -- Never Nothing: every output was checked
-    maybe (defect AddressFile (printf "output %d of transaction %d was not read" output.position output.tx)) pure (Map.lookup (output.tx, output.position) checked)
+-- | Unspent outputs of an address as haskoin-store answers them, in the
+-- order given, from the index alone: no transaction is read, and none is
+-- decoded or hashed. The record of each output gives its amount, its
+-- transaction and its position among the outputs of its block; the table
+-- of ids gives the id of the transaction, the table of blocks its place
+-- in the chain, and the file of transactions where its outputs start,
+-- which gives the index of the output ('placesOf'). The transactions are
+-- taken by runs of numbers near each other ('nearRuns'), with one read of
+-- each file for a run, several runs at once; the tip layer gives its own
+-- from memory. A run is answered whole before the next one is taken, so
+-- that a page of 200,000 outputs keeps the facts of a few runs at a
+-- time, and not those of every transaction of the page.
+--
+-- The script of each output is the script of the address, which the
+-- caller gives, and its address the one of that script: see the head of
+-- the module. A record whose position falls outside the outputs of its
+-- transaction is a defect of the address file. Nothing else of the record
+-- is checked, as for the totals and the history.
+unspentsOf :: Confirmed -> ByteString -> [Output] -> Lookup [Unspent]
+unspentsOf confirmed script outputs = concat <$> inParallel confirmed.index ofRun (inRuns (NE.groupWith (\output -> output.tx) outputs))
   where
-    checkTx (number, wanted) = do
-      found <- readTx confirmed AddressFile (fromIntegral number)
-      forM wanted $ \output -> do
-        let at = output.position - found.firstOutput
-        txOut <- case drop (fromIntegral at) found.tx.outputs of
-          txOut : _ | output.position >= found.firstOutput -> pure txOut
-          _ -> defect AddressFile (printf "it gives output %d of the block to transaction %d, which does not have it" output.position output.tx)
-        unless (addressKey confirmed.index.network txOut.script == Just key && txOut.value == output.amount) $
-          defect AddressFile (printf "output %d of transaction %d does not pay the address the amount that the record gives" at output.tx)
-        -- Every field evaluated: the bytes of the transaction are not kept
-        let !script = BSS.toShort txOut.script
-        unspent <- lift (evaluate UnspentOutput {txid = found.txid, height = found.height, position = found.position, index = at, value = txOut.value, script})
-        pure ((output.tx, output.position), unspent)
+    -- The outputs of one transaction are together in the lists of an
+    -- address. A transaction whose outputs were apart would only have its
+    -- facts read twice.
+    numberOf group = (NE.head group).tx
+    -- The groups of the transactions of each run
+    inRuns groups = cut (map length (nearRuns (map numberOf groups))) groups
+    cut lengths groups = case lengths of
+      [] -> []
+      count : rest -> let (now, later) = splitAt count groups in now : cut rest later
+    address = eitherToMaybe (scriptToAddressBS confirmed.index.network script)
+    ofRun groups = do
+      let numbers = map numberOf groups
+      -- The blocks first: they refuse a number past the chain, which the
+      -- table of ids must not be given
+      blocks <- sequence (withBlocks ends confirmed numbers)
+      ids <- confirmed.ids numbers
+      places <- placesOf confirmed AddressFile numbers
+      facts <- sequence (zipWith4 factsOf numbers ids places blocks)
+      concat <$> zipWithM answer facts groups
+    -- Of the block of a transaction: its place in the chain, and the end
+    -- of the outputs of the block when the transaction is its last one
+    ends number (height, entry) = (refAt number (height, entry), if number + 1 == entry.firstTx + entry.txCount then Just entry.outputCount else Nothing)
+    -- Where the outputs of a transaction start and end among those of its
+    -- block: the next transaction of the block starts where it ends
+    factsOf number txid (place, next) (block, blockEnd) = case blockEnd <|> fmap (\after -> after.firstOutput) next of
+      Just end -> pure (block, txid, place, end)
+      Nothing -> defect TxsFile (printf "it has no record for transaction %d" (number + 1))
+    answer (block, txid, place, end) group = forM (NE.toList group) $ \output -> case outputIndex place output.position of
+      Just index
+        | output.position < end ->
+            pure $! Unspent {block, outpoint = OutPoint {hash = txid, index}, value = output.amount, script, address}
+      _ -> defect AddressFile (printf "it gives output %d of the block to transaction %d, which does not have it" output.position output.tx)

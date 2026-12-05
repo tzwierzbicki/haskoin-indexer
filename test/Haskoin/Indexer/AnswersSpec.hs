@@ -15,7 +15,7 @@ import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
-import Data.List (sortOn)
+import Data.List (sort, sortOn)
 import Data.Serialize (encode, runGet, runPut)
 import Data.Serialize.Get (getWord32le)
 import Data.Serialize.Put (putWord32le)
@@ -330,6 +330,17 @@ readsSpec = describe "the reads of a question" $ do
     _ <- addressTxs (settledLayers index) mqxi allOf
     -- Records 122 to 494: 373 × 32 bytes from byte 122 × 32
     (\noted -> (noted.ids, length noted.txs, length noted.blocks)) <$> readsSoFar `shouldReturn` ([(3904, 11936)], 0, 0)
+  it "reads the unspent outputs of an address from a block with one read of the table of ids and one of the file of transactions for each run of numbers near each other, and no block file" $ \regtest -> do
+    (index, readsSoFar) <- countedIndex regtest.index
+    -- The outputs of transactions 411, 132 and 122, tx 1 of blocks 133,
+    -- 124 and 121: 411 is 279 records from 132, past the gap of a run.
+    -- Ids: 32 bytes from 411 × 32 = 13,152, and 132 - 122 + 1 = 11
+    -- records, 352 bytes, from 122 × 32 = 3,904. Places: 2 records of 8
+    -- bytes from 411 × 8 = 3,288, and 132 - 122 + 2 = 12 records, 96
+    -- bytes, from 122 × 8 = 976: each run with the record after it
+    _ <- unspents (settledLayers index) [mqxi] allOf {start = Just (AtBlock 133)}
+    (\noted -> (sort noted.ids, sort noted.txs, noted.blocks)) <$> readsSoFar
+      `shouldReturn` ([(3904, 352), (13152, 32)], [(976, 96), (3288, 16)], [])
   it "reads a block with every id with one read of the table of ids, beside the records of its coinbase and its bytes" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     -- Block 132 has 4 transactions, from number 406: 4 × 32 bytes from

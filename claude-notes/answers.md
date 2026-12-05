@@ -16,14 +16,19 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   block; `toTransactionWithId` builds the `Transaction`.
 - Unspent outputs are ordered by `(block, Down (encode outpoint))`,
   newest first: in one transaction by the bytes of the index, 256 before
-  1. `(height, position)` is the order of the transaction numbers, so only
-  one transaction needs reading to order: `unspents` passes an offset by
-  counts of whole transactions (`pageOutputs`), then `unspentOrder` sorts.
+  1. `(height, position)` is the order of the transaction numbers, so an
+  offset needs no fact of a transaction: `unspents` passes it by counts
+  of whole transactions (`pageOutputs`), then `unspentOrder` sorts.
+- What `hw` does with unspent outputs: it keeps those of its own
+  addresses (`syncCoins` of `Wallet/Sync.hs`) and refuses the answer if a
+  coin's script or value differs from its raw transaction
+  (`checkListedCoins` of `Wallet/Database/Coin.hs`).
 - `Limits`: limit 0 is all; `AtTx` starts at that transaction, and an
   unknown one gives nothing; `AtBlock h` starts at height h.
-- `Unspent.address` is `scriptToAddressBS` of the script. The check of
-  an output against a key uses `addressKey network script`: a script can
-  be non-canonical, and `scriptKey` of it is another key.
+- An unspent output needs no read of the node's files (`unspentsOf`):
+  its script is `addressToScriptBS` of the address asked, `.address` the
+  `scriptToAddressBS` of it. In haskoin-core 3.0.0 a script with longer
+  pushes has no address, so no key: the round trip is the same bytes.
 
 ## Traps that cost a measure
 
@@ -73,6 +78,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
 - Measure the memory with `+RTS -s` (most live data) and `-hT` (census by
   type); the census does not show the pinned blocks that are held.
+- Facts of a page read for all its transactions first (ids, places,
+  blocks) are all held at once. Run by run (`unspentsOf`): 1.5 million
+  outputs 0.82 GB live, not 1.0, and 1.2 s, not 1.9; 10,000 outputs 15 to
+  22 ms, not 13. A `together` inside each run made 10,000 take 39 ms.
 
 ## The benchmark and the mainnet check
 

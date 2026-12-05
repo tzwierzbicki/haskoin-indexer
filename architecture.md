@@ -2157,7 +2157,7 @@ ids and its spenders.
 | Balance of an address | 1 | Its record in the address file |
 | Balance of an address never used | 1 | The same read, which finds no record |
 | Listing of an address | 1, then 1 for each run of transactions near each other | The record, and 1 or 2 reads more when the history is long; then the ids in `ids.dat`, one read for the records from one number to another when the gaps between them are 128 records at most. The table of blocks, in memory, gives the place of each transaction |
-| Unspent outputs of an address | 1, then 2 for each transaction of the page; from a height, 1 more for each step of a search | The same, each transaction once; each output is checked against the output of its transaction. An offset is passed over with no read: the record gives the transaction of each output, and the offset leaves out whole transactions by their counts. A start at a height or a transaction is found by a search of the unspent outputs, which the record keeps by falling transaction number: none when it falls in the 4,096 bytes that the first read took, else each step reads 256 outputs, 4,096 bytes, and halves the outputs left, 14 steps at most for 2.2 million outputs |
+| Unspent outputs of an address | 1, then 2 for each run of transactions near each other; from a height, 1 more for each step of a search | The record, then for the transactions of the page their ids in `ids.dat` and their records in `txs.dat`, which say where the outputs of each start among those of its block: one read of each file for a run of numbers near each other, as for a listing. The record gives the amount and the place of each output; the script is the one of the address asked. No transaction is read from the node's files, since 2026-12-05. An offset is passed over with no read: the record gives the transaction of each output, and the offset leaves out whole transactions by their counts. A start at a height or a transaction is found by a search of the unspent outputs, which the record keeps by falling transaction number: none when it falls in the 4,096 bytes that the first read took, else each step reads 256 outputs, 4,096 bytes, and halves the outputs left, 14 steps at most for 2.2 million outputs |
 | Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The scanner kernel checks the bytes of the transaction and hashes them, with nothing decoded, and the id is compared with the id asked |
 | Full transaction by id | 6, then 2 for each spender, and 1 for each run of spenders near each other | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender, whose inputs are walked with nothing decoded, and the ids of the spenders in `ids.dat` |
 | Transactions of a block | 3, then the same for each spender outside the block | The block, its undo record, its part of `spenders.dat` |
@@ -2194,12 +2194,12 @@ each measure. Warm: the same run again.
 | Its newest 200,000 transactions, the largest page of haskoin-store | 0.94 s | 1.04 s |
 | The largest record, 3,700,928 transactions and 1,533,184 unspent outputs: its balance | 0.7 ms | 0.1 ms |
 | Its newest 100 transactions | 4.1 ms | 2.4 ms |
-| Its newest 100 unspent outputs | 3.2 ms | 1.9 ms |
-| Its newest 10,000 unspent outputs | 78 ms | 38 ms |
+| Its newest 100 unspent outputs, since 2026-12-05 (before: 3.7 to 3.9 ms, and 1.6 ms) | 1.1 to 1.2 ms | 0.24 to 0.25 ms |
+| Its newest 10,000 unspent outputs, since 2026-12-05 (before: 77 to 81 ms, and 39 ms) | 44 to 45 ms | 13 to 24 ms |
 | 100 of its unspent outputs from height 800,000 or 950,000, since 2026-12-04 (before: 35 to 37 ms, and 16 to 17 ms) | 1.5 to 1.8 ms | 0.42 to 0.43 ms |
 | Its newest 200,000 transactions | 1.36 s | 1.21 s |
-| Its newest 200,000 unspent outputs | 1.51 s | 1.08 s |
-| All its 1,533,184 unspent outputs | 10.9 s | 10.5 s |
+| Its newest 200,000 unspent outputs, since 2026-12-05 (before: 1.37 to 1.46 s, and 0.76 to 0.82 s) | 0.31 to 0.34 s | 0.23 to 0.24 s |
+| All its 1,533,184 unspent outputs, since 2026-12-05 (before: 9.8 to 10.0 s, and 6.1 to 9.9 s) | 1.6 s | 1.2 to 1.5 s |
 
 The load average was 0.2 to 0.6 before each run, but 3.8 before the
 last one, just after the run before it.
@@ -2210,7 +2210,12 @@ resident. The warm runs of the questions of a sync stayed under 0.75 GB,
 and the pages of 200,000 items under 0.95 GB. The cold runs reached
 1.05 GB, with the drops of the cache that the benchmark makes between
 the questions. All the unspent outputs of the largest record took 2.1
-to 2.7 GB. The estimate of 10,000 reads in well under a second for the
+to 2.7 GB, with 1.0 to 1.2 GB of live data; since 2026-12-05, 1.9 to 2.0
+GB, with 0.82 GB, as they are taken a run of transactions at a time
+(`unspentsOf`). Its newest 200,000 unspent outputs reached 1.06 to 1.14
+GB before and 1.09 to 1.10 GB since, with 0.50 to 0.57 GB of live data
+before and 0.55 to 0.56 GB since: the answer itself is most of what the
+page adds to the open index. The estimate of 10,000 reads in well under a second for the
 balances of a wallet holds: 5,000 balances took 38 ms with nothing
 cached. The slowest full transactions are payouts of 4,000 outputs: each
 has about 2,500 spenders to read, 60 to 130 ms.
@@ -2444,7 +2449,8 @@ ran outside it. A time is the one that curl gives for each request, from
 its start to the end of its answer: their sum for requests one after the
 other on one connection, and the longest for requests at once. Cold:
 the pages are dropped before each measure, not before each request. The
-columns of the library repeat the table above.
+columns of the library repeat the table above as it was then: the
+unspent outputs take less time since 2026-12-05.
 
 | Question | Library, cold | HTTP, cold | Library, warm | HTTP, warm |
 |---|---|---|---|---|
@@ -2939,6 +2945,40 @@ from a height reads 3.2 MB of the list instead of 35 MB, and took 1 to
 spread of the runs. On mainnet, 100 outputs of the largest record from
 a height take 0.43 ms instead of 17, and 1.5 to 1.8 ms instead of 35 to
 37 cold ("Measured").
+
+**The unspent outputs from the index alone, since 2026-12-05.** Each
+unspent output of a page was read with its transaction from the node's
+block file, and the transaction decoded, for the index of the output,
+its script, and a check that the output pays the key and the amount of
+the record. The record gives the transaction, the place in the block
+and the amount of each output. The table of ids gives the id, and
+`txs.dat` where the outputs of the transaction start, with one read of
+each for a run of numbers near each other, a run at a time
+(`unspentsOf` of `Haskoin.Indexer.Settled.Addresses`); the script is
+the one of the address asked ("Why these choices"). The indexer before
+(09072ab) and after ran on testnet4 near height 164,900, inside 4 cores
+and 8 GiB, in turn A B B A. One request at a time, all the unspent
+outputs of 100 used addresses took 3.7 ms instead of 11.1
+(haskoin-store, in the first table of this part: 11), and 12.1 ms
+instead of 26.7 cold; 200,000 unspent outputs of the busiest address
+200 ms instead of 915 (haskoin-store: 835), and 178 ms instead of 728
+for the second. Under load with 1, 4 and 16 clients, the requests of
+100 addresses got 238, 363 and 329 answers a second instead of 88, 103
+and 98, at 8.9 to 9.9 ms of processor time an answer instead of 33 to
+35, and those of 100 outputs from a height 5,921 to 21,267 instead of
+1,940 to 2,830; the pages of 200,000 outputs, with 1 and 2 clients, 5.2
+and 5.9 a second instead of 1.2 and 1.4, at 0.25 to 0.26 s of processor
+time instead of 2.2 s, and the server stayed under 760 MiB resident
+instead of 1,021. The sync of a wallet answered 2.3 to 2.9 % more
+requests a second with 2.3 to 3.2 % less processor time: its unspent
+outputs took 1.2 ms instead of 1.8 at the median, and are about 5 % of
+its time. The other requests took the time of before, within the noise.
+All the answers had the same bytes: those of 1,000 requests for the
+unspent outputs of 63,694 addresses of every kind (P2TR, P2WPKH, P2WSH,
+P2SH, P2PKH), and those of the comparison with haskoin-store on
+regtest. On mainnet, the newest 200,000 unspent outputs of the largest
+record take 0.23 to 0.24 s instead of 0.76 to 0.82, and all its 1.5
+million 1.2 to 1.5 s instead of 6.1 to 9.9 ("Measured").
 
 **The turns of the questions, since 2026-12-04.** The gate of the
 server admitted 100 questions, and all of them ran at once. A timer for
@@ -3705,7 +3745,10 @@ afterwards.
     must come from the script after the token data, as haskoin-core does.
     The scanner kernel does not do this yet: it gives such an output no
     key. This is to be written before the indexer serves Bitcoin Cash,
-    because an index without these outputs must be built again.
+    because an index without these outputs must be built again. The
+    unspent outputs of an address give the script of the address
+    (`unspentsOf` of `Haskoin.Indexer.Settled.Addresses`), which has no
+    token data: on Bitcoin Cash they will need the script of each output.
 12. A pruned node is refused at the start. A node that was reindexed has
     its blocks at other places, with the same hashes. The first build sees
     it by the digest of the places in the marker of step 2 ("The build as
@@ -3855,6 +3898,26 @@ afterwards.
   with 8 bytes, there is about a 6% chance that two addresses of the chain
   share a key. A transaction is read and checked against its full id
   anyway, so 8 bytes are enough there.
+- **Why an unspent output is not checked against its transaction.**
+  Since 2026-12-05 an unspent output comes from the record of its
+  address, the table of ids and `txs.dat`, and its script is the one
+  that haskoin-core makes of the address asked. On the Bitcoin networks
+  that is, byte for byte, the script of every output whose key is the
+  key of the address: haskoin-core gives an address to one form of each
+  kind of script, with the shortest pushes, and no address, so no key,
+  to the same form with longer pushes. The check of each output against
+  its transaction, which read the transaction from the node's files,
+  compared the same 12 bytes of the key, so it could not see two scripts
+  of one key either. Such a pair takes about 2^48 attempts to someone
+  who chooses both scripts. The balance of the key is then the sum of
+  both, before and since. The unspent outputs of the second script came
+  with their own script and address, and now come with those of the
+  address asked. `hw` keeps only the coins of its own addresses, and
+  refuses an answer in which a coin has another script than its
+  transaction pays: before, it dropped those coins; now, it refuses the
+  answer. Its addresses are of one key of its own, so a pair with one of
+  them takes 2^96 attempts. A guard would carry more bytes of the
+  SHA-256 for each output in the address file.
 - **Why the spenders need a step of their own.** The undo data gives the
   script and the amount of a spent output, but not the number of the
   transaction that made it. Only the join of step 3 gives that number.

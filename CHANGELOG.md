@@ -195,3 +195,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   to 1,852 MiB in 90 s, while its answers a second fell from 283,000 to
   224,000. The server now makes a major collection every 10 seconds: the
   same load holds it at 330 MiB, with 283,000 answers a second to the end.
+- The unspent outputs of an address come from the index alone: the id
+  of each transaction from the table of ids, where its outputs start
+  from `txs.dat`, and the script from the address asked, with no read of
+  the node's block files. On testnet4 inside 4 cores, all the unspent
+  outputs of 100 addresses take 3.7 ms instead of 11.1 (haskoin-store:
+  11 ms), and a page of 200,000 unspent outputs 0.20 s instead of 0.91
+  (haskoin-store: 0.84 s), with 760 MiB resident at most instead of
+  1,021; with 1 to 16 clients the server answers 2.7 to 3.5 times as
+  many of these requests a second, with 27 to 29 % of the processor
+  time. On mainnet, all 1.5 million unspent outputs of the largest
+  address take 1.2 to 1.5 s instead of 6.1 to 9.9.
