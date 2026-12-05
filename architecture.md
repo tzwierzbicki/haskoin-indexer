@@ -3120,19 +3120,18 @@ MiB, and 553 MiB for the 18 s that a new block took, where it reached
 3,253 MiB before; it gave 289,000 answers a second in every 30 s, where
 it fell to 219,000 before. Each collection took 1 to 2 ms of processor
 time on testnet4, whose index the collector does not copy: its arrays
-are not made of pointers. On mainnet, the collector also copies the tip
-layer and the mempool layer, some 120 MB: about 40 ms a collection, by
-the 17 ms that a bare server took for 52 MB of small objects (an
-estimate). GHC's own major collection after 0.3 s without work frees the
-blocks after a burst: the collection every 10 seconds is for a load
-without a pause. Warp has no setting for these blocks, and a shorter
-timeout does not help: a dead block waits for a major collection all the
-same. `+RTS -A64m` left fewer blocks to the old generation (29 MiB after
-90 s), but took 470 MiB from the start and gave 16 % fewer answers. The
-fix belongs to recv: blocks taken in GHC's heap
-(`mallocPlainForeignPtrBytes`), where the collector counts them, kept
-the same load at 137 MiB and 285,000 answers a second, in a build with a
-patched recv.
+are not made of pointers. On mainnet, it also copies the mempool layer:
+6 to 7 ms a collection with the 32,256 transactions that mainnet's
+mempool held, and 30 ms with 150,000 (measured below). GHC's own major
+collection after 0.3 s without work frees the blocks after a burst: the
+collection every 10 seconds is for a load without a pause. Warp has no
+setting for these blocks, and a shorter timeout does not help: a dead
+block waits for a major collection all the same. `+RTS -A64m` left fewer
+blocks to the old generation (29 MiB after 90 s), but took 470 MiB from
+the start and gave 16 % fewer answers. The fix belongs to recv: blocks
+taken in GHC's heap (`mallocPlainForeignPtrBytes`), where the collector
+counts them, kept the same load at 137 MiB and 285,000 answers a second,
+in a build with a patched recv.
 
 The blocks that waited for a major collection, on testnet4, with
 `/health` asked on 16 connections at a fixed rate, or by 16 clients
@@ -3150,6 +3149,52 @@ syncs now and then leaves pauses, after which GHC's own collection frees
 them. Without a pause of 0.3 s, at 1,000 requests a second, they would
 reach 0.3 GiB in an hour, and 2.7 GiB at 10,000, unless a major
 collection came first.
+
+On mainnet, the collector copies the mempool layer, and almost nothing
+else. A throwaway program measured one major collection on 2026-12-05,
+inside 4 cores and 8 GB (`+RTS -N4`), over the index at height 978,084,
+the tip layer that the follower made of the next 100 blocks from the
+node's files, and mempool layers made of the transactions of the blocks
+below, each with the outputs that it spends (`addTx`, as the follower of
+the node does):
+
+| Live data | Pause | Processor time | Copied |
+|---|---|---|---|
+| The index alone, 502 MB | 0.3 to 0.9 ms | 0.4 to 1.0 ms | 0.1 MB |
+| With a tip layer of 100 blocks, 576 MB | 0.6 to 3.4 ms | 0.8 to 4.2 ms | 1.4 MB |
+| With a mempool of 32,256 transactions, 615 MB | 5.8 to 7.4 ms | 18 to 22 ms | 39 MB |
+| With a mempool of 150,000 transactions, 784 MB | 30 to 35 ms | 112 to 119 ms | 199 MB |
+
+The tip layer is made of arrays without pointers, which GHC keeps as
+large objects and does not copy: a tip of 243 blocks copied the same 1.4
+MB. The mempool layer is made of maps of small objects, some 1.3 KB a
+transaction; 32,256 transactions are what mainnet's mempool held when
+the follower of the node was measured ("Measured on mainnet" of "The
+mempool and the node"). A load makes more major collections than the one
+every 10 seconds: what the answers in progress hold at a minor
+collection fills the old generation. Under 8 threads that asked 100
+whole transactions for 30 s, the library of 2026-12-05, which reads each
+transaction in a thread of its own, made 131 major collections with
+32,256 transactions in the mempool and 94 with 150,000, and the
+collector took 20 and 26 % of the processor time. The same transactions
+read one by one in each thread made 26, and the collector took 6 % (the
+table of "Why the runtime keeps its default options").
+
+Two ways cut the pause, measured the same way. The non-moving collector
+(`+RTS -xn`) paused 0.2 to 0.7 ms at both sizes, and the load gave 1 to
+4 % fewer answers, but its heap held 1,579 MiB in place of 1,286 with
+32,256 transactions, and 3,228 MiB in place of 1,982 with 150,000. The
+mempool layer in a compact region (`GHC.Compact`), which the collector
+does not copy, paused 1 to 5 ms with 32,256 transactions and 4 to 6 ms
+with 150,000, and the load at 150,000 gave 551 answers a second in place
+of 495; the region took 14 and 102 ms of one core to make (48 and 267
+MB). A region is made once and not changed: the layer would have to be
+made again into one now and then, the new transactions staying in the
+heap until then. A region also refuses pinned bytes, which the mempool's
+`Network` holds (its user agent and the scripts of its genesis
+transaction): the region would hold the maps, not the network. Neither
+is done: the pause of the mempool that mainnet holds is a few
+milliseconds.
 
 ## The code
 
@@ -4011,6 +4056,52 @@ cores by default (`--cores`), where `-qn4` is what the runtime does
 anyway, and `-qg` is slower: so the defaults stay. A server that is given
 many cores, and whose folds matter more than its reads of many
 transactions, can take `+RTS -qn4`.
+
+On 2026-12-05 the size of the stack chunks (`-kc`, 32 KiB by
+default), a larger allocation area (`-A`, 4 MiB a core by default),
+two threads of collection (`-qn2`) and the non-moving collector
+(`-xn`) were measured too: on a server of testnet4 inside 4 cores and
+8 GB, 8 connections for 10 s on each question, two runs of the
+defaults; and on mainnet with the throwaway program of "Against
+haskoin-store" (the index, a tip layer of 100 blocks, a mempool of
+32,256 transactions), 8 threads that asked 100 whole transactions for
+30 s with the collection every 10 seconds, through the library of the
+day, which reads each transaction in a thread of its own, then one by
+one in each thread, with no fork:
+
+| Answers a second | Default | `-kc4k` | `-A16m` | `-qn2` | `-xn` |
+|---|---|---|---|---|---|
+| testnet4, the sync of a wallet | 1,949 and 1,937 | 1,967 | 1,809 | 1,755 | 1,783 |
+| testnet4, 100 transactions whole | 422 and 422 | 461 | 464 | 381 | 398 |
+| testnet4, one transaction whole | 30,957 and 30,602 | 31,798 | 31,328 | 30,895 | 29,556 |
+| testnet4, `/health` | 258,575 and 260,774 | 259,206 | 214,532 | 234,054 | 251,113 |
+| testnet4, the transactions of an address | 25,320 and 25,100 | 25,140 | 21,383 | 24,750 | 24,724 |
+| testnet4, the balances of 100 addresses | 2,291 and 2,295 | 2,301 | 1,940 | 2,241 | 2,185 |
+| testnet4, resident memory | 183 to 226 MiB | 168 to 209 MiB | 245 to 287 MiB | 183 to 191 MiB | 210 to 252 MiB |
+| mainnet, 100 transactions, a thread for each | 541 to 549 | 651 and 654 | 653 and 657 | 445 | 527 |
+| mainnet, 100 transactions, one by one | 1,068 and 1,069 | 1,022 | 1,017 | 1,024 | |
+
+A smaller chunk of stack gains only where a thread is forked for each
+transaction: such a thread outgrows its first stack of 1 KiB and takes a
+chunk of 32 KiB. With `-kc4k`, one transaction whole allocated 227 KB in
+place of 312, and 100 transactions 20 MB in place of 27; but `/health`,
+whose answer forks nothing, allocated the same 64.8 KB, so that Warp's
+own threads gain nothing, and the transactions read one by one were 4 %
+slower. A larger allocation area gains on the same threads, but slowed
+`/health`, the transactions of an address and the balances by 15 to 18 %
+on testnet4, the sync of a wallet by 7 %, and the transactions read one
+by one by 5 % on mainnet (`-A8m`: 1,052); it also costs its size on each
+core that the runtime starts with: a server started on 24 cores (`+RTS
+-N24`, as the program does on such a machine) held 313 MiB with `-A16m`
+in place of 184. Two threads of collection and the non-moving collector
+were slower or the same everywhere, and the second holds more memory
+("Against haskoin-store"). A smaller growth of the old generation
+(`-F1.5`) held 1,018 MiB on mainnet in place of 1,286, for 1.5 % fewer
+answers, but made twice as many major collections, whose cost grows with
+the mempool. So the defaults stay: what the forks of the transactions
+cost is for the code to remove. Neither `-n` (chunks of a large
+allocation area) nor `-I` (the collection after 0.3 s without work,
+which frees Warp's blocks after a burst) was measured.
 
 ## Decisions for you
 

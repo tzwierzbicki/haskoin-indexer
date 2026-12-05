@@ -40,6 +40,16 @@ node sends in each case is in `test/data/sequence/README.md`.
 - `hw` with no proxy: `claude-notes/hw.md`; `/health` fails until the
   whole mempool is read.
 
+## The collector on mainnet
+
+- One major collection over mainnet's live data, without the program: a
+  throwaway that opens the read-only index through a folder of links to
+  its files (the follower writes only `follower/` there, if it does not
+  fold), and fills a mempool with `addTx` from settled blocks' answers.
+- `compact` of a mempool layer fails ("cannot compact pinned objects"):
+  its `Network` holds pinned bytes (`userAgent`, `genesisTx`). Measure on
+  `btc` with an empty user agent and a genesis transaction of no script.
+
 ## A trial on testnet4
 
 - A fold within the hour: `first-build BLOCKS DIR --network btctest4
