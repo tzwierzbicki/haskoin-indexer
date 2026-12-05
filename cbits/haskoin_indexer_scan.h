@@ -448,8 +448,11 @@ struct haskoin_indexer_scan_whole_id {
 /* Bytes of a number of 32 bits in a record of a bucket file. */
 #define HASKOIN_INDEXER_SCAN_NUMBER 4
 
+/* Bytes of the index of an input in a spend record. */
+#define HASKOIN_INDEXER_SCAN_INPUT 2
+
 /*
- * An input that spends an output: which output, and who spends it. 20
+ * An input that spends an output: which output, and who spends it. 22
  * bytes, with no gap between the fields, and each number with its most
  * significant byte first. The next step finds the number of the output
  * from the height and the start of the id: the first 12 bytes are its
@@ -466,6 +469,13 @@ struct haskoin_indexer_scan_spend {
     uint8_t output[HASKOIN_INDEXER_SCAN_NUMBER];
     /* the number of the transaction of the input */
     uint8_t spender[HASKOIN_INDEXER_SCAN_NUMBER];
+    /* The index of the input among the inputs of its transaction. A
+     * transaction of a block of the chain has fewer than 24,391 inputs:
+     * Bitcoin Core refuses a block with more than 1,000,000 bytes
+     * without the witnesses, and an input has 41 of them at least. The
+     * index of an input past 65,535 would lose its high bits, in a block
+     * that the merkle root then refuses. */
+    uint8_t input[HASKOIN_INDEXER_SCAN_INPUT];
 };
 
 /*

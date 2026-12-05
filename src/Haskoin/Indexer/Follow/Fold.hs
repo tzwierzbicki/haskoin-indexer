@@ -58,9 +58,10 @@
 --
 -- A reader of the manifest before that reads a spender while the fold
 -- writes it gets no spender, also from a read that sees part of the
--- write: the 4 bytes were @ffffffff@, and any mix of these bytes with
--- those of the new number is at least that number, at or above the count
--- of transactions of that manifest.
+-- write: the 4 bytes of the number were @ffffffff@, and any mix of these
+-- bytes with those of the new number is at least that number, at or
+-- above the count of transactions of that manifest. The 2 bytes of the
+-- input of such a record are not looked at.
 --
 -- A reader of the index before a fold keeps it open, with its recent
 -- files, until it ends: a file that is deleted while it is open stays on
@@ -103,7 +104,7 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..), encodeEntry, entrySize)
 import Haskoin.Indexer.Files.IdTable (idRecordSize)
 import Haskoin.Indexer.Files.Manifest (FileName, GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, fileNameText, manifestPath)
 import Haskoin.Indexer.Files.Sorted (FirstKeys, concatKeys, cutFixed, cutKeyed, cutsOf, fileStart, keysEnd, loadKeys, mergeFixed, partKeys, seamEnd, storedKeys)
-import Haskoin.Indexer.Files.Spenders (encodeSpender, spenderSize)
+import Haskoin.Indexer.Files.Spenders (SpendingInput, encodeSpender, spenderSize)
 import Haskoin.Indexer.Files.Txids (txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Files.Txs (encodeTxPlace, txPlaceSize)
 import Haskoin.Indexer.Files.UndoGroups (encodeUndoGroup, undoGroupSize)
@@ -232,7 +233,7 @@ foldBlocks folder before partBytes taken tell = runExceptT $ do
 -- | The spenders of the outputs of a fold, from the first output of the
 -- fold to the count of outputs after it: the spender that the fold gives
 -- an output, or none. The pairs are in the order of the outputs.
-newSpenders :: Word64 -> Word64 -> [(Word64, Word32)] -> ByteString
+newSpenders :: Word64 -> Word64 -> [(Word64, SpendingInput)] -> ByteString
 newSpenders from to spent = BS.concat (go from spent)
   where
     go output pairs
@@ -328,7 +329,7 @@ replaceEnd path at bytes =
 -- ('readAhead'): most are pages of old blocks that are not in its cache,
 -- and a fold of 144 blocks writes the spenders of 330,000 to 437,000
 -- outputs in place.
-writeInPlace :: FilePath -> [(Word64, Maybe Word32)] -> IO ()
+writeInPlace :: FilePath -> [(Word64, Maybe SpendingInput)] -> IO ()
 writeInPlace path spent = do
   withFd path ReadOnly $ \descriptor ->
     readAhead descriptor spenderSize [spenderSize * fromIntegral output | (output, _) <- spent]

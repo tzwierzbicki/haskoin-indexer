@@ -59,7 +59,7 @@ import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx, holdsTx)
 import Haskoin.Indexer.Files.IdTable (readIds)
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
-import Haskoin.Indexer.Files.Spenders (readSpenders)
+import Haskoin.Indexer.Files.Spenders (SpendingInput, readSpenders)
 import Haskoin.Indexer.Files.Txids (candidates, txidSize)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix, TxPlace)
@@ -93,9 +93,10 @@ data Confirmed = Confirmed
     -- caller gives numbers of the chain only.
     ids :: [Word32] -> Lookup [TxHash],
     -- | The spenders of outputs, from the one of this output number, so
-    -- many of them: a transaction number, or 'Nothing' for an output that
-    -- no transaction of the chain spends.
-    spenders :: Word64 -> Int -> Lookup [Maybe Word32],
+    -- many of them: the number of the transaction and the index of its
+    -- input, or 'Nothing' for an output that no transaction of the chain
+    -- spends.
+    spenders :: Word64 -> Int -> Lookup [Maybe SpendingInput],
     -- | The numbers of the transactions whose id starts with these 8
     -- bytes, newest first. The caller compares the whole id.
     txids :: IdPrefix -> Lookup [Word32],

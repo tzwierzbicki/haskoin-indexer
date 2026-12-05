@@ -5,10 +5,11 @@
 -- 20. Outputs 8 to 15 are byte 1 of the bits, which no other range
 -- shares. Outputs 3 to 7 are in byte 0 with outputs 0 to 2 of the range
 -- before, and outputs 16 to 20 in byte 2 with outputs 21 to 23 of the
--- range after.
+-- range after. A record of the file of spenders is 6 bytes: the number
+-- of the spender in 4, then the index of its input in 2.
 module Haskoin.Indexer.Build.UnspentBitsSpec (spec) where
 
-import Data.Word (Word32, Word8)
+import Data.Word (Word8)
 import Foreign.Marshal.Array (peekArray, withArray)
 import Haskoin.Indexer.Build.UnspentBits
 import Test.Hspec
@@ -44,21 +45,27 @@ spec = do
       marked 3 (part [3, 7, 16]) [0x01, 0x00, 0x80] `shouldReturn` (3, [0x89, 0x00, 0x81])
     it "sets every bit of a range that has no byte of its own: outputs 3 to 6, of which 4 has a spender" $
       -- Bits 3, 5 and 6 = 68
-      marked 3 [none, 7, none, none] [0, 0] `shouldReturn` (3, [0x68, 0])
+      marked 3 [none, spender, none, none] [0, 0] `shouldReturn` (3, [0x68, 0])
+    it "takes an output for spent when the index of its input is ffff: only the 4 bytes of the number say none" $
+      -- Output 4 has spender 7 by input 65535. Bits 3, 5 and 6 = 68
+      marked 3 [none, [7, 0, 0, 0, 0xff, 0xff], none, none] [0, 0] `shouldReturn` (3, [0x68, 0])
 
   describe "packUnspent and markUnspent" $
     it "set together one bit for each output of a range that has no spender, and count them: 6 of 18" $
-      withArray (part [3, 7, 8, 10, 16, 20]) (\spenders -> withArray [0, 0, 0 :: Word8] (\bits -> (,,) <$> packUnspent spenders 3 18 bits <*> markUnspent spenders 3 18 bits <*> peekArray 3 bits))
+      withArray (concat (part [3, 7, 8, 10, 16, 20])) (\spenders -> withArray [0, 0, 0 :: Word8] (\bits -> (,,) <$> packUnspent spenders 3 18 bits <*> markUnspent spenders 3 18 bits <*> peekArray 3 bits))
         -- Byte 1: bits 0 and 2 = 05
         `shouldReturn` (2, 4, [0x88, 0x05, 0x11])
   where
-    none = 0xffffffff :: Word32
+    -- The record of no spender, and the one of input 0 of transaction 7
+    none, spender :: [Word8]
+    none = replicate 6 0xff
+    spender = [7, 0, 0, 0, 0, 0]
     -- The part of the outputs 3 to 20, where these outputs have no
-    -- spender and each other one has transaction 7
-    part unspent = [if output `elem` unspent then none else 7 | output <- [3 .. 20 :: Int]]
-    packed, marked :: Int -> [Word32] -> [Word8] -> IO (Int, [Word8])
+    -- spender and each other one has input 0 of transaction 7
+    part unspent = [if output `elem` unspent then none else spender | output <- [3 .. 20 :: Int]]
+    packed, marked :: Int -> [[Word8]] -> [Word8] -> IO (Int, [Word8])
     packed = with packUnspent
     marked = with markUnspent
-    with set first spenders bytes =
-      withArray spenders $ \memory -> withArray bytes $ \bits ->
-        (,) <$> set memory first (length spenders) bits <*> peekArray (length bytes) bits
+    with set first records bytes =
+      withArray (concat records) $ \memory -> withArray bytes $ \bits ->
+        (,) <$> set memory first (length records) bits <*> peekArray (length bytes) bits

@@ -46,14 +46,17 @@
  * The join. haskoin_indexer_spend_join goes through spend records of
  * HASKOIN_INDEXER_SPEND_RECORD bytes, as the scanner writes them
  * (struct haskoin_indexer_scan_spend: the height, the 8 bytes of the id,
- * the index of the output and the number of the spender, each number
- * with its most significant byte first). For each, it finds the
- * transaction with these 8 bytes whose first output is one of the block
- * of that height, and writes the number of the spender at the rank of
- * the output in "part": 4 bytes for each output of the range, least
- * significant first, which hold HASKOIN_INDEXER_SPEND_NONE, ffffffff,
- * for an output that no record spent yet. It checks every record, and
- * stops at the first one that is wrong.
+ * the index of the output, the number of the spender and the index of
+ * its input, each number with its most significant byte first). For
+ * each, it finds the transaction with these 8 bytes whose first output
+ * is one of the block of that height, and writes the spender at the rank
+ * of the output in "part", as the file of spenders has it:
+ * HASKOIN_INDEXER_SPEND_SPENDER bytes for each output of the range, the
+ * number of the spender in 4 and the index of its input in 2, least
+ * significant first. The 4 bytes of the number hold
+ * HASKOIN_INDEXER_SPEND_NONE, ffffffff, for an output that no record
+ * spent yet. It checks every record, and stops at the first one that is
+ * wrong.
  *
  * Twins. Two transactions of one block with the same 8 bytes of id are
  * twins: the record does not say which one is spent. The index marks
@@ -97,7 +100,11 @@
 #define HASKOIN_INDEXER_SPEND_SLOT 16
 
 /* Bytes of a spend record. */
-#define HASKOIN_INDEXER_SPEND_RECORD 20
+#define HASKOIN_INDEXER_SPEND_RECORD 22
+
+/* Bytes of the record of an output in the part of a range: the number of
+ * its spender and the index of the input. */
+#define HASKOIN_INDEXER_SPEND_SPENDER 6
 
 /* What the part of a range holds for an output with no spender. */
 #define HASKOIN_INDEXER_SPEND_NONE 0xffffffffu
@@ -172,8 +179,8 @@ int haskoin_indexer_spend_index(
  * "first_height" is the height of the first block of the range, and
  * "output_starts" and "block_count" are those that the table was filled
  * with. "chain_txs" is the count of the transactions of the whole chain:
- * the number of a spender is below it. "part" has 4 bytes for each
- * output of the range.
+ * the number of a spender is below it. "part" has
+ * HASKOIN_INDEXER_SPEND_SPENDER bytes for each output of the range.
  *
  * Sets "done" to the count of the records that were placed, which are
  * the first ones. "records" may be NULL when "count" is 0. The records

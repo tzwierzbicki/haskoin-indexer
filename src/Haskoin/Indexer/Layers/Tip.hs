@@ -87,6 +87,7 @@ import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Address.Build (fundingSize)
 import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), holdsTx)
+import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Files.Txids (txidSize)
 import Haskoin.Indexer.Layers.Packed
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
@@ -312,14 +313,14 @@ tipIds tip = snd . mapAccumL idOf Nothing
 -- | The spenders that the layer gives outputs, from the one of this
 -- number, so many of them: 'Nothing' for an output that no block of the
 -- layer spends.
-tipSpenders :: Tip -> Word64 -> Int -> [Maybe Word32]
+tipSpenders :: Tip -> Word64 -> Int -> [Maybe SpendingInput]
 tipSpenders tip first count
   | count <= 0 = []
   | otherwise = walk first spent
   where
     end = first + fromIntegral count
     -- The spent outputs from the first one, rising, as the records are
-    spent = [(numberAt 0 8 record, numberAt 8 4 record) | record <- recordsFrom (bigEndian first) tip.spenders]
+    spent = [(numberAt 0 8 record, SpendingInput {tx = numberAt 8 4 record, input = numberAt 12 2 record}) | record <- recordsFrom (bigEndian first) tip.spenders]
     bigEndian = BL.toStrict . toLazyByteString . word64BE
     -- Each output and the spent outputs from it, in one walk of both: a
     -- block of thousands of outputs asks for all of them at once

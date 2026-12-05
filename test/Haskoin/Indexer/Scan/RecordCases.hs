@@ -125,12 +125,12 @@ recordsAgainstTheNode scan = do
     it "gives each transaction the whole id that the node gives, in the reverse order of the bytes that the node prints" $
       everyBlock scan $ \node _ scanned ->
         VS.toList scanned.wholeIds `shouldBe` map (WholeId . toShort . BS.reverse . hex . (.txid)) node.transactions
-    it "gives each input but the one of the coinbase a spend record: the output that it spends, the height that the node gives for that output, and the number of the transaction" $
+    it "gives each input but the one of the coinbase a spend record: the output that it spends, the height that the node gives for that output, the number of the transaction and the index of the input" $
       everyBlock scan $ \node asked scanned ->
         VS.toList scanned.spends
-          `shouldBe` [ SpendRecord (idPrefix txid) (fromIntegral spent.height) (fromIntegral vout) number
+          `shouldBe` [ SpendRecord (idPrefix txid) (fromIntegral spent.height) (fromIntegral vout) number input
                      | (number, tx) <- numbered asked node,
-                       NodeInput {txid = Just txid, vout = Just vout, prevout = Just spent} <- tx.inputs
+                       (input, NodeInput {txid = Just txid, vout = Just vout, prevout = Just spent}) <- zip [0 ..] tx.inputs
                      ]
     it "gives a funding record to each output that the node gives an address, and to no other, with its rank among the outputs of its block" $
       everyBlock scan $ \node asked scanned ->
@@ -211,7 +211,7 @@ recordsAgainstTheNode scan = do
                     "81ddd31c3061f5ff5b8e9a80eb698a2515aa1fbbfbeca155606a1bbef212f697"
                   ],
               -- Output 0 of the coinbase of block 1
-              spends = VS.fromList [SpendRecord "a91df09c9aacb4d6" 1 0 122],
+              spends = VS.fromList [SpendRecord "a91df09c9aacb4d6" 1 0 122 0],
               -- Outputs 1, 2 and 3 of transaction 122 pay to a public
               -- key, to nobody and to a bare multisig script. The
               -- coinbase has one output, at position 0 of the block, so
@@ -232,13 +232,13 @@ recordsAgainstTheNode scan = do
     it "gives an output that its own block made the height of that block: three of the four that block 127 spends" $ do
       -- Transactions 141 to 144 of the chain. Transaction 143 spends
       -- output 0 of transaction 142, and transaction 144 spends output 0
-      -- of 143 and output 1 of 142.
+      -- of 143 by its input 0 and output 1 of 142 by its input 1.
       Just scanned <- scan <$> askedAt 127
       VS.toList scanned.spends
-        `shouldBe` [ SpendRecord "99ffe6fd59565bfe" 21 0 142,
-                     SpendRecord "f697acc97c05d5b2" 127 0 143,
-                     SpendRecord "ee8f04151c41ae6b" 127 0 144,
-                     SpendRecord "f697acc97c05d5b2" 127 1 144
+        `shouldBe` [ SpendRecord "99ffe6fd59565bfe" 21 0 142 0,
+                     SpendRecord "f697acc97c05d5b2" 127 0 143 0,
+                     SpendRecord "ee8f04151c41ae6b" 127 0 144 0,
+                     SpendRecord "f697acc97c05d5b2" 127 1 144 1
                    ]
     it "gives no history record to the input of block 127 that spends an output that pays to a public key" $ do
       -- The first input of transaction 144
@@ -260,10 +260,10 @@ recordsAgainstTheNode scan = do
     it "gives one history record for the four inputs of tx 1 of block 204: three spend an output that pays to a public key, which the undo data has in forms 2, 4 and 5" $ do
       Just scanned <- scan <$> askedAt 204
       (VS.toList scanned.spends, VS.toList scanned.histories)
-        `shouldBe` ( [ SpendRecord "f6de415fd3def450" 70 0 483,
-                       SpendRecord "dfcdac8a3dd27d39" 71 0 483,
-                       SpendRecord "b398b00a9f0af7af" 123 0 483,
-                       SpendRecord "cd1c7d254ec0328e" 123 0 483
+        `shouldBe` ( [ SpendRecord "f6de415fd3def450" 70 0 483 0,
+                       SpendRecord "dfcdac8a3dd27d39" 71 0 483 1,
+                       SpendRecord "b398b00a9f0af7af" 123 0 483 2,
+                       SpendRecord "cd1c7d254ec0328e" 123 0 483 3
                      ],
                      [HistoryRecord "d348adb1a5aab5aa8c20b815" 483]
                    )
@@ -291,6 +291,10 @@ recordsAgainstTheNode scan = do
     it "gives 161 history records for the 280 inputs of tx 1 of block 130, and its fee of 54,321 satoshis" $ do
       Just scanned <- scan <$> askedAt 130
       (scanned.totals.spendCount, scanned.totals.historyCount, scanned.totals.fees) `shouldBe` (280, 161, 54321)
+    it "gives the last of the 280 inputs of tx 1 of block 130, transaction 149, the index 279, past what 1 byte holds" $ do
+      -- It spends output 280 of fd2fe552...8fd87402, of block 126
+      Just scanned <- scan <$> askedAt 130
+      VS.last scanned.spends `shouldBe` SpendRecord "0274d88f73655112" 126 280 149 279
 
 -- | The transactions of a block with their numbers in the chain.
 numbered :: Asked -> NodeBlock -> [(Word32, NodeTx)]

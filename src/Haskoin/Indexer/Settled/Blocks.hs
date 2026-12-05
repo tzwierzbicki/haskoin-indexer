@@ -80,7 +80,7 @@ import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Data (BlockData (..), TxData)
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxOut (..))
+import Haskoin.Transaction.Common (Tx (..), TxHash, TxOut (..))
 import Text.Printf (printf)
 
 -- | Which ids of transactions a block lists.
@@ -209,12 +209,12 @@ blockTxs confirmed height = case confirmed.entryAt height of
         -- outputs cost 40 ms
         spenderOf = V.fromList numbers
         spent =
-          [ ((found.position, at), (OutPoint found.txid at, spender))
+          [ ((found.position, at), spender)
           | found <- txs,
-            (at, Just spender) <- zip [0 ..] (V.toList (V.take (length found.tx.outputs) (V.drop (fromIntegral found.firstOutput) spenderOf)))
+            (at, Just spender) <- zip [0 :: Int ..] (V.toList (V.take (length found.tx.outputs) (V.drop (fromIntegral found.firstOutput) spenderOf)))
           ]
-    spenders <- spendersFrom confirmed (\number -> IntMap.lookup (fromIntegral number) byNumber) (map snd spent)
-    let spendersOfTx = IntMap.fromListWith IntMap.union [(fromIntegral position, IntMap.singleton (fromIntegral at) spender) | ((position, at), spender) <- zip (map fst spent) spenders]
+    spenders <- spendersFrom confirmed (\number -> (\found -> found.txid) <$> IntMap.lookup (fromIntegral number) byNumber) (map snd spent)
+    let spendersOfTx = IntMap.fromListWith IntMap.union [(fromIntegral position, IntMap.singleton at spender) | ((position, at), spender) <- zip (map fst spent) spenders]
     pure (Just [(found.txid, settledTxData found prevsOfTx (IntMap.findWithDefault IntMap.empty (fromIntegral found.position) spendersOfTx)) | (found, prevsOfTx) <- zip txs prevs])
   where
     restore found stored

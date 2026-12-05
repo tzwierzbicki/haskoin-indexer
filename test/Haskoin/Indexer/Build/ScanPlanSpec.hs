@@ -23,10 +23,10 @@ spec = do
       -- sum(b["size"] for b in c). The files that take the most are
       -- blk00002.dat and rev00002.dat, read up to 65,451 and 14,000
       -- (files.json): 79,451. The scan that holds the most is the one of
-      -- blk00000.dat: 55,567 + 6,253 bytes of files, 15,860,832 of
+      -- blk00000.dat: 55,567 + 6,253 bytes of files, 16,055,952 of
       -- arrays (PlanSpec) and 1,024 for each of its 128 blocks, 131,072
       chainSize (firstTxNumbers chain) (filesOfChain chain)
-        `shouldBe` ChainSize {blocks = 241, transactions = 530, blockBytes = 232973, largestFile = 79451, largestScan = 16053724}
+        `shouldBe` ChainSize {blocks = 241, transactions = 530, blockBytes = 232973, largestFile = 79451, largestScan = 16248844}
 
   describe "estimateRecords" $
     it "estimates 4,600 inputs and 5,200 outputs for each million bytes of blocks, a funding record for each output and a history record for each input" $
@@ -35,48 +35,48 @@ spec = do
 
   describe "planScan" $ do
     -- What a later task sorts, by the estimate: 28 × 4.16 + 16 × 3.68 =
-    -- 175.36 GB of keys, 16 × 1.5 + 4 × 4.16 + 20 × 3.68 = 114.24 GB for
+    -- 175.36 GB of keys, 16 × 1.5 + 6 × 4.16 + 22 × 3.68 = 129.92 GB for
     -- the ranges, and 12 × 1.5 = 18 GB of ids. What is held once: a bit
     -- for each output, 520 MB, and 256 bytes for each block, 256 MB.
-    it "gives 4 processors with 5 GB buckets of half of 1,056 MB: 333 of keys, 217 ranges and 35 of ids" $ do
+    it "gives 4 processors with 5 GB buckets of half of 1,056 MB: 333 of keys, 247 ranges and 35 of ids" $ do
       -- (5,000 - 520 - 256) / 4 = 1,056 MB for a task. Twice 175,360
-      -- / 1,056 = 332.1, twice 114,240 / 1,056 = 216.4, twice 18,000 /
+      -- / 1,056 = 332.1, twice 129,920 / 1,056 = 246.1, twice 18,000 /
       -- 1,056 = 34.1
       let plan = planScan (Machine 4 5000000000 1024) mainnet evenBlocks
-      (plan.keyBuckets, VU.length plan.heightRanges, plan.idBuckets) `shouldBe` (333, 217, 35)
+      (plan.keyBuckets, VU.length plan.heightRanges, plan.idBuckets) `shouldBe` (333, 247, 35)
     it "gives 4 processors with 5 GB 4 scans, 4 readers, 8 files in memory and buffers of 256 kB" $ do
-      -- 883 bucket files. 4 scans of 190 MB and 4 more files of 170 MB
-      -- are 1,440 MB, and 3,532 buffers of 256 kB are 926 MB
+      -- 913 bucket files. 4 scans of 190 MB and 4 more files of 170 MB
+      -- are 1,440 MB, and 3,652 buffers of 256 kB are 957 MB
       let plan = planScan (Machine 4 5000000000 1024) mainnet evenBlocks
       (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (4, 4, 8, 262144)
-    it "says that this plan holds 2,686,328,064 bytes" $
+    it "says that this plan holds 2,717,785,344 bytes" $
       -- 52 bytes for each of 1,000,000 blocks, 268,435,456 of the
-      -- collector, 4 scans of 190,000,000 with 883 buffers of 262,144
+      -- collector, 4 scans of 190,000,000 with 913 buffers of 262,144
       -- each, and 4 files of 170,000,000: 52,000,000 + 268,435,456 + 4 ×
-      -- (190,000,000 + 231,473,152) + 680,000,000
-      planMemory (planScan (Machine 4 5000000000 1024) mainnet evenBlocks) mainnet `shouldBe` 2686328064
-    it "starts the ranges of heights of a chain of blocks of 1,500 transactions each 4,608.3 blocks" $
-      -- 1,000,000 blocks in 217 ranges
-      VU.toList (VU.take 4 (planScan (Machine 4 5000000000 1024) mainnet evenBlocks).heightRanges) `shouldBe` [0, 4609, 9217, 13825]
+      -- (190,000,000 + 239,337,472) + 680,000,000
+      planMemory (planScan (Machine 4 5000000000 1024) mainnet evenBlocks) mainnet `shouldBe` 2717785344
+    it "starts the ranges of heights of a chain of blocks of 1,500 transactions each 4,048.6 blocks" $
+      -- 1,000,000 blocks in 247 ranges
+      VU.toList (VU.take 4 (planScan (Machine 4 5000000000 1024) mainnet evenBlocks).heightRanges) `shouldBe` [0, 4049, 8098, 12146]
     it "gives 24 processors with 40 GB 215 buckets of keys, and 192 ranges and buckets of ids: 8 for each processor" $ do
       -- (40,000 - 776) / 24 = 1,634.3 MB for a task. Twice 175,360 /
-      -- 1,634.3 = 214.6. Twice 114,240 / 1,634.3 = 139.8 and twice
+      -- 1,634.3 = 214.6. Twice 129,920 / 1,634.3 = 159.0 and twice
       -- 18,000 / 1,634.3 = 22.03, both below 8 × 24 = 192
       let plan = planScan (Machine 24 40000000000 1024) mainnet evenBlocks
       (plan.keyBuckets, VU.length plan.heightRanges, plan.idBuckets) `shouldBe` (215, 192, 192)
     it "gives 24 processors with 40 GB 24 scans, 24 readers, 48 files in memory and buffers of 256 kB" $ do
       let plan = planScan (Machine 24 40000000000 1024) mainnet evenBlocks
       (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (24, 24, 48, 262144)
-    it "cuts the buckets of 4 processors with 2 GB down to the 944 files that a process of 1,024 open files has left: 356 of keys twice, and 231 ranges" $ do
+    it "cuts the buckets of 4 processors with 2 GB down to the 944 files that a process of 1,024 open files has left: 344 of keys twice, and 255 ranges" $ do
       -- (2,000 - 776) / 4 = 306 MB for a task. Twice 175,360 / 306 =
-      -- 1,146.1 and twice 114,240 / 306 = 746.7: 1,147 and 747, which
-      -- are 2 × 1,147 + 747 = 3,041 files. 1,024 - 4 × 4 - 64 = 944 are
-      -- left: 1,147 × 944 / 3,041 = 356.05 and 747 × 944 / 3,041 = 231.9
+      -- 1,146.1 and twice 129,920 / 306 = 849.2: 1,147 and 850, which
+      -- are 2 × 1,147 + 850 = 3,144 files. 1,024 - 4 × 4 - 64 = 944 are
+      -- left: 1,147 × 944 / 3,144 = 344.4 and 850 × 944 / 3,144 = 255.2
       let plan = planScan (Machine 4 2000000000 1024) mainnet evenBlocks
-      (plan.keyBuckets, VU.length plan.heightRanges, bucketFiles plan) `shouldBe` (356, 231, 943)
+      (plan.keyBuckets, VU.length plan.heightRanges, bucketFiles plan) `shouldBe` (344, 255, 943)
     it "does not cut the buckets of the same machine when the process may open 4,096 files" $ do
       let plan = planScan (Machine 4 2000000000 4096) mainnet evenBlocks
-      (plan.keyBuckets, VU.length plan.heightRanges) `shouldBe` (1147, 747)
+      (plan.keyBuckets, VU.length plan.heightRanges) `shouldBe` (1147, 850)
     it "gives 4 processors with 2 GB smaller buffers, of 63,511 bytes, and keeps 8 files in memory" $ do
       -- 52,000,000, 268,435,456 of the collector, 4 scans of 190,000,000
       -- and 4 files of 170,000,000 are 1,760,435,456: 239,564,544 bytes

@@ -29,16 +29,20 @@
 -- The whole ids are in the node's files, and nowhere in the files of
 -- the build. So the step reads two blocks again for such a record: the
 -- block that made the output, for the whole id of each of its
--- transactions, and the block of the spender, for the whole id that its
--- input names. 'twinsNamed' is the pure part: from the two, the
--- transactions that the record can mean, as a rule one.
+-- transactions, and the block of the spender, for the whole id that the
+-- input of the record names. 'twinsNamed' is the pure part: from the
+-- two, the transactions that the record can mean, one when the block is
+-- one that a node accepts.
 --
--- They are several when the spender has an input for the same index of
--- each of the twins. It then has a record for each, and the records are
--- the same bytes: the first one takes the first twin, and the next one
--- the next twin that has no spender yet. 'spentTwin' is that choice,
--- pure as well: the step reads the spender that each twin has, then
--- writes where the choice says.
+-- They are several only in a block that holds one transaction twice,
+-- which spends its outputs twice: the first record takes the first copy,
+-- and the next one the next copy that has no spender yet. 'spentTwin' is
+-- that choice, pure as well: the step reads the spender that each twin
+-- has, then writes where the choice says. Before the record held the
+-- index of its input, the twins were several also when one spender had
+-- an input for each of them, and two records of the same bytes took them
+-- in turn: the file of spenders now holds the input, which must be the
+-- one that spends the twin.
 --
 -- This costs two reads and two decodings of a block for each record,
 -- which is a thousand times the cost of a record of the join. It is
@@ -69,8 +73,8 @@ data Twin = Twin
 
 -- | The transactions that a spend record can mean, in the order of
 -- their block: those of the block that made the output whose whole id
--- is the one of an input of the spender that has the start of id and
--- the index of the record.
+-- is the one that the input of the record names, when that input has the
+-- start of id and the index of output of the record.
 --
 -- The arguments are the record, the block at the height of the record,
 -- and the transaction with the number of its spender. No transaction
@@ -82,7 +86,7 @@ twinsNamed spend made spender =
     txHash tx `elem` named
   ]
   where
-    named = [input.outpoint.hash | input <- spender.inputs, input.outpoint.index == spend.output, idPrefix input.outpoint.hash == spend.txid]
+    named = [input.outpoint.hash | input <- take 1 (drop (fromIntegral spend.input) spender.inputs), input.outpoint.index == spend.output, idPrefix input.outpoint.hash == spend.txid]
     positions = scanl (+) 0 (map (length . (.outputs)) made.txs)
 
 -- | Whether a twin has the output with this index.

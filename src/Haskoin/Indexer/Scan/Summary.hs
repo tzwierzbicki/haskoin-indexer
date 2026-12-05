@@ -47,7 +47,8 @@
 --
 -- * a transaction id: the record of the file of ids
 --   ("Haskoin.Indexer.Files.Txids"), 12 bytes;
--- * a spender: the number of the output, 8 bytes, and of its spender, 4;
+-- * a spender: the number of the output, 8 bytes, of its spender, 4, and
+--   the index of the input of the spender, 2;
 -- * an output with an address: the funding record of the first build, 28
 --   bytes;
 -- * a spent output with an address: its address key, the number of its
@@ -63,8 +64,6 @@ module Haskoin.Indexer.Scan.Summary
     Scanned (..),
     SpentOutput (..),
     scanSummary,
-    Spend (..),
-    spendsOf,
     txBytes,
 
     -- * The summary
@@ -90,19 +89,18 @@ import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BI
-import Data.ByteString.Builder (Builder, shortByteString, toLazyByteString, word32BE, word64BE)
+import Data.ByteString.Builder (Builder, shortByteString, toLazyByteString, word16BE, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (toShort)
-import Data.List (mapAccumL)
-import Data.Map.Strict qualified as Map
 import Data.Serialize (runGet)
-import Data.Serialize.Get (getWord32be, getWord64be)
+import Data.Serialize.Get (getWord16be, getWord32be, getWord64be)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Foreign.ForeignPtr (castForeignPtr)
 import Foreign.Storable (Storable, sizeOf)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
 import Haskoin.Indexer.Files.Blocks (BlockEntry, blockEntry)
+import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Files.Txids (encodeTxid)
 import Haskoin.Indexer.Kernel.Scan (BlockPlace (..), ScanError (..))
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, BlockJob (..), UndoPlace (..), addressKey, scanBlockRecords)
@@ -191,23 +189,6 @@ scanSummary kinds groupSize at bytes undo = do
       PublicKeyForm _ _ -> Nothing
       script -> either (const Nothing) (addressKey kinds) (restoreScript script)
 
--- | An input of the block, by its spend record, and its index among the
--- inputs of its transaction.
-data Spend = Spend
-  { record :: !SpendRecord,
-    input :: !Int
-  }
-
--- | The inputs of a block that spend, in the order of the block. The
--- spend records of a transaction follow the order of its inputs, so the
--- index of an input is its rank among the records of its transaction.
-spendsOf :: Scanned -> [Spend]
-spendsOf scanned = snd (mapAccumL next Map.empty (VS.toList scanned.records.spends))
-  where
-    next seen record =
-      let input = Map.findWithDefault 0 record.spender seen
-       in (Map.insert record.spender (input + 1) seen, Spend {record, input})
-
 -- | The bytes of a transaction of the block, by its position, and the
 -- count of its outputs: from its place to the place of the next one.
 txBytes :: Scanned -> Int -> Maybe (ByteString, Int)
@@ -263,7 +244,7 @@ summaryOf scanned found =
       wholeIds = records.wholeIds,
       undoGroups = records.undoGroups,
       txids = BS.concat [encodeTxid prefix number | (prefix, number) <- zip (VS.toList records.txIds) [at.firstTx ..]],
-      spenders = run (mconcat [spenderRecord output.output spend.spender | (output, spend) <- zip found spends]),
+      spenders = run (mconcat [spenderRecord output.output SpendingInput {tx = spend.spender, input = spend.input} | (output, spend) <- zip found spends]),
       fundings = storedBytes records.fundings,
       spent =
         run . mconcat $
@@ -299,16 +280,16 @@ storedRecords bytes = VS.unsafeFromForeignPtr0 (castForeignPtr pointer) (size `d
 
 -- | Bytes of a spender record.
 spenderSize :: Int
-spenderSize = 12
+spenderSize = 14
 
--- | A spender record: the number of an output, and of the transaction
--- that spends it.
-spenderRecord :: Word64 -> Word32 -> Builder
-spenderRecord output spender = word64BE output <> word32BE spender
+-- | A spender record: the number of an output, and the input that spends
+-- it.
+spenderRecord :: Word64 -> SpendingInput -> Builder
+spenderRecord output spending = word64BE output <> word32BE spending.tx <> word16BE spending.input
 
 -- | The output and the spender of a spender record.
-decodeSpenderRecord :: ByteString -> Either String (Word64, Word32)
-decodeSpenderRecord = runGet ((,) <$> getWord64be <*> getWord32be)
+decodeSpenderRecord :: ByteString -> Either String (Word64, SpendingInput)
+decodeSpenderRecord = runGet ((,) <$> getWord64be <*> (SpendingInput <$> getWord32be <*> getWord16be))
 
 -- | Bytes of a record of a spent output.
 spentSize :: Int

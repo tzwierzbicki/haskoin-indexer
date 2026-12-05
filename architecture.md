@@ -156,7 +156,7 @@ blockchain.info routes of haskoin-store. They are not part of this design.
 | `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, counts of transactions, inputs and outputs, totals (weight, fees, output value), chain work (180 bytes) | 0.2 GB, held in memory |
 | `txs.dat` | transaction, by transaction number | offset of the transaction in its block (4 bytes), position of its first output in the block (4 bytes) | 11.9 GB |
 | `ids.dat`, the table of ids | transaction, by transaction number | its whole id (32 bytes) | 47.7 GB |
-| `spenders.dat` | output, by output number | transaction number of the spender, or "none" (4 bytes) | 16.2 GB |
+| `spenders.dat` | output, by output number | transaction number of the spender (4 bytes) and the index of its input that spends the output (2 bytes), or "none" | 24.2 GB |
 | `undo-groups.dat` | group of 16 undo entries of a block, in the order of the blocks | offset of its first entry in the undo data of its block (4 bytes), CRC-32C of its bytes (4 bytes) | 0.75 GB |
 | `txids` (base and recent) | transaction, sorted by id | first 8 bytes of the id, transaction number (12 bytes) | 17.9 GB |
 | `addresses` (base and recent) | address, sorted by address key | see below | about 50 GB |
@@ -370,10 +370,11 @@ a value for it, and computes its id. It writes:
   transaction number, `txids.dat`. Steps 3 and 5 read these 12 GB, and
   not the 48 GB of the table of ids: step 5 reads them two to six
   times;
-- for each input, a spend record of 20 bytes: the height of the block that
+- for each input, a spend record of 22 bytes: the height of the block that
   made the output it spends, the first 8 bytes of the id of the transaction
-  that made it, the output index, and the number of the spending
-  transaction. Spend records go to bucket files by range of height;
+  that made it, the output index, the number of the spending transaction
+  and the index of the input in it. Spend records go to bucket files by
+  range of height;
 - for each output with an address, a funding record of 28 bytes: address
   key, transaction number, position of the output among the outputs of its
   block, amount. For each input that spends an output with an address, a
@@ -416,15 +417,17 @@ the usual bottleneck of an indexer. The undo data removes this lookup, as it
 removed the lookup of the spent outputs in step 2: the undo record of an
 input gives the height of the block that made the spent output. So the spend
 records are grouped by range of height, and the step has one task for each
-range. The outputs of a range are one part of `spenders.dat`. On mainnet a
-task holds 226 MB at most.
+range. The outputs of a range are one part of `spenders.dat`. In a build
+of mainnet on 24 cores in 192 ranges, the largest task held 386 MB, 318
+MB when `spenders.dat` had 4 bytes for each output, before 2026-12-05.
 
 A task loads the starts of the ids of the transactions of its range, and
 puts them in an index in memory. Then it reads its spend records in pieces.
 For each record, it finds the transaction with that start of id in the
 block of that height, computes the place of the output, and writes the
-number of the spender there. It builds its part of `spenders.dat` in memory
-and writes it in one piece. The index and this join are a kernel in C.
+number of the spender and the index of its input there. It builds its
+part of `spenders.dat` in memory and writes it in one piece. The index
+and this join are a kernel in C.
 
 The step also sets one bit for each unspent output. The bits are in memory
 during the step (0.5 GB for mainnet), and the step saves them to a temporary
@@ -711,6 +714,22 @@ wrote the same bytes in 654.0 seconds: map 3.9, step 2 405.4, step 3
 builds of 2026-11-30 and 2026-12-01 below, which read every file through
 the cache, took 782 and 864 seconds on a drive that received no TRIM.
 
+With the index of the input in the spend records and in `spenders.dat`
+(2026-12-05), a whole build on 24 cores with a budget of 30 GB, to
+height 978,084, took 573.1 seconds: map 3.8, step 2 396.8, step 3 54.9,
+step 5 23.4, step 4 91.1. A build of the code before, just before it
+with the node's files dropped from the cache in both, to height 977,984
+(100 blocks fewer, 0.03% of the transactions), took 573.2 seconds: map
+3.8, step 2 416.8, step 3 43.4, step 5 19.2, step 4 86.4. One run each,
+slower than the builds above in step 2 and step 4 alike. Step 3 read
+102.6 GB and wrote 24.9 GB in place of 95.4 and 16.8, and its threads
+spent 515 seconds summed in the reads in place of 308, and 30.5 in the
+writes in place of 9.0, while the kernel took 436 seconds in place of
+418. On testnet4 inside 4 cores and 8 GB, eight builds in turn, A B B
+A B A A B, at 164,538: step 3 took 1.19 to 1.23 seconds in place of 1.11
+to 1.14, and the whole build 9.9 to 11.3 seconds in place of 9.8 to
+12.2, with the files other than `spenders.dat` the same bytes.
+
 This is a bucket sort on disk. The usual way to build such an index is to
 write sorted runs and merge them. Here the keys are hashes, so buckets of
 equal width hold equal amounts, and no merge is needed.
@@ -818,9 +837,21 @@ GB above its start, at the end of step 3, where 273.7 + 0.75 + 47.6 =
 bytes). On testnet4 at 164,607, the build peaked at 3.53 GB, and the
 index is 1.48 GB, of which 0.48 GB are the table of ids.
 
-A build that keeps its temporary files needs about 390 GB at its end: the
+Since 2026-12-05 a spend record of step 2 has 22 bytes, with the index
+of its input, and `spenders.dat` 6 bytes for each output, in place of 20
+and 4: 7.2 GB more in step 2 (3.58 billion records × 2 bytes) and 8.1 GB
+more in the index (4.04 billion outputs × 2 bytes). A build of that day
+peaked at 337.3 GB above its start, at the end of step 3, where 322.6 +
+7.2 + 8.1 = 337.9 GB was expected, and the index alone is 151.7 GB
+(151,667,219,247 bytes): every file but the manifest has the size of
+the index of 2026-12-04 but `spenders.dat`, 24,230,952,678 bytes in
+place of 16,153,968,452. A build of the code before, the same day at
+977,984, peaked at 322.5 GB. On testnet4 at 164,538, the build peaked at 3.71 GB
+in place of 3.52, and the index is 1.59 GB in place of 1.48.
+
+A build that keeps its temporary files needs about 405 GB at its end: the
 peak above, the file of ids and the address file. With the 897 GB of the
-node's blocks folder, the build needs 1.22 TB at its peak.
+node's blocks folder, the build needs 1.23 TB at its peak.
 
 **Measures of the whole build.** Measured on mainnet to height 978,084:
 978,085 blocks, 1,488,907,589 transactions and 4,038,492,113 outputs. Each
@@ -1022,8 +1053,8 @@ measured again with one.
 | | Amount |
 |---|---|
 | Read from the node's files | 897 GB |
-| Temporary files, written then read | 257.4 GB from step 2 and 0.5 GB from step 3, measured |
-| Final files written | 143.6 GB, measured |
+| Temporary files, written then read | 257.4 GB from step 2 and 0.5 GB from step 3, measured; 7.2 GB more from step 2 since 2026-12-05 |
+| Final files written | 151.7 GB, measured |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
 The disk decides the time: about 1.5 TB of sequential reads and writes. At
@@ -1235,7 +1266,7 @@ In this order:
    its transactions, which the scanner gave it.
 3. It writes the spenders of the old outputs in `spenders.dat`, in place.
    It first asks the system to read the pages of these writes, all at
-   once (`Build.Drive.readAhead`): a write of 4 bytes into a page that is
+   once (`Build.Drive.readAhead`): a write of 6 bytes into a page that is
    not in the cache reads the page first, and ext4 does one write into a
    file at a time, so the writes would read their pages one after the
    other.
@@ -1257,10 +1288,13 @@ that took the layers before keeps the index before, and its recent files,
 open until it ends: a file that is deleted while it is open stays on the
 drive until it is closed. One fold a day, and not one for each block, keeps
 the writes low. On mainnet a fold of 144 blocks adds 5.3 MB to `txs.dat`,
-6.3 MB to `spenders.dat` and 0.24 MB to `undo-groups.dat` (30,592 groups,
+9.5 MB to `spenders.dat` (6 bytes for each of 1.6 million outputs; 6.3 MB
+was measured with the records of 4 bytes before 2026-12-05) and 0.24 MB
+to `undo-groups.dat` (30,592 groups,
 for blocks 978,085 to 978,228), and 4 times as much to `ids.dat` as to
 `txs.dat` (21.2 MB for blocks 977,941 to 978,084), writes the spenders of
-330,000 to 437,000 older outputs in place, at most as many pages of 4 kB, and
+330,000 to 437,000 older outputs in place, one page of 4 kB for each at
+most, or two for the rare record that ends in the next page, and
 writes the recent files again: 33 MB after the first fold, 192 MB after the
 seventh. It took 10 to 13 s, of which 4 to 8 s wrote the spenders in place.
 Since the fold reads their pages ahead (step 3), the spenders in place take
@@ -2167,8 +2201,8 @@ ids and its spenders.
 | Listing of an address | 1, then 1 for each run of transactions near each other | The record, and 1 or 2 reads more when the history is long; then the ids in `ids.dat`, one read for the records from one number to another when the gaps between them are 128 records at most. The table of blocks, in memory, gives the place of each transaction |
 | Unspent outputs of an address | 1, then 2 for each run of transactions near each other; from a height, 1 more for each step of a search | The record, then for the transactions of the page their ids in `ids.dat` and their records in `txs.dat`, which say where the outputs of each start among those of its block: one read of each file for a run of numbers near each other, as for a listing. The record gives the amount and the place of each output; the script is the one of the address asked. No transaction is read from the node's files, since 2026-12-05. An offset is passed over with no read: the record gives the transaction of each output, and the offset leaves out whole transactions by their counts. A start at a height or a transaction is found by a search of the unspent outputs, which the record keeps by falling transaction number: none when it falls in the 4,096 bytes that the first read took, else each step reads 256 outputs, 4,096 bytes, and halves the outputs left, 14 steps at most for 2.2 million outputs |
 | Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The scanner kernel checks the bytes of the transaction and hashes them, with nothing decoded, and the id is compared with the id asked |
-| Full transaction by id | 6, then 2 for each spender, and 1 for each run of spenders near each other | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender, whose inputs are walked with nothing decoded, and the ids of the spenders in `ids.dat` |
-| Transactions of a block | 3, then the same for each spender outside the block | The block, its undo record, its part of `spenders.dat` |
+| Full transaction by id | 6, then 1 for each run of spenders near each other | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`, which names the input of each spender; then the ids of the spenders in `ids.dat`. Nothing of a spender is read, since 2026-12-05 |
+| Transactions of a block | 3, then 1 for each run of spenders outside the block near each other | The block, its undo record, its part of `spenders.dat`, then the ids of the spenders outside the block in `ids.dat` |
 | Best block, block at a height, latest blocks | 2 for each block, 3 with the ids | The table of blocks is in memory, but haskoin-store gives the id of the coinbase: `txs.dat` and the start of the block. The ids of all its transactions are one read of `ids.dat`, and the id of the coinbase, hashed, is compared with its record |
 
 ### Measured
@@ -2225,8 +2259,9 @@ GB before and 1.09 to 1.10 GB since, with 0.50 to 0.57 GB of live data
 before and 0.55 to 0.56 GB since: the answer itself is most of what the
 page adds to the open index. The estimate of 10,000 reads in well under a second for the
 balances of a wallet holds: 5,000 balances took 38 ms with nothing
-cached. The slowest full transactions are payouts of 4,000 outputs: each
-has about 2,500 spenders to read, 60 to 130 ms.
+cached. The slowest full transactions were payouts of 4,000 outputs: each
+had about 2,500 spenders to read, 60 to 130 ms. Since 2026-12-05 no
+spender is read ("The walk of a spender to its input", below).
 
 **The undo data of a full transaction.** A full transaction reads the
 undo record of its block, 248 kB on average in the last weeks of
@@ -2529,14 +2564,15 @@ haskoin-store on the chain of `bench/check/store_compare.py`, 56,035
 requests with 4,847 differences of known causes, none new, as with the
 program before.
 
-**The walk of a spender to its input, since 2026-12-05.** Of each
-spender of an output, a full transaction reads the bytes and walks its
-inputs for the one that spends the output (`inputsSpending` of
-`Haskoin.Indexer.Settled.Txs`). The walk made a list of the outpoints of
-all the inputs, then looked each up in a map of the bytes of the
-outputs asked. It now reads the outpoint of each input in place, looks
-it up in a map of the outpoints not found yet only when one of them has
-its index, and stops at the input that spends the last one: of the
+**The walk of a spender to its input, 2026-12-05.** Until `spenders.dat`
+held the index of the input (below), a full transaction read the bytes
+of each spender of an output and walked its inputs for the one that
+spends the output (`inputsSpending` of `Haskoin.Indexer.Settled.Txs`,
+now gone). The walk made a list of the outpoints of all the inputs,
+then looked each up in a map of the bytes of the outputs asked. A
+second walk read the outpoint of each input in place, looked
+it up in a map of the outpoints not found yet only when one of them had
+its index, and stopped at the input that spends the last one: of the
 spenders of 2,000 transactions at random heights of mainnet, half end
 the walk by byte 184, where half have 665 bytes. One transaction at a
 time on one thread, with the files in memory, the walk of its spenders
@@ -2570,23 +2606,73 @@ after: 5,000 requests of one transaction, 1,000 of 100, 13,130 of the
 sync and 1,000 of the transactions of a block, 8.0 GB; and both walks
 find the same inputs in the 14,276 spenders of the three samples.
 
-What is left of a spender, with the files in memory, is mostly its
+What was left of a spender, with the files in memory, was mostly its
 read: 7.1 µs for the 1.6 spenders of a recent transaction, of which a
-read of their first kilobyte alone takes 4.4 µs, the cost of a read and
-not of its bytes. The index of the input in `spenders.dat` would spare
-that read, the read of the record of the spender in `txs.dat`, and the
-walk (the head of `Haskoin.Indexer.Files.Spenders`). A full transaction
-without them takes 6.9 to 7.2 µs instead of 20.7 to 20.8 on the recent
-transactions of mainnet, and 9.3 to 9.5 instead of 35.1 to 35.2 on those
-at random heights: 14 of the 42 µs of a whole answer, and 26 of 59. With the pages of the files
-dropped before each transaction, each asked once, it takes 154 to 164
-µs instead of 233 to 256 at the median, and 162 to 167 instead of 261
-to 301, of whole answers of 404 to 473 and 490 to 536 µs. Tried and
-dropped: a first read of 1, 2 or 4 kB of each spender, then of
-the whole spender when its inputs go on. On the recent transactions it
-took 15.3 to 16.1 µs against 15.6 for the whole read, and on those at
-random heights 29.3 to 30.1 against 27.7: more of their spenders are
-large.
+read of their first kilobyte alone took 4.4 µs, the cost of a read and
+not of its bytes. Since 2026-12-05 `spenders.dat` holds the index of the
+input that spends each output ("Why the file of spenders holds the index
+of the input"), and an answer reads nothing of a spender: neither its
+record in `txs.dat`, nor its bytes, nor its inputs. One transaction at a
+time on one thread, with the files in memory, in turn A B B A:
+
+| | Before | After |
+|---|---|---|
+| Testnet4, 5,000 transactions: the spenders | 12.1 to 12.5 µs | 1.4 to 1.8 µs |
+| A full transaction | 18.4 to 19.1 µs | 7.4 to 7.7 µs |
+| The whole answer with its JSON | 42.3 to 43.2 µs, 158 kB allocated | 31.0 to 32.0 µs, 112 kB |
+| Mainnet, 2,000 recent transactions: the spenders | 12.2 to 13.1 µs | 1.4 to 1.7 µs |
+| A full transaction | 18.3 to 19.5 µs | 7.4 to 7.6 µs |
+| The whole answer with its JSON | 41.5 to 43.5 µs, 154 kB | 30.2 to 31.9 µs, 97 kB |
+| Mainnet, 2,000 at random heights: the spenders | 22.1 to 22.4 µs | 1.9 to 2.5 µs |
+| A full transaction | 30.8 to 31.4 µs | 9.0 to 10.9 µs |
+| The whole answer with its JSON | 56.5 to 57.9 µs, 214 kB | 37.2 to 38.3 µs, 105 kB |
+
+With the pages of the files dropped before each transaction, each asked
+once, half of them for a full transaction and half for the whole answer,
+100 or 200 of each: a full transaction takes 144 to 146 µs instead of
+254 to 271 at the median on testnet4, 147 to 155 instead of 256 to 273
+on the recent transactions of mainnet, and 232 to 298 instead of 267 to
+377 on those at random heights; the whole answer 357 to 366 µs instead
+of 396 to 407 on testnet4 and 373 to 387 instead of 396 to 441 on the
+recent transactions of mainnet. At random heights the drive drifted
+more than the change: 472 to 641 µs instead of 396 to 661, where the
+two runs of the code before differ by 265 µs. The transaction of
+testnet4 with 7,607 outputs, spent by 176 transactions of 15 MB, takes
+7.7 to 8.6 ms instead of 12.3 to 12.8 for its whole answer, and 2.0 to
+2.2 ms instead of 8.1 to 8.3 for the full transaction; 9.4 to 10.2 ms
+instead of 24.0 to 27.8 for its whole answer with its pages dropped.
+
+On mainnet, with the benchmark `answers` inside 4 cores and 8 GB, on two
+indexes at height 978,084, one of each layout, in turn A B B A: the
+payout of 1,298 spenders takes 1.74 to 1.77 ms instead of 7.21 to 7.26
+warm, and 5.37 to 5.39 ms instead of 24.7 to 24.9 with the pages
+dropped. In the warm runs, which follow the first run of each program on
+the same questions: one client gets 23,153 single transactions a second
+instead of 16,038, and 949 questions of 100 transactions instead of 493;
+64 clients 11,764 single transactions instead of 10,710, and 320
+questions of 100 instead of 78. With the pages dropped before each run,
+one client gets 245 questions of 100 a second instead of 120 to 122, and
+64 clients 139 to 142 instead of 61 to 68; single transactions stay
+within the noise of the drive, 1,704 to 1,926 a second instead of 1,662
+to 1,730 for one client. The answers of 20,000 transactions at random
+are the same bytes on both indexes.
+
+Through HTTP on testnet4, the program inside 4 cores and 8 GiB, in turn
+A B B A, answers a second before and after, and the processor time of
+one answer:
+
+| Requests | 1 client | 4 clients | 16 clients | Processor time |
+|---|---|---|---|---|
+| One transaction | 14,820 to 14,930, now 18,441 to 18,449 | 52,075 to 52,515, now 64,049 to 64,172 | 58,996 to 59,253, now 76,818 to 77,061 | 0.062 to 0.069 ms, now 0.048 to 0.055 |
+| 100 transactions | 586 to 617, now 762 to 773 | 691 to 693, now 960 to 961 | 647 to 648, now 874 to 877 | 4.3 to 4.9 ms, now 3.2 to 3.6 |
+| The sync of a wallet | 1,898 to 1,900, now 2,826 to 2,827 | 2,783 to 2,787, now 5,099 to 5,103 | 2,618 to 2,633, now 4,538 to 4,567 | 1.18 to 1.22 ms, now 0.63 to 0.65 |
+| The transactions of a block | 25.0 to 25.1, now 28.3 | 56.7 to 57.0, now 75.8 to 76.1 | 51.2 to 51.7, now 65.4 to 66.6 | 50.7 to 54.9 ms, now 38.5 to 41.2 |
+
+The answers have the same bytes before and after: 5,000 requests of one
+transaction, 1,000 of 100, 13,130 of the sync and 1,000 of the
+transactions of a block, 8.0 GB; and against haskoin-store on the chain
+of `bench/check/store_compare.py`, 56,035 requests, none with a new
+difference.
 
 ### Through HTTP
 
@@ -2854,6 +2940,8 @@ between the servers. Above it:
     `Haskoin.Indexer.Settled.Txs`). haskoin-store keeps the spender of
     each output. Since 2026-12-04 the indexer takes the id of each
     spender from the table of ids and walks its inputs: see below.
+    Since 2026-12-05 it reads nothing of a spender: `spenders.dat` holds
+    the index of the input that spends each output.
   - The same transaction raw, 198 kB: 1.2 ms against 2.8 ms. The
     indexer decoded the transaction and encoded it again; haskoin-store
     writes the bytes it keeps in hex. Fixed on 2026-12-03: see below.
@@ -3010,9 +3098,13 @@ of the runs. Of the three requests that the table of ids is for:
 - The transaction of 7,608 outputs that 176 transactions spend takes
   17 ms against 13 ms on haskoin-store, and 35 ms of processor time
   against 13 (150 before): 4 ms of the gap of 39 ms is left. The
-  indexer still reads the 176 spenders, 15 MB, and walks their inputs,
+  indexer still read the 176 spenders, 15 MB, and walked their inputs,
   where haskoin-store keeps the spender of each output; on mainnet these
-  reads are most of what is left ("The cost of each question").
+  reads were most of what was left ("The cost of each question"). Since
+  2026-12-05 `spenders.dat` holds the index of the input, and none of
+  the spenders is read: with the files in memory, one thread takes 7.7
+  to 8.6 ms for the whole answer instead of 12.3 to 12.8, and 7.9 to 9.1
+  ms of processor time instead of 23.5 to 24.3.
 
 The pages of 200,000 unspent outputs read each transaction as before,
 and are faster from the change of the workers that run the reads of a
@@ -4155,9 +4247,8 @@ others, 1,717,153.95351267 BTC, have no address.
   are one read of the table and no read of a transaction, a block with
   every id one read of the table beside its coinbase, the spender of an
   output one read of the table. `Settled.TxsSpec` pins the runs of
-  numbers that share a read, the walk of the inputs of a spender against
-  literal outpoints, and the refusal of a number past the chain, and
-  `FollowSpec` the ids of numbers on both sides of the last settled
+  numbers that share a read and the refusal of a number past the chain,
+  and `FollowSpec` the ids of numbers on both sides of the last settled
   block, through the tip layer.
 
 ### The trial on testnet4
@@ -4345,7 +4436,7 @@ afterwards.
    the transaction and compares the full id. In step 3, the height tells
    them apart. When it does not, because both are in one block, the step
    reads that block and the block of the spender in the node's files and
-   compares the full ids. Mainnet has no such pair up to height 978,169.
+   compares the full ids with the one that the input of the record names. Mainnet has no such pair up to height 978,169.
 8. An input can spend an output of its own block. The undo data covers the
    first build. At the tip, the lookup also searches the block in progress.
 9. An address that appears several times in one transaction has that
@@ -4584,6 +4675,31 @@ afterwards.
   merkle root, the checksum of the undo records and the CRC of the
   groups, because another program writes them, and writes them again at
   a reindex.
+- **Why the file of spenders holds the index of the input.** A full
+  transaction gives, for each spent output, the id of the spender and
+  the index of its input that spends the output. Until 2026-12-05
+  `spenders.dat` held the number of the spender alone, and an answer
+  read the record of each spender in `txs.dat` and its bytes in the
+  node's block file, and walked its inputs to the one that spends the
+  output: on mainnet, with the files in memory, 14 µs of the 42 µs of a
+  whole answer of a recent transaction, and 26 of 59 at random heights;
+  79 to 135 µs of 404 to 536 µs with the pages dropped. The index costs
+  2 bytes a record, 6 in place of 4: 8.1 GB on mainnet. 2 bytes hold any
+  index: the largest count of inputs of one transaction of mainnet is
+  20,000, to height 978,084, and Bitcoin Core refuses a block whose
+  bytes without the witnesses pass 1,000,000 (`bad-blk-length`), where
+  an input has 41 such bytes at least: 24,390 inputs at most. 1 byte,
+  with the walk for an index past it, would leave the walk to 244
+  million spends, 6.8% of those of mainnet, and to 14.9% of those of
+  testnet4; 4 bytes would cost 16.2 GB, and a file of its own a second
+  read. An answer no longer checks that an input of the spender spends
+  the output, as it reads nothing of the spender. The index comes from
+  the scanner, which reads it in the bytes of a block that its merkle
+  root proves, in the first build and in a fold alike, and step 3 of the
+  first build checks that each spend names an output of the chain that
+  nothing else spends. A record that the drive damaged gives a wrong
+  spender, as a damaged history gives a wrong transaction (the decision
+  above).
 - **Why the runtime keeps its default options.** On 2026-12-01 the
   options of the collector that the GHC user guide suggests were
   measured against the defaults on mainnet, on 24 cores and inside 4

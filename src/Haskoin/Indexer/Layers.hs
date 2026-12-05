@@ -244,14 +244,14 @@ ranksOf scanned = Map.fromListWith (flip (<>)) [(prefix, [rank]) | (rank, prefix
 -- ranks of its transactions ('ranksOf').
 foundSpends :: Confirmed -> Map BlockHeight (Scanned, Map IdPrefix [Int]) -> Scanned -> Lookup [Found]
 foundSpends chain batch scanned = do
-  let spends = spendsOf scanned
-      outside = nubOrd [(spend.record.txid, spend.record.height) | spend <- spends, Map.notMember spend.record.height batch]
+  let spends = VS.toList scanned.records.spends
+      outside = nubOrd [(spend.txid, spend.height) | spend <- spends, Map.notMember spend.height batch]
   located <- Map.fromList . zip outside <$> inParallel chain.index (locatedAt chain) outside
   mapM (foundOf located) spends
   where
-    foundOf located spend = case Map.lookup spend.record.height batch of
+    foundOf located spend = case Map.lookup spend.height batch of
       Just (block, ranks) -> inBatch block ranks spend
-      Nothing -> case Map.findWithDefault [] (spend.record.txid, spend.record.height) located of
+      Nothing -> case Map.findWithDefault [] (spend.txid, spend.height) located of
         [one] -> outputOf one spend
         [] -> missing spend
         several -> do
@@ -261,16 +261,16 @@ foundSpends chain batch scanned = do
             candidate : _ -> outputOf candidate spend
             [] -> missing spend
     outputOf located spend = do
-      unless (fromIntegral spend.record.output < located.outputs) $ beyond spend
-      let position = located.firstOutput + spend.record.output
+      unless (fromIntegral spend.output < located.outputs) $ beyond spend
+      let position = located.firstOutput + spend.output
       pure Found {tx = located.number, position, output = located.block.firstOutput + fromIntegral position}
     -- A block of the batch: its own transactions before the spender, or
     -- all those of a block below
     inBatch block ranks spend = do
       let candidates =
             [ rank
-            | rank <- Map.findWithDefault [] spend.record.txid ranks,
-              block.at.firstTx + fromIntegral rank < spend.record.spender
+            | rank <- Map.findWithDefault [] spend.txid ranks,
+              block.at.firstTx + fromIntegral rank < spend.spender
             ]
       rank <- case candidates of
         [one] -> pure one
@@ -280,16 +280,16 @@ foundSpends chain batch scanned = do
           ids <- mapM (\rank -> (,) rank <$> txidIn block rank) several
           maybe (missing spend) pure (lookup wanted [(txid, rank) | (rank, txid) <- ids])
       (_, outputs) <- maybe (missing spend) pure (txBytes block rank)
-      unless (fromIntegral spend.record.output < outputs) $ beyond spend
+      unless (fromIntegral spend.output < outputs) $ beyond spend
       let place = block.records.txPlaces VS.! rank
-          position = place.firstOutput + spend.record.output
+          position = place.firstOutput + spend.output
       pure Found {tx = block.at.firstTx + fromIntegral rank, position, output = block.at.firstOutput + fromIntegral position}
     -- The whole id of the transaction that an input spends, from the
     -- spender in the bytes of the block
     spentTxid spend = do
-      let rank = fromIntegral (spend.record.spender - scanned.at.firstTx)
+      let rank = fromIntegral (spend.spender - scanned.at.firstTx)
       tx <- fst <$> txIn scanned rank
-      case drop spend.input tx.inputs of
+      case drop (fromIntegral spend.input) tx.inputs of
         input : _ -> pure input.outpoint.hash
         [] -> nodeDefect scanned.at.block (printf "transaction %d of the block has no input %d" rank spend.input)
     txidIn block rank = snd <$> txIn block rank
@@ -297,18 +297,18 @@ foundSpends chain batch scanned = do
     txIn block rank = case txBytes block rank of
       Just (raw, outputs) -> orNodeDefect block.at.block (decodeSettledTx outputs raw)
       Nothing -> nodeDefect block.at.block (printf "the block has no transaction %d" rank)
-    missing :: Spend -> Lookup a
+    missing :: SpendRecord -> Lookup a
     missing spend =
       defect TxidsFile $
         printf
           "it has no transaction whose id starts with %s in the block at height %d, and an input of the block at height %d spends one"
-          (show spend.record.txid)
-          spend.record.height
+          (show spend.txid)
+          spend.height
           scanned.at.height
-    beyond :: Spend -> Lookup ()
+    beyond :: SpendRecord -> Lookup ()
     beyond spend =
       nodeDefect scanned.at.block $
-        printf "an input spends output %d of a transaction of the block at height %d, which does not have it" spend.record.output spend.record.height
+        printf "an input spends output %d of a transaction of the block at height %d, which does not have it" spend.output spend.height
 
 -- | The transactions of the confirmed chain whose id starts with these 8
 -- bytes, in the block at this height: from the tip layer or from the one

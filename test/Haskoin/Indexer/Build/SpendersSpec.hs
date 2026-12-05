@@ -17,14 +17,15 @@ module Haskoin.Indexer.Build.SpendersSpec (spec) where
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Builder (toLazyByteString, word32LE)
+import Data.ByteString.Builder (toLazyByteString, word16LE, word32LE)
 import Data.ByteString.Lazy qualified as BL
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (elemIndex, isPrefixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (encode)
-import Data.Word (Word32)
+import Data.Maybe (fromMaybe)
+import Data.Word (Word16, Word32)
 import Haskoin.Indexer.Build.Runs
 import Haskoin.Indexer.Build.Scan (describeFailure, releaseParts)
 import Haskoin.Indexer.Build.ScanFiles
@@ -61,25 +62,35 @@ spec = do
 ample :: Int
 ample = 1000000000
 
--- | The number of the transaction that spends each output of blocks of
--- @chain.json@, in the order of the outputs: each input that is not of
--- a coinbase names the id and the index of the output that it spends.
-spendersOf :: [NodeBlock] -> [Maybe Word32]
+-- | The input that spends each output of blocks of @chain.json@, in the
+-- order of the outputs: the number of its transaction and its index
+-- among the inputs of that transaction. Each input that is not of a
+-- coinbase names the id and the index of the output that it spends.
+spendersOf :: [NodeBlock] -> [Maybe (Word32, Word16)]
 spendersOf nodes = [Map.lookup (tx.txid, index) spenders | tx <- txs, index <- [0 .. length tx.outputs - 1]]
   where
     txs = concatMap (.transactions) nodes
-    spenders = Map.fromList [((txid, index), number) | (number, tx) <- zip [0 ..] txs, NodeInput {txid = Just txid, vout = Just index} <- tx.inputs]
+    spenders = Map.fromList [((txid, index), (number, input)) | (number, tx) <- zip [0 ..] txs, (input, NodeInput {txid = Just txid, vout = Just index}) <- zip [0 ..] tx.inputs]
 
--- | The bytes of a file of spenders: 4 bytes for each output, least
--- significant first, and ffffffff for an output with no spender.
-spenderBytes :: [Maybe Word32] -> ByteString
-spenderBytes = BL.toStrict . toLazyByteString . foldMap (word32LE . maybe 0xffffffff id)
+-- | The bytes of a file of spenders: 6 bytes for each output, the
+-- number of the transaction in 4 and the index of its input in 2, each
+-- least significant byte first, and ffffffffffff for an output with no
+-- spender.
+spenderBytes :: [Maybe (Word32, Word16)] -> ByteString
+spenderBytes = BL.toStrict . toLazyByteString . foldMap (\(number, input) -> word32LE number <> word16LE input) . map (fromMaybe (0xffffffff, 0xffff))
 
--- | The spenders of a file of spenders, by output number.
-readWords :: FilePath -> IO [Word32]
-readWords path = do
+-- | The spenders of a file of spenders, by output number: the number of
+-- the transaction and the index of the input, with 'none' for ffffffff.
+readRecords :: FilePath -> IO [Maybe (Word32, Word16)]
+readRecords path = do
   bytes <- BS.readFile path
-  pure [BS.foldr' (\byte number -> number * 256 + fromIntegral byte) 0 (BS.take 4 (BS.drop at bytes)) | at <- [0, 4 .. BS.length bytes - 1]]
+  pure [spender (BS.take 6 (BS.drop at bytes)) | at <- [0, 6 .. BS.length bytes - 1]]
+  where
+    spender record
+      | BS.take 4 record == BS.replicate 4 0xff = none
+      | otherwise = Just (fromIntegral (littleEndian (BS.take 4 record)), fromIntegral (littleEndian (BS.drop 4 record)))
+    littleEndian :: ByteString -> Integer
+    littleEndian = BS.foldr' (\byte number -> number * 256 + fromIntegral byte) 0
 
 -- | The records of a table of blocks, by height.
 readEntries :: FilePath -> IO [BlockEntry]
@@ -87,29 +98,34 @@ readEntries path = do
   bytes <- BS.readFile path
   either fail pure (mapM decodeEntry [BS.take 180 (BS.drop at bytes) | at <- [0, 180 .. BS.length bytes - 1]])
 
-none :: Word32
-none = 0xffffffff
+-- | No spender.
+none :: Maybe (Word32, Word16)
+none = Nothing
+
+-- | Input of a transaction that spends an output.
+by :: Word32 -> Word16 -> Maybe (Word32, Word16)
+by number input = Just (number, input)
 
 spendersSpec :: SpecWith [NodeBlock]
 spendersSpec = describe "spenders.dat of spendersToFiles" $ do
-  it "holds, at 4 times the number of each output of chain.json, the number of the transaction whose input spends it, and ffffffff for an output that no input spends" $ \nodes ->
+  it "holds, at 6 times the number of each output of chain.json, the number of the transaction whose input spends it and the index of that input, and ffffffffffff for an output that no input spends" $ \nodes ->
     spent plain 2 ample $ \folders _ ->
       BS.readFile (spendersFile folders) `shouldReturn` spenderBytes (spendersOf nodes)
-  it "has 5,372 bytes: 4 for each of the 1,343 outputs" $ \_ ->
+  it "has 8,058 bytes: 6 for each of the 1,343 outputs" $ \_ ->
     spent plain 2 ample $ \folders _ ->
-      BS.length <$> BS.readFile (spendersFile folders) `shouldReturn` 5372
+      BS.length <$> BS.readFile (spendersFile folders) `shouldReturn` 8058
   it "gives the first output of the coinbases of blocks 1 to 5 the transactions that spend them in blocks 121 to 123, and no spender to the others of the first 10 outputs" $ \_ ->
     -- Output 0 is the one of block 0. Each block from 1 has a coinbase
     -- of 2 outputs: 1 and 2, 3 and 4, and so on. The first of each is
-    -- spent by transactions 122, 124, 125, 126 and 128, and its second
-    -- output, which holds the witness commitment, by nothing.
+    -- spent by input 0 of transactions 122, 124, 125, 126 and 128, and
+    -- its second output, which holds the witness commitment, by nothing.
     spent plain 2 ample $ \folders _ ->
-      take 10 <$> readWords (spendersFile folders) `shouldReturn` [none, 122, none, 124, none, 125, none, 126, none, 128]
-  it "gives the 7 outputs of block 127, numbers 574 to 580, their spenders in the same block: transaction 143 for output 576, and 144 for 577 and 578" $ \_ ->
+      take 10 <$> readRecords (spendersFile folders) `shouldReturn` [none, by 122 0, none, by 124 0, none, by 125 0, none, by 126 0, none, by 128 0]
+  it "gives the 7 outputs of block 127, numbers 574 to 580, their spenders in the same block: input 0 of transaction 143 for output 576, inputs 1 and 0 of 144 for 577 and 578" $ \_ ->
     -- Block 127 has transactions 141 to 144. 142 has outputs 576 and
     -- 577, and 143 has outputs 578 and 579.
     spent plain 2 ample $ \folders _ ->
-      take 7 . drop 574 <$> readWords (spendersFile folders) `shouldReturn` [none, none, 143, 144, 144, none, none]
+      take 7 . drop 574 <$> readRecords (spendersFile folders) `shouldReturn` [none, none, by 143 0, by 144 1, by 144 0, none, none]
 
 bitsSpec :: SpecWith [NodeBlock]
 bitsSpec = describe "the bits of the unspent outputs of spendersToFiles" $ do
@@ -210,12 +226,12 @@ tasksSpec = describe "the ranges and the tasks of spendersToFiles" $ do
       result <- spendersToFiles settings folder survey.tree survey.pairing (\range -> modifyIORef' told (range :))
       result `shouldSatisfy` isRight
       sort <$> readIORef told `shouldReturn` [0, 1, 2]
-  it "reads 25,200 bytes of the files of step 2 and writes 48,920" $ \_ ->
+  it "reads 26,872 bytes of the files of step 2 and writes 51,606" $ \_ ->
     -- Read: the ids and the places, 2 × 8 × 530 = 8,480, and the spend
-    -- records, 20 × 836 = 16,720. Written: 43,380 of blocks.dat, 5,372
+    -- records, 22 × 836 = 18,392. Written: 43,380 of blocks.dat, 8,058
     -- of spenders.dat and 168 of bits.
     spent plain 2 ample $ \_ done ->
-      fmap (\cost -> (cost.bytesRead, cost.bytesWritten)) done.cost `shouldBe` Just (25200, 48920)
+      fmap (\cost -> (cost.bytesRead, cost.bytesWritten)) done.cost `shouldBe` Just (26872, 51606)
   it "finds no twins in the regtest chain" $ \_ ->
     spent plain 2 ample $ \_ done ->
       fmap (\cost -> (cost.twins, cost.twinSpends)) done.cost `shouldBe` Just (0, 0)
@@ -339,55 +355,56 @@ afterChange plan change =
     pure (fmap (const ()) result, marked /= Nothing)
 
 -- | The first spend records of the chain, in the file of a scan in the
--- order of the chain. A record is 20 bytes, each number with its most
+-- order of the chain. A record is 22 bytes, each number with its most
 -- significant byte first: the height at byte 0, the start of the id at
--- byte 4, the index of the output at byte 12, the spender at byte 16.
+-- byte 4, the index of the output at byte 12, the spender at byte 16,
+-- the index of its input at byte 20.
 --
--- The first one is the input of transaction 1 of block 121, number 122,
+-- The first one is input 0 of transaction 1 of block 121, number 122,
 -- which spends output 0 of the coinbase of block 1. The second one is
--- the input of transaction 1 of block 122, number 124, which spends
+-- input 0 of transaction 1 of block 122, number 124, which spends
 -- output 0 of the coinbase of block 2.
 refusedSpec :: Spec
 refusedSpec = describe "a spend record that spendersToFiles refuses" $ do
   it "is not one of the scan of the regtest chain, whose first two records are those of transactions 122 and 124" $
     scanned (ordered [0]) blocksFolder $ \folders _ ->
       take 2 <$> recordsOf (bucketFile folders Spends 0)
-        `shouldReturn` [SpendRecord "a91df09c9aacb4d6" 1 0 122, SpendRecord "22488efb894b3fa9" 2 0 124]
+        `shouldReturn` [SpendRecord "a91df09c9aacb4d6" 1 0 122 0, SpendRecord "22488efb894b3fa9" 2 0 124 0]
   it "is one that names, in block 2, the coinbase of block 1: the build stops, and names the spend and its spender" $
     afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 0 (hex "00000002"))
-      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 2 0 122) NoTransaction (Just (TxPosition 121 1)) Nothing)), False)
+      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 2 0 122 0) NoTransaction (Just (TxPosition 121 1)) Nothing)), False)
   it "is one that names output 2 of the coinbase of block 1, which has 2 outputs" $
     afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 12 (hex "00000002"))
-      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 2 122) NoOutput (Just (TxPosition 121 1)) Nothing)), False)
+      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 2 122 0) NoOutput (Just (TxPosition 121 1)) Nothing)), False)
   it "is the second record of an output: the one of transaction 124, for the output that transaction 122 spends" $
     -- The height and the start of id of the second record become those
     -- of the first
-    afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 20 (hex "00000001" <> hex "a91df09c9aacb4d6"))
-      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 124) (SpentTwice 122) (Just (TxPosition 122 1)) (Just (TxPosition 121 1)))), False)
+    afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 22 (hex "00000001" <> hex "a91df09c9aacb4d6"))
+      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 124 0) (SpentTwice 122) (Just (TxPosition 122 1)) (Just (TxPosition 121 1)))), False)
   it "is one of an output of block 100 in the file of the heights below 100" $
     -- 100 = 64
     afterChange (ordered [0, 100, 200]) (\folders -> overwriteAt (bucketFile folders Spends 0) 0 (hex "00000064"))
-      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 100 0 122) HeightOutside (Just (TxPosition 121 1)) Nothing)), False)
+      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 100 0 122 0) HeightOutside (Just (TxPosition 121 1)) Nothing)), False)
   it "is one whose spender is transaction number 530 of a chain of 530 transactions, which are numbered from 0" $
     -- 530 = 0212
     afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 16 (hex "00000212"))
-      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 530) UnknownSpender Nothing Nothing)), False)
+      `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 530 0) UnknownSpender Nothing Nothing)), False)
   it "stops the build also when it is missing: a file of 835 records where the marker of the scan counts 836" $
     withFolderOf [] $ \out -> do
       let file = bucketFile (foldersIn out) Spends 0
       _ <- scanInto out (ordered [0]) blocksFolder >>= either (fail . describeFailure) pure
-      -- 835 × 20, where 836 × 20 = 16,720
-      cutFile file 16700
+      -- 835 × 22 = 18,370, where 836 × 22 = 18,392
+      cutFile file 18370
       result <- spendersInto out 2 ample blocksFolder
-      fmap (const ()) result `shouldBe` Left (ScanFilesDiffer (file <> " has 16700 bytes, and the markers of the build say 16720"))
+      fmap (const ()) result `shouldBe` Left (ScanFilesDiffer (file <> " has 18370 bytes, and the markers of the build say 18392"))
 
 -- | Two transactions of block 127 with the same start of id: the file
 -- of the starts of the ids is changed after step 2, so that the
 -- coinbase of block 127, transaction 141, has the start of id of
 -- transaction 142, f697acc97c05d5b2. Two records name that start of id
--- in block 127: output 0, spent by transaction 143, and output 1, spent
--- by transaction 144. The node's files say which of the two
--- transactions each of them spends from.
+-- in block 127: output 0, spent by input 0 of transaction 143, and
+-- output 1, spent by input 1 of transaction 144. The node's files say
+-- which of the two transactions each of them spends from.
 twinsSpec :: Spec
 twinsSpec = describe "two transactions of a block with the same start of id, for spendersToFiles" $ do
   it "are told apart by the whole ids of the node's files: the files are those of the chain without twins, and 2 records were settled this way" $ do
@@ -400,16 +417,17 @@ twinsSpec = describe "two transactions of a block with the same start of id, for
       fmap (\cost -> (cost.twins, cost.twinSpends)) done.cost `shouldBe` Just (1, 2)
       results folders `shouldReturn` plainFiles
   it "stop the build for a second record of one of their outputs" $
-    -- The record of output 1 becomes a copy of the record of output 0
-    (`shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "f697acc97c05d5b2" 127 0 143) (SpentTwice 143) (Just (TxPosition 127 2)) (Just (TxPosition 127 2)))), False)) . afterChange (ordered [0]) $ \folders -> do
+    -- The record of output 1 becomes a copy of the record of output 0:
+    -- output 0, spender 143 (8f), input 0
+    (`shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "f697acc97c05d5b2" 127 0 143 0) (SpentTwice 143) (Just (TxPosition 127 2)) (Just (TxPosition 127 2)))), False)) . afterChange (ordered [0]) $ \folders -> do
       makeTwins folders
-      rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144)
-      overwriteAt (bucketFile folders Spends 0) (20 * rank + 12) (hex "00000000" <> hex "0000008f")
-  it "stop the build for a record that no input of its spender names: output 0, for transaction 144, which spends output 1" $
-    (`shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "f697acc97c05d5b2" 127 0 144) NoTransaction (Just (TxPosition 127 3)) Nothing)), False)) . afterChange (ordered [0]) $ \folders -> do
+      rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
+      overwriteAt (bucketFile folders Spends 0) (22 * rank + 12) (hex "00000000" <> hex "0000008f" <> hex "0000")
+  it "stop the build for a record whose input does not spend the output: output 0, for input 1 of transaction 144, which spends output 1" $
+    (`shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "f697acc97c05d5b2" 127 0 144 1) NoTransaction (Just (TxPosition 127 3)) Nothing)), False)) . afterChange (ordered [0]) $ \folders -> do
       makeTwins folders
-      rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144)
-      overwriteAt (bucketFile folders Spends 0) (20 * rank + 12) (hex "00000000")
+      rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
+      overwriteAt (bucketFile folders Spends 0) (22 * rank + 12) (hex "00000000")
   where
     -- Transaction 141 gets the start of id of transaction 142
     makeTwins folders = overwriteAt (txIdsFile folders) (8 * 141) (hex "f697acc97c05d5b2")
@@ -438,17 +456,17 @@ messagesSpec = describe "describeSpendersFailure" $ do
   it "names the spender, the output and the block of a spend whose block has no such transaction, with the end of the id as the node prints it" $
     -- The node prints an id as the reverse of its bytes: the start
     -- a91df09c9aacb4d6 is the end d6b4ac9a9cf01da9
-    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 2 0 122) NoTransaction (Just (TxPosition 121 1)) Nothing))
+    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 2 0 122 0) NoTransaction (Just (TxPosition 121 1)) Nothing))
       `shouldBe` "The transaction at index 1 of block 121 spends output 0 of a transaction of block 2 whose id ends with d6b4ac9a9cf01da9, and block 2 has no such transaction. The undo data of the node does not fit its blocks: run the node once with -reindex, which writes its undo files again, then start the indexer again."
   it "names the output that a transaction does not have" $
-    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 2 122) NoOutput (Just (TxPosition 121 1)) Nothing))
+    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 2 122 0) NoOutput (Just (TxPosition 121 1)) Nothing))
       `shouldBe` "The transaction at index 1 of block 121 spends output 2 of the transaction of block 1 whose id ends with d6b4ac9a9cf01da9, and that transaction has no output 2. The undo data of the node does not fit its blocks: run the node once with -reindex, which writes its undo files again, then start the indexer again."
   it "names the two transactions that spend one output" $
-    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 124) (SpentTwice 122) (Just (TxPosition 122 1)) (Just (TxPosition 121 1))))
+    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 124 0) (SpentTwice 122) (Just (TxPosition 122 1)) (Just (TxPosition 121 1))))
       `shouldBe` "The transaction at index 1 of block 122 spends output 0 of the transaction of block 1 whose id ends with d6b4ac9a9cf01da9, which the transaction at index 1 of block 121 spends too. The undo data of the node does not fit its blocks: run the node once with -reindex, which writes its undo files again, then start the indexer again."
   it "says that a record is in the file of another range of heights" $
-    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 100 0 122) HeightOutside (Just (TxPosition 121 1)) Nothing))
+    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 100 0 122 0) HeightOutside (Just (TxPosition 121 1)) Nothing))
       `shouldBe` "A spend record of an output of block 100 is in the file of another range of heights. The files of the build are not what the scan of the blocks left."
   it "says that a record names a spender that the chain does not have" $
-    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 530) UnknownSpender Nothing Nothing))
+    describeSpendersFailure (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 530 0) UnknownSpender Nothing Nothing))
       `shouldBe` "A spend record of an output of block 1 names transaction number 530 as its spender, and the chain has fewer transactions. The files of the build are not what the scan of the blocks left."

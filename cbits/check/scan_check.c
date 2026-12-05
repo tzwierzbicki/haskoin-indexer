@@ -547,7 +547,9 @@ static int groups_hold(const records_t *r, const block_t *result,
 
 /* The records of a block that was accepted are within the capacity of
  * their arrays, their counts are those of the result, and each names a
- * transaction of the block. */
+ * transaction of the block. The spend records of a transaction are one
+ * for each of its inputs, in their order: their inputs are 0, 1, 2 and
+ * so on. */
 static int records_hold(const records_t *r, const block_t *result,
                         size_t block_size)
 {
@@ -569,10 +571,16 @@ static int records_hold(const records_t *r, const block_t *result,
         if (place_number(r->tx_places[i].offset) >= block_size ||
             place_number(r->tx_places[i].first_output) >= result->output_count)
             return 0;
-    for (size_t i = 0; i < r->count.spends; i++)
+    for (size_t i = 0; i < r->count.spends; i++) {
         if (number(r->spends[i].spender) <= FIRST_TX ||
             number(r->spends[i].spender) >= end)
             return 0;
+        uint32_t input = (uint32_t)r->spends[i].input[0] << 8 | r->spends[i].input[1];
+        int same = i > 0 && number(r->spends[i - 1].spender) == number(r->spends[i].spender);
+        uint32_t before = same ? (uint32_t)r->spends[i - 1].input[0] << 8 | r->spends[i - 1].input[1] : 0;
+        if (input != (same ? before + 1 : 0))
+            return 0;
+    }
     for (size_t i = 0; i < r->count.fundings; i++)
         if (number(r->fundings[i].tx) < FIRST_TX ||
             number(r->fundings[i].tx) >= end ||

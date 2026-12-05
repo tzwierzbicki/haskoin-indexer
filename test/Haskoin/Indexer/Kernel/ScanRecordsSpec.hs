@@ -79,7 +79,7 @@ spec = do
                 txIds = VS.fromList ["eb12242ee6d807b6", "9e6a0638b86a3635"],
                 wholeIds = VS.fromList ["eb12242ee6d807b6e54219b77158edb4628886571373681cef94d4570a67d912", "9e6a0638b86a3635e08bd473ce329764faab9e11731b20754ae2d67cc2eadef5"],
                 -- The block is given transaction number 10 for its first
-                spends = VS.fromList [SpendRecord "1122334455667788" 3 2 11],
+                spends = VS.fromList [SpendRecord "1122334455667788" 3 2 11 0],
                 -- The SHA-256 of a914 bb...bb 87. The first transaction
                 -- has the output at position 0 of the block, so this one
                 -- is at position 1.
@@ -101,10 +101,11 @@ spec = do
         -- Python's hashlib
         fmap (bytesOf . (.wholeIds)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("eb12242ee6d807b6e54219b77158edb4628886571373681cef94d4570a67d912" <> "9e6a0638b86a3635e08bd473ce329764faab9e11731b20754ae2d67cc2eadef5"))
-      it "writes a spend record as 20 bytes: the height, the start of the id, the index of the output and the spender, each number most significant byte first" $
-        -- Height 3, output 2, and transaction 11, which is 0b in hex
+      it "writes a spend record as 22 bytes: the height, the start of the id, the index of the output, the spender and the index of its input, each number most significant byte first" $
+        -- Height 3, output 2, transaction 11, which is 0b in hex, and its
+        -- input 0
         fmap (bytesOf . (.spends)) (kernelRecords btc (spending spentOutput))
-          `shouldBe` Right (hex ("00000003" <> "1122334455667788" <> "00000002" <> "0000000b"))
+          `shouldBe` Right (hex ("00000003" <> "1122334455667788" <> "00000002" <> "0000000b" <> "0000"))
       it "writes a funding record as 28 bytes: the address key, the transaction, the position in the block and the amount, each number most significant byte first" $
         -- Transaction 11, position 1, and 3,000,000,000 satoshis, which
         -- is b2d05e00 in hex
@@ -123,16 +124,16 @@ spec = do
       it "takes an output of the block itself: height 5 for a block of height 5" $
         -- 5 × 2 = 10
         fmap (VS.toList . (.spends)) (kernelRecords btc (spending ("0a" <> "00" <> "32" <> keyHash)))
-          `shouldBe` Right [SpendRecord "1122334455667788" 5 2 11]
+          `shouldBe` Right [SpendRecord "1122334455667788" 5 2 11 0]
       it "leaves the mark of an output of a coinbase out of the height: 7 is height 3" $
         fmap (VS.toList . (.spends)) (kernelRecords btc (spending ("07" <> "00" <> "32" <> keyHash)))
-          `shouldBe` Right [SpendRecord "1122334455667788" 3 2 11]
+          `shouldBe` Right [SpendRecord "1122334455667788" 3 2 11 0]
       it "gives a fee of 0 to a transaction that pays all the 30 coins that it spends" $
         -- 30 coins are 3 and nine zeros, compressed as 1 + 2 × 10 + 9 = 30
         fmap (.totals.fees) (kernelRecords btc (spending ("06" <> "00" <> "1e" <> keyHash))) `shouldBe` Right 0
       it "gives the last two transactions that fit in 32 bits the numbers 4,294,967,293 and 4,294,967,294" $
         fmap (VS.toList . (.spends)) (kernelRecords btc (spending spentOutput) {firstNumber = 4294967293})
-          `shouldBe` Right [SpendRecord "1122334455667788" 3 2 4294967294]
+          `shouldBe` Right [SpendRecord "1122334455667788" 3 2 4294967294 0]
       it "scans a block of one transaction with no undo record" $
         fmap (.totals.txCount) (kernelRecords btc coinbaseOnly {undoRecord = Nothing}) `shouldBe` Right 1
       it "scans a block of one transaction with an undo record of one byte, 00: no entry" $
@@ -266,11 +267,11 @@ spec = do
       (roomFor 59).txs `shouldBe` 0
 
   describe "capacityBytes" $
-    it "counts 48 bytes for a transaction, 20 for a spend record, 28 for a funding record, 16 for a history record and 8 for a group of undo entries" $
+    it "counts 48 bytes for a transaction, 22 for a spend record, 28 for a funding record, 16 for a history record and 8 for a group of undo entries" $
       -- A transaction has its place, 8 bytes, the start of its id, 8,
-      -- and its whole id, 32. 48 × 1 + 20 × 10 + 28 × 100 + 16 × 1,000
-      -- + 8 × 10,000 = 48 + 200 + 2,800 + 16,000 + 80,000
-      capacityBytes (Capacity 1 10 100 1000 10000) `shouldBe` 99048
+      -- and its whole id, 32. 48 × 1 + 22 × 10 + 28 × 100 + 16 × 1,000
+      -- + 8 × 10,000 = 48 + 220 + 2,800 + 16,000 + 80,000
+      capacityBytes (Capacity 1 10 100 1000 10000) `shouldBe` 99068
 
   describe "addressKey" $ do
     keysOfExamples (addressKey . addressKinds)

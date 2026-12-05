@@ -17,6 +17,7 @@ import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, FileStamp (..), openBloc
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData (NodeBlock, blocksFolder, changeByte, cutFile, hashAt, loadChain, regtestFiles, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (flatFiles, followerSettings, settledAt, withIndexCopy)
+import Haskoin.Indexer.Scan.Summary (Summary (..))
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (getModificationTime, removeDirectoryRecursive, setModificationTime)
 import System.FilePath ((</>))
@@ -39,10 +40,15 @@ spec = do
         fmap (\(facts, _) -> (facts.summariesRead, facts.summarised)) second `shouldBe` Right (16, 0)
       it "answers at the restart every question as after the first start" $ \(first, second) ->
         differences <$> fmap snd second <*> fmap snd first `shouldBe` Right []
-    beforeAllWith restartThenFold . describe "a restart that folds the blocks of the summaries that it read" $ do
+    beforeAllWith (restartThenFold (\_ -> pure ())) . describe "a restart that folds the blocks of the summaries that it read" $ do
       it "reads the summary of each of the 40 blocks above 200 from its file, and summarises none" $ \(second, _, _) ->
         fmap (\(facts, _) -> (facts.summariesRead, facts.summarised)) second `shouldBe` Right (40, 0)
       it "writes from them the flat files of the first build at 224, the table of ids included" $ \(_, folded, direct) ->
+        folded `shouldBe` direct
+    beforeAllWith (restartThenFold (\index -> loadChain >>= \chain -> withoutInputs (summaryFile index chain 209))) . describe "a restart that finds a summary written before the index of the input" $ do
+      it "summarises again block 209, whose summary has its 255 spender records in 12 bytes, with no input, and reads the 39 others" $ \(second, _, _) ->
+        fmap (\(facts, _) -> (facts.summariesRead, facts.summarised)) second `shouldBe` Right (39, 1)
+      it "writes the flat files of the first build at 224, with the input of each spender of block 209" $ \(_, folded, direct) ->
         folded `shouldBe` direct
     beforeAllWith rememberedTables . describe "a remembered walk" $ do
       it "holds for the table of blocks that it checked" $ \tables ->
@@ -148,15 +154,17 @@ twoStarts out nodeFolder window between =
     pure (first, second)
 
 -- | A first start of a follower on a copy of the index settled at 200
--- that keeps every block it adds and folds none, then a restart that
--- folds twice, to 224, with what the restart told; the flat files of the
--- copy after the restart, and those of the first build at 224.
-restartThenFold :: FilePath -> IO (Start, [BS.ByteString], [BS.ByteString])
-restartThenFold out = do
+-- that keeps every block it adds and folds none, an action on the copy,
+-- then a restart that folds twice, to 224, with what the restart told;
+-- the flat files of the copy after the restart, and those of the first
+-- build at 224.
+restartThenFold :: (FilePath -> IO ()) -> FilePath -> IO (Start, [BS.ByteString], [BS.ByteString])
+restartThenFold between out = do
   (second, folded) <- withIndexCopy out $ \index -> do
     node <- openBlocksFolder btcRegTest blocksFolder
     let settings = (followerSettings index) {trustAfter = 0}
     _ <- startOn settings {keep = 100} node
+    between index
     second <- startOn settings node
     (second,) <$> mapM (BS.readFile . (index </>)) flatFiles
   direct <- builtIndex (settledAt 224) blocksFolder (\built _ -> mapM (BS.readFile . ((built </> "index") </>)) flatFiles)
@@ -203,6 +211,18 @@ regrouped path = do
   Just bytes <- readChecked path
   Right (key, summary) <- pure (decodeSummary bytes)
   Just again <- pure (encodeSummary (SummaryKey key.hash key.block key.undo 8) summary)
+  writeChecked path again
+
+-- | Writes the summary of a file again, with a right checksum, as a
+-- version before 2026-12-05 wrote it: each spender record of 14 bytes
+-- without its last 2, the index of the input.
+withoutInputs :: FilePath -> IO ()
+withoutInputs path = do
+  Just bytes <- readChecked path
+  Right (key, summary) <- pure (decodeSummary bytes)
+  let records = [BS.take 14 (BS.drop at summary.spenders) | at <- [0, 14 .. BS.length summary.spenders - 14]]
+      old = Summary {entry = summary.entry, places = summary.places, wholeIds = summary.wholeIds, undoGroups = summary.undoGroups, txids = summary.txids, spenders = BS.concat (map (BS.take 12) records), fundings = summary.fundings, spent = summary.spent}
+  Just again <- pure (encodeSummary key old)
   writeChecked path again
 
 -- | The names of the files of the regtest folder that a walk of every

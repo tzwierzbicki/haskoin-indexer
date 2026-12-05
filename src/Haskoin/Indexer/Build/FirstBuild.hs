@@ -37,16 +37,16 @@
 --
 -- == The room on the drive
 --
--- The temporary files of step 2 are 246 GB on mainnet. The build
+-- The temporary files of step 2 are 253 GB on mainnet. The build
 -- deletes each part as soon as the steps that read it are complete: the
--- spend records (72 GB) when step 3 is, and @txids.dat@ (12 GB) when
+-- spend records (79 GB) when step 3 is, and @txids.dat@ (12 GB) when
 -- steps 3 and 5 are ("Haskoin.Indexer.Build.Scan.releaseParts"). The
 -- funding records and the history records (162 GB), the bits of the
 -- unspent outputs and the markers go with the build folder when the
 -- manifest is on the drive. The most room is at the end of step 3:
--- every temporary file of step 2, the bits, and the first 77 GB of the
--- index, of which 48 GB are the table of ids: 323 GB. 'KeepTemporaryFiles'
--- deletes nothing, for measures.
+-- every temporary file of step 2, the bits, and the first 85 GB of the
+-- index, of which 48 GB are the table of ids and 24 GB the file of
+-- spenders: 338 GB. 'KeepTemporaryFiles' deletes nothing, for measures.
 --
 -- == A build that stops
 --
@@ -135,6 +135,7 @@ import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart 
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.Spenders qualified as Spenders
 import Haskoin.Indexer.Build.SpendersFiles (SpendersMarker (..), blocksFile, spendersFile)
+import Haskoin.Indexer.Files.Spenders (spenderSize)
 import Haskoin.Indexer.Build.Step (Step (..), startOver, stepFolder)
 import Haskoin.Indexer.Build.Step qualified as Step
 import Haskoin.Indexer.Build.Tip (ChainGone (..), markedChain, settledChain, unsettled)
@@ -530,7 +531,7 @@ indexSizes folders scanned spent ids written =
     (txsFile folders, sizeOf (undefined :: TxPlace) * scanned.transactions),
     (idTableFile folders, sizeOf (undefined :: WholeId) * scanned.transactions),
     (undoGroupsFile folders, sizeOf (undefined :: UndoGroup) * scanned.groups),
-    (spendersFile folders, 4 * spent.outputs),
+    (spendersFile folders, spenderSize * spent.outputs),
     (txidsFile folders, txidSize * ids.transactions),
     (txidKeysFile folders, ids.keysBytes),
     (addressesFile folders, written.bytes),

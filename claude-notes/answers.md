@@ -57,10 +57,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   the release library (working notes), each between two `performMajorGC`,
   `getRTSStats` under `+RTS -T` (or "GC stats not enabled"). A page's
   wall time swung 30% with its reads; collector time and bytes did not.
-- `spendersFrom` keeps only the id and the inputs asked of each spender
-  (whole, a payout's held 1 GB). One spender can be asked for 7,607 of them
-  (testnet4 cc85a6a1…): never scan those left at each input. No `encode`
-  in a walk: cereal allocates about 4.7 kB for one `OutPoint`.
+- A spender and its input come from `spenders.dat` alone, its id from
+  `idsOf`: nothing of the spender is read. A test that it is the right
+  input is a test of the build (`Build/SpendersSpec` against chain.json),
+  not of an answer. No `encode` in a loop: 4.7 kB for one `OutPoint`.
 - An id by number comes from `Settled.Txs.idsOf` (the table of ids, one
   read for each run of `nearRuns`), never from a read and a hash. Give
   `Confirmed.ids` numbers near each other: one settled read spans the

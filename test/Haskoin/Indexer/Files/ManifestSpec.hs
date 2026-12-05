@@ -65,6 +65,10 @@ spec = do
       decodeManifest (BC.unlines (filter (not . BC.isPrefixOf "ids ") baseOnlyLines)) `shouldBe` Left "the manifest has no line ids"
     it "refuses a table of ids with a second value" $
       decodeManifest (BC.unlines (changed "ids" "ids ids.dat 32")) `shouldBe` Left "the manifest has a wrong line ids"
+    it "refuses a file of spenders without the size of its records: an index whose records held no input" $
+      decodeManifest (BC.unlines (changed "spenders" "spenders spenders.dat")) `shouldBe` Left "the manifest has a wrong line spenders"
+    it "refuses a file of spenders with records of 4 bytes" $
+      decodeManifest (BC.unlines (changed "spenders" "spenders spenders.dat 4")) `shouldBe` Left "the manifest has a wrong line spenders"
     it "refuses a manifest without the line of the undo groups" $
       decodeManifest (BC.unlines (filter (not . BC.isPrefixOf "undo-groups") baseOnlyLines)) `shouldSatisfy` isLeft
     it "refuses groups of no undo entry" $
@@ -120,7 +124,7 @@ baseOnlyLines =
     "blocks blocks.dat",
     "txs txs.dat",
     "ids ids.dat",
-    "spenders spenders.dat",
+    "spenders spenders.dat 6",
     "undo-groups undo-groups.dat 16 93765432",
     "txids-base txids.1 txids.1.keys 17870532408",
     "addresses-base addresses.1 addresses.1.keys 52204117730",
@@ -155,7 +159,7 @@ withRecentLines =
     "blocks blocks.dat",
     "txs txs.dat",
     "ids ids.dat",
-    "spenders spenders.dat",
+    "spenders spenders.dat 6",
     "undo-groups undo-groups.dat 16 93765432",
     "txids-base txids.1 txids.1.keys 17870532408",
     "txids-recent txids.2 txids.2.keys 20740512",

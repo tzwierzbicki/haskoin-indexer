@@ -75,11 +75,12 @@ _Static_assert(sizeof(struct haskoin_indexer_scan_whole_id) == 32,
 _Static_assert(sizeof(struct haskoin_indexer_scan_undo_group) == 8 &&
                    offsetof(struct haskoin_indexer_scan_undo_group, crc) == 4,
                "a group of undo entries is 8 bytes with no gap");
-_Static_assert(sizeof(struct haskoin_indexer_scan_spend) == 20 &&
+_Static_assert(sizeof(struct haskoin_indexer_scan_spend) == 22 &&
                    offsetof(struct haskoin_indexer_scan_spend, id) == 4 &&
                    offsetof(struct haskoin_indexer_scan_spend, output) == 12 &&
-                   offsetof(struct haskoin_indexer_scan_spend, spender) == 16,
-               "a spend record is 20 bytes with no gap");
+                   offsetof(struct haskoin_indexer_scan_spend, spender) == 16 &&
+                   offsetof(struct haskoin_indexer_scan_spend, input) == 20,
+               "a spend record is 22 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_indexer_scan_funding) == 28 &&
                    offsetof(struct haskoin_indexer_scan_funding, tx) == 12 &&
                    offsetof(struct haskoin_indexer_scan_funding, position) == 16 &&
@@ -453,16 +454,17 @@ static int has_room(struct cursor *c, size_t count, size_t capacity)
 }
 
 /*
- * Reads from the undo data the output that the input at "outpoint"
- * spends: TxInUndoFormatter of Bitcoin Core. Adds its amount to the
- * amounts that the transaction spends, and writes the spend record of the
- * input, and its history record when the output has an address.
+ * Reads from the undo data the output that the input at "outpoint", of
+ * index "input" in its transaction, spends: TxInUndoFormatter of Bitcoin
+ * Core. Adds its amount to the amounts that the transaction spends, and
+ * writes the spend record of the input, and its history record when the
+ * output has an address.
  *
  * A spent output is its height times 2, plus 1 for an output of a
  * coinbase, as a VARINT. Then a VARINT that means nothing, when the height
  * is not 0. Then its amount, compressed, as a VARINT, and its script.
  */
-static void emit_spend(struct emitter *e, const uint8_t *outpoint)
+static void emit_spend(struct emitter *e, const uint8_t *outpoint, uint32_t input)
 {
     struct cursor *c = &e->undo;
     struct haskoin_indexer_scan_records *out = e->out;
@@ -491,6 +493,7 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint)
     write_big_endian(spend->output, little_endian(outpoint + HASH, 4),
                      sizeof spend->output);
     write_big_endian(spend->spender, e->tx, sizeof spend->spender);
+    write_big_endian(spend->input, input, sizeof spend->input);
 
     if (has_key && has_room(c, out->count.histories, out->capacity.histories)) {
         struct haskoin_indexer_scan_history *history =
@@ -613,7 +616,7 @@ static uint32_t skip_inputs(struct cursor *c, struct emitter *e)
         take_sized(c, &size);
         take(c, 4);
         if (spends && ok(c))
-            emit_spend(e, outpoint);
+            emit_spend(e, outpoint, i);
     }
     return ok(c) ? count : 0;
 }

@@ -92,14 +92,14 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
   it "writes to totals.dat the totals that the reference gives each block, with the counts of its records" $ \reference ->
     scanned plain blocksFolder $ \folders _ ->
       recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
-  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 53,816 bytes of records and 37,304 of flat files" $ \_ ->
+  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 55,488 bytes of records and 37,304 of flat files" $ \_ ->
     scanned plain blocksFolder $ \_ done ->
-      -- Records: 836 × 20 + 922 × 28 + 705 × 16 = 16,720 + 25,816 +
+      -- Records: 836 × 22 + 922 × 28 + 705 × 16 = 18,392 + 25,816 +
       -- 11,280. Flat files: 2 × 530 × 8 + 530 × 32 + 241 × 48 + 37 × 8
       -- = 8,480 + 16,960 + 11,568 + 296: places and starts of ids,
       -- whole ids, totals, and 37 groups of undo entries.
       fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
-        `shouldBe` Just (239090, 39525, 53816, 37304)
+        `shouldBe` Just (239090, 39525, 55488, 37304)
   it "tells the caller each of the five block files once" $ \_ ->
     withFolderOf [] $ \out -> do
       (folder, survey) <- surveyed blocksFolder

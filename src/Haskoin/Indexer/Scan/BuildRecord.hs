@@ -110,7 +110,7 @@ import Data.ByteString.Short qualified as SBS
 import Data.Maybe (fromMaybe)
 import Data.String (IsString (..))
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32, Word64, Word8)
+import Data.Word (Word16, Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (Storable (..))
@@ -196,10 +196,10 @@ wholeIdSize :: Int
 wholeIdSize = 32
 
 -- | An input that spends an output: which output, and who spends it.
--- @struct haskoin_indexer_scan_spend@, 20 bytes: the height, the start of
--- the id, the index of the output and the spender, each number with its
--- most significant byte first. The input of a coinbase spends nothing and
--- has no record.
+-- @struct haskoin_indexer_scan_spend@, 22 bytes: the height, the start of
+-- the id, the index of the output, the spender and the index of the
+-- input in the spender, each number with its most significant byte
+-- first. The input of a coinbase spends nothing and has no record.
 --
 -- The output is named by the start of the id of the transaction that made
 -- it, as the input has it, and by the height of the block of that
@@ -215,24 +215,30 @@ data SpendRecord = SpendRecord
     -- | the index of the output in the transaction that made it
     output :: !Word32,
     -- | the number of the transaction of the input
-    spender :: !Word32
+    spender :: !Word32,
+    -- | The index of the input among the inputs of its transaction: the
+    -- file of spenders keeps it ("Haskoin.Indexer.Files.Spenders" says
+    -- why 2 bytes hold it).
+    input :: !Word16
   }
   deriving (Eq, Show)
 
 instance Storable SpendRecord where
-  sizeOf _ = 20
+  sizeOf _ = 22
   alignment _ = 1
   peek p = do
     height <- peekNumber MostFirst p 0 4
     txid <- peek (p `plusPtr` 4)
     output <- peekNumber MostFirst p 12 4
     spender <- peekNumber MostFirst p 16 4
-    pure SpendRecord {txid, height, output, spender}
+    input <- peekNumber MostFirst p 20 2
+    pure SpendRecord {txid, height, output, spender, input}
   poke p spend = do
     pokeNumber MostFirst p 0 4 spend.height
     poke (p `plusPtr` 4) spend.txid
     pokeNumber MostFirst p 12 4 spend.output
     pokeNumber MostFirst p 16 4 spend.spender
+    pokeNumber MostFirst p 20 2 spend.input
 
 -- | An output that pays to an address. @struct
 -- haskoin_indexer_scan_funding@, 28 bytes: the address key, then the

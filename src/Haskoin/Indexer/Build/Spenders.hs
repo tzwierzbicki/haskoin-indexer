@@ -29,8 +29,9 @@
 -- * loads the starts of the ids and the places of the transactions of
 --   the range, and makes an index of them;
 -- * reads the spend records of the range, a piece at a time, and writes
---   the number of each spender at the place of its output, in a part of
---   the file of spenders that it holds in memory;
+--   each spender, the number of its transaction and the index of its
+--   input, at the place of its output, in a part of the file of spenders
+--   that it holds in memory;
 -- * sets the bits of the outputs of the range that have no spender;
 -- * writes its part of the file of spenders, in one piece.
 --
@@ -140,7 +141,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
 import Foreign.Marshal.Alloc (callocBytes, free)
 import Foreign.Marshal.Utils (fillBytes)
-import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (peekByteOff, sizeOf)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Build.BlocksFile (blockEntries, runningCounts)
@@ -156,6 +157,7 @@ import Haskoin.Indexer.Build.Tip (ChainGone (..), markedChain)
 import Haskoin.Indexer.Build.Twins (Twin (..), hasOutput, spentTwin, twinsNamed)
 import Haskoin.Indexer.Build.UnspentBits (markUnspent, packUnspent)
 import Haskoin.Indexer.Files.Blocks (BlockEntry, encodeEntry, entrySize)
+import Haskoin.Indexer.Files.Spenders (SpendingInput (..), spenderSize)
 import Haskoin.Indexer.Kernel.Spend (indexTxs, joinSpends, placeSpender, slotCount, slotSize, spendSize, spenderAt)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, readBlock)
 import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), Pairing, chainBlock)
@@ -449,7 +451,7 @@ spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTx
       spends = VU.sum scanned.spendCounts
   let writeTable = writeDurablyWith (blocksFile folders) $ \file ->
         forM_ entries (either (differ . ("a block has no record in the table of blocks: " <>)) (BS.hPut file) . encodeEntry)
-  createFlat (spendersFile folders) (4 * outputs)
+  createFlat (spendersFile folders) (spenderSize * outputs)
   bracket (callocBytes (max 1 (unspentBytes outputs))) free $ \bits -> do
     borders <- newMVar ()
     let shared = sharedMemory settings.machine outputs blocks
@@ -504,19 +506,19 @@ rangeTask run work =
   withMemory (slotSize * slots) $ \table -> do
     cost <- newIORef mempty
     indexRange run work blocks table slots cost
-    withMemory (4 * work.outputs) $ \part -> do
+    withMemory (spenderSize * work.outputs) $ \part -> do
       -- Every byte of an output with no spender is ff
-      ((), filling) <- timed (fillBytes part 0xff (4 * work.outputs))
+      ((), filling) <- timed (fillBytes part 0xff (spenderSize * work.outputs))
       modifyIORef' cost (<> mempty {joining = filling})
-      joinRange run work blocks table slots (castPtr part) cost
+      joinRange run work blocks table slots part cost
       (unspent, packing) <- timed $ do
-        whole <- packUnspent (castPtr part) work.firstOutput work.outputs run.bits
-        border <- withMVar run.borders (const (markUnspent (castPtr part) work.firstOutput work.outputs run.bits))
+        whole <- packUnspent part work.firstOutput work.outputs run.bits
+        border <- withMVar run.borders (const (markUnspent part work.firstOutput work.outputs run.bits))
         pure (whole + border)
       ((), writing) <- timed . withFd path WriteOnly $ \descriptor ->
-        writeAt path descriptor (4 * work.firstOutput) part (4 * work.outputs)
+        writeAt path descriptor (spenderSize * work.firstOutput) part (spenderSize * work.outputs)
       spent <- readIORef cost
-      pure (unspent, spent <> mempty {bytesWritten = 4 * work.outputs, packing, writing})
+      pure (unspent, spent <> mempty {bytesWritten = spenderSize * work.outputs, packing, writing})
   where
     blocks = blocksOfRange run.firstTxs run.firstOutputs work
     slots = slotCount work.txs
@@ -542,7 +544,7 @@ indexRange run work blocks table slots cost =
 
 -- | Reads the spend records of a range, a piece at a time, and joins
 -- each piece with the index of the range.
-joinRange :: Run -> RangeWork -> RangeBlocks -> Ptr Word8 -> Int -> Ptr Word32 -> IORef SpendersCost -> IO ()
+joinRange :: Run -> RangeWork -> RangeBlocks -> Ptr Word8 -> Int -> Ptr Word8 -> IORef SpendersCost -> IO ()
 joinRange run work blocks table slots part cost =
   withPartReader path (spendSize * pieceRecords) $ \reader ->
     forM_ [0, pieceRecords .. work.spends - 1] $ \from -> do
@@ -571,7 +573,7 @@ joinRange run work blocks table slots part cost =
 -- that made the output and the block of the spender in the node's
 -- files, and takes the first transaction that the whole ids allow
 -- ("Haskoin.Indexer.Build.Twins") and that has no spender yet.
-settleTwins :: Run -> RangeBlocks -> Ptr Word32 -> SpendRecord -> IO ()
+settleTwins :: Run -> RangeBlocks -> Ptr Word8 -> SpendRecord -> IO ()
 settleTwins run blocks part spend = do
   made <- nodeBlock run spend.height
   let at = positionOf run.firstTxs spend.spender
@@ -583,8 +585,8 @@ settleTwins run blocks part spend = do
       slot twin = base + twin.position + fromIntegral spend.output
   -- A twin without the output has no slot of it to read
   twins <- forM (twinsNamed spend made spender) $ \twin ->
-    (twin,) <$> if hasOutput spend.output twin then spenderAt part (slot twin) else pure Nothing
-  either (refuse run spend) (\twin -> void (placeSpender part (slot twin) spend.spender)) (spentTwin spend.output twins)
+    (twin,) <$> if hasOutput spend.output twin then fmap (\earlier -> earlier.tx) <$> spenderAt part (slot twin) else pure Nothing
+  either (refuse run spend) (\twin -> void (placeSpender part (slot twin) SpendingInput {tx = spend.spender, input = spend.input})) (spentTwin spend.output twins)
 
 -- | The block at a height, read again from the node's files at the
 -- place that the map of the chain gives it, and decoded. Throws when

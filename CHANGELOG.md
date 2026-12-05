@@ -264,3 +264,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   clients that ask such pages wait 1.2 to 1.5 ms at the median instead
   of 3.1 to 3.5. At the same rate of pages, the server uses a quarter
   less processor time.
+- The spenders of a full transaction come from the index alone:
+  `spenders.dat` holds, with the number of the transaction that spends
+  each output, the index of its input, in 6 bytes in place of 4. An
+  answer reads nothing of a spender any more, where it read the spender
+  in the node's block file and walked its inputs. With the files in
+  memory, one full transaction with its JSON takes 30 to 32 µs instead
+  of 42 to 44 on testnet4 and on recent transactions of mainnet, and a
+  payout of mainnet with 1,298 spenders 1.7 ms instead of 7.2. Through
+  HTTP on testnet4, the sync of a wallet gets 49 to 83% more answers a
+  second, and single transactions 22 to 30% more. On mainnet the index
+  takes 8.1 GB more, 152 GB, and its first build 338 GB of the drive at
+  its peak in place of 323. An index of an earlier layout is built
+  again.

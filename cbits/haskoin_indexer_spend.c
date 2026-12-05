@@ -18,6 +18,7 @@
 
 #define SLOT HASKOIN_INDEXER_SPEND_SLOT
 #define RECORD HASKOIN_INDEXER_SPEND_RECORD
+#define SPENDER HASKOIN_INDEXER_SPEND_SPENDER
 #define NONE HASKOIN_INDEXER_SPEND_NONE
 #define MOST_OUTPUTS ((uint64_t)HASKOIN_INDEXER_SPEND_MOST_OUTPUTS)
 
@@ -54,12 +55,16 @@ static inline uint32_t little32(const uint8_t *bytes)
            (uint32_t)bytes[1] << 8 | bytes[0];
 }
 
-static inline void put_little32(uint8_t *bytes, uint32_t number)
+/* The record of a spent output in the part: the number of the spender
+ * and the index of its input, least significant byte first. */
+static inline void put_spender(uint8_t *bytes, uint32_t spender, uint16_t input)
 {
-    bytes[0] = (uint8_t)number;
-    bytes[1] = (uint8_t)(number >> 8);
-    bytes[2] = (uint8_t)(number >> 16);
-    bytes[3] = (uint8_t)(number >> 24);
+    bytes[0] = (uint8_t)spender;
+    bytes[1] = (uint8_t)(spender >> 8);
+    bytes[2] = (uint8_t)(spender >> 16);
+    bytes[3] = (uint8_t)(spender >> 24);
+    bytes[4] = (uint8_t)input;
+    bytes[5] = (uint8_t)(input >> 8);
 }
 
 /* 8 bytes of an id as a number, as the processor reads them. */
@@ -206,6 +211,7 @@ int haskoin_indexer_spend_join(
     uint64_t keys[BATCH], lows[BATCH], highs[BATCH];
     size_t homes[BATCH];
     uint32_t outputs[BATCH], spenders[BATCH];
+    uint16_t inputs[BATCH];
     uint8_t *places[BATCH];
 
     for (size_t from = 0; from < count; from += BATCH) {
@@ -217,6 +223,7 @@ int haskoin_indexer_spend_join(
             const uint32_t height = big32(record);
             outputs[i] = big32(record + 12);
             spenders[i] = big32(record + 16);
+            inputs[i] = (uint16_t)(record[20] << 8 | record[21]);
             if (height < first_height || height - first_height >= block_count) {
                 status[i] = HASKOIN_INDEXER_SPEND_HEIGHT_OUTSIDE;
                 continue;
@@ -255,7 +262,7 @@ int haskoin_indexer_spend_join(
             } else if (outputs[i] >= (value & MOST_OUTPUTS)) {
                 status[i] = HASKOIN_INDEXER_SPEND_NO_OUTPUT;
             } else {
-                places[i] = part + ((value >> FIRST_SHIFT) + outputs[i]) * 4;
+                places[i] = part + ((value >> FIRST_SHIFT) + outputs[i]) * SPENDER;
                 FETCH_TO_WRITE(places[i]);
             }
         }
@@ -265,7 +272,7 @@ int haskoin_indexer_spend_join(
             if (status[i] == HASKOIN_INDEXER_SPEND_JOINED) {
                 const uint32_t held = little32(places[i]);
                 if (held == NONE) {
-                    put_little32(places[i], spenders[i]);
+                    put_spender(places[i], spenders[i], inputs[i]);
                     continue;
                 }
                 *earlier = held;

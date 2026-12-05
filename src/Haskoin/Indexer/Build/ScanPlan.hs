@@ -118,9 +118,12 @@ where
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
+import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Files.Spenders (spenderSize)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.ChainMap (LinkedBlock (..))
+import Haskoin.Indexer.Scan.BuildRecord (SpendRecord)
 import Haskoin.Indexer.Scan.Plan (FileBlocks, fileBlocks, recordsEnd, recordsPeak, undoEnd)
 
 -- | What the first build may take from the machine.
@@ -268,8 +271,8 @@ bucketFiles plan = 2 * plan.keyBuckets + VU.length plan.heightRanges
 -- * a bucket of address keys: 28 bytes for each funding record and 16
 --   for each history record;
 -- * what a range of heights needs in step 3: 16 bytes for each
---   transaction (its place and the start of its id), 4 for each output
---   (its spender) and 20 for each spend record;
+--   transaction (its place and the start of its id), 6 for each output
+--   (its spender) and 22 for each spend record;
 -- * a bucket of ids in step 5: 12 bytes for each transaction.
 --
 -- Each count is also at least 'tasksApart' times the processors, so that
@@ -299,7 +302,7 @@ planScan machine size firstTxs =
     -- Cut down to the files that may be open
     allowed = max 3 (machine.openFiles - 4 * processors - 64)
     wantedKeys = bucketsFor (28 * estimate.fundings + 16 * estimate.histories)
-    wantedRanges = bucketsFor (16 * size.transactions + 4 * estimate.outputs + 20 * estimate.spends)
+    wantedRanges = bucketsFor (16 * size.transactions + spenderSize * estimate.outputs + sizeOf (undefined :: SpendRecord) * estimate.spends)
     cut wanted
       | 2 * wantedKeys + wantedRanges <= allowed = wanted
       | otherwise = max 1 (wanted * allowed `div` (2 * wantedKeys + wantedRanges))

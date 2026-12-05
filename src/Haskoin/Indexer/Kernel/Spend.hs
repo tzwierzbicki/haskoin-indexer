@@ -11,7 +11,7 @@
 --
 -- The spend kernel in C, @cbits\/haskoin_indexer_spend.c@: the join of
 -- step 3 of the first build, which gives each output of a range of
--- heights the number of the transaction that spends it.
+-- heights the input that spends it.
 --
 -- == The problem
 --
@@ -79,14 +79,14 @@ where
 import Control.Exception (bracket)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
-import Data.Word (Word32, Word64, Word8, byteSwap32)
+import Data.ByteString qualified as BS
+import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Marshal.Alloc (alloca, free, mallocBytes)
 import Foreign.Ptr (Ptr, castPtr)
-import Foreign.Storable (peek, peekElemOff, pokeElemOff)
-import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
+import Foreign.Storable (peek)
 import Haskoin.Indexer.Build.SpendJoin
-import Haskoin.Indexer.Files.Spenders (noSpender)
+import Haskoin.Indexer.Files.Spenders (SpendingInput, decodeSpenders, peekSpender, pokeSpender, spenderSize)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix, SpendRecord, TxPlace)
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -108,7 +108,7 @@ slotCount txs = txs + txs `div` 2 + 1
 -- | Bytes of a spend record: @HASKOIN_INDEXER_SPEND_RECORD@ of the C
 -- header.
 spendSize :: Int
-spendSize = 20
+spendSize = 22
 
 -- | Fills the index of the transactions of a range.
 --
@@ -135,26 +135,27 @@ indexTxs blocks ids places slots table
             3 -> pure (Left (TooLarge at))
             _ -> pure (Left BadLayout)
 
--- | Goes through spend records and writes the number of each spender at
--- the place of the output that it spends, in the part of the file of
--- spenders of a range.
+-- | Goes through spend records and writes the spender of each, the
+-- number of its transaction and the index of its input, at the place of
+-- the output that it spends, in the part of the file of spenders of a
+-- range.
 --
 -- The arguments after the blocks of the range, which are those that the
 -- table was filled for: the count of the transactions of the whole
 -- chain, the table of 'indexTxs' and the count of its slots, the
 -- records, of 'spendSize' bytes each, and their count, and the part,
--- with 4 bytes for each output of the range, which hold
--- 'Haskoin.Indexer.Files.Spenders.noSpender' for an output that no
--- record spent yet.
+-- with a record of the file of spenders for each output of the range
+-- ('Haskoin.Indexer.Files.Spenders.spenderSize' bytes), all of whose
+-- bytes are @ff@ for an output that no record spent yet.
 --
 -- Gives the count of the records that were placed, which are the first
 -- ones, and why it stopped when that is not all of them: the record at
 -- that rank was not placed.
-joinSpends :: RangeBlocks -> Word32 -> Ptr Word8 -> Int -> Ptr Word8 -> Int -> Ptr Word32 -> IO (Int, Maybe Stop)
+joinSpends :: RangeBlocks -> Word32 -> Ptr Word8 -> Int -> Ptr Word8 -> Int -> Ptr Word8 -> IO (Int, Maybe Stop)
 joinSpends blocks chainTxs table slots records count part =
   VS.unsafeWith blocks.outputStarts $ \outputStarts ->
     alloca $ \done -> alloca $ \earlier -> do
-      status <- c_join blocks.firstHeight outputStarts (fromIntegral (blockCount blocks)) chainTxs table (fromIntegral slots) records (fromIntegral (max 0 count)) (castPtr part) done earlier
+      status <- c_join blocks.firstHeight outputStarts (fromIntegral (blockCount blocks)) chainTxs table (fromIntegral slots) records (fromIntegral (max 0 count)) part done earlier
       placed <- fromIntegral <$> peek done
       spender <- peek earlier
       pure . (placed,) $ case status of
@@ -168,29 +169,20 @@ joinSpends blocks chainTxs table slots records count part =
         -- the build
         _ -> Just (Refused NoTransaction)
 
--- | Writes the number of a spender at the place of an output of the
--- part of a range, by the rank of the output in the range, as the
--- kernel does: least significant byte first. An output that has a
--- spender keeps it: its number is given, and nothing is written.
-placeSpender :: Ptr Word32 -> Int -> Word32 -> IO (Maybe Word32)
-placeSpender part output spender =
+-- | Writes a spender at the place of an output of the part of a range,
+-- by the rank of the output in the range, as the kernel does. An output
+-- that has a spender keeps it: that spender is given, and nothing is
+-- written.
+placeSpender :: Ptr Word8 -> Int -> SpendingInput -> IO (Maybe SpendingInput)
+placeSpender part output spending =
   spenderAt part output >>= \case
-    Nothing -> Nothing <$ pokeElemOff part output (fromLittle spender)
+    Nothing -> Nothing <$ pokeSpender part output spending
     earlier -> pure earlier
 
 -- | The spender that an output of the part of a range has, by the rank
 -- of the output in the range, or nothing when it has none yet.
-spenderAt :: Ptr Word32 -> Int -> IO (Maybe Word32)
-spenderAt part output = do
-  earlier <- peekElemOff part output
-  pure (if earlier == noSpender then Nothing else Just (fromLittle earlier))
-
--- | A number of 4 bytes that was read from bytes with the least
--- significant first, as the processor has it, and back.
-fromLittle :: Word32 -> Word32
-fromLittle = case targetByteOrder of
-  LittleEndian -> id
-  BigEndian -> byteSwap32
+spenderAt :: Ptr Word8 -> Int -> IO (Maybe SpendingInput)
+spenderAt = peekSpender
 
 -- | The spender of each output of a range, by the kernel: the same
 -- arguments and the same answer as
@@ -198,7 +190,7 @@ fromLittle = case targetByteOrder of
 --
 -- For tests and small ranges: it copies nothing but the part, and holds
 -- the table beside the vectors.
-kernelSpenders :: RangeBlocks -> Word32 -> VS.Vector IdPrefix -> VS.Vector TxPlace -> VS.Vector SpendRecord -> Either RangeError (VS.Vector Word32)
+kernelSpenders :: RangeBlocks -> Word32 -> VS.Vector IdPrefix -> VS.Vector TxPlace -> VS.Vector SpendRecord -> Either RangeError [Maybe SpendingInput]
 kernelSpenders blocks chainTxs ids places spends
   | not (wellFormed blocks) || VS.length ids /= rangeTxs blocks || VS.length places /= rangeTxs blocks = Left (NotIndexed BadLayout)
   | otherwise = unsafePerformIO . bracket (mallocBytes (slotSize * slots)) free $ \table ->
@@ -206,13 +198,15 @@ kernelSpenders blocks chainTxs ids places spends
         indexTxs blocks (castPtr idBytes) (castPtr placeBytes) slots table >>= \case
           Left failed -> pure (Left (NotIndexed failed))
           Right _ -> do
-            part <- VSM.replicate (rangeOutputs blocks) noSpender
+            part <- VSM.replicate (spenderSize * rangeOutputs blocks) 0xff
             stopped <- VS.unsafeWith spends $ \records ->
               VSM.unsafeWith part (joinSpends blocks chainTxs table slots (castPtr records) (VS.length spends))
             case stopped of
               (rank, Just stop) -> pure (Left (Stopped rank stop))
-              -- As the file has them: least significant byte first
-              (_, Nothing) -> Right . VS.map fromLittle <$> VS.freeze part
+              -- The records as the file has them, with no count of
+              -- settled transactions to leave out: only ffffffff is
+              -- none. Never refused: the part is whole records.
+              (_, Nothing) -> either (const (Left (NotIndexed BadLayout))) Right . decodeSpenders maxBound . BS.pack . VS.toList <$> VS.freeze part
   where
     slots = slotCount (rangeTxs blocks)
 

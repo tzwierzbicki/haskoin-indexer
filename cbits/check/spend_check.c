@@ -30,6 +30,7 @@
 #include "haskoin_indexer_spend.h"
 
 #define RECORD HASKOIN_INDEXER_SPEND_RECORD
+#define SPENDER HASKOIN_INDEXER_SPEND_SPENDER
 #define NONE HASKOIN_INDEXER_SPEND_NONE
 /* The ids that the transactions of a case share. */
 #define POOL 6
@@ -208,6 +209,7 @@ static int model_record(const range_t *r, const uint8_t *record,
     uint32_t height = big32(record);
     uint32_t output = big32(record + 12);
     uint32_t spender = big32(record + 16);
+    uint32_t input = (uint32_t)record[20] << 8 | record[21];
     if (height < r->first_height || height - r->first_height >= r->blocks)
         return HASKOIN_INDEXER_SPEND_HEIGHT_OUTSIDE;
     if (spender >= CHAIN_TXS)
@@ -230,12 +232,14 @@ static int model_record(const range_t *r, const uint8_t *record,
         return HASKOIN_INDEXER_SPEND_TWINS;
     if (output >= count)
         return HASKOIN_INDEXER_SPEND_NO_OUTPUT;
-    uint8_t *place = part + (first + output) * 4;
+    uint8_t *place = part + (first + output) * SPENDER;
     if (little32(place) != NONE) {
         *earlier = little32(place);
         return HASKOIN_INDEXER_SPEND_SPENT_TWICE;
     }
     put_little32(place, spender);
+    place[4] = (uint8_t)input;
+    place[5] = (uint8_t)(input >> 8);
     return HASKOIN_INDEXER_SPEND_JOINED;
 }
 
@@ -264,6 +268,10 @@ static void make_record(const range_t *r, uint8_t *record)
     /* an index that most transactions have, or not */
     put_big32(record + 12, (uint32_t)below(below(4) == 0 ? 8 : 3));
     put_big32(record + 16, spender);
+    /* the index of the input: small, or up to the largest of 2 bytes */
+    uint32_t input = (uint32_t)(below(4) == 0 ? below(65536) : below(3));
+    record[20] = (uint8_t)(input >> 8);
+    record[21] = (uint8_t)input;
 }
 
 /* One case: a range, its index with "slots" slots, and "count" records
@@ -272,10 +280,10 @@ static void check_case(size_t number, const range_t *r, size_t slots, size_t cou
 {
     uint8_t *table = exact(slots * HASKOIN_INDEXER_SPEND_SLOT);
     uint8_t *records = exact(count * RECORD);
-    uint8_t *part = exact(r->outputs * 4);
-    uint8_t *model = exact(r->outputs * 4);
-    memset(part, 0xff, r->outputs * 4);
-    memset(model, 0xff, r->outputs * 4);
+    uint8_t *part = exact(r->outputs * SPENDER);
+    uint8_t *model = exact(r->outputs * SPENDER);
+    memset(part, 0xff, r->outputs * SPENDER);
+    memset(model, 0xff, r->outputs * SPENDER);
     for (size_t i = 0; i < count; i++)
         make_record(r, records + i * RECORD);
 
@@ -313,7 +321,7 @@ static void check_case(size_t number, const range_t *r, size_t slots, size_t cou
             fail("the count of the records that a join placed", number);
         if (expected == HASKOIN_INDEXER_SPEND_SPENT_TWICE && earlier != model_earlier)
             fail("the earlier spender of an output", number);
-        if (memcmp(part, model, r->outputs * 4) != 0)
+        if (memcmp(part, model, r->outputs * SPENDER) != 0)
             fail("the part after a join", number);
         if (joined != expected || done != model_done ||
             joined == HASKOIN_INDEXER_SPEND_JOINED)

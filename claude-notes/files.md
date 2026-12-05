@@ -37,6 +37,14 @@ What to know before work on a file of the index or on the modules of
   index of before then fails to decode, `firstBuild` takes it for a
   manifest cut short, and the program builds again in the same folder,
   with no word of why (tried on regtest with the line `ids`).
+- A new record size, kept at version 1: the line names it (`spenders
+  spenders.dat 6`), `decodeSummary` refuses stored parts of another
+  length, and the marker of step 2 (`ScanFiles`) holds the spend record's
+  size, so that files of an older build are never joined.
+- Code that knows the record of `spenders.dat`, beside `spenderSize`:
+  the spend kernel in C with `Kernel.Spend`, `Build.UnspentBits`,
+  `Follow.Fold`, `FirstBuild.indexSizes`, `SpendersPlan`, `ScanPlan` and
+  `bench/check/totals_check.c`.
 - `loadKeys` in `Files.Sorted` checked the table through lists that two
   checks shared: 0.5 GB held while the index opened. Walk numbers.
 

@@ -27,14 +27,14 @@ spec = do
     it "names a bucket file by its rank in 5 digits, in the folder of its kind" $
       [bucketFile folders Spends 0, bucketFile folders Fundings 7, bucketFile folders Histories 12345]
         `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/fundings/00007.dat", "/build/scan/histories/12345.dat"]
-    it "gives a spend record 20 bytes, a funding record 28 and a history record 16" $
-      map recordSize kinds `shouldBe` [20, 28, 16]
+    it "gives a spend record 22 bytes, a funding record 28 and a history record 16" $
+      map recordSize kinds `shouldBe` [22, 28, 16]
     it "puts the spend records of the parts that the build deletes in their folder, and the starts of the ids in txids.dat" $
       map (partPaths folders) [SpendRecords, IdStarts] `shouldBe` [["/build/scan/spends"], ["/build/scan/txids.dat"]]
-    it "gives each file of a part the size that the marker counts: 20 bytes a spend record, 8 bytes a start of id" $
-      -- 6 × 20 and 7 × 20; 3 × 8
+    it "gives each file of a part the size that the marker counts: 22 bytes a spend record, 8 bytes a start of id" $
+      -- 6 × 22 and 7 × 22; 3 × 8
       map (partFiles folders marker) [SpendRecords, IdStarts]
-        `shouldBe` [[("/build/scan/spends/00000.dat", 120), ("/build/scan/spends/00001.dat", 140)], [("/build/scan/txids.dat", 24)]]
+        `shouldBe` [[("/build/scan/spends/00000.dat", 132), ("/build/scan/spends/00001.dat", 154)], [("/build/scan/txids.dat", 24)]]
 
   describe "encodeMarker" $
     it "writes the name and the version of the file, then each number with its least significant byte first, and each list after its count" $
@@ -59,6 +59,8 @@ spec = do
             hex "01000000" <> hex "0900000000000000",
             -- 10 buckets of ids
             hex "0a00000000000000",
+            -- Spend records of 22 bytes
+            hex "1600000000000000",
             -- 2 parts deleted: the spend records, then txids.dat
             hex "02000000" <> hex "00" <> hex "01"
           ]
@@ -70,6 +72,14 @@ spec = do
       decodeMarker (BS.take 146 (encodeMarker marker)) `shouldSatisfy` isLeft
     it "refuses bytes after the marker" $
       decodeMarker (encodeMarker marker <> "\0") `shouldSatisfy` isLeft
+    it "refuses the marker of a build whose spend records were 20 bytes, with no size of them before the 6 bytes of the parts that are gone" $
+      let bytes = encodeMarker marker
+       in decodeMarker (BS.dropEnd 14 bytes <> BS.takeEnd 6 bytes) `shouldSatisfy` isLeft
+    it "refuses spend records of another size than 22 bytes" $
+      -- 20 = 14
+      let bytes = encodeMarker marker
+       in decodeMarker (BS.dropEnd 14 bytes <> hex "1400000000000000" <> BS.takeEnd 6 bytes)
+            `shouldBe` Left "Failed reading: the marker is of spend records of another size\nEmpty call stack\n"
     it "refuses a file of another version" $
       decodeMarker ("haskoin-indexer scan 1\n" <> BS.drop 23 (encodeMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 2 of this version\nEmpty call stack\n"

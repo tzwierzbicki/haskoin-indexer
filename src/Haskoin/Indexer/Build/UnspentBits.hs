@@ -43,10 +43,10 @@ module Haskoin.Indexer.Build.UnspentBits
 where
 
 import Data.Bits (popCount, setBit)
-import Data.Word (Word32, Word8)
+import Data.Word (Word8)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekElemOff, pokeElemOff)
-import Haskoin.Indexer.Files.Spenders (noSpender)
+import Haskoin.Indexer.Files.Spenders (unspentAt)
 
 -- | The bytes of the bits of the chain that hold the bits of these
 -- outputs and of no other: for the outputs from a number to before
@@ -61,13 +61,14 @@ wholeBytes from to = ((from + 7) `div` 8, to `div` 8)
 -- | Writes the bits of the outputs of a range that have a byte of their
 -- own ('wholeBytes'), from the part of the range that is complete: a
 -- bit is set for an output with no spender. The arguments are the part,
--- with 4 bytes for each output of the range, the number of the first
+-- with a record of the file of spenders for each output of the range
+-- ("Haskoin.Indexer.Files.Spenders"), the number of the first
 -- output of the range in the chain, the count of its outputs, and the
 -- bits of the whole chain. Gives the count of the bits that it set.
 --
 -- No other range has a bit in these bytes, so the tasks of several
 -- ranges call this at once.
-packUnspent :: Ptr Word32 -> Int -> Int -> Ptr Word8 -> IO Int
+packUnspent :: Ptr Word8 -> Int -> Int -> Ptr Word8 -> IO Int
 packUnspent part firstOutput outputs bits = go from 0
   where
     (from, to) = wholeBytes firstOutput (firstOutput + outputs)
@@ -83,8 +84,8 @@ packUnspent part firstOutput outputs bits = go from 0
     pack !rank !bit !value
       | bit >= 8 = pure value
       | otherwise = do
-          spender <- peekElemOff part (rank + bit)
-          pack rank (bit + 1) (if spender == noSpender then setBit value bit else value)
+          unspent <- unspentAt part (rank + bit)
+          pack rank (bit + 1) (if unspent then setBit value bit else value)
 
 -- | Sets the bits of the outputs of a range that share their byte with
 -- another range: those that 'packUnspent' leaves, with the same
@@ -92,7 +93,7 @@ packUnspent part firstOutput outputs bits = go from 0
 --
 -- It changes bytes that the task of another range changes too: only one
 -- thread at a time may call it.
-markUnspent :: Ptr Word32 -> Int -> Int -> Ptr Word8 -> IO Int
+markUnspent :: Ptr Word8 -> Int -> Int -> Ptr Word8 -> IO Int
 markUnspent part firstOutput outputs bits = sum <$> mapM mark shared
   where
     end = firstOutput + outputs
@@ -101,8 +102,8 @@ markUnspent part firstOutput outputs bits = sum <$> mapM mark shared
       | from >= to = [firstOutput .. end - 1]
       | otherwise = [firstOutput .. 8 * from - 1] <> [8 * to .. end - 1]
     mark output = do
-      spender <- peekElemOff part (output - firstOutput)
-      if spender /= noSpender
+      unspent <- unspentAt part (output - firstOutput)
+      if not unspent
         then pure 0
         else do
           byte <- peekElemOff bits (output `div` 8)

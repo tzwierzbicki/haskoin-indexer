@@ -320,11 +320,11 @@ readsSpec = describe "the reads of a question" $ do
     -- Transaction 1 of block 131, the first of its 255 entries
     _ <- transactions (settledLayers index) [txHash "9935900bfd268a0a01162f7034065cc754aff4c93baa669ac7f0d1cad22122b4"]
     (\noted -> map snd noted.undoGroups) <$> readsSoFar `shouldReturn` [16]
-  it "reads a spent coinbase with its id, its record, its bytes, its spenders, then the id of the spender in the table of ids, its record and its bytes, and no undo data, as a coinbase spends nothing" $ \regtest -> do
+  it "reads a spent coinbase with its id, its record, its bytes, its spenders and the id of the spender in the table of ids: nothing else of the spender, and no undo data, as a coinbase spends nothing" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     -- The coinbase of block 1, which tx 1 of block 121 spends
     _ <- transactions (settledLayers index) [txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9"]
-    shape <$> readsSoFar `shouldReturn` (2, 1, 1, 1, 0, 0, 2, 0, 0)
+    shape <$> readsSoFar `shouldReturn` (1, 1, 1, 1, 0, 0, 1, 0, 0)
   it "reads the 260 transactions of an address, between numbers 122 and 494, with one read of 373 records of the table of ids, and no transaction" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- addressTxs (settledLayers index) mqxi allOf
@@ -365,15 +365,6 @@ defectSpec = describe "a damaged file" $ do
     answer <- damaged regtest (\index -> pointToGenesis (index </> "txids") tx97f6) noChange (\index -> transactions (settledLayers index) [tx97f6])
     answer `shouldSatisfy` \case
       Right (Left (IndexDefect TxidsFile _)) -> True
-      _ -> False
-  it "ends with a defect of the file of spenders when it names a transaction that does not spend the output" $ \regtest -> do
-    -- Output 0 of the coinbase of block 1 is output 1 of the chain: its
-    -- spender is at byte 4. Transaction 0, the coinbase of block 0, spends
-    -- nothing.
-    answer <- damaged regtest (\index -> overwriteAt (index </> "spenders.dat") 4 (BS.pack [0, 0, 0, 0])) noChange $ \index ->
-      transactions (settledLayers index) [txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9"]
-    answer `shouldSatisfy` \case
-      Right (Left (IndexDefect SpendersFile _)) -> True
       _ -> False
   it "ends with a defect of the node's files when a byte of the undo entries of the transaction is not the one that the index was built from" $ \regtest -> do
     -- The undo data of block 123 is at byte 5,192 of rev00000.dat. Its

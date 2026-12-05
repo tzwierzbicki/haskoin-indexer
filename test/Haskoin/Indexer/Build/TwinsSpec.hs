@@ -9,7 +9,7 @@
 -- > 0      8825e2bebc7f1c43  2        nothing: the coinbase
 -- > 1      b2d5057cc9ac97f6  2        an output of block 20
 -- > 2      6bae411c15048fee  2        output 0 of transaction 1
--- > 3                        1        output 1 of transaction 1, output 0 of transaction 2
+-- > 3                        1        output 0 of transaction 2 by input 0, output 1 of transaction 1 by input 1
 --
 -- The start of an id is the end of its hex, reversed: f697acc97c05d5b2
 -- for transaction 1.
@@ -32,17 +32,21 @@ spec = do
 namedSpec :: Spec
 namedSpec = beforeAll loadBlock . describe "twinsNamed" $ do
   it "names the transaction whose whole id an input of the spender has: transaction 1, whose 2 outputs come after the 2 of the coinbase" $ \block ->
-    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 0 143) block (tx block 2) `shouldBe` [Twin 2 2]
-  it "names it for the input of transaction 3 that spends its output 1" $ \block ->
-    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 1 144) block (tx block 3) `shouldBe` [Twin 2 2]
-  it "names no transaction for an output index that no input of the spender has with that start of id: transaction 2 spends output 0 only" $ \block ->
-    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 1 143) block (tx block 2) `shouldBe` []
-  it "names no transaction for a start of id that no input of the spender has: the one of the coinbase" $ \block ->
-    twinsNamed (SpendRecord "8825e2bebc7f1c43" 127 0 143) block (tx block 2) `shouldBe` []
+    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 0 143 0) block (tx block 2) `shouldBe` [Twin 2 2]
+  it "names it for input 1 of transaction 3, which spends its output 1" $ \block ->
+    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 1 144 1) block (tx block 3) `shouldBe` [Twin 2 2]
+  it "names no transaction when the input of the record spends another output: input 0 of transaction 3 spends output 0 of transaction 2, and its input 1 is not looked at" $ \block ->
+    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 1 144 0) block (tx block 3) `shouldBe` []
+  it "names no transaction for an input that the spender does not have: transaction 2 has input 0 only" $ \block ->
+    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 0 143 1) block (tx block 2) `shouldBe` []
+  it "names no transaction for an output index that the input does not spend with that start of id: transaction 2 spends output 0 only" $ \block ->
+    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 1 143 0) block (tx block 2) `shouldBe` []
+  it "names no transaction for a start of id that the input does not spend: the one of the coinbase" $ \block ->
+    twinsNamed (SpendRecord "8825e2bebc7f1c43" 127 0 143 0) block (tx block 2) `shouldBe` []
   it "names every transaction of the block that has the whole id, in the order of the block: transaction 1 twice in a block that holds it twice" $ \block ->
     -- The outputs of the block: 2 of the coinbase, 2 and 2 of the two
     -- copies, at positions 2 and 4
-    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 0 143) (Block block.header [tx block 0, tx block 1, tx block 1, tx block 2]) (tx block 2)
+    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 0 143 0) (Block block.header [tx block 0, tx block 1, tx block 1, tx block 2]) (tx block 2)
       `shouldBe` [Twin 2 2, Twin 4 2]
   where
     loadBlock :: IO Block

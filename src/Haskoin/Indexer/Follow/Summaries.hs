@@ -193,7 +193,13 @@ encodeSummary key summary = either (const Nothing) (Just . bytes) (encodeEntry s
 -- without the checksum: what 'encodeSummary' writes, and nothing after
 -- it. Records of a wrong size are refused, and so are places, whole ids
 -- and records of ids that are not one for each transaction of the block,
--- and groups of undo entries that are not those of its transactions.
+-- groups of undo entries that are not those of its transactions, and
+-- spenders that are not one for each input but the one of the coinbase.
+-- So a summary that a version before 2026-12-05 wrote, with spender
+-- records of 12 bytes and no input in them, is refused, and its block
+-- summarised again: only a block with no input but the one of its
+-- coinbase has as many bytes of spenders in both, none, and the same
+-- summary.
 decodeSummary :: ByteString -> Either String (SummaryKey, Summary)
 decodeSummary = runGet $ do
   magic <- getByteString (BS.length summaryMagic)
@@ -218,6 +224,8 @@ decodeSummary = runGet $ do
       txCount = fromIntegral entry.txCount
   unless (VS.length places == txCount && VS.length wholeIds == txCount && BS.length txids == txCount * txidSize) (fail "the summary of a block has not one place and one id for each transaction")
   unless (VS.length undoGroups == groupCount groupSize txCount) (fail "the summary of a block has not the groups of undo entries of its transactions")
+  -- The input of the coinbase spends nothing
+  unless (BS.length spenders == spenderSize * (fromIntegral entry.inputCount - 1)) (fail "the summary of a block has not one spender for each input that spends")
   pure (SummaryKey {hash, block, undo, groupSize}, Summary {entry, places, wholeIds, undoGroups, txids, spenders, fundings, spent})
   where
     -- Bytes after their count, a whole number of records of a size

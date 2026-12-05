@@ -15,19 +15,21 @@
 -- > 502    5            ff00000000000006   1        8
 --
 -- Transactions 0 and 4 have the same start of id, in two blocks. The
--- chain has 1,000 transactions.
+-- chain has 1,000 transactions. A spender is written as the number of its
+-- transaction and the index of its input, such as 700/3.
 module Haskoin.Indexer.Build.SpendJoinSpec (spec) where
 
 import Control.Monad (forM_)
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32)
+import Data.Word (Word16, Word32)
 import Haskoin.Indexer.Build.SpendJoin
+import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Kernel.Spend (kernelSpenders)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix, SpendRecord (..), TxPlace (..))
 import Test.Hspec
 
 -- | A join of a whole range: the rules, or the kernel.
-type Join = RangeBlocks -> Word32 -> VS.Vector IdPrefix -> VS.Vector TxPlace -> VS.Vector SpendRecord -> Either RangeError (VS.Vector Word32)
+type Join = RangeBlocks -> Word32 -> VS.Vector IdPrefix -> VS.Vector TxPlace -> VS.Vector SpendRecord -> Either RangeError [Maybe SpendingInput]
 
 spec :: Spec
 spec = forM_ [("rangeSpenders, the rules", rangeSpenders), ("kernelSpenders, the kernel", kernelSpenders)] $ \(name, join) ->
@@ -50,30 +52,36 @@ places :: [TxPlace]
 places = [TxPlace 81 0, TxPlace 200 2, TxPlace 300 2, TxPlace 81 0, TxPlace 81 0, TxPlace 200 2]
 
 -- | The join of these records with the range of the head of the module.
-joined :: Join -> [SpendRecord] -> Either RangeError [Word32]
-joined join spends = VS.toList <$> join blocks 1000 (VS.fromList ids) (VS.fromList places) (VS.fromList spends)
+joined :: Join -> [SpendRecord] -> Either RangeError [Maybe SpendingInput]
+joined join spends = join blocks 1000 (VS.fromList ids) (VS.fromList places) (VS.fromList spends)
 
--- | No spender: ffffffff.
-none :: Word32
-none = 0xffffffff
+-- | No spender.
+none :: Maybe SpendingInput
+none = Nothing
+
+-- | Input of a transaction that spends an output.
+by :: Word32 -> Word16 -> Maybe SpendingInput
+by tx input = Just SpendingInput {tx, input}
 
 placesSpec :: Join -> Spec
 placesSpec join = describe "the spenders" $ do
-  it "gives each output the number of the transaction of the record that names it, and ffffffff to an output that no record names" $
-    joined join [SpendRecord "aa00000000000001" 500 1 700, SpendRecord "cc00000000000003" 500 0 701, SpendRecord "dd00000000000004" 501 0 702, SpendRecord "ff00000000000006" 502 0 703]
-      `shouldBe` Right [none, 700, 701, none, none, 702, none, none, 703]
-  it "gives every output ffffffff when there is no record" $
+  it "gives each output the transaction and the input of the record that names it, and no spender to an output that no record names" $
+    joined join [SpendRecord "aa00000000000001" 500 1 700 3, SpendRecord "cc00000000000003" 500 0 701 0, SpendRecord "dd00000000000004" 501 0 702 1, SpendRecord "ff00000000000006" 502 0 703 2]
+      `shouldBe` Right [none, by 700 3, by 701 0, none, none, by 702 1, none, none, by 703 2]
+  it "keeps the index of an input up to the largest of 2 bytes, 65,535" $
+    joined join [SpendRecord "dd00000000000004" 501 0 702 65535] `shouldBe` Right [none, none, none, none, none, by 702 65535, none, none, none]
+  it "gives every output no spender when there is no record" $
     joined join [] `shouldBe` Right [none, none, none, none, none, none, none, none, none]
   it "tells two transactions with the same start of id apart by the height of the record: output 1 of the one of block 502 has rank 7, and of the one of block 500 rank 1" $
-    joined join [SpendRecord "aa00000000000001" 502 1 800, SpendRecord "aa00000000000001" 500 1 801]
-      `shouldBe` Right [none, 801, none, none, none, none, none, 800, none]
+    joined join [SpendRecord "aa00000000000001" 502 1 800 0, SpendRecord "aa00000000000001" 500 1 801 0]
+      `shouldBe` Right [none, by 801 0, none, none, none, none, none, by 800 0, none]
   it "places 40 records of the 40 outputs of one transaction, whatever their order" $
-    -- The record of output N has the spender 100 + N, and the records
-    -- come from the last output to the first
-    (VS.toList <$> join wide 1000 (VS.fromList ["0102030405060708"]) (VS.fromList [TxPlace 81 0]) (VS.fromList [SpendRecord "0102030405060708" 7 output (100 + output) | output <- [39, 38 .. 0]]))
-      `shouldBe` Right [100 .. 139]
+    -- The record of output N has the spender 100 + N, its input N, and
+    -- the records come from the last output to the first
+    join wide 1000 (VS.fromList ["0102030405060708"]) (VS.fromList [TxPlace 81 0]) (VS.fromList [SpendRecord "0102030405060708" 7 output (100 + output) (fromIntegral output) | output <- [39, 38 .. 0]])
+      `shouldBe` Right [by (100 + n) (fromIntegral n) | n <- [0 .. 39]]
   it "gives no spender for a range with no block" $
-    (VS.toList <$> join (RangeBlocks 9 (VS.fromList [0]) (VS.fromList [0])) 1000 VS.empty VS.empty VS.empty) `shouldBe` Right []
+    join (RangeBlocks 9 (VS.fromList [0]) (VS.fromList [0])) 1000 VS.empty VS.empty VS.empty `shouldBe` Right []
 
 -- | One block, at height 7, with one transaction of 40 outputs.
 wide :: RangeBlocks
@@ -82,30 +90,30 @@ wide = RangeBlocks 7 (VS.fromList [0, 1]) (VS.fromList [0, 40])
 refusalsSpec :: Join -> Spec
 refusalsSpec join = describe "a record that is refused" $ do
   it "is one whose height is below the first block of the range" $
-    joined join [SpendRecord "aa00000000000001" 499 0 700] `shouldBe` Left (Stopped 0 (Refused HeightOutside))
+    joined join [SpendRecord "aa00000000000001" 499 0 700 0] `shouldBe` Left (Stopped 0 (Refused HeightOutside))
   it "is one whose height is above the last block of the range" $
-    joined join [SpendRecord "aa00000000000001" 503 0 700] `shouldBe` Left (Stopped 0 (Refused HeightOutside))
+    joined join [SpendRecord "aa00000000000001" 503 0 700 0] `shouldBe` Left (Stopped 0 (Refused HeightOutside))
   it "is one whose spender is transaction number 1,000 of a chain of 1,000 transactions, which are numbered from 0" $
-    joined join [SpendRecord "aa00000000000001" 500 0 1000] `shouldBe` Left (Stopped 0 (Refused UnknownSpender))
+    joined join [SpendRecord "aa00000000000001" 500 0 1000 0] `shouldBe` Left (Stopped 0 (Refused UnknownSpender))
   it "is one that names, in block 501, a transaction of block 500" $
-    joined join [SpendRecord "cc00000000000003" 501 0 700] `shouldBe` Left (Stopped 0 (Refused NoTransaction))
+    joined join [SpendRecord "cc00000000000003" 501 0 700 0] `shouldBe` Left (Stopped 0 (Refused NoTransaction))
   it "is one that names a start of id that no transaction has" $
-    joined join [SpendRecord "1111111111111111" 500 0 700] `shouldBe` Left (Stopped 0 (Refused NoTransaction))
+    joined join [SpendRecord "1111111111111111" 500 0 700 0] `shouldBe` Left (Stopped 0 (Refused NoTransaction))
   it "is one that names a transaction that has no output" $
-    joined join [SpendRecord "bb00000000000002" 500 0 700] `shouldBe` Left (Stopped 0 (Refused NoTransaction))
+    joined join [SpendRecord "bb00000000000002" 500 0 700 0] `shouldBe` Left (Stopped 0 (Refused NoTransaction))
   it "is one that names output 2 of a transaction of 2 outputs, which are numbered from 0" $
-    joined join [SpendRecord "aa00000000000001" 500 2 700] `shouldBe` Left (Stopped 0 (Refused NoOutput))
+    joined join [SpendRecord "aa00000000000001" 500 2 700 0] `shouldBe` Left (Stopped 0 (Refused NoOutput))
   it "is the second record of an output, with the spender of the first one" $
-    joined join [SpendRecord "dd00000000000004" 501 0 700, SpendRecord "dd00000000000004" 501 0 701]
+    joined join [SpendRecord "dd00000000000004" 501 0 700 0, SpendRecord "dd00000000000004" 501 0 701 0]
       `shouldBe` Left (Stopped 1 (Refused (SpentTwice 700)))
   it "stops the join at its rank, when 20 right records come before it" $
     -- Outputs 0 to 19 by the spenders 100 to 119, then output 5 again
-    join wide 1000 (VS.fromList ["0102030405060708"]) (VS.fromList [TxPlace 81 0]) (VS.fromList ([SpendRecord "0102030405060708" 7 output (100 + output) | output <- [0 .. 19]] <> [SpendRecord "0102030405060708" 7 5 900]))
+    join wide 1000 (VS.fromList ["0102030405060708"]) (VS.fromList [TxPlace 81 0]) (VS.fromList ([SpendRecord "0102030405060708" 7 output (100 + output) 0 | output <- [0 .. 19]] <> [SpendRecord "0102030405060708" 7 5 900 0]))
       `shouldBe` Left (Stopped 20 (Refused (SpentTwice 105)))
   it "is refused for its height when its spender is not of the chain either" $
-    joined join [SpendRecord "aa00000000000001" 499 0 1000] `shouldBe` Left (Stopped 0 (Refused HeightOutside))
+    joined join [SpendRecord "aa00000000000001" 499 0 1000 0] `shouldBe` Left (Stopped 0 (Refused HeightOutside))
   it "is refused for the first wrong record when two are wrong" $
-    joined join [SpendRecord "dd00000000000004" 501 0 700, SpendRecord "aa00000000000001" 500 2 701, SpendRecord "1111111111111111" 500 0 702]
+    joined join [SpendRecord "dd00000000000004" 501 0 700 0, SpendRecord "aa00000000000001" 500 2 701 0, SpendRecord "1111111111111111" 500 0 702 0]
       `shouldBe` Left (Stopped 1 (Refused NoOutput))
 
 -- | Block 500 with a fourth transaction, which has the start of id of
@@ -121,27 +129,26 @@ refusalsSpec join = describe "a record that is refused" $ do
 twinsSpec :: Join -> Spec
 twinsSpec join = describe "two transactions of one block with the same start of id" $ do
   it "stop the join at the record that names them, and the records before it are not lost to the caller: it stops at rank 1" $
-    twins ["aa00000000000001", "bb00000000000002", "cc00000000000003", "aa00000000000001", "dd00000000000004"] [SpendRecord "dd00000000000004" 501 0 700, SpendRecord "aa00000000000001" 500 0 701]
+    twins ["aa00000000000001", "bb00000000000002", "cc00000000000003", "aa00000000000001", "dd00000000000004"] [SpendRecord "dd00000000000004" 501 0 700 0, SpendRecord "aa00000000000001" 500 0 701 0]
       `shouldBe` Left (Stopped 1 Twins)
   it "stop the join also for an output index that only one of them has" $
-    twins ["aa00000000000001", "bb00000000000002", "cc00000000000003", "aa00000000000001", "dd00000000000004"] [SpendRecord "aa00000000000001" 500 1 701]
+    twins ["aa00000000000001", "bb00000000000002", "cc00000000000003", "aa00000000000001", "dd00000000000004"] [SpendRecord "aa00000000000001" 500 1 701 0]
       `shouldBe` Left (Stopped 0 Twins)
   it "do not stop a record of another transaction of their block" $
-    twins ["aa00000000000001", "bb00000000000002", "cc00000000000003", "aa00000000000001", "dd00000000000004"] [SpendRecord "cc00000000000003" 500 2 701]
-      `shouldBe` Right [none, none, none, none, 701, none, none]
+    twins ["aa00000000000001", "bb00000000000002", "cc00000000000003", "aa00000000000001", "dd00000000000004"] [SpendRecord "cc00000000000003" 500 2 701 0]
+      `shouldBe` Right [none, none, none, none, by 701 0, none, none]
   it "are not twins when one of them has no output: the record names the other one" $
     -- Transaction 1, with no output, has the start of id of transaction 2
-    twins ["aa00000000000001", "cc00000000000003", "cc00000000000003", "ee00000000000005", "dd00000000000004"] [SpendRecord "cc00000000000003" 500 1 701]
-      `shouldBe` Right [none, none, none, 701, none, none, none]
+    twins ["aa00000000000001", "cc00000000000003", "cc00000000000003", "ee00000000000005", "dd00000000000004"] [SpendRecord "cc00000000000003" 500 1 701 0]
+      `shouldBe` Right [none, none, none, by 701 0, none, none, none]
   where
     twins starts spends =
-      VS.toList
-        <$> join
-          (RangeBlocks 500 (VS.fromList [0, 4, 5]) (VS.fromList [0, 6, 7]))
-          1000
-          (VS.fromList starts)
-          (VS.fromList [TxPlace 81 0, TxPlace 200 2, TxPlace 300 2, TxPlace 400 5, TxPlace 81 0])
-          (VS.fromList spends)
+      join
+        (RangeBlocks 500 (VS.fromList [0, 4, 5]) (VS.fromList [0, 6, 7]))
+        1000
+        (VS.fromList starts)
+        (VS.fromList [TxPlace 81 0, TxPlace 200 2, TxPlace 300 2, TxPlace 400 5, TxPlace 81 0])
+        (VS.fromList spends)
 
 layoutSpec :: Join -> Spec
 layoutSpec join = describe "a range that cannot be joined" $ do

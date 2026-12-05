@@ -18,8 +18,9 @@
 -- A spend record of step 2 names the output that an input spends as the
 -- node's files do: the height of the block that made it, the first 8
 -- bytes of the id of its transaction, and its index in that transaction
--- ('Haskoin.Indexer.Scan.BuildRecord.SpendRecord'). The file of
--- spenders wants the number of the output in the chain. The chain has
+-- ('Haskoin.Indexer.Scan.BuildRecord.SpendRecord'), with the input that
+-- spends it. The file of spenders wants the number of the output in the
+-- chain. The chain has
 -- 3.6 billion spend records, and the spend kernel in C handles each
 -- once ("Haskoin.Indexer.Kernel.Spend").
 --
@@ -34,7 +35,8 @@
 -- says where the transactions and the outputs of each of its blocks
 -- start. A record names the transaction of the block of its height
 -- that has its start of id, and the output of that transaction at its
--- index. The number of its spender goes to the place of that output.
+-- index. Its spender, the number of the transaction and the index of
+-- the input, goes to the place of that output.
 --
 -- Every record is checked, because this is where undo data that does
 -- not fit its chain shows up, which the scanner of step 2 cannot see.
@@ -87,7 +89,7 @@ import Data.Map.Strict qualified as Map
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Indexer.Files.Spenders (noSpender)
+import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix, SpendRecord (..), TxPlace (..))
 
 -- | Where the blocks of a range of heights start among the transactions
@@ -197,19 +199,18 @@ data Made = Made !Word64 !Word64
 
 -- | The spender of each output of a range, from the starts of the ids
 -- and the places of its transactions, in the order of the chain, and
--- from its spend records: the number of the spender, or
--- 'Haskoin.Indexer.Files.Spenders.noSpender'. The second argument is
--- the count of the transactions of the whole chain.
+-- from its spend records: the input that spends it, or 'Nothing'. The
+-- second argument is the count of the transactions of the whole chain.
 --
 -- A transaction with no output is not looked for: nothing spends from
 -- it.
-rangeSpenders :: RangeBlocks -> Word32 -> VS.Vector IdPrefix -> VS.Vector TxPlace -> VS.Vector SpendRecord -> Either RangeError (VS.Vector Word32)
+rangeSpenders :: RangeBlocks -> Word32 -> VS.Vector IdPrefix -> VS.Vector TxPlace -> VS.Vector SpendRecord -> Either RangeError [Maybe SpendingInput]
 rangeSpenders blocks chainTxs ids places spends = do
   unless (wellFormed blocks && VS.length ids == rangeTxs blocks && VS.length places == rangeTxs blocks) (Left (NotIndexed BadLayout))
   made <- either (Left . NotIndexed) Right (concat <$> mapM blockTxs [0 .. blockCount blocks - 1])
   let byBlock = Map.fromListWith (flip (<>)) [(key, [tx]) | (key, tx) <- made]
   spenders <- foldM (place byBlock) IntMap.empty (zip [0 ..] (VS.toList spends))
-  pure (VS.generate (rangeOutputs blocks) (\output -> IntMap.findWithDefault noSpender output spenders))
+  pure [IntMap.lookup output spenders | output <- [0 .. rangeOutputs blocks - 1]]
   where
     start numbers block = numbers VS.! block
     -- The transactions of a block that have an output, each under its
@@ -229,7 +230,7 @@ rangeSpenders blocks chainTxs ids places spends = do
           pure [((block, ids VS.! tx), Made (base + position) (next - position)) | next > position]
     -- The spenders with the one of a record more, or why the record
     -- stops the join
-    place :: Map (Int, IdPrefix) [Made] -> IntMap Word32 -> (Int, SpendRecord) -> Either RangeError (IntMap Word32)
+    place :: Map (Int, IdPrefix) [Made] -> IntMap SpendingInput -> (Int, SpendRecord) -> Either RangeError (IntMap SpendingInput)
     place byBlock spenders (rank, spend) = do
       let block = fromIntegral spend.height - fromIntegral blocks.firstHeight :: Int
           stop :: Stop -> Either RangeError a
@@ -242,6 +243,6 @@ rangeSpenders blocks chainTxs ids places spends = do
           when (fromIntegral spend.output >= count) (stop (Refused NoOutput))
           let output = fromIntegral first + fromIntegral spend.output
           case IntMap.lookup output spenders of
-            Just earlier -> stop (Refused (SpentTwice earlier))
-            Nothing -> pure (IntMap.insert output spend.spender spenders)
+            Just earlier -> stop (Refused (SpentTwice earlier.tx))
+            Nothing -> pure (IntMap.insert output SpendingInput {tx = spend.spender, input = spend.input} spenders)
         _ -> stop Twins

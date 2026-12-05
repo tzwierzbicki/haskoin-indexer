@@ -63,6 +63,7 @@ import Haskoin.Indexer.Build.Drive (partReaderMemory)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.SpendJoin (RangeBlocks (..))
 import Haskoin.Indexer.Build.SpendersFiles (unspentBytes)
+import Haskoin.Indexer.Files.Spenders (spenderSize)
 import Haskoin.Indexer.Kernel.Spend (slotCount, slotSize, spendSize)
 
 -- | A range of heights of step 2, with what step 3 does for it.
@@ -151,7 +152,7 @@ blocksOfRange firstTxs firstOutputs work =
 -- so a piece is all that it needs. A piece of this size is a read that
 -- the drive serves in one go, past the cache of the system
 -- ('Haskoin.Indexer.Build.Drive.readPart'), and stays in the cache of
--- the processor while it is joined. It is 640 units of 4,096 bytes, so
+-- the processor while it is joined. It is 704 units of 4,096 bytes, so
 -- each read starts at a multiple of 4,096 bytes of the file.
 pieceRecords :: Int
 pieceRecords = 131072
@@ -162,13 +163,14 @@ pieceRecords = 131072
 -- each slot. While it is filled, the task also holds the starts of the
 -- ids, 8 bytes for each transaction in the memory of their reader
 -- ('partReaderMemory'), and the places of the transactions, 8 bytes for
--- each. After that, it holds its part of the file of spenders, 4 bytes
--- for each output, and the reader of its spend records, with one piece.
+-- each. After that, it holds its part of the file of spenders, 6 bytes
+-- for each output ('spenderSize'), and the reader of its spend records,
+-- with one piece.
 -- The arrays of the blocks are 16 bytes for each block.
 rangeMemory :: RangeWork -> Int
 rangeMemory work =
   slotSize * slotCount work.txs
-    + max (partReaderMemory (8 * work.txs) + 8 * work.txs) (4 * work.outputs + partReaderMemory (spendSize * pieceRecords))
+    + max (partReaderMemory (8 * work.txs) + 8 * work.txs) (spenderSize * work.outputs + partReaderMemory (spendSize * pieceRecords))
     + 16 * (work.blocks + 1)
 
 -- | The memory, in bytes, that step 3 holds once, whatever its tasks:

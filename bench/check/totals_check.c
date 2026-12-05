@@ -77,7 +77,7 @@
  *
  * Exits with 0 when every check passes, 1 when one fails, 2 when it
  * cannot run. For mainnet at height 978,084 it reads the 787 GB of the
- * block files of the chain, 16 GB of spenders and 49 GB of addresses:
+ * block files of the chain, 24 GB of spenders and 49 GB of addresses:
  * 3 to 5 minutes with 12 threads on the machine it was written on.
  * OMP_NUM_THREADS sets the count of threads. It holds a block file for
  * each thread and about 300 bytes for each block of the files. It maps
@@ -600,6 +600,9 @@ static const uint8_t *spenders;
 static uint64_t spender_count, settled_txs; /* of the manifest */
 
 #define NO_SPENDER 0xffffffffu
+/* Bytes of a record of spenders.dat: the number of the spender, then the
+ * index of its input, which this check does not read. */
+#define SPENDER_RECORD 6
 
 /* What the pass saw in spenders.dat besides the sums. */
 struct seen {
@@ -632,7 +635,7 @@ static void count_output(struct block *b, int coinbase, uint32_t tx, uint64_t nu
 {
     uint32_t spender = NO_SPENDER;
     if (number < spender_count)
-        spender = le32(spenders + 4 * number);
+        spender = le32(spenders + SPENDER_RECORD * number);
     else
         seen->outside++;
     if (spender != NO_SPENDER && spender >= settled_txs) {
@@ -1143,7 +1146,7 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/%s", index, m.spenders);
     size_t spenders_size;
     spenders = map_file(path, &spenders_size);
-    if (spenders_size / 4 < m.outputs)
+    if (spenders_size / SPENDER_RECORD < m.outputs)
         die("fewer spenders than the outputs of the manifest", path);
     spender_count = m.outputs;
     blocks = allocate((top + 1) * sizeof *blocks);

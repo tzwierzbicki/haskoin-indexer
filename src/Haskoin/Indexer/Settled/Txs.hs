@@ -24,7 +24,8 @@
 -- node, and nowhere else. What haskoin-store keeps with a transaction,
 -- a t'TxData', is spread over three places: the outputs that its inputs
 -- spend are in the undo data of its block, and the inputs that spend its
--- outputs are in the file of spenders, as numbers of other transactions.
+-- outputs are in the file of spenders, as numbers of other transactions
+-- and indexes of their inputs.
 --
 -- == The design
 --
@@ -49,9 +50,9 @@
 --
 -- 'fullTx' adds the two other places, read at once: the entry of the
 -- transaction in the undo data of its block, and the spenders of the
--- outputs, with one read, then of each spender its id from the table of
--- ids and its bytes, whose inputs say which of them spends the output
--- ('spendersFrom'). A settled transaction
+-- outputs, with one read, then the ids of the spenders from the table of
+-- ids ('spendersFrom'): nothing of a spender is read. A settled
+-- transaction
 -- reads the group of undo entries that holds its entry, a few kilobytes,
 -- with one read of the file of undo groups and one of the undo file
 -- ("Haskoin.Indexer.Files.UndoGroups"). A transaction of the tip layer
@@ -66,9 +67,13 @@
 --   are those that the file of ids gives it;
 -- * the group of undo entries has the CRC that the file of undo groups
 --   gives it, or the whole undo data the checksum of its block, and the
---   entry has one spent output for each input;
--- * the transaction that the file of spenders names spends the output:
---   one of its inputs has the id and the index of the output.
+--   entry has one spent output for each input.
+--
+-- The input that the file of spenders names is not checked: an answer
+-- reads nothing of the spender. The first build and the fold take it
+-- from the bytes of the blocks, which the merkle root proves, and step 3
+-- of the first build checks that the output that each input spends is
+-- one of the chain ("Haskoin.Indexer.Files.Spenders").
 --
 -- A lookup by a number cannot check that the bytes are the transaction of
 -- that number: only the hash of the block covers its transactions, and
@@ -114,33 +119,26 @@ module Haskoin.Indexer.Settled.Txs
     restorePrevs,
     spendersOf,
     spendersFrom,
-    inputsSpending,
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Monad (forM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Data.Bifunctor qualified as Bifunctor
-import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Short qualified as SBS
-import Control.DeepSeq (force)
-import Control.Exception (evaluate)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.IntSet qualified as IntSet
-import Data.Map.Strict qualified as Map
-import Data.Set qualified as Set
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Serialize (decode, encode)
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
-import Haskoin.Crypto.Hash (Hash256 (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
+import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Files.Txids (idPrefix)
 import Haskoin.Indexer.Files.UndoGroups (GroupAt (..), groupOf, readUndoGroups)
 import Haskoin.Indexer.Kernel.Crc32c (crc32c)
@@ -153,7 +151,7 @@ import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Store.Data (BlockRef (..), Prev (..), Spender (..), TxData (..))
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash (..), TxIn (..), decodeTx, txHashToHex)
+import Haskoin.Transaction.Common (Tx (..), TxHash (..), decodeTx, txHashToHex)
 import Text.Printf (printf)
 
 -- | A transaction of a settled block, as it was read.
@@ -501,144 +499,36 @@ restorePrevs found = \case
     undoPlace = fromMaybe found.block.block found.block.undo
 
 -- | The input that spends each output of a transaction, by the index of
--- the output: one read of the file of spenders, then the transaction of
--- each spender. An output that no settled transaction spends has none.
+-- the output: one read of the file of spenders, then the ids of the
+-- spenders. An output that no transaction of the chain spends has none.
 spendersOf :: Confirmed -> SettledTx -> Lookup (IntMap Spender)
 spendersOf confirmed found = do
   let outputs = length found.tx.outputs
-  numbers <- confirmed.spenders (found.block.firstOutput + fromIntegral found.firstOutput) outputs
-  let spent = [(at, spender) | (at, Just spender) <- zip [0 ..] numbers]
-  IntMap.fromList . zip (map fst spent) <$> spendersFrom confirmed (const Nothing) [(OutPoint found.txid (fromIntegral at), spender) | (at, spender) <- spent]
+  spending <- confirmed.spenders (found.block.firstOutput + fromIntegral found.firstOutput) outputs
+  let spent = [(at, input) | (at, Just input) <- zip [0 ..] spending]
+  IntMap.fromList . zip (map fst spent) <$> spendersFrom confirmed (const Nothing) (map snd spent)
 
--- | The input that spends each output, in the order of the outputs,
--- from the number of the transaction that spends it, which the file of
--- spenders gives: its id, and the index of the input that spends the
--- output.
+-- | The spender of outputs, from the input that the file of spenders
+-- gives each: the id of the transaction of the input, and the index of
+-- the input, which the record holds.
 --
--- The caller may have some spenders already, decoded: the transactions
--- of the block that it reads whole. Of each of the others, the id comes
--- from the table of ids ('idsOf'), and its inputs from its bytes in its
--- block file, walked with no value of the transaction built and no hash,
--- up to the input that spends the last output asked ('inputsSpending').
--- The check stays: an input of the spender spends the output.
---
--- A payout of mainnet has 1,298 spenders, 56 MB. Read, decoded and
--- hashed, they took 46 ms and 163 ms of processor time on 4 cores, warm;
--- the decoder alone 124 ms of processor time, the hash 15 ms and the read
--- 54 ms. Read and walked, with their ids from the table, 11 ms and 35 ms
--- of processor time: the read is most of it. A read of the first 4 kB of
--- each spender, then of the rest when its inputs go on, was slower, warm
--- and cold: 873 of its spenders have inputs past 4 kB.
---
--- Of each spender, only its id and the index of each input that spends
--- an output asked are kept, as soon as it is read: a payout of 4,000
--- outputs has 2,500 spenders, some of 100 kB. The inputs of a spender are
--- walked once, for all the outputs that it spends: a walk for each output
--- would cost the product of the two counts.
-spendersFrom :: Confirmed -> (Word32 -> Maybe SettledTx) -> [(OutPoint, Word32)] -> Lookup [Spender]
-spendersFrom confirmed known spent = do
-  let wanted = IntMap.fromListWith Set.union [(fromIntegral number, Set.singleton outpoint) | (outpoint, number) <- spent]
-      inMemory = IntMap.mapMaybeWithKey (\number outpoints -> (\spender -> (spender.txid, decodedInputs spender outpoints)) <$> known (fromIntegral number)) wanted
-      outside = IntMap.toList (IntMap.difference wanted inMemory)
-  (ids, inputs) <- together (idsOf confirmed SpendersFile (map (fromIntegral . fst) outside)) (inParallel confirmed.index walkedInputs outside)
-  let found = IntMap.union inMemory (IntMap.fromList (zip (map fst outside) (zip ids inputs)))
-  forM spent $ \(outpoint, number) -> case IntMap.lookup (fromIntegral number) found of
-    Nothing -> defect SpendersFile (printf "transaction %d was not read" number)
-    Just (txid, byOutpoint) -> case Map.lookup outpoint byOutpoint of
-      Just input -> pure Spender {txid, index = input}
-      Nothing -> defect SpendersFile (printf "it names transaction %d as the spender of output %d of %s, which none of its inputs spends" number outpoint.index (show (txHashToHex outpoint.hash)))
-  where
-    -- The index of each input of a decoded spender that spends one of
-    -- the outputs
-    decodedInputs spender outpoints = Map.fromList [(input.outpoint, at) | (at, input) <- zip [0 ..] spender.tx.inputs, input.outpoint `Set.member` outpoints]
-    -- The same from the bytes of a spender, of which nothing is kept:
-    -- the inputs are found before the lookup ends
-    walkedInputs (number, outpoints) = do
-      located <- locateTx confirmed SpendersFile (fromIntegral number)
-      raw <- nodeBlock confirmed.index located.place
-      inputs <- orNodeDefect located.place (inputsSpending (Set.toList outpoints) raw)
-      lift (evaluate (force (Map.fromList inputs)))
-
--- | The index of the input of a transaction that spends each of some
--- outpoints, from the bytes of the transaction, with no value of it
--- built: 'spendersFrom' walks a spender this way. An outpoint that no
--- input spends has no index.
---
--- The walk reads the outpoint of each input in place: the id of the
--- transaction, in the byte order of the hash, then the index of the
--- output, least significant byte first. It looks the 36 bytes up among
--- the outpoints not found yet only when one of them has that index, and
--- in a map: a spender asked for thousands of its inputs costs a lookup
--- for each, not a pass over those left. Of a script it reads only the
--- size. It stops at the input that spends the last outpoint: the bytes
--- after it are not looked at.
---
--- Of 4,169 spenders of 2,000 transactions at random heights of mainnet,
--- half end the walk by byte 184 and nine in ten by byte 13,897, where
--- half have 665 bytes and one in ten more than 65,738. Their walk took
--- 1.6 µs and 1.9 kB for each transaction, one at a time with the bytes in
--- memory, where a list of the outpoints of all the inputs, matched
--- afterwards through a map of their bytes, took 7.1 µs and 66 kB. Asked
--- for each of their inputs, the 20 spenders of that sample with the
--- most, 1,466 to 5,569, took 0.76 ms each, the list 1.2 ms, and a pass
--- over the outpoints left at each input 26 ms (2026-12-05).
---
--- Refused: bytes that end inside an input walked, and a marker of
--- BIP 144 with another flag than 1.
-inputsSpending :: [OutPoint] -> ByteString -> Either String [(OutPoint, Word32)]
-inputsSpending wanted raw = do
-  -- The version, then the marker of BIP 144 and its flag, if any
-  start <- case BS.indexMaybe raw 4 of
-    Just 0 | BS.indexMaybe raw 5 == Just 1 -> Right 6
-    Just 0 -> Left "the transaction has a marker of BIP 144 with a flag that is not 1"
-    _ -> Right 4
-  compactSize start (Left insideInputs) $ \count first ->
-    inputs count 0 first (Map.fromList [(outpointBytes outpoint, outpoint) | outpoint <- wanted]) []
-  where
-    insideInputs = "the transaction ends inside its inputs"
-    -- The indexes of the outputs asked: the outpoint of an input of
-    -- another index is not looked up
-    indexes = IntSet.fromList [fromIntegral outpoint.index | outpoint <- wanted]
-    inputs :: Int -> Int -> Int -> Map.Map ByteString OutPoint -> [(OutPoint, Word32)] -> Either String [(OutPoint, Word32)]
-    inputs count !rank !at left found
-      | Map.null left || rank >= count = Right found
-      | otherwise = do
-          next <- inputEnd rank at
-          let bytes = BS.take 36 (BS.drop at raw)
-          case if littleEndian (at + 32) 4 `IntSet.member` indexes then Map.lookup bytes left else Nothing of
-            Nothing -> inputs count (rank + 1) next left found
-            Just outpoint -> inputs count (rank + 1) next (Map.delete bytes left) ((outpoint, fromIntegral rank) : found)
-    -- The offset after the input at an offset: its outpoint, the script
-    -- after its size, and the sequence
-    inputEnd :: Int -> Int -> Either String Int
-    inputEnd rank at = compactSize (at + 36) (Left insideInputs) $ \scriptSize script ->
-      if scriptSize < 0 || scriptSize > BS.length raw - script - 4
-        then Left (printf "the transaction ends inside input %d" rank)
-        else Right (script + scriptSize + 4)
-    -- The 36 bytes of an outpoint in an input. Not 'encode', which
-    -- allocates kilobytes for each
-    outpointBytes OutPoint {hash = TxHash hash, index} = SBS.fromShort hash.get <> BS.pack [fromIntegral (index `shiftR` bits) | bits <- [0, 8, 16, 24]]
-    -- A number of the compact form of Bitcoin at an offset, given with
-    -- the offset after it to a continuation, or the value past the bytes:
-    -- no pair is built for each input
-    compactSize :: Int -> r -> (Int -> Int -> r) -> r
-    compactSize at past continue = case BS.indexMaybe raw at of
-      Nothing -> past
-      Just 0xfd -> wide 2
-      Just 0xfe -> wide 4
-      Just 0xff -> wide 8
-      Just small -> continue (fromIntegral small) (at + 1)
-      where
-        wide width
-          | at + width >= BS.length raw = past
-          | otherwise = continue (littleEndian (at + 1) width) (at + 1 + width)
-    {-# INLINE compactSize #-}
-    -- A number of some bytes at an offset, least significant byte first,
-    -- in a loop from the last byte: a fold over a list of the offsets
-    -- allocated the list at each call
-    littleEndian :: Int -> Int -> Int
-    littleEndian at width = go (at + width - 1) 0
-      where
-        go i !n
-          | i < at = n
-          | otherwise = go (i - 1) (n `shiftL` 8 .|. fromIntegral (BS.index raw i))
+-- The caller may have the ids of some spenders already: the transactions
+-- of the block that it reads whole. The ids of the others come from the
+-- table of ids ('idsOf'), one read for numbers near each other, and
+-- nothing of a spender is read. Until 2026-12-05 the record held the
+-- number of the spender alone: each spender was read from its block file
+-- and its inputs walked to the one that spends the output, which was
+-- also the check that it does. That check is now the one of the first
+-- build and of the fold, which take the input from the bytes of the
+-- block that its merkle root proves ("Haskoin.Indexer.Files.Spenders").
+-- A payout of mainnet with 1,298 spenders, 56 MB, took 7.1 ms warm that
+-- way; its ids alone take 0.4 ms.
+spendersFrom :: Confirmed -> (Word32 -> Maybe TxHash) -> [SpendingInput] -> Lookup [Spender]
+spendersFrom confirmed known spending = do
+  -- Each spender once, in the order of the numbers: the fewest reads
+  let outside = IntMap.keys (IntMap.fromList [(fromIntegral input.tx, ()) | input <- spending, isNothing (known input.tx)])
+  ids <- idsOf confirmed SpendersFile (map fromIntegral outside)
+  let fromTable = IntMap.fromList (zip outside ids)
+  forM spending $ \input -> case known input.tx <|> IntMap.lookup (fromIntegral input.tx) fromTable of
+    Just txid -> pure Spender {txid, index = fromIntegral input.input}
+    Nothing -> defect SpendersFile (printf "transaction %d was not read" input.tx)

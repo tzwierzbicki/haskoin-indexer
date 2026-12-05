@@ -299,7 +299,7 @@ entry height number tx offset outputs = do
   when (paid > spent) $ Left (at <> " pays more than it spends")
   pure
     Entry
-      { spends = [SpendRecord (prefixOf (encode input.outpoint.hash)) output.height input.outpoint.index number | (input, output) <- zip tx.inputs outputs],
+      { spends = [SpendRecord (prefixOf (encode input.outpoint.hash)) output.height input.outpoint.index number rank | (rank, input, output) <- zip3 [0 ..] tx.inputs outputs],
         fee = spent - paid
       }
   where

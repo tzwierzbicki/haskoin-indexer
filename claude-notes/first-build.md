@@ -90,11 +90,10 @@ build". The formats of the settled files have their own note.
 
 ## Measuring
 
-- Benchmark `first-build BLOCKS INDEX [--build F] [--memory S] [--keep]
-  [--best HASH]` runs the whole build; `--step N` one step alone, which
-  deletes nothing of the steps before it. To run a step alone again,
-  delete only its marker, `complete` in its folder under `BUILD`. Build
-  it as `claude-notes/scanner.md` says, "Measuring".
+- Benchmark `first-build BLOCKS INDEX [--build F] [--memory S] [--best
+  HASH]` builds to 100 blocks below HASH (`--unsettled 0`: to HASH);
+  `--step N` runs one step alone, again once its marker `complete` under
+  `BUILD` is deleted. Build it as `claude-notes/scanner.md`, "Measuring".
 - Before a timed run: `sync`, then `posix_fadvise(DONTNEED)` on each file
   (`os.posix_fadvise` of Python); `dd iflag=nocache count=0` changes
   nothing. Inside `taskset -c 0-3` the decryption of the drive runs

@@ -50,7 +50,7 @@ manifest240 =
   \blocks blocks.dat\n\
   \txs txs.dat\n\
   \ids ids.dat\n\
-  \spenders spenders.dat\n\
+  \spenders spenders.dat 6\n\
   \undo-groups undo-groups.dat 16 37\n\
   \txids-base txids txids.keys 6360\n\
   \addresses-base addresses addresses.keys 4647\n\
@@ -64,13 +64,13 @@ indexSpec = describe "firstBuild" $ do
   it "writes the files of the index with their sizes" $
     builtIndex id blocksFolder $ \out _ ->
       -- 241 × 180 of blocks.dat, 530 × 8 of txs.dat, 530 × 32 of
-      -- ids.dat, 1,343 × 4 of spenders.dat, 530 × 12 of txids, 37 × 8 of
+      -- ids.dat, 1,343 × 6 of spenders.dat, 530 × 12 of txids, 37 × 8 of
       -- undo-groups.dat, and the tables of first keys. The 289
       -- transactions that are not a coinbase make 37 groups of 16 entries
       -- or fewer: 255 in block 131 make 16, and the 34 others of 33
       -- blocks make 21.
       sizes (out </> "index")
-        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("ids.dat", 16960), ("manifest", 319), ("spenders.dat", 5372), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240), ("undo-groups.dat", 296)]
+        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("ids.dat", 16960), ("manifest", 321), ("spenders.dat", 8058), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240), ("undo-groups.dat", 296)]
   it "runs steps 2, 3, 5 and 4 in that order, and deletes the spend records after step 3 and txids.dat after step 5" $
     builtIndex id blocksFolder $ \_ events ->
       milestones events `shouldBe` [Done ScanStep True, Done SpendersStep True, Gone SpendRecords, Done TxidsStep True, Gone IdStarts, Done AddressesStep True]

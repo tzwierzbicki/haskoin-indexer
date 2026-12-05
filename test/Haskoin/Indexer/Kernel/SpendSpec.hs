@@ -3,7 +3,9 @@
 -- | The spend kernel in C against the rules in Haskell
 -- ("Haskoin.Indexer.Build.SpendJoin"), on ranges and records that are
 -- drawn at random, and what the binding adds: the count of the slots
--- and the spender of one output.
+-- and the spender of one output, in records of 6 bytes: the number of
+-- the transaction, then the index of its input, each least significant
+-- byte first.
 --
 -- "Haskoin.Indexer.Build.SpendJoinSpec" asks the kernel the cases that
 -- are written out.
@@ -11,9 +13,10 @@ module Haskoin.Indexer.Kernel.SpendSpec (spec) where
 
 import Data.ByteString.Short qualified as SBS
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32)
+import Data.Word (Word32, Word8)
 import Foreign.Marshal.Array (peekArray, withArray)
 import Haskoin.Indexer.Build.SpendJoin
+import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Kernel.Spend
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), SpendRecord (..), TxPlace (..))
 import Test.Hspec
@@ -37,12 +40,17 @@ spec = do
       -- 1,500,000 + 750,000 + 1
       slotCount 1500000 `shouldBe` 2250001
   describe "placeSpender" $ do
+    -- A part of three outputs, records of 6 bytes: the first two have no
+    -- spender, the third input 2 of transaction 7
+    let part = none <> none <> [7, 0, 0, 0, 2, 0]
+        none = replicate 6 (0xff :: Word8)
     it "writes the spender of an output that has none, and leaves the other outputs" $
-      withArray [0xffffffff, 0xffffffff, 7] (\part -> (,) <$> placeSpender part 1 300 <*> peekArray 3 part)
-        `shouldReturn` (Nothing, [0xffffffff, 300, 7])
+      -- Input 1 of transaction 300 = 0x012c
+      withArray part (\records -> (,) <$> placeSpender records 1 (SpendingInput 300 1) <*> peekArray 18 records)
+        `shouldReturn` (Nothing, none <> [0x2c, 0x01, 0, 0, 1, 0] <> [7, 0, 0, 0, 2, 0])
     it "gives the spender that an output has, and leaves it" $
-      withArray [0xffffffff, 0xffffffff, 7] (\part -> (,) <$> placeSpender part 2 300 <*> peekArray 3 part)
-        `shouldReturn` (Just 7, [0xffffffff, 0xffffffff, 7])
+      withArray part (\records -> (,) <$> placeSpender records 2 (SpendingInput 300 1) <*> peekArray 18 records)
+        `shouldReturn` (Just (SpendingInput 7 2), part)
 
 -- | A range with its transactions, and spend records.
 data Case = Case RangeBlocks [IdPrefix] [TxPlace] [SpendRecord]
@@ -72,7 +80,8 @@ cases = do
         wrongHeight <- frequency [(12, pure height), (1, choose (max 1 firstHeight - 1, firstHeight + 7))]
         output <- frequency [(6, choose (0, 2)), (1, choose (3, 9))]
         spender <- frequency [(30, choose (0, 999)), (1, choose (1000, 1002))]
-        pure (SpendRecord txid wrongHeight output spender)
+        input <- frequency [(3, choose (0, 2)), (1, choose (0, 65535))]
+        pure (SpendRecord txid wrongHeight output spender input)
   spends <- listOf' 60 record
   pure (Case blocks ids places spends)
   where

@@ -38,7 +38,7 @@
 -- > blocks blocks.dat
 -- > txs txs.dat
 -- > ids ids.dat
--- > spenders spenders.dat
+-- > spenders spenders.dat 6
 -- > undo-groups undo-groups.dat 16 93765432
 -- > txids-base txids.1 txids.1.keys 17870532408
 -- > txids-recent txids.2 txids.2.keys 20740512
@@ -61,9 +61,13 @@
 -- ("Haskoin.Indexer.Files.Sorted"), and the size of its records in bytes.
 -- A flat file has its name only: what counts in it is the first
 -- @height + 1@ blocks, the transactions and the outputs of the lines
--- above. The file of undo groups has two more values: the count of undo
--- entries of a group, and the count of its groups that count
--- ("Haskoin.Indexer.Files.UndoGroups").
+-- above. The file of spenders has one more value, the bytes of its
+-- record, which is 6 since the record holds the input of the spender
+-- ("Haskoin.Indexer.Files.Spenders"): the manifest of an index of before
+-- then, whose line has the name only, does not decode, and the index is
+-- built again, as an index of before @ids.dat@ is. The file of undo
+-- groups has two more values: the count of undo entries of a group, and
+-- the count of its groups that count ("Haskoin.Indexer.Files.UndoGroups").
 --
 -- A name is the name of a file in the folder of the index: it has no
 -- folder in it, and no space. t'FileName' holds such names only, so that
@@ -96,6 +100,7 @@ import Data.Maybe (isJust)
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, hexToBlockHash)
+import Haskoin.Indexer.Files.Spenders (spenderSize)
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
 
@@ -225,7 +230,7 @@ encodeManifest manifest =
             ["blocks", name manifest.blocks],
             ["txs", name manifest.txs],
             ["ids", name manifest.ids],
-            ["spenders", name manifest.spenders],
+            ["spenders", name manifest.spenders, decimal spenderSize],
             ["undo-groups", name manifest.undoGroups.name, decimal manifest.undoGroups.groupSize, decimal manifest.undoGroups.groups]
           ]
             <> sorted "txids" manifest.txids
@@ -279,13 +284,17 @@ decodeManifest bytes = do
   blocks <- one parseName "blocks"
   txs <- one parseName "txs"
   ids <- one parseName "ids"
-  spenders <- one parseName "spenders"
+  spenders <- spendersFile =<< the "spenders"
   undoGroups <- undoGroupsFile =<< the "undo-groups"
   txids <- sorted "txids"
   addresses <- sorted "addresses"
   pure Manifest {height, hash, txCount, outputCount, blocks, txs, ids, spenders, undoGroups, txids, addresses}
   where
     parseName = fileName . BC.unpack
+    -- A record of another size is not one that this version reads
+    spendersFile = \case
+      [name, size] | Just parsed <- parseName name, number size == Just spenderSize -> Right parsed
+      _ -> Left "the manifest has a wrong line spenders"
     -- A group size of 0 would put every entry in no group
     undoGroupsFile = \case
       [name, size, count]
