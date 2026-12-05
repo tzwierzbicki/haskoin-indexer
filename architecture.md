@@ -2897,7 +2897,7 @@ throwaway build with `unsafe` reads, one read at a time for a question,
 no timer for the gate and no count of users gave 16 % more answers on
 the sync with 16 clients. Near its capacity, the indexer's 99th
 percentile of a second rose to about 1 s once every 10 s: a burst that
-the load itself repeats, and that the indexer of that time took badly
+the load itself repeated, and that the indexer of that time took badly
 ("The beat of 10 s was in the load"). With 128 to 512 clients
 haskoin-store refused 95 to 96 % of the requests with status 429, and
 the indexer answered them all, later. Both were killed by their limit
@@ -3111,12 +3111,12 @@ against 149,513), and was not kept.
 **The beat of 10 s was in the load, since 2026-12-05.** In the first
 benchmark under load, the indexer's 99th percentile of a second rose to
 about 1 s once every 10 s, near its capacity, in an open loop of the
-sync. No task of the server caused it. `store_load.c` asks the requests
-of a pool in one order drawn from its seed, and starts that order again
+sync. No task of the server caused it. `store_load.c` asked the requests
+of a pool in one order drawn from its seed, and started that order again
 after the last request: every N / R seconds for N requests asked at R a
-second. Some stretch of the order asks costlier requests than the rest,
-so the same burst comes once a cycle. The beat followed that period,
-which the load sets, and not the 10 s of the task that asks the node for
+second. Some stretch of the order asked costlier requests than the rest,
+so the same burst came once a cycle. The beat followed that period,
+which the load set, and not the 10 s of the task that asks the node for
 its facts (`watchFacts`). With the 13,877 requests of one pool, the beat
 came every 11.32 s at 1,228 requests a second (11.30 s by N / R), and
 every 10.26 s at 1,354 (10.25 s). With the 14,018 requests of the first
@@ -3149,6 +3149,17 @@ twice over, whose burst was the strongest, the 99th percentile of a
 second of 6da1727 rose and fell by 21 ms over a cycle, against 725 ms,
 and its slowest answer took 103 ms, against 1,532 ms with 37b9d66. One
 run of 300 s for each version and each pool, on 2026-12-05.
+
+Since then, `store_load.c` draws a new order for each pass over the
+pool, from the seed and the number of the pass, and keeps the order of
+before for the first pass. Costly requests still come together where a
+draw puts them, but at no fixed period. At 1,354 requests a second of
+the sync, folded on N / R (10.25 s), the 99th percentile of a second of
+37b9d66 rose and fell by 98 ms, no more than on the ten periods that
+nothing sets (87 ms, their median), where the order of before gave
+245 ms (35 ms on the ten); that of 6da1727 by 5 ms (7 ms), where it gave
+19 ms (3 ms). The tails of the open loops before 2026-12-05 hold the
+beat of their order.
 
 **Large pages under load, since 2026-12-05.** The indexer of 6da1727 ran
 on testnet4 inside 4 cores and 8 GiB. For 30 s, 4, 16 and then 64

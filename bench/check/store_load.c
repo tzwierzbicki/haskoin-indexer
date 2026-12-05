@@ -34,10 +34,17 @@
  * (text/plain) or "-" for a request without a body. BODY is the body,
  * which may be empty. A line that starts with # is a comment.
  *
- * The requests are asked in an order drawn from --seed (1 by default),
- * the same for every server: request number j of the run is the j-th of
- * that order, which starts again at its end. With --once, each request
- * is asked once instead, in the order of the file, and the run ends there:
+ * The run asks the N requests of the file in passes, each pass in an
+ * order of its own, drawn from --seed (1 by default) and the number of
+ * the pass, the same for every server: request number j of the run is
+ * the (j mod N)-th of the order of pass j / N. One order for every pass
+ * would repeat the load every N requests: a stretch of costly requests
+ * in it would come back as a burst every N / R seconds in an open loop,
+ * a beat of the tail that looks like a fault of the server
+ * (architecture.md, "The beat of 10 s was in the load"). The first pass
+ * is the one order of the tool before 2026-12-05, so that a run shorter
+ * than a pass asks what it asked then. With --once, each request is
+ * asked once instead, in the order of the file, and the run ends there:
  * its samples give the size of each answer, for the EXPECTED of a file.
  *
  * Without --rate the load is a closed loop: each of the --connections
@@ -151,10 +158,12 @@ static double cpu_seconds(clockid_t clock)
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
-/* splitmix64: the seeded order of the requests */
+/* splitmix64: the seeded order of the requests. Each draw adds GAMMA to
+ * the state, so the state after n draws is the seed plus n times GAMMA. */
+#define GAMMA 0x9e3779b97f4a7c15ull
 static uint64_t next_random(uint64_t *state)
 {
-    uint64_t z = (*state += 0x9e3779b97f4a7c15ull);
+    uint64_t z = (*state += GAMMA);
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
     z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
     return z ^ (z >> 31);
@@ -303,7 +312,8 @@ typedef struct {
 } Connection;
 
 typedef struct {
-    uint64_t j, due;
+    uint64_t due;
+    uint32_t request;
 } Waiting;
 
 struct Thread {
@@ -313,6 +323,8 @@ struct Thread {
     Sample *samples;
     size_t sample_count, sample_capacity;
     uint64_t next_due; /* open loop: the next request of this thread is number next_due * threads + id */
+    uint32_t *order;   /* the order of the requests in the pass of number pass */
+    uint64_t pass;
     Waiting *queue;
     size_t queue_head, queue_length, queue_capacity;
     uint64_t queued, connect_errors, idle_closes;
@@ -333,7 +345,6 @@ static struct {
 static struct sockaddr_storage server;
 static socklen_t server_length;
 static struct sockaddr_in source;
-static uint32_t *order;
 static atomic_uint_fast64_t cursor;
 static uint64_t origin, measure_start, measure_end, timeout_ns;
 static pthread_barrier_t barrier;
@@ -347,6 +358,40 @@ static uint64_t since_origin(void)
 static uint64_t due_time(uint64_t j)
 {
     return (uint64_t)((double)j * 1e9 / options.rate);
+}
+
+/* The order of pass number pass: a shuffle of the N requests. Its N - 1
+ * draws follow those of the pass before in one stream from the seed, so
+ * a pass is drawn without the passes before it, and pass 0 is the order
+ * that the tool gave every pass before 2026-12-05. */
+static void shuffle_pass(uint32_t *order, uint64_t pass)
+{
+    for (size_t i = 0; i < request_count; i++)
+        order[i] = (uint32_t)i;
+    uint64_t state = options.seed + pass * (uint64_t)(request_count - 1) * GAMMA;
+    for (size_t i = request_count - 1; i > 0; i--) {
+        size_t k = (size_t)(next_random(&state) % (i + 1));
+        uint32_t swap = order[i];
+        order[i] = order[k];
+        order[k] = swap;
+    }
+}
+
+/* The request of number j of the run. Each thread keeps the order of the
+ * pass it is in: its numbers only grow (the queue of the open loop keeps
+ * the request, not its number), so it draws each pass once. Every thread
+ * draws every pass: on 16 threads, at 2.85 million answers a second of
+ * the trivial server, the client took 2 % more processor time so. */
+static uint32_t request_of(Thread *t, uint64_t j)
+{
+    if (options.once)
+        return (uint32_t)j;
+    uint64_t pass = j / request_count;
+    if (pass != t->pass) {
+        shuffle_pass(t->order, pass);
+        t->pass = pass;
+    }
+    return t->order[j % request_count];
 }
 
 static void watch(Connection *c, uint32_t events)
@@ -406,9 +451,9 @@ static void record_request(Connection *c, int outcome)
                                .outcome = (uint8_t)outcome});
 }
 
-static void record_dropped(Thread *t, uint64_t j, uint64_t due, uint64_t now)
+static void record_dropped(Thread *t, uint32_t request, uint64_t due, uint64_t now)
 {
-    record(t, (Sample){.start = due, .end = now, .request = order[j % request_count], .outcome = DROPPED});
+    record(t, (Sample){.start = due, .end = now, .request = request, .outcome = DROPPED});
 }
 
 /* Sends what is left of the request of a connection. */
@@ -467,14 +512,14 @@ static void next_request(Connection *c, uint64_t now)
             Waiting w = t->queue[t->queue_head];
             t->queue_head = (t->queue_head + 1) % t->queue_capacity;
             t->queue_length--;
-            start_request(c, order[w.j % request_count], w.due);
+            start_request(c, w.request, w.due);
         }
         return;
     }
     uint64_t j = atomic_fetch_add(&cursor, 1);
     if (options.once && j >= request_count)
         return;
-    start_request(c, order[j % request_count], SENDING);
+    start_request(c, request_of(t, j), SENDING);
 }
 
 /* Reads the head of an answer: its status, and how its body ends. */
@@ -687,17 +732,18 @@ static void start_due(Thread *t, uint64_t now)
         if (due > now || due >= measure_end)
             return;
         t->next_due++;
+        uint32_t request = request_of(t, j);
         Connection *free_one = NULL;
         for (int i = 0; i < t->connection_count && !free_one; i++)
             if (t->connections[i].state == IDLE)
                 free_one = &t->connections[i];
         if (free_one) {
-            start_request(free_one, order[j % request_count], due);
+            start_request(free_one, request, due);
             continue;
         }
         t->queued++;
         if (t->queue_length == options.max_queue) {
-            record_dropped(t, j, due, now);
+            record_dropped(t, request, due, now);
             continue;
         }
         if (t->queue_length == t->queue_capacity) {
@@ -710,7 +756,7 @@ static void start_due(Thread *t, uint64_t now)
             t->queue_head = 0;
             t->queue_capacity = capacity;
         }
-        t->queue[(t->queue_head + t->queue_length++) % t->queue_capacity] = (Waiting){j, due};
+        t->queue[(t->queue_head + t->queue_length++) % t->queue_capacity] = (Waiting){due, request};
     }
 }
 
@@ -803,7 +849,7 @@ static void *run_thread(void *argument)
                 Waiting w = t->queue[t->queue_head];
                 t->queue_head = (t->queue_head + 1) % t->queue_capacity;
                 t->queue_length--;
-                record_dropped(t, w.j, w.due, now);
+                record_dropped(t, w.request, w.due, now);
             }
             if (!busy)
                 break;
@@ -1075,17 +1121,6 @@ static int run_main(int argc, char **argv)
     if (options.source && inet_pton(AF_INET, options.source, &source.sin_addr) != 1)
         die("--source takes an IPv4 address, not %s", options.source);
     read_requests(file, options.host_header, options.gzip);
-    order = grow(NULL, request_count * sizeof *order);
-    for (size_t i = 0; i < request_count; i++)
-        order[i] = (uint32_t)i;
-    uint64_t state = options.seed;
-    if (!options.once)
-        for (size_t i = request_count - 1; i > 0; i--) {
-            size_t k = (size_t)(next_random(&state) % (i + 1));
-            uint32_t swap = order[i];
-            order[i] = order[k];
-            order[k] = swap;
-        }
     timeout_ns = (uint64_t)(options.timeout * 1e9);
     measure_start = options.once ? 0 : (uint64_t)(options.warmup * 1e9);
     uint64_t planned_end = options.once ? UINT64_MAX : measure_start + (uint64_t)(options.duration * 1e9);
@@ -1095,6 +1130,8 @@ static int run_main(int argc, char **argv)
         Thread *t = &threads[k];
         t->id = k;
         t->connections = grow(NULL, (size_t)(options.connections / options.threads + 1) * sizeof *t->connections);
+        t->order = grow(NULL, request_count * sizeof *t->order);
+        t->pass = UINT64_MAX; /* no pass drawn yet */
     }
     for (int i = 0; i < options.connections; i++) {
         Thread *t = &threads[i % options.threads];
@@ -1173,6 +1210,7 @@ static int run_main(int argc, char **argv)
         free(threads[k].samples);
         free(threads[k].queue);
         free(threads[k].connections);
+        free(threads[k].order);
     }
     for (int c = 0; c < class_count; c++)
         free(classes[c].latencies);
@@ -1182,7 +1220,6 @@ static int run_main(int argc, char **argv)
     for (size_t i = 0; i < request_count; i++)
         free(requests[i].bytes);
     free(requests);
-    free(order);
     for (int c = 0; c < class_count; c++)
         free(class_names[c]);
     return 0;

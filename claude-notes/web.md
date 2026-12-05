@@ -78,8 +78,8 @@ A trial of `hw` against the indexer: `hw.md`.
 
 - `store_load.c`, `store_load.py` (series), `load_report.py`: heads say
   how. The bytes of each answer: `files/WORKLOAD-SERVER-once.csv`.
-- Peaks of the p99 of a second every N / R s (pool of N, R a second): the
-  order of `store_load.c` repeats. Twice the pool doubles the period.
+- Series before 2026-12-05 repeat one order a pass: their peaks of the p99
+  every N / R s (pool of N, R a second) are the load's, not the server's.
 - The indexer gzips nothing for a loopback client: measure its gzip from
   another address of this machine to 127.0.0.1 (`store_load.py --source`).
 - A knee past as many clients as cores, even on `/health`: time-manager
