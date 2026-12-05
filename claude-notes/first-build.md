@@ -33,7 +33,7 @@ build". The formats of the settled files have their own note.
   files and writes no marker: both are for tests and measures.
 - The plan is pure: `Build.ScanPlan.planScan` from a `Machine` (processors,
   memory, open files) and the map. `planMemory` says what a plan holds.
-  `Build.Machine.raiseOpenFiles` raises the soft limit of open files.
+  `Node.OpenFiles.raiseOpenFiles` raises the soft limit of open files.
 - The files are in `Build/ScanFiles.hs`: `txs.dat`, `ids.dat` and
   `undo-groups.dat` in the index folder; under `BUILD/scan` the flat files
   `txids.dat` and `totals.dat`, the folders `spends`, `fundings`,

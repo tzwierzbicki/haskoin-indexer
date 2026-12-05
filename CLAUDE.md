@@ -185,7 +185,6 @@ Read a file before any work on what its line names.
   `RegtestReads` gives it through the readers, `Hex` decodes hex.
 - Python that imports `generate.py` leaves a `__pycache__` in the test
   data: run it with `-B`.
-
 - Stack compiles a `.c` file again only if it is newer than its `.o`: touch
   the `.c` files after new `cc-options`, or an `rsync -a` into a release tree.
 - `cbits/check/run.sh` runs the kernels under the address and
@@ -211,8 +210,8 @@ Read a file before any work on what its line names.
   thread, exact. `getRTSStats` counts `allocated_bytes` only at collections.
 - A strict `Map` whose values look up the map loops: use `Data.Map.Lazy`.
   Under `-threaded` the spec then hangs with an idle processor, silently.
-- An output that pays to a public key has no address: `outputAddress` of
-  haskoin-core answers `Nothing` for it. It has no place in the address file.
+- An `IORef` that every request changes with `atomicModifyIORef'` blocks them
+  all on a black hole when one is pre-empted: `readIORef` an evaluated value.
 - `crypton` 1.1.5, which haskoin-core hashes with, has no code for the SHA
   instructions of the processor: its compiled library holds none. Hence the
   SHA-256 kernel in C.

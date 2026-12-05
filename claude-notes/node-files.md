@@ -46,6 +46,21 @@ formats themselves are in the module headers and in
 - `foldMap` over `BlockTable` copies at each step: join with `mconcat`.
 - Read a node's file through `withNodeFile` (a descriptor): a `Handle`
   allocates 2 kB at each `hSeek` and `hGet`.
+- A read at a place goes through `Node.OpenFiles`: never close a
+  descriptor that another thread may hold, take no lock on a hit (the sync
+  lost 4 to 13 % with a map changed at each read: its module head), and
+  change a word of users only by `changeWord`, whose property checks one close.
+- The calls of the system of one question: `strace -f -c` on the bench
+  `answers ... gate 1 1 N SEED tx`, for N and 2N, and the difference.
+  Since `OpenFiles`, `openat` counts its misses, not the node's reads.
+- Only the first question of a process slow, by milliseconds: `strace -f
+  -T -e trace=openat` shows whether the openings that pass 64, 128, 256
+  descriptors wait 5 to 7 ms, while the kernel grows its table
+  (`makeRoomFor` of `OpenFiles`). A bench run is a new process each time.
+- A 99th centile of ms where the median is µs, in the mode gate of the
+  bench `answers` (threads that never block): a wait on an `MVar`, or the
+  return of a `safe` call, lasts until the thread that runs on the core
+  stops. `+RTS -l`: time from each stop of a thread to its next run.
 - A test that writes bytes as a Haskell string: `"\x00f"` is one
   character, not two. Write hex and decode it.
 - A `-reindex` of a node that is not pruned writes each undo file again

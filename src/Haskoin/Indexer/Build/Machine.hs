@@ -75,7 +75,6 @@
 module Haskoin.Indexer.Build.Machine
   ( readMachine,
     budgetOf,
-    raiseOpenFiles,
     residentBytes,
     giveBackFreeMemory,
 
@@ -91,9 +90,9 @@ import Control.Exception (IOException, try)
 import Data.ByteString.Char8 qualified as BC
 import Data.Maybe (catMaybes, fromMaybe)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
+import Haskoin.Indexer.Node.OpenFiles (raiseOpenFiles)
 import System.Directory (listDirectory)
 import System.FilePath (takeDirectory)
-import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
 import Text.Read (readMaybe)
 
 -- | What the machine gives a build that has its map, with the processors
@@ -180,19 +179,3 @@ controlGroup content = case [path | '0' : ':' : ':' : path <- lines content] of
 groupsAbove :: FilePath -> [FilePath]
 groupsAbove = takeWhile (`notElem` ["/", ".", ""]) . iterate takeDirectory
 
--- | Raises the limit of the open files of the process to the most that
--- the system allows it, and gives that limit: for
--- 'Haskoin.Indexer.Build.ScanPlan.openFiles'. The usual limit of 1,024
--- is one that a process may raise by itself. A limit that the system
--- does not tell is given as 1,024.
-raiseOpenFiles :: IO Int
-raiseOpenFiles = do
-  limits <- getResourceLimit ResourceOpenFiles
-  -- A system that refuses leaves the limit as it was
-  _ <- try (setResourceLimit ResourceOpenFiles limits {softLimit = limits.hardLimit}) :: IO (Either IOException ())
-  count . (.softLimit) <$> getResourceLimit ResourceOpenFiles
-  where
-    count = \case
-      ResourceLimit files -> fromIntegral (min files 1000000000)
-      ResourceLimitInfinity -> 1000000000
-      ResourceLimitUnknown -> 1024

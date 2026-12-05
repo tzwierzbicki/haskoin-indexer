@@ -16,6 +16,8 @@ What to know before work on a file of the index or on the modules of
   and `addressRecord`, with a test that says whether (transaction number,
   position) is unspent. The funding records must be sorted by their first
   20 bytes. `bucketRecords` does a bucket, `addressStream` the file.
+- An output that pays to a public key has no address: `outputAddress` of
+  haskoin-core answers `Nothing` for it. It has no place in the address file.
 - An unspent output holds its position in its block. `Txs.outputIndex`
   gives its index in the transaction, and `Blocks.outputNumber` its output
   number.

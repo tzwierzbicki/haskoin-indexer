@@ -24,7 +24,9 @@ import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestReads
 import Haskoin.Network.Constants (btc, btcRegTest)
 import Haskoin.Util (encodeHex)
+import System.Directory (removeFile)
 import System.FilePath ((</>))
+import System.IO.Error (isDoesNotExistError)
 import Test.Hspec
 
 spec :: Spec
@@ -79,6 +81,32 @@ spec = do
       folder <- openBlocksFolder btcRegTest blocksFolder
       -- blk00001.dat has 49,358 bytes
       readBlock folder (Place 1 49000 359) `shouldThrow` anyIOException
+
+  describe "readUndoPart" $ do
+    it "reads the bytes that the node appended to a file after a read of it" $
+      withTenBytes $ \folder path -> do
+        readUndoPart folder (Place 0 0 4) `shouldReturn` "0123"
+        BS.appendFile path "abcdef"
+        readUndoPart folder (Place 0 10 6) `shouldReturn` "abcdef"
+    it "reads the file that has the name of a file deleted after a read of it" $
+      withTenBytes $ \folder path -> do
+        readUndoPart folder (Place 0 0 4) `shouldReturn` "0123"
+        removeFile path
+        BS.writeFile path "ABCDEFGHIJ"
+        readUndoPart folder (Place 0 0 4) `shouldReturn` "ABCD"
+    it "fails as a file opened by its name does, when the file was deleted after a read of it" $
+      withTenBytes $ \folder path -> do
+        readUndoPart folder (Place 0 0 4) `shouldReturn` "0123"
+        removeFile path
+        readUndoPart folder (Place 0 0 4) `shouldThrow` isDoesNotExistError
+    it "unmasks the bytes with the key of the folder, from their place in the file" $
+      withFolderOf [] $ \path -> do
+        -- Key 01 02 03 04 05 06 07 08 from byte 0: bytes 2 to 5 of a file
+        -- of zeros are masked with 03 04 05 06
+        BS.writeFile (path </> "xor.dat") (hex "0102030405060708")
+        BS.writeFile (path </> "rev00000.dat") (BS.replicate 10 0)
+        folder <- openBlocksFolder btcRegTest path
+        encodeHex <$> readUndoPart folder (Place 0 2 4) `shouldReturn` "03040506"
 
   describe "readUndo" $
     it "reads the undo data of block 1, the byte 00, and its checksum" $ do
@@ -206,3 +234,13 @@ spec = do
       checkUndo b149.block.header.prev record `shouldBe` Left "the checksum of the undo record is wrong"
       Right corrected <- pairAgain 2 folder Survey {tree = survey.tree, pairing = wrong, undoCount = 246, readWhole = [], strangeEnds = []}
       corrected.pairing.undo `shouldBe` survey.pairing.undo
+
+-- | A folder of no key whose undo file 0 holds the ten bytes
+-- "0123456789", with the readers of the folder and the path of that file.
+withTenBytes :: (BlocksFolder -> FilePath -> IO a) -> IO a
+withTenBytes action =
+  withFolderOf [] $ \path -> do
+    let file = path </> "rev00000.dat"
+    BS.writeFile file "0123456789"
+    folder <- openBlocksFolder btcRegTest path
+    action folder file

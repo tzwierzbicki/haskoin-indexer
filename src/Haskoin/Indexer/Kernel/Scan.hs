@@ -446,12 +446,18 @@ unmask key offset bytes = unsafePerformIO $
       unmaskInPlace key offset copy size
 
 -- | Unmasks this count of bytes where they are: for the buffer that a
--- whole file was read into, which is too large to copy. The buffer must
--- be pinned, and nothing else may read it before the call ends.
+-- whole file was read into, which is too large to copy, and for a record
+-- just read, which needs no copy. The buffer must be pinned, and nothing
+-- else may read it before the call ends.
+--
+-- Up to 64 kB, the call is @unsafe@, which keeps the core of the runtime:
+-- on a read of 300 bytes, a @safe@ call cost 60 to 95 ns more, as much as
+-- the mask itself (2026-12-05). A larger mask, up to a whole file, hands
+-- the core over, so that it does not delay the collector of every core.
 unmaskInPlace :: XorKey -> Int -> Ptr Word8 -> Int -> IO ()
 unmaskInPlace key offset bytes size =
   unsafeUseAsCStringLen (BlockFiles.xorKeyBytes key) $ \(keyPtr, _) ->
-    c_unmask bytes (fromIntegral (max 0 size)) (castPtr keyPtr) (fromIntegral offset)
+    (if size <= 65536 then c_unmaskSmall else c_unmask) bytes (fromIntegral (max 0 size)) (castPtr keyPtr) (fromIntegral offset)
 
 -- | @haskoin_indexer_scan_blocks@: scans the blocks at these places of a
 -- buffer, and gives the count of blocks that it refused.
@@ -475,3 +481,7 @@ foreign import ccall safe "haskoin_indexer_scan_tx"
 -- bytes, from an offset in the file.
 foreign import ccall safe "haskoin_indexer_scan_unmask"
   c_unmask :: Ptr Word8 -> CSize -> Ptr Word8 -> Word64 -> IO ()
+
+-- | The same, for a small count of bytes.
+foreign import ccall unsafe "haskoin_indexer_scan_unmask"
+  c_unmaskSmall :: Ptr Word8 -> CSize -> Ptr Word8 -> Word64 -> IO ()

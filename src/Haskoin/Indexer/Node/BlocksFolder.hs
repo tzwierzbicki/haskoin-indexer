@@ -21,7 +21,10 @@
 -- "Haskoin.Indexer.Node.ChainMap", which read through the two actions of a
 -- t'File'. Here these actions are a read at a place of a file that is
 -- open for reading only, from the page cache first
--- ("Haskoin.Indexer.CacheFirst").
+-- ("Haskoin.Indexer.CacheFirst"). A block or an undo record at a known
+-- place is read through a file kept open between reads, so many files at
+-- most ("Haskoin.Indexer.Node.OpenFiles"), and unmasked where it was
+-- read.
 --
 -- == The node is never disturbed
 --
@@ -125,15 +128,16 @@ import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word64)
-import Foreign.Ptr (plusPtr)
+import Data.Word (Word64, Word8)
+import Foreign.Ptr (Ptr, plusPtr)
 import GHC.Exts (Int (..), MutableByteArray#, RealWorld, fetchAddIntArray#, newByteArray#, writeIntArray#)
 import GHC.IO (IO (..))
 import Haskoin.Indexer.CacheFirst (readAt)
-import Haskoin.Indexer.Kernel.Scan (unmask)
+import Haskoin.Indexer.Kernel.Scan (unmask, unmaskInPlace)
 import Haskoin.Indexer.Node.BlockFiles hiding (unmask)
 import Haskoin.Indexer.Node.BlockTable (blockTable)
 import Haskoin.Indexer.Node.ChainMap
+import Haskoin.Indexer.Node.OpenFiles (OpenFiles, keptBound, newOpenFiles, withOpenFile)
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Network.Data (Network)
 import System.Directory (doesFileExist, listDirectory)
@@ -153,13 +157,16 @@ data BlocksFolder = BlocksFolder
     -- for its first block
     network :: !Network,
     -- | the key that masks the files
-    key :: !XorKey
+    key :: !XorKey,
+    -- | the files kept open for the reads at a place
+    openFiles :: !OpenFiles
   }
 
 -- | The folder of a node of this network, with its key read from
--- @xor.dat@.
+-- @xor.dat@. Raises the limit of the open files of the process, for the
+-- files that it keeps open ('Haskoin.Indexer.Node.OpenFiles.keptBound').
 openBlocksFolder :: Network -> FilePath -> IO BlocksFolder
-openBlocksFolder network path = BlocksFolder path network <$> readXorKey path
+openBlocksFolder network path = BlocksFolder path network <$> readXorKey path <*> (newOpenFiles =<< keptBound)
 
 -- | The key of @xor.dat@ in this folder. A folder without that file has a
 -- key of zeros, which masks nothing. A file that is not 8 bytes throws an
@@ -273,16 +280,21 @@ nanoseconds time = floor (toRational time * 1000000000)
 -- at the end of the file, and none past it. The path names the file in
 -- the errors.
 readRange :: FilePath -> Fd -> Int -> Int -> IO ByteString
-readRange path descriptor offset count = createAndTrim count (fill 0)
+readRange path descriptor offset count = createAndTrim count (\buffer -> fillAt path descriptor buffer count offset)
+
+-- | Reads at most a count of bytes of an open file from an offset into a
+-- buffer, and gives the count read: fewer at the end of the file only. A
+-- read may give fewer bytes than it was asked for before the end of the
+-- file: only a read that gives none says that the file ends.
+fillAt :: FilePath -> Fd -> Ptr Word8 -> Int -> Int -> IO Int
+fillAt path descriptor buffer count offset = fill 0
   where
-    -- A read may give fewer bytes than it was asked for before the end of
-    -- the file: only a read that gives none says that the file ends
-    fill got buffer
+    fill got
       | got == count = pure got
       | otherwise =
           readAt path descriptor (buffer `plusPtr` got) (count - got) (offset + got) >>= \case
             0 -> pure got
-            more -> fill (got + more) buffer
+            more -> fill (got + more)
 
 -- | The bytes of the block at this place, unmasked. Nothing checks them:
 -- the node can still be writing the last block of a file, so the reader
@@ -307,19 +319,33 @@ readUndoPart folder = readPlace folder UndoFile 0
 -- The size of the file is looked at before the read, which takes memory
 -- for all the bytes that it asks: a place that a damaged record of the
 -- index names can be gigabytes long, more than any file of the node, and
--- the memory taken for it would stop the program.
+-- the memory taken for it would stop the program. The file is one kept
+-- open ("Haskoin.Indexer.Node.OpenFiles"), and its size is asked at each
+-- read: the node appends to its last files.
+--
+-- The bytes are unmasked in the buffer that they were read into: a copy
+-- of a transaction cost 0.11 to 0.13 µs, a quarter of its read.
 readPlace :: BlocksFolder -> Kind -> Int -> Place -> IO ByteString
 readPlace folder kind more place = do
-  masked <- withNodeFile folder kind place.file $ \file -> do
-    size <- file.size
+  bytes <- withOpenFile folder.openFiles (keyOf kind place.file) path $ \descriptor size ->
     if place.offset < 0 || wanted < 0 || place.offset + wanted > size
       then pure BS.empty
-      else file.range place.offset wanted
-  unless (BS.length masked == wanted) . ioError . userError $
-    printf "%s ends before byte %d" (folder.path </> fileName kind place.file) (place.offset + wanted)
-  pure (unmask folder.key place.offset masked)
+      else createAndTrim wanted $ \buffer -> do
+        got <- fillAt path descriptor buffer wanted place.offset
+        unmaskInPlace folder.key place.offset buffer got
+        pure got
+  unless (BS.length bytes == wanted) . ioError . userError $
+    printf "%s ends before byte %d" path (place.offset + wanted)
+  pure bytes
   where
     wanted = place.size + more
+    path = folder.path </> fileName kind place.file
+
+-- | The key of a file of a kind in 'OpenFiles': two keys for each
+-- number, so that a block file and its undo file are kept apart.
+keyOf :: Kind -> Int -> Int
+keyOf BlockFile number = 2 * number
+keyOf UndoFile number = 2 * number + 1
 
 -- | What the walk of all the files of a folder found.
 data Survey = Survey

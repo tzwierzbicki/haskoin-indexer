@@ -277,3 +277,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   takes 8.1 GB more, 152 GB, and its first build 338 GB of the drive at
   its peak in place of 323. An index of an earlier layout is built
   again.
+- The block and undo files of the node stay open between the reads of the
+  answers, a bounded count of them, and their bytes are unmasked where
+  they are read: a read of a transaction took 2.6 µs, of which 1.7 to
+  open and close its file and 0.7 to write its name, and takes 0.6. A
+  file that the node deletes or replaces is closed and opened again by
+  its name. On testnet4 inside 4 cores, full transactions get 22 to 48 %
+  more answers a second with 1 to 16 clients, and the sync of a wallet 5
+  to 18 %, for 12 to 32 % less processor time an answer; on mainnet
+  inside 4 cores and 8 GB, full transactions get 6 to 31 % more with 64
+  clients and up to 11 % with one. One client that asks one transaction
+  at a time on testnet4 waits 8 % longer at its 99th centile. The
+  program raises its limit of open files to the most that the system
+  allows, as the first build did.

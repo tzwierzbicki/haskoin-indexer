@@ -2485,6 +2485,132 @@ the 200,000 newest transactions of the largest record took 82 to 84 ms
 against 75 to 76 warm, and 202 to 209 ms against 193 to 198 cold; that
 of another address, 45 ms against 42 warm.
 
+**The node's files kept open, since 2026-12-05.** A full transaction
+reads 4.3 places of the node's block and undo files on testnet4 and 5.0
+on mainnet, and a question of 100 transactions 479 and 551 (counted with
+`strace` on the benchmark `answers`). Each read opened its file by its
+name, asked its size and closed it. Warm, a read of 300 bytes took 2.6
+µs: the name, written with `printf`, 0.7 µs; the opening and the
+closing 1.7 µs; the size 0.18 µs; the read 0.45 µs; and a copy to
+unmask the bytes 0.12 µs. Now a file is kept open between reads
+(`Haskoin.Indexer.Node.OpenFiles`), and its bytes are unmasked where
+they were read: 0.45 µs a read, and 0.18 µs for the size. A process may
+open only so many files, and a mainnet node has 11,800. A first bound of
+1,024 files kept saved only 3 opens of 10 on mainnet, whose questions
+read its files at random. So the process raises its limit of open files
+to the most that the system allows, as the first build does, and keeps
+a quarter of it, up to 65,536: the whole node under the hard limit of
+524,288 that most systems give, 256 files where the limit stays at
+1,024. When the bound is reached, of 8 kept files drawn at random, the
+one read the longest ago that no read uses is let go, and a file in use
+is never closed, since the system could give its number to another file
+at once. An exact choice looked at every kept file, under the lock, at
+nearly every opening: with a bound of 1,024 on mainnet, one client got
+91 to 189 questions of 100 transactions a second, and 568 to 580 with 8
+files drawn. A read of a kept file takes no lock: it reads the map of the kept files, an evaluated
+value, and counts itself among the users of its file in one word,
+changed by a compare-and-swap; only a read that opens its file takes a
+lock, to change the map. The word of a file let go only falls: a read
+that finds it let go, in a map out of date, changes nothing and opens
+the file by its name, and the change that takes the last user away
+closes the file, once. A first
+version changed a map of each stripe of files with
+`atomicModifyIORef'` at each read: on testnet4, whose reads go mostly to
+its last few files, the sync of a wallet lost 4 to 13 % of its answers
+with 4 to 64 clients, with cores idle, though no read waited for the
+drive (no read from the cache failed, counted with `strace`). The new
+map is a value that the thread which changed the `IORef` evaluates after
+the change: pre-empted in between, it left a black hole, on which every
+other read of the stripe blocked. A shorter slice of time (`+RTS -V0.001
+-C0.001`), a `yield` after each read, and heavy questions on threads of
+their own did not remove the loss. The node
+only appends to its files, also in a reorganisation, whose blocks go at
+the end of the last files: a file kept open reads the bytes that a file
+opened again would read, and the size asked at each read covers a file
+that grew. A name that names another file, or none, is the one change
+that an open file would not see: a node that prunes deletes files, which
+the indexer refuses at its start but cannot stop later. So each read
+asks the count of names of its file with its size; a file that has none
+is let go, and its name is opened again, which fails as before when the
+file is gone. A sweep looks at the next 32 files kept, 16 times a second
+at most, at a read, and lets go those that have no name, so that no
+file that the node deleted stays held on the drive: the 11,800 files of
+mainnet within 23 seconds of reads. A first sweep of a sixteenth of the
+files once a second cost the read that made it 0.6 to 1.8 ms on mainnet;
+32 files cost nothing that shows.
+
+The system holds the descriptors of a process in a table that it makes
+twice as large when a descriptor gets a number past its end, at 64, 128,
+256 and so on, and in a process of several threads it then waits until
+no processor may still read the old table: 5 to 7 ms at each step on
+mainnet, for every thread that opens a file meanwhile (`strace -T`), and
+8 steps to keep the whole node. Against 1bb026e, this made the first
+round of the payout of 1,298 spenders 50 to 61 ms where the next rounds
+took 21 to 22 cold, and one of the 100 questions of 100 transactions of
+one client 6.7 to 7.6 ms where the next slowest took 2.5 to 3.4. So the
+table is made large enough for the bound when the files are first kept
+(`newOpenFiles`): one wait, of about 8 ms, before the first read.
+
+On testnet4 inside 4 cores, warm, in turn A B B A against a3b2c9a
+(2026-12-05), whose full transactions read their spenders in the index
+and no longer in the node's files: one full transaction gets 22,855
+answers a second instead of 18,531 with 1 client, 89,237 instead of
+65,852 with 4 and 110,843 instead of 80,324 with 16; 100 of them 966
+instead of 795, 1,507 instead of 1,021 and 1,308 instead of 923; the
+sync of a wallet 3,046 instead of 2,909, 6,275 instead of 5,318 and
+5,379 instead of 4,749: 5 to 48 % more, for 12 to 32 % less processor
+time an answer, with the same bytes. One measure is worse: a single
+client that asks one transaction at a time waits 0.233 ms at its 99th
+centile instead of 0.216, though its median is 24 % shorter. Against
+1bb026e, where it waited 0.285 ms instead of 0.232, a request switched
+threads 1.4 times instead of 4.6, and the idle cores entered their
+deepest sleep more often, from which a core wakes more slowly: a likely
+cause, not a proven one. The server keeps the 190 files of the node open
+beside its own, 223 descriptors instead of 35 against 1bb026e, and has 1
+to 11 MiB more resident memory than a3b2c9a, of 138 to 193.
+
+A first measure without a lock, whose word of users changed by an
+atomic addition, gave the sync 23 to 41 % more with 1 to 64 clients
+against d7b3b10: the compare-and-swap that replaced the addition costs
+nothing that shows. The first version, with its stripes, kept the same
+files: on testnet4 a full transaction opened 0.01 files instead of 4.3,
+and 100 of them 0.01 instead of 479. On mainnet, where a server that has
+read every file once opens none, the second thousand of 2,000 random
+transactions still opened 1.9 files each, the first reads of their
+files, and 100 transactions 11 of their 553 reads.
+
+On mainnet inside 4 cores and 8 GB, in turn A B B A against a3b2c9a,
+each run a new process that opens each file at its first read: 64
+clients get 100 transactions 9 % more answers cold (271 and 273 a second
+instead of 249 and 249) and 31 % more warm (1,314 and 1,300 instead of
+993 and 999), and single transactions 6 % more cold (26,600 and 26,556
+instead of 25,035 and 24,989) and 11 % more warm (105,036 and 126,637
+instead of 110,080 and 98,365); one client gets 100 transactions 4 %
+more cold and 11 % more warm (1,104 and 1,097 instead of 991 and 998),
+and single transactions 9 % more warm and as many cold, within the
+noise. No 99th centile is longer than the spread of a3b2c9a's own runs.
+The payout, which reads two places of the node's files now, takes as
+long as before, 1.5 and 2.1 ms warm and 5.1 to 5.8 cold at the median
+for both. Against 1bb026e, whose full transactions
+read their spenders in the node's files, the gains were larger: 11 to
+44 % with 64 clients, and the payout took 5.9 to 6.2 ms instead of 7.3
+to 7.6 warm. A process held up to 11,814 descriptors, the whole node,
+for a peak resident memory no higher than before: 1,489 and 1,495 MiB
+instead of 1,598 and 1,601 with 64 clients and 100 transactions cold.
+
+A read that opens its file takes the lock of the map only when no other
+read holds it, else it reads through its own descriptor and closes it.
+A version that waited for the lock made 64 clients that ask single
+transactions wait 10 to 14 ms at their 99th centile in 10 runs of 13,
+instead of 0.2 to 11, in runs of 0.4 s in which the process opens the
+11,650 files of the node; 0.1 to 1.3 ms in the 4 runs since. A thread
+woken from an `MVar` runs only when the thread that runs on its core
+stops, and these threads stopped seldom: a read of a kept file makes no
+call that hands the core over, where each read of a3b2c9a unmasked its
+bytes in a `safe` call. In the eventlog, the threads blocked on an
+`MVar` 8,414 times instead of 4,462, for 18 ms at the 99th centile; 4,610
+times since.
+
 **The answers that read the table of ids, since 2026-12-04.** The history
 of an address takes the id of each transaction from the table of ids,
 with one read for each run of numbers near each other (`idsOf` of
@@ -3867,6 +3993,7 @@ src/Haskoin/Indexer/
     HashIndex    pure: hashes in one string of bytes, a row found by its hash
     ChainMap     pure: headers to main chain, block to undo record
     BlocksFolder input/output: the files of the folder, the walk of all of them
+    OpenFiles    input/output: the node's files kept open between reads, so many at most
     Rpc          input/output: the JSON-RPC of the node, with its cookie file
     Zmq          input/output: a subscriber of ZeroMQ, without a library
     Sequence     pure: the messages of the channel sequence, and a lost one
@@ -4535,6 +4662,14 @@ afterwards.
     outside the groups that a question reads, such as the count of the
     entries or the checksum, is found by the questions that read the
     whole undo data: the transactions of a block, and the tip layer.
+23. A file of the node is deleted or replaced while the indexer keeps it
+    open for its reads ("The node's files kept open"): each read asks the
+    count of its names, and a file with none is closed once no read uses
+    it, and opened again by its name, as if it had never been kept. A
+    sweep closes in turn such files that no question reads any more. A
+    file that the node rewrites in place, as a reindex rewrites its undo
+    files, is the same file: its new bytes are read, and the checks of
+    edge case 22 apply.
 
 ## Build order
 

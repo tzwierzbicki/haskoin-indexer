@@ -148,6 +148,7 @@ library
       Haskoin.Indexer.Node.BlockTable
       Haskoin.Indexer.Node.ChainMap
       Haskoin.Indexer.Node.HashIndex
+      Haskoin.Indexer.Node.OpenFiles
       Haskoin.Indexer.Node.Rpc
       Haskoin.Indexer.Node.Sequence
       Haskoin.Indexer.Node.UndoFiles
@@ -352,6 +353,7 @@ test-suite spec
       Haskoin.Indexer.Node.BlockTableSpec
       Haskoin.Indexer.Node.ChainMapSpec
       Haskoin.Indexer.Node.HashIndexSpec
+      Haskoin.Indexer.Node.OpenFilesSpec
       Haskoin.Indexer.Node.RpcSpec
       Haskoin.Indexer.Node.SequenceSpec
       Haskoin.Indexer.Node.UndoFilesSpec
