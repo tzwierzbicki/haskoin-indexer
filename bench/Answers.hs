@@ -50,6 +50,16 @@
 --   its LIMIT newest at or below a height; @block
 --   HEIGHT@, the block at a height with every id; @full TXID@, a
 --   transaction in full, with the spender of each output.
+-- * @gate CLIENTS RUNS COUNT SEED tx|tx100@: COUNT questions, each about
+--   other random transactions, one (@tx@) or 100 (@tx100@) in full,
+--   asked by CLIENTS clients at once through the gate of the server
+--   ("Haskoin.Indexer.Web.Gate"), in which RUNS heavy questions run at
+--   once, weighed as the server weighs them (one transaction is light):
+--   the answers a second, and the median and the 99th centile of their
+--   times. The cost of the bound on the questions that run, on a drive
+--   that the reads wait for: with @--cold@, the pages are dropped once,
+--   after the transactions are picked, and each question reads places
+--   that no question read before it.
 -- * @reads pread|mmap COUNT THREADS SEED@: COUNT reads of 4,096 bytes at
 --   random places of the address file, by THREADS threads, with @pread@
 --   or from the file mapped in memory. The index is not opened.
@@ -80,6 +90,9 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Serialize (decode)
 import Data.Word (Word64)
+import Data.Vector qualified as V
+import Data.Vector.Unboxed qualified as VU
+import Data.Vector.Unboxed.Mutable qualified as MV
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr, plusPtr)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -104,6 +117,9 @@ import Haskoin.Indexer.Layers (Layers (..), confirmed, settledLayers)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (SettledTx (..), readTx)
+import Haskoin.Indexer.Web.Gate (inTurn, newGate, weightOf)
+import Haskoin.Indexer.Web.Limits (defaultLimits)
+import Haskoin.Indexer.Web.Routes (Question (..))
 import Haskoin.Network.Constants (btc, netByName)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
@@ -161,6 +177,7 @@ main = do
             ["wallet", count, used, seed] -> wallet cold net layers (read count) (read used) (read seed)
             ["address", key] -> address cold net layers key
             "time" : rounds : question -> timeQuestion cold net layers (read rounds) question
+            ["gate", clients, runs, count, seed, kind] -> gateLoad cold layers (read clients) (read runs) (read count) (read seed) kind
             "show-txs" : ids -> showTxs net layers =<< maybe (die "an id is 64 hex digits") pure (mapM (hexToTxHash . T.pack) ids)
             ["show-random", count, seed] -> showTxs net layers =<< randomTxids layers (randoms (read seed)) (read count)
             "show-blocks" : heights -> showBlocks net layers (map read heights)
@@ -172,7 +189,7 @@ main = do
           line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
     Nothing -> die usage
   where
-    usage = "answers BLOCKS INDEX [--network NAME] [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | time ROUNDS (history KEY LIMIT | unspent KEY LIMIT [HEIGHT] | block HEIGHT | full TXID) | reads pread|mmap COUNT THREADS SEED)"
+    usage = "answers BLOCKS INDEX [--network NAME] [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | time ROUNDS (history KEY LIMIT | unspent KEY LIMIT [HEIGHT] | block HEIGHT | full TXID) | gate CLIENTS RUNS COUNT SEED tx|tx100 | reads pread|mmap COUNT THREADS SEED)"
 
 -- | Runs the measures of a mode on the layers of a follower before a
 -- join, again and again while the join runs, and once after it.
@@ -419,6 +436,34 @@ address cold net layers hex = do
   line "unspent outputs given" (length outputs)
   where
     heightOf block = block.height
+
+-- | Questions asked by many clients at once through the gate of the
+-- server: see the head of the module.
+gateLoad :: IO () -> Layers -> Int -> Int -> Int -> Word64 -> String -> IO ()
+gateLoad cold layers clients runs count seed kind = do
+  size <- case kind of
+    "tx" -> pure 1
+    "tx100" -> pure 100
+    _ -> die "a question of the mode gate is tx or tx100"
+  ids <- V.fromList <$> randomTxids layers (randoms seed) (count * size)
+  cold
+  gate <- newGate runs
+  next <- newIORef (0 :: Int)
+  times <- MV.replicate count (-1)
+  let client = do
+        rank <- atomicModifyIORef' next (\taken -> (taken + 1, taken))
+        when (rank < count) $ do
+          let asked = V.toList (V.slice (rank * size) size ids)
+          -- weighed as the server weighs it
+          (answer, time) <- timed (inTurn defaultLimits gate (weightOf (Transactions asked)) (evaluate . force =<< orDie (transactions layers asked)))
+          -- A refused question keeps the time -1
+          mapM_ (\_ -> MV.write times rank time) answer
+          client
+  (_, elapsed) <- timed (forConcurrently_ [1 .. clients] (const client))
+  answered <- sort . filter (>= 0) . VU.toList <$> VU.freeze times
+  when (null answered) (die (show count <> " questions refused"))
+  let at rank = 1000 * answered !! min (length answered - 1) rank
+  printf "gate: %d clients, %d run at once, %d questions of %d transactions: %.0f answers a second, median %.2f ms, 99th centile %.2f ms, %d refused\n" clients runs count size (fromIntegral (length answered) / elapsed) (at (length answered `div` 2)) (at (length answered * 99 `div` 100)) (count - length answered)
 
 -- | One question asked again and again: see the head of the module.
 timeQuestion :: IO () -> Network -> Layers -> Int -> [String] -> IO ()

@@ -29,7 +29,8 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 
 - A gate for all questions (`QSem`, or `TSem` of STM) made parallel reads
   10 to 100 times slower on 24 cores; a release of a `TSem` wakes every
-  waiter. There is none now: `inParallel` bounds the reads of a question.
+  waiter. `inParallel` bounds the reads of a question, and `Web.Gate` the
+  heavy and huge questions, each waiter on a value of its own.
 - The runtime is slower with many cores on these questions: a block of
   5,000 transactions takes 30 to 50 ms with `+RTS -N4`, up to 180 ms with
   `-N24`, whatever the options of the collector. Compare at `-N4`.
@@ -84,6 +85,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   hex. Busy keys: mainnet `a51e12c0be17fb8a659556b5` (the largest record,
   1.5 million unspent outputs), testnet4 `86be243a567dfeb71f040547`
   (`tb1p0nh8s5ap…`, 2.2 million).
+- `answers ... --cold gate 64 RUNS 800 SEED tx100` asks through the gate
+  of the server: the cost of a bound on a drive. Give each bound the same
+  SEED, so that each cold run reads the same places.
 - Cold runs raise the load to 8 to 10: the threads of the encrypted
   drive (`kcryptd`), not another program.
 - `--cold` drops the pages of the index and of the node's files with

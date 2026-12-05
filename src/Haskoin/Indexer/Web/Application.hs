@@ -33,9 +33,11 @@
 --
 -- What it adds to the routes:
 --
--- * __Turns.__ At most 'atOnce' questions are answered at once. A
---   question that finds no turn waits for one up to 'wait', and is then
---   refused with 429, as haskoin-store refuses it when it is full. A
+-- * __Turns.__ A question runs in a turn of the t'Gate'
+--   ("Haskoin.Indexer.Web.Gate"): at most 'atOnce' questions are
+--   admitted, and one that finds no room within 'wait' is refused with
+--   429, as haskoin-store refuses it when it is full. Of those admitted,
+--   a question about many items waits for one of a few turns to run. A
 --   question keeps its turn, and its state of the chain, until its
 --   answer is read and encoded whole; only the bytes wait for the client
 --   outside them. A health check takes no turn: it reads nothing.
@@ -55,8 +57,6 @@
 module Haskoin.Indexer.Web.Application
   ( -- * The application
     application,
-    Gate,
-    newGate,
 
     -- * Responses
     errorResponse,
@@ -64,8 +64,7 @@ module Haskoin.Indexer.Web.Application
   )
 where
 
-import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, orElse, readTVar, registerDelay, writeTVar)
-import Control.Exception (SomeAsyncException, SomeException, catch, evaluate, finally, fromException, mask, throwIO)
+import Control.Exception (SomeAsyncException, SomeException, catch, evaluate, fromException, throwIO)
 import Control.Monad ((<=<))
 import Data.Aeson (ToJSON (..), encode)
 import Data.Aeson qualified as A
@@ -77,7 +76,8 @@ import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Haskoin.Indexer.Answers (Limits (..))
 import Haskoin.Indexer.Settled.Index (Failure, describeFailure)
-import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Source (..), withAnswers)
+import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Source (..), sourceHealth, withAnswers)
+import Haskoin.Indexer.Web.Gate (Gate, inTurn, weightOf)
 import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, rawTxsJson, transactionsJson, txRefsJson, unspentsJson)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), askedOf, isPublish, question)
@@ -91,13 +91,6 @@ import Network.Wai (Application, RequestBodyLength (..), Response, getRequestBod
 import Network.Wai qualified as Wai
 import Data.Text qualified as T
 
--- | The turns of the questions answered at once.
-newtype Gate = Gate (TVar Int)
-
--- | A gate with every turn free.
-newGate :: IO Gate
-newGate = Gate <$> newTVarIO 0
-
 -- | The routes, given a log, the bounds and where the answers come from:
 -- see the head of the module. The log takes one line for each request
 -- that went wrong on the side of the server.
@@ -107,9 +100,9 @@ application logLine limits gate source request respond =
     Nothing -> respond (errorResponse RequestTooLarge)
     Just body -> case question source.network limits (askedOf request body) of
       Left refusal -> respond (errorResponse refusal)
-      Right Health -> withAnswers source (\answers -> answers.health) >>= respond . healthResponse
+      Right Health -> sourceHealth source >>= respond . healthResponse
       Right asked ->
-        inTurn limits gate (safely (withAnswers source (\answers -> reply source.network answers asked))) >>= \case
+        inTurn limits gate (weightOf asked) (safely (withAnswers source (\answers -> reply source.network answers asked))) >>= \case
           Nothing -> respond busyResponse
           Just (Right (response, note)) -> mapM_ (logLine . ((described <> ": ") <>)) note >> respond response
           Just (Left why) -> logLine (described <> ": " <> why) >> respond (errorResponse ServerError)
@@ -140,22 +133,6 @@ readBody most request = case requestBodyLength request of
       | B.null chunk = pure (Just (B.concat (reverse chunks)))
       | size + B.length chunk > most = pure Nothing
       | otherwise = go (size + B.length chunk) (chunk : chunks)
-
--- | Runs an action in a turn of a gate, or gives 'Nothing' when no turn
--- came within the wait of the bounds.
-inTurn :: WebLimits -> Gate -> IO a -> IO (Maybe a)
-inTurn limits (Gate busy) action = mask $ \restore -> do
-  late <- registerDelay limits.wait
-  turn <- atomically (taken `orElse` (readTVar late >>= check >> pure False))
-  if turn
-    then Just <$> restore action `finally` atomically (modifyTVar' busy (subtract 1))
-    else pure Nothing
-  where
-    taken = do
-      count <- readTVar busy
-      check (count < limits.atOnce)
-      writeTVar busy (count + 1)
-      pure True
 
 -- | The response to a question, from answers of a network, with a line
 -- for the log when the question went wrong for a reason that is not a

@@ -1,0 +1,224 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- | The gate of the questions: how many it admits, how many heavy ones
+-- run at once, the light ones that run at once, the two turns of a huge
+-- one, the order in which those that wait get room or a turn, and the
+-- turn of a question that throws or is stopped; and the weight of a
+-- question. The questions are
+-- actions that the test holds in their turn until it lets them end.
+module Haskoin.Indexer.Web.GateSpec (spec) where
+
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Exception (ErrorCall (..), throwIO, try)
+import Control.Monad (unless, void)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.Text qualified as T
+import Haskoin.Indexer.Hex (txHash)
+import Haskoin.Indexer.RegtestAddresses (named)
+import Haskoin.Indexer.Web.Gate (Gate, Weight (..), countsOf, inTurn, newGate, weightOf)
+import Haskoin.Indexer.Web.Limits (WebLimits (..), defaultLimits)
+import Haskoin.Indexer.Web.Routes (Paging (..), Question (..))
+import System.Timeout (timeout)
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  gateSpec
+  weightSpec
+
+weightSpec :: Spec
+weightSpec = describe "the weight of a question" $ do
+  it "weighs a question about one transaction as light" $
+    weightOf (Transactions [aTx]) `shouldBe` Light
+  it "weighs a question about two transactions as heavy" $
+    weightOf (Transactions [aTx, aTx]) `shouldBe` Heavy
+  it "weighs the history of an address by pages of 100 as light" $
+    weightOf (AddressTxs anAddress (Paging {limit = 100, offset = 0, start = Nothing})) `shouldBe` Light
+  it "weighs the history of an address as heavy when the page ends past the 100th item" $
+    weightOf (AddressTxs anAddress (Paging {limit = 100, offset = 1, start = Nothing})) `shouldBe` Heavy
+  it "weighs the history of an address by pages of 5,000 as heavy" $
+    weightOf (AddressTxs anAddress (Paging {limit = 5000, offset = 0, start = Nothing})) `shouldBe` Heavy
+  it "weighs the history of an address as huge when the page ends past the 5,000th item" $
+    weightOf (AddressTxs anAddress (Paging {limit = 5000, offset = 1, start = Nothing})) `shouldBe` Huge
+  it "weighs the history of an address with no limit, a limit of 0, as huge" $
+    weightOf (AddressTxs anAddress (Paging {limit = 0, offset = 0, start = Nothing})) `shouldBe` Huge
+  it "weighs the balances of 5,001 addresses as huge" $
+    weightOf (Balances (replicate 5001 anAddress)) `shouldBe` Huge
+  it "weighs the unspent outputs of two addresses with no limit as heavy, by their count" $
+    weightOf (Unspents [anAddress, anAddress] (Paging {limit = 0, offset = 0, start = Nothing})) `shouldBe` Heavy
+  where
+    -- the coinbase of block 240 of the regtest chain
+    aTx = txHash (T.pack "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0")
+    anAddress = named "mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx"
+
+gateSpec :: Spec
+gateSpec = describe "the gate" $ do
+  it "runs a question at once when a turn is free" $ do
+    gate <- newGate 1
+    inTurn (admitting 1) gate Heavy (pure "answered") `shouldReturn` Just "answered"
+  it "admits a question beyond the turns to run: it waits in the gate" $ do
+    gate <- newGate 1
+    _ <- held gate (admitting 2)
+    _ <- forkIO (void (inTurn (admitting 2) gate Heavy (pure ())))
+    waitAdmitted gate 2
+    -- 2 questions in the gate, of which 1 runs, and none at the door
+    countsOf gate `shouldReturn` (2, 1, 0)
+  it "refuses a question after the wait when the gate holds as many as it admits, those that wait included" $ do
+    gate <- newGate 1
+    _ <- held gate (admitting 2)
+    _ <- forkIO (void (inTurn (admitting 2) gate Heavy (pure ())))
+    waitAdmitted gate 2
+    inTurn (admitting 2) gate Heavy (pure ()) `shouldReturn` Nothing
+  it "runs a question that waited for room once a question leaves" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 1)
+    answer <- newEmptyMVar
+    _ <- forkIO (inTurn (admitting 1) {wait = 10000000} gate Heavy (pure "answered") >>= putMVar answer)
+    release
+    takeMVar answer `shouldReturn` Just "answered"
+  it "gives room to the questions at the door in the order in which they came" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 1)
+    order <- newIORef []
+    ends <- newEmptyMVar
+    let question name = forkIO (inTurn (admitting 1) {wait = 10000000} gate Heavy (atomicModifyIORef' order (\names -> (names <> [name], ()))) >> putMVar ends ())
+    mapM_ (\(name, door) -> question name >> waitAtDoor gate door) [("second", 1), ("third", 2)]
+    release
+    mapM_ (const (takeMVar ends)) [1, 2 :: Int]
+    readIORef order `shouldReturn` ["second", "third"]
+  it "leaves no question at the door after it refused one" $ do
+    gate <- newGate 1
+    _ <- held gate (admitting 1)
+    _ <- inTurn (admitting 1) gate Heavy (pure ())
+    countsOf gate `shouldReturn` (1, 1, 0)
+  it "runs the admitted questions that wait in the order in which they came" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 4)
+    order <- newIORef []
+    ends <- newEmptyMVar
+    let question name = forkIO (inTurn (admitting 4) gate Heavy (atomicModifyIORef' order (\names -> (names <> [name], ()))) >> putMVar ends ())
+    mapM_ (\(name, admitted) -> question name >> waitAdmitted gate admitted) [("second", 2), ("third", 3), ("fourth", 4)]
+    release
+    mapM_ (const (takeMVar ends)) [1 .. 3 :: Int]
+    readIORef order `shouldReturn` ["second", "third", "fourth"]
+  it "runs a light question at once when every turn to run is taken" $ do
+    gate <- newGate 1
+    _ <- held gate (admitting 2)
+    -- bounded, so that a light question that waits fails the test
+    timeout 10000000 (inTurn (admitting 2) gate Light (pure "answered")) `shouldReturn` Just (Just "answered")
+  it "counts a light question that runs among those admitted" $ do
+    gate <- newGate 1
+    _ <- held gate (admitting 1)
+    inTurn (admitting 1) gate Light (pure ()) `shouldReturn` Nothing
+  it "runs a light question that waited at the door as soon as it gets room" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 1)
+    answer <- newEmptyMVar
+    _ <- forkIO (inTurn (admitting 1) {wait = 10000000} gate Light (pure "answered") >>= putMVar answer)
+    waitAtDoor gate 1
+    release
+    takeMVar answer `shouldReturn` Just "answered"
+  it "runs two huge questions at once in four turns, and a third one waits" $ do
+    gate <- newGate 4
+    mapM_ (\_ -> heldAs Huge gate (admitting 3)) [1, 2 :: Int]
+    _ <- forkIO (void (inTurn (admitting 3) gate Huge (pure ())))
+    waitAdmitted gate 3
+    -- 3 questions in the gate, whose 2 that run take 2 turns each
+    countsOf gate `shouldReturn` (3, 4, 0)
+  it "runs a heavy question at once in the turn that a huge one leaves free" $ do
+    gate <- newGate 3
+    _ <- heldAs Huge gate (admitting 2)
+    -- bounded, so that a heavy question that waits fails the test
+    timeout 10000000 (inTurn (admitting 2) gate Heavy (pure "answered")) `shouldReturn` Just (Just "answered")
+  it "runs a heavy question after a huge one that came before it and waits for its second turn" $ do
+    gate <- newGate 2
+    release <- held gate (admitting 3)
+    order <- newIORef []
+    ends <- newEmptyMVar
+    let question (name, weight) = forkIO (inTurn (admitting 3) gate weight (atomicModifyIORef' order (\names -> (names <> [name], ()))) >> putMVar ends ())
+    mapM_ (\(asked, admitted) -> question asked >> waitAdmitted gate admitted) [(("huge", Huge), 2), (("heavy", Heavy), 3)]
+    release
+    mapM_ (const (takeMVar ends)) [1, 2 :: Int]
+    readIORef order `shouldReturn` ["huge", "heavy"]
+  it "runs a huge question in a gate of one turn" $ do
+    gate <- newGate 1
+    timeout 10000000 (inTurn (admitting 1) gate Huge (pure "answered")) `shouldReturn` Just (Just "answered")
+  it "gives back the turn of a question that throws" $ do
+    gate <- newGate 1
+    _ <- try @ErrorCall (inTurn (admitting 1) gate Heavy (throwIO (ErrorCall "a failure in the question")))
+    inTurn (admitting 1) gate Heavy (pure "answered") `shouldReturn` Just "answered"
+  it "gives the turn of a question stopped while it waits to the one after it" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 3)
+    stopped <- forkIO (void (inTurn (admitting 3) gate Heavy (pure ())))
+    waitAdmitted gate 2
+    answer <- newEmptyMVar
+    _ <- forkIO (inTurn (admitting 3) gate Heavy (pure "answered") >>= putMVar answer)
+    waitAdmitted gate 3
+    killThread stopped
+    -- the stopped question leaves in its own thread, after killThread
+    waitAdmitted gate 2
+    -- the stopped question left: 2 in the gate, of which 1 runs
+    countsOf gate `shouldReturn` (2, 1, 0)
+    release
+    takeMVar answer `shouldReturn` Just "answered"
+  it "gives the room of a question stopped at the door to the one after it" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 1)
+    stopped <- forkIO (void (inTurn (admitting 1) {wait = 10000000} gate Heavy (pure ())))
+    waitAtDoor gate 1
+    answer <- newEmptyMVar
+    _ <- forkIO (inTurn (admitting 1) {wait = 10000000} gate Heavy (pure "answered") >>= putMVar answer)
+    waitAtDoor gate 2
+    killThread stopped
+    waitAtDoor gate 1
+    release
+    takeMVar answer `shouldReturn` Just "answered"
+  it "is empty when every question has ended" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 3)
+    ends <- newEmptyMVar
+    mapM_ (\admitted -> forkIO (inTurn (admitting 3) gate Heavy (pure ()) >> putMVar ends ()) >> waitAdmitted gate admitted) [2, 3]
+    release
+    mapM_ (const (takeMVar ends)) [1, 2 :: Int]
+    countsOf gate `shouldReturn` (0, 0, 0)
+
+-- | The bounds of the routes with so many questions admitted, and a wait
+-- for room of 1 ms.
+admitting :: Int -> WebLimits
+admitting count = defaultLimits {atOnce = count, wait = 1000}
+
+-- | A heavy question that takes a turn and keeps it: the action that
+-- lets it end, once it runs.
+held :: Gate -> WebLimits -> IO (IO ())
+held = heldAs Heavy
+
+-- | A question of a weight that takes its turns and keeps them: the
+-- action that lets it end, once it runs.
+heldAs :: Weight -> Gate -> WebLimits -> IO (IO ())
+heldAs weight gate limits = do
+  running <- newEmptyMVar
+  released <- newEmptyMVar
+  _ <- forkIO (void (inTurn limits gate weight (putMVar running () >> takeMVar released)))
+  takeMVar running
+  pure (putMVar released ())
+
+-- | Waits until a gate holds so many questions, those that run and those
+-- that wait to run, or fails after 10 s.
+waitAdmitted :: Gate -> Int -> IO ()
+waitAdmitted gate count = waitUntil ("the gate never held " <> show count <> " questions") (\(admitted, _, _) -> admitted == count) gate
+
+-- | Waits until so many questions wait for room at the door of a gate,
+-- or fails after 10 s.
+waitAtDoor :: Gate -> Int -> IO ()
+waitAtDoor gate count = waitUntil (show count <> " questions never waited at the door") (\(_, _, door) -> door == count) gate
+
+-- | Waits until the counts of a gate pass a test, or fails after 10 s
+-- with a message.
+waitUntil :: String -> ((Int, Int, Int) -> Bool) -> Gate -> IO ()
+waitUntil message passes gate = timeout 10000000 go >>= maybe (expectationFailure message) pure
+  where
+    go = do
+      counts <- countsOf gate
+      unless (passes counts) (threadDelay 100 >> go)

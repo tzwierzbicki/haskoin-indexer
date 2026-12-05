@@ -37,8 +37,8 @@ node sends in each case is in `test/data/sequence/README.md`.
 - The memory of the mempool: the live bytes of `+RTS -S` after the load,
   against a start with `--node DIR --node-rpc http://127.0.0.1:1`, which
   has none.
-- `hw` with no proxy: `claude-notes/web.md`, "haskoin-wallet against the
-  indexer"; `/health` fails until the whole mempool is read.
+- `hw` with no proxy: `claude-notes/hw.md`; `/health` fails until the
+  whole mempool is read.
 
 ## A trial on testnet4
 

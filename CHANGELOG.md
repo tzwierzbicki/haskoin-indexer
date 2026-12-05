@@ -180,3 +180,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   8 GB, 100 unspent outputs of the largest record, 1.5 million outputs,
   take 0.43 ms instead of 17 when the files are in memory, and 1.5 to
   1.8 ms instead of 35 to 37 when they are not.
+- The server runs the requests about many items in turns, one a core,
+  and a huge request, about more than 5,000 items, in two turns; the
+  others wait in the order in which they came. A request about one item
+  runs as soon as it is in. The bound of 100 requests and the answer 429
+  stay as before. On 4 cores, 100 full transactions with 16 clients: 407
+  answers a second instead of 357, and with 64 clients 406 instead of
+  302. Beside 8 clients that ask pages of 200,000 transactions, the
+  server answers all of 12,666 small requests a second, instead of 290.

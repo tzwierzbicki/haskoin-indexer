@@ -35,7 +35,8 @@ import Data.CaseInsensitive qualified as CI
 import Haskoin.Indexer.Follow (Follower)
 import Haskoin.Indexer.Layers (Layers)
 import Haskoin.Indexer.Web.Answers (Answers, NodeAnswers, Source, fixedSource, followedSource, layerAnswers, noNode)
-import Haskoin.Indexer.Web.Application (application, newGate)
+import Haskoin.Indexer.Web.Application (application)
+import Haskoin.Indexer.Web.Gate (newGate, turnsOn)
 import Haskoin.Indexer.Web.Health (defaultHealthLimits)
 import Haskoin.Indexer.Web.Limits (WebLimits)
 import Haskoin.Network.Constants (btcRegTest)
@@ -80,7 +81,7 @@ serveLogged limits answers = serveSource limits (fixedSource btcRegTest answers)
 serveSource :: WebLimits -> Source -> IO (Application, IO [String])
 serveSource limits source = do
   logged <- newIORef []
-  gate <- newGate
+  gate <- newGate (turnsOn 4)
   pure (application (\line -> atomicModifyIORef' logged (\ls -> (ls <> [line], ()))) limits gate source, readIORef logged)
 
 -- | The reply of an application to a request: a method, a target (a path

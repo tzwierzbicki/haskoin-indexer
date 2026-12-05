@@ -97,7 +97,8 @@ import Haskoin.Indexer.Settled.Index qualified as Index
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), describeRpcAddress, newRpc, nodeVersion)
 import Haskoin.Indexer.Node.Version (NodeVersion, versionWarning)
 import Haskoin.Indexer.Web.Answers (followedSource, nodeAnswers)
-import Haskoin.Indexer.Web.Application (application, newGate)
+import Haskoin.Indexer.Web.Application (application)
+import Haskoin.Indexer.Web.Gate (newGate, turnsOn)
 import Haskoin.Indexer.Web.Health (HealthLimits (..))
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Network.Data (Network (..))
@@ -346,7 +347,7 @@ serve options logLock node index linking onSignal = do
 serveFollower :: Options -> MVar () -> Int -> Linking -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
 serveFollower options logLock cores linking follower onSignal = do
   node <- newNode options.network linking.rpc linking.version
-  gate <- newGate
+  gate <- newGate (turnsOn cores)
   -- What closes the server, once it listens
   closer <- newEmptyMVar
   stopped <- newIORef Nothing

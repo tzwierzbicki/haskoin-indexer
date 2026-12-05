@@ -102,6 +102,7 @@ module Haskoin.Indexer.Follow
     Follower,
     withFollower,
     withLayers,
+    readLayers,
     followChain,
     followTip,
     foldBeside,
@@ -398,7 +399,11 @@ withLayers follower action = bracket acquire release (\now -> action now.layers)
         (&&) . (== 0) <$> readTVar now.generation.users <*> readTVar now.generation.retired
       when closing now.generation.close
 
--- | The layers that a new question takes.
+-- | The layers that a new question takes, without holding the files of
+-- their index open: for what reads no file, such as the report of
+-- @\/health@, which so does not change the count of 'withLayers'. Every
+-- core changes that count, and @\/health@ gave 6 % more answers a second
+-- with 16 and 64 clients on 4 cores without it.
 readLayers :: Follower -> IO Layers
 readLayers follower = (\now -> now.layers) <$> readTVarIO follower.current
 

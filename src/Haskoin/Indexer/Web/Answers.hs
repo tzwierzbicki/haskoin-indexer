@@ -31,7 +31,9 @@
 -- layers and keeps it, with the files of its index open, until the
 -- question ends. So all the reads of a question, from where a list starts
 -- to the last item, see one state of the chain, and its answer is encoded
--- before the files of that state may close.
+-- before the files of that state may close. The report of @\/health@
+-- reads no file: it takes the layers of now and holds nothing
+-- ('sourceHealth').
 --
 -- == What the layers give
 --
@@ -60,6 +62,7 @@ module Haskoin.Indexer.Web.Answers
     -- * Where a question takes them
     Source (..),
     withAnswers,
+    sourceHealth,
     followedSource,
     fixedSource,
   )
@@ -73,7 +76,7 @@ import Haskoin.Block.Common (BlockHash (..), BlockHeader (..), BlockHeight)
 import Haskoin.Indexer.Answers (Limits, Start (..), TxList)
 import Haskoin.Indexer.Answers qualified as Layered
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
-import Haskoin.Indexer.Follow (Follower, withLayers)
+import Haskoin.Indexer.Follow (Follower, readLayers, withLayers)
 import Haskoin.Indexer.Follow.Node (Node, NodeState (..), Stage (..), nodeNetwork, nodeRpc, readNodeState)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Layers.Mempool (hasTx, newestTime)
@@ -255,7 +258,9 @@ data Source = Source
     network :: Network,
     -- | Runs a question on the answers of one state of the chain, which
     -- stays whole until the question ends ('withAnswers').
-    answering :: forall a. (Answers -> IO a) -> IO a
+    answering :: forall a. (Answers -> IO a) -> IO a,
+    -- | the report of @\/health@ of now ('sourceHealth')
+    healthNow :: IO HealthCheck
   }
 
 -- | Runs a question on the answers of one state of the chain: see the
@@ -263,13 +268,23 @@ data Source = Source
 withAnswers :: Source -> (Answers -> IO a) -> IO a
 withAnswers Source {answering} = answering
 
+-- | The report of @\/health@ of now. It reads no file, so it does not
+-- hold the layers that it takes ('Haskoin.Indexer.Follow.readLayers').
+sourceHealth :: Source -> IO HealthCheck
+sourceHealth Source {healthNow} = healthNow
+
 -- | The answers of the layers that a follower keeps up to date, for a
 -- network, with what they ask of the node: each question takes the
 -- layers of now, and holds them until it ends.
 followedSource :: Network -> NodeAnswers -> Follower -> Source
-followedSource network node follower = Source {network, answering = \question -> withLayers follower (question . layerAnswers node)}
+followedSource network node follower =
+  Source
+    { network,
+      answering = \question -> withLayers follower (question . layerAnswers node),
+      healthNow = readLayers follower >>= \layers -> (layerAnswers node layers).health
+    }
 
 -- | The same answers for every question, of a network: for a test, or
 -- for layers that never change.
 fixedSource :: Network -> Answers -> Source
-fixedSource network answers = Source {network, answering = \question -> question answers}
+fixedSource network answers = Source {network, answering = \question -> question answers, healthNow = answers.health}

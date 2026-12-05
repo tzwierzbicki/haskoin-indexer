@@ -783,6 +783,17 @@ of haskoin-store in a few cases, which `architecture.md` lists under
 The first four are the defaults of haskoin-store. haskoin-store does not
 bound the items that a request names.
 
+Of the 100 requests answered at once, a request about one item (one
+transaction, one address, a page of at most 100 items) runs as soon as
+it is in. The others run in turns, as many as the server has cores
+(`--cores`, 4 by default): a request about many items takes one turn,
+and a huge one, about more than 5,000 items, as a page of a limit of 0,
+takes two. A request that finds too few turns free waits for them in
+the order in which the requests came: that wait gives no 429. Many large
+requests at once cost more each on few cores, and they would take the
+cores of the small ones: this keeps the time of an answer short under
+load.
+
 ## Messages
 
 The program prints these lines on its standard output:

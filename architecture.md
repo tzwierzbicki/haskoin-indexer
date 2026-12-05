@@ -2918,6 +2918,105 @@ spread of the runs. On mainnet, 100 outputs of the largest record from
 a height take 0.43 ms instead of 17, and 1.5 to 1.8 ms instead of 35 to
 37 cold ("Measured").
 
+**The turns of the questions, since 2026-12-04.** The gate of the
+server admitted 100 questions, and all of them ran at once. A timer for
+each question queued them in the timer queue of the runtime, and so ran
+fewer at once, by accident. Without that timer, light questions gained,
+but the sync of a wallet fell past 16 clients: 1,660 answers a second
+with 64 clients and 1,570 with 128, against 1,860 and 1,850, with a 99th
+percentile of 281 and 519 ms against 97 and 149 ms. Each answer also
+took more processor time, 1.91 ms against 1.71 ms with 64 clients: many
+heavy questions at once cost more each, in the collector and in the
+hand-offs of their threads between the cores. So the gate
+(`Haskoin.Indexer.Web.Gate`) now has two bounds:
+
+- It admits 100 questions, as decision 8 says. A question that finds no
+  room within a second is refused with 429, as before. Only a question
+  that waits for room starts a timer.
+- Of the admitted questions, a light one, about one item, runs at once.
+  The others run in turns, one a core (4 on 4 cores, `turnsOn`): a heavy
+  question, about many items, takes one turn, and a huge one, about more
+  than 5,000 items, as a page of a limit of 0, takes two. Those that find
+  too few turns free wait for them, with no timer and no refusal.
+
+Both queues serve the questions in the order in which they came, and
+each question that waits watches a value of its own, which the question
+before it changes. With a plain count that every waiting question
+watched, each change woke them all: with a bound of 4 for every
+question, the sync with 64 clients gave 1,589 answers a second against
+1,902 in order (99th percentile 226 ms against 76 ms), and the balances
+of one address 3,600 a second against 46,600. A bound for every question
+made the light ones wait behind the heavy ones: 44,700 balances of one
+address a second with 16 clients, against 150,000 when they take no turn.
+
+The huge questions take two turns for the light ones. Beside light
+requests asked at 12,666 a second, 8 clients asked pages of 200,000
+transactions of a busy address, 23 MB each. With 4 such pages at once,
+6,200 to 11,100 light requests a second were answered, with a median of
+0.7 to 4.2 s; with 3, 9,500 to 11,200; with 2, all of them, with a
+median of 8 ms. 37b9d66 answered 10,700 to 11,200, and b70b74c about
+290. Pages of 5,000 transactions and questions of 100 full
+transactions, 4 at once beside the same light requests, let them all
+through. A bound of 2 for every heavy question cost the closed loops of
+few clients instead: the balances of 100 addresses with 4 clients gave
+2,614 answers a second against 2,852 with 37b9d66.
+
+Measured on 2026-12-05 on testnet4 with the harness of the campaign,
+each server on 4 cores and 8 GiB, in the order A B B A, in two runs:
+against 37b9d66 (time-manager 0.3.2), and against b70b74c (time-manager
+0.4.2, no bound on what runs). The machine was slower in the second run,
+on both sides. Answers a second, with the 99th percentile or the
+processor time of an answer:
+
+| Requests, clients | 37b9d66 | Turns | b70b74c | Turns |
+|---|---|---|---|---|
+| Sync of a wallet, 16 | 1,685 | 1,926 | 1,858 | 1,923 |
+| Sync of a wallet, 64 | 1,654, 285 ms | 1,914, 190 ms | 1,806, 96 ms | 1,856, 195 ms |
+| Sync of a wallet, 128 | 1,637, 559 ms | 1,887, 304 ms | 1,800, 157 ms | 1,839, 309 ms |
+| 100 full transactions, 4 | 430 | 431 | 409 | 409 |
+| 100 full transactions, 16 | 410, 7.97 ms | 430, 7.75 ms | 357, 9.26 ms | 407, 8.20 ms |
+| 100 full transactions, 64 | 410, 7.98 ms | 426, 7.79 ms | 302, 10.7 ms | 406, 8.24 ms |
+| Balances of one address, 64 | 34,800 | 148,900 | 76,500 | 132,200 |
+| Balances of 100 addresses, 4 | 2,820 | 2,840 | 2,320 | 2,265 |
+| Balances of 100 addresses, 16 | 2,186, 9.2 ms | 2,824, 8.0 ms | 2,436, 14.2 ms | 2,310, 9.7 ms |
+| Unspent outputs of 100 addresses, 16 | 97.6, 318 ms | 104, 193 ms | 97.8, 370 ms | 102, 202 ms |
+| History of an address, 16 | 16,067, 1.9 ms | 25,608, 3.5 ms | 26,726, 2.8 ms | 25,003, 3.6 ms |
+| Light requests beside 8 clients of huge pages | 10,700, 2.9 s | 12,670, 64 ms | 290 | 12,670, 65 ms |
+
+The last row asks 12,666 light requests a second, beside 8 clients
+that ask pages of 200,000 transactions: those clients got 9.2 pages a
+second from 37b9d66, 24 from b70b74c, and 17.3 with the turns. No point
+of the panel of the campaign, 34 in all, gave fewer answers a second
+than 37b9d66. The server held at most 194 MiB through the sync with 64
+clients, against 223 MiB with 37b9d66; 232 MiB against 404 MiB with
+b70b74c.
+
+Against b70b74c, two points lose answers. The balances of 100
+addresses with 16 clients: 16 at once gave more than 4 at once. The
+history of an address with 16 clients: 16 % of its pages hold 101 to
+994 transactions, and wait for a turn. The 99th percentile of the sync,
+and of the history of an address, is that of their heavy requests.
+Light requests no longer wait (median 1.1 ms against 26.9 ms with
+37b9d66 and 31.7 ms with b70b74c, with 64 clients), so the wait falls
+on the heavy ones. Each client waits for its answer before it asks
+again, so the mean time of a request is the clients over the answers a
+second: with 64 clients, 33.4 ms against 38.7 ms with 37b9d66, and
+34.5 ms against 35.4 ms with b70b74c. A wallet syncs in less time.
+
+On the mainnet index, inside 4 cores and 8 GB, 64 clients asked 800
+questions of 100 full transactions each through the gate (the mode
+`gate` of the benchmark `answers`), twice for each bound. Cold, 4 at
+once gave 92 and 98 answers a second, and no bound 87 and 94; the 99th
+percentile was 0.79 to 0.89 s against 2.3 s. The reads of each question
+already keep the drive busy: more questions at once read no faster.
+
+The report of `/health` reads no file, and no longer counts itself among
+the users of the open index (`readLayers`): 6 % more answers a second
+with 16 and 64 clients. A count of the users with atomic instructions of
+the processor, in place of STM, gave nothing to the other questions (the
+balances of one address with 64 clients: 149,829 answers a second
+against 149,513), and was not kept.
+
 ## The code
 
 The indexer is a Haskell package that uses haskoin-core for the types of the
@@ -3032,6 +3131,7 @@ src/Haskoin/Indexer/
     Health       pure: the report of /health from the layers and what the indexer knows of its node
     Json         pure: the JSON of the large answers, the bytes of haskoin-store-data written at once
     AddressText  pure: the text of an address in Base58 or Bech32, without haskoin-core's slow path
+    Gate         input/output: the questions admitted and the turns of those that run, in order of arrival
     Application  the application of WAI: turns, bodies, encoding, failures to the log
 app/           the program: the node that it runs, the first build with its progress, the follower, the server
 cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache

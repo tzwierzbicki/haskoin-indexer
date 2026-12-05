@@ -6,6 +6,7 @@ program in `app/`, `Haskoin.Indexer.Follow.Loop`, the scripts
 or `bench/http_load.py`. The design and the results are in
 `architecture.md`: decisions 1, 4, 6 and 8, "Through HTTP" with "Against
 haskoin-store", and "The calls of the program" in "Following the chain".
+A trial of `hw` against the indexer: `hw.md`.
 
 ## haskoin-store as the reference
 
@@ -78,6 +79,7 @@ haskoin-store", and "The calls of the program" in "Following the chain".
 ## Load against haskoin-store
 
 - `store_load.c`, `store_load.py` (series), `load_report.py`: heads say how.
+- The bytes of each answer: `files/WORKLOAD-SERVER-once.csv` of a series.
 - A knee past as many clients as cores, even on `/health`: time-manager
   0.3 in the binary (`strings` shows it), or a `registerDelay` a request.
 - haskoin-store answers 429 in 0.1 ms past about 112 long requests at
@@ -92,6 +94,21 @@ haskoin-store", and "The calls of the program" in "Following the chain".
 - `/health` at 250,000 a second grows the resident memory 20 MB/s, freed
   once idle: Warp's receive buffers are malloc'd, freed at major GCs only.
 
+## The gate
+
+- The p99 of the sync is that of its heavy requests. When the light ones
+  run at once, it rises, and the mean, clients / answers a second, stays.
+- `killThread` returns before the stopped thread runs its handlers: a
+  test that stops a question in the gate then waits for its counts
+  (`waitAdmitted` of `GateSpec`).
+- To measure bounds of the gate, read the bound from the environment in
+  a throwaway tree (`unsafePerformIO (lookupEnv ...)` in `newGate`): one
+  build for every bound.
+- A bound of the gate is judged in the mix too (`store_load.py --mixed
+  light 12666 2,8`, `heavytxs`): on 4 cores, 3 or 4 pages of 200,000 at
+  once starved the light requests, where the closed loops liked 4. Pages
+  of 5,000 (`limit=5000` in a copy of `heavytxs.tsv`) did not.
+
 ## The JSON of the answers
 
 - A literal of a `Builder` (`OverloadedStrings`) goes through `cstring`
@@ -100,21 +117,3 @@ haskoin-store", and "The calls of the program" in "Following the chain".
   times as fast; a list of hashes was 3.7 times as fast with `char7`.
 - A property of `JsonSpec` whose values hold lists of lists made with
   `listOf` took 134 s: `fewOf` of `StoreValues` bounds each list to 6.
-
-## haskoin-wallet against the indexer
-
-- `hw` keeps everything in `~/.hw`, with no option for another folder,
-  and a worktree refuses a command that sets `HOME`. Run it in the image,
-  with a scratch folder as its home: `podman run --rm -i --network=host
-  --entrypoint /usr/local/bin/hw -v ~/.local/bin/hw:/usr/local/bin/hw:ro
-  -v SCRATCH:/root localhost/hw-regtest-services COMMAND`.
-- Its setup reads 5 lines for one network: the networks, the default
-  network, the type, the journal, the server.
-- `hw sync` refuses a server whose `/health` fails: the indexer's fails
-  while it does not hear the node or reads its whole mempool.
-- A mnemonic goes on standard input (`podman run -i`): the 12 words,
-  then an empty line for no passphrase. Write the output to a file, and
-  show it only after a check that it holds none of the words.
-- `hw` spends its own unconfirmed change, but never an unconfirmed
-  payment from another wallet: wait for a block before you spend it.
-- `hw preparesendall --coin` refuses `--leave-dust`.
