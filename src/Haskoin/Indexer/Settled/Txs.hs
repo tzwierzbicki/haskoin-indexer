@@ -113,20 +113,22 @@ module Haskoin.Indexer.Settled.Txs
     restorePrevs,
     spendersOf,
     spendersFrom,
-    inputOutpoints,
+    inputsSpending,
   )
 where
 
 import Control.Monad (forM, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Data.Bifunctor qualified as Bifunctor
-import Data.Bits (shiftL, (.|.))
+import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Short qualified as SBS
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Maybe (fromMaybe)
@@ -135,6 +137,7 @@ import Data.Vector.Storable qualified as VS
 import Data.Serialize (decode, encode)
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
+import Haskoin.Crypto.Hash (Hash256 (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Txids (idPrefix)
@@ -149,7 +152,7 @@ import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Store.Data (BlockRef (..), Prev (..), Spender (..), TxData (..))
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), decodeTx, txHashToHex)
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash (..), TxIn (..), decodeTx, txHashToHex)
 import Text.Printf (printf)
 
 -- | A transaction of a settled block, as it was read.
@@ -509,9 +512,9 @@ spendersOf confirmed found = do
 -- The caller may have some spenders already, decoded: the transactions
 -- of the block that it reads whole. Of each of the others, the id comes
 -- from the table of ids ('idsOf'), and its inputs from its bytes in its
--- block file, walked with no value of the transaction built and no hash
--- ('inputOutpoints'). The check stays: an input of the spender spends
--- the output.
+-- block file, walked with no value of the transaction built and no hash,
+-- up to the input that spends the last output asked ('inputsSpending').
+-- The check stays: an input of the spender spends the output.
 --
 -- A payout of mainnet has 1,298 spenders, 56 MB. Read, decoded and
 -- hashed, they took 46 ms and 163 ms of processor time on 4 cores, warm;
@@ -542,51 +545,94 @@ spendersFrom confirmed known spent = do
     -- The index of each input of a decoded spender that spends one of
     -- the outputs
     decodedInputs spender outpoints = Map.fromList [(input.outpoint, at) | (at, input) <- zip [0 ..] spender.tx.inputs, input.outpoint `Set.member` outpoints]
-    -- The same from the bytes of a spender, of which nothing is kept
+    -- The same from the bytes of a spender, of which nothing is kept:
+    -- the inputs are found before the lookup ends
     walkedInputs (number, outpoints) = do
       located <- locateTx confirmed SpendersFile (fromIntegral number)
       raw <- nodeBlock confirmed.index located.place
-      walked <- orNodeDefect located.place (inputOutpoints raw)
-      let byBytes = Map.fromList [(encode outpoint, outpoint) | outpoint <- Set.toList outpoints]
-      lift (evaluate (force (Map.fromList [(outpoint, at) | (at, bytes) <- zip [0 :: Word32 ..] walked, Just outpoint <- [Map.lookup bytes byBytes]])))
+      inputs <- orNodeDefect located.place (inputsSpending (Set.toList outpoints) raw)
+      lift (evaluate (force (Map.fromList inputs)))
 
--- | The outpoint of each input of a transaction, in the order of the
--- inputs, as its 36 bytes in the block: the id of the transaction that
--- the input spends, in the byte order of the hash, then the index of the
--- output, least significant byte first. From the bytes of the
--- transaction, with no value of it built: 'spendersFrom' walks a spender
--- this way. Refused: bytes that end inside an input, and a marker of
--- BIP 144 with another flag than 1. The bytes after the inputs are not
--- looked at.
-inputOutpoints :: ByteString -> Either String [ByteString]
-inputOutpoints raw = do
+-- | The index of the input of a transaction that spends each of some
+-- outpoints, from the bytes of the transaction, with no value of it
+-- built: 'spendersFrom' walks a spender this way. An outpoint that no
+-- input spends has no index.
+--
+-- The walk reads the outpoint of each input in place: the id of the
+-- transaction, in the byte order of the hash, then the index of the
+-- output, least significant byte first. It looks the 36 bytes up among
+-- the outpoints not found yet only when one of them has that index, and
+-- in a map: a spender asked for thousands of its inputs costs a lookup
+-- for each, not a pass over those left. Of a script it reads only the
+-- size. It stops at the input that spends the last outpoint: the bytes
+-- after it are not looked at.
+--
+-- Of 4,169 spenders of 2,000 transactions at random heights of mainnet,
+-- half end the walk by byte 184 and nine in ten by byte 13,897, where
+-- half have 665 bytes and one in ten more than 65,738. Their walk took
+-- 1.6 µs and 1.9 kB for each transaction, one at a time with the bytes in
+-- memory, where a list of the outpoints of all the inputs, matched
+-- afterwards through a map of their bytes, took 7.1 µs and 66 kB. Asked
+-- for each of their inputs, the 20 spenders of that sample with the
+-- most, 1,466 to 5,569, took 0.76 ms each, the list 1.2 ms, and a pass
+-- over the outpoints left at each input 26 ms (2026-12-05).
+--
+-- Refused: bytes that end inside an input walked, and a marker of
+-- BIP 144 with another flag than 1.
+inputsSpending :: [OutPoint] -> ByteString -> Either String [(OutPoint, Word32)]
+inputsSpending wanted raw = do
   -- The version, then the marker of BIP 144 and its flag, if any
   start <- case BS.indexMaybe raw 4 of
     Just 0 | BS.indexMaybe raw 5 == Just 1 -> Right 6
     Just 0 -> Left "the transaction has a marker of BIP 144 with a flag that is not 1"
     _ -> Right 4
-  (count, first) <- compactSize start
-  inputs count 0 first
+  compactSize start (Left insideInputs) $ \count first ->
+    inputs count 0 first (Map.fromList [(outpointBytes outpoint, outpoint) | outpoint <- wanted]) []
   where
-    inputs :: Int -> Int -> Int -> Either String [ByteString]
-    inputs count rank at
-      | rank >= count = Right []
+    insideInputs = "the transaction ends inside its inputs"
+    -- The indexes of the outputs asked: the outpoint of an input of
+    -- another index is not looked up
+    indexes = IntSet.fromList [fromIntegral outpoint.index | outpoint <- wanted]
+    inputs :: Int -> Int -> Int -> Map.Map ByteString OutPoint -> [(OutPoint, Word32)] -> Either String [(OutPoint, Word32)]
+    inputs count !rank !at left found
+      | Map.null left || rank >= count = Right found
       | otherwise = do
-          -- The outpoint, the script after its size, and the sequence
-          (scriptSize, script) <- compactSize (at + 36)
-          let next = script + scriptSize + 4
-          if scriptSize < 0 || scriptSize > BS.length raw || next > BS.length raw
-            then Left (printf "the transaction ends inside input %d" rank)
-            else (BS.take 36 (BS.drop at raw) :) <$> inputs count (rank + 1) next
-    -- A number of the compact form of Bitcoin, and the offset after it
-    compactSize :: Int -> Either String (Int, Int)
-    compactSize at = case BS.indexMaybe raw at of
-      Nothing -> Left "the transaction ends inside its inputs"
+          next <- inputEnd rank at
+          let bytes = BS.take 36 (BS.drop at raw)
+          case if littleEndian (at + 32) 4 `IntSet.member` indexes then Map.lookup bytes left else Nothing of
+            Nothing -> inputs count (rank + 1) next left found
+            Just outpoint -> inputs count (rank + 1) next (Map.delete bytes left) ((outpoint, fromIntegral rank) : found)
+    -- The offset after the input at an offset: its outpoint, the script
+    -- after its size, and the sequence
+    inputEnd :: Int -> Int -> Either String Int
+    inputEnd rank at = compactSize (at + 36) (Left insideInputs) $ \scriptSize script ->
+      if scriptSize < 0 || scriptSize > BS.length raw - script - 4
+        then Left (printf "the transaction ends inside input %d" rank)
+        else Right (script + scriptSize + 4)
+    -- The 36 bytes of an outpoint in an input. Not 'encode', which
+    -- allocates kilobytes for each
+    outpointBytes OutPoint {hash = TxHash hash, index} = SBS.fromShort hash.get <> BS.pack [fromIntegral (index `shiftR` bits) | bits <- [0, 8, 16, 24]]
+    -- A number of the compact form of Bitcoin at an offset, given with
+    -- the offset after it to a continuation, or the value past the bytes:
+    -- no pair is built for each input
+    compactSize :: Int -> r -> (Int -> Int -> r) -> r
+    compactSize at past continue = case BS.indexMaybe raw at of
+      Nothing -> past
       Just 0xfd -> wide 2
       Just 0xfe -> wide 4
       Just 0xff -> wide 8
-      Just small -> Right (fromIntegral small, at + 1)
+      Just small -> continue (fromIntegral small) (at + 1)
       where
         wide width
-          | at + width >= BS.length raw = Left "the transaction ends inside its inputs"
-          | otherwise = Right (foldr (\i n -> n `shiftL` 8 .|. fromIntegral (BS.index raw (at + 1 + i))) 0 [0 .. width - 1], at + 1 + width)
+          | at + width >= BS.length raw = past
+          | otherwise = continue (littleEndian (at + 1) width) (at + 1 + width)
+    {-# INLINE compactSize #-}
+    -- A number of some bytes at an offset, least significant byte first,
+    -- in a loop from the last byte: a fold over a list of the offsets
+    -- allocated the list at each call
+    littleEndian :: Int -> Int -> Int
+    littleEndian at width = go (at + width - 1) 0
+      where
+        go i !n
+          | i < at = n
+          | otherwise = go (i - 1) (n `shiftL` 8 .|. fromIntegral (BS.index raw i))

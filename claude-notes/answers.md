@@ -41,15 +41,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   `-N24`, whatever the options of the collector. Compare at `-N4`.
 - In a block, the spenders of each transaction come from an array:
   `drop` on the list for each transaction cost 40 ms for 12,000 outputs.
-- `loadKeys` in `Files.Sorted` checked the table through lists that two
-  checks shared: 0.5 GB held while the index opened. Walk numbers.
-- A settled full transaction reads only its group of undo entries
-  (`Settled.Txs.groupEntry`). The tip layer reads the whole record and
-  decodes only its entry (`storedOutputsOf`); the transactions of a block
-  decode it whole (`decodeStored`, 3 ms for a block).
-- The bench `answers` prints its median to 10 µs, and its `gate` swung
-  from 4,607 to 7,537 answers a second for one binary: time a change of a
-  few µs alone, on the fields of `Settled.Index.Index`.
+- One transaction decodes only its undo entry (header of `Settled.Txs`);
+  the transactions of a block decode it whole (`decodeStored`, 3 ms).
+- `answers` prints its median to 10 µs, its `gate` swung 4,607 to 7,537
+  a second for one binary: time a few µs alone, on `Settled.Index.Index`.
 - Time the walk to an entry on records seen once: on one record walked
   again and again, the processor learns its branches (23 µs, 105 µs on a
   first pass). Time `decodeStored` alone: after code that allocates, the
@@ -62,8 +57,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   build them with a `Main` against the release library (working notes),
   time each call between two `performMajorGC` with `getRTSStats`. A page's
   wall time swung 30% with its reads; collector time and bytes did not.
-- `spendersFrom` keeps only the id and the inputs asked of each spender:
-  kept whole, the 2,500 spenders of a payout held 1 GB.
+- `spendersFrom` keeps only the id and the inputs asked of each spender
+  (whole, a payout's held 1 GB). One spender can be asked for 7,607 of them
+  (testnet4 cc85a6a1…): never scan those left at each input. No `encode`
+  in a walk: cereal allocates about 4.7 kB for one `OutPoint`.
 - An id by number comes from `Settled.Txs.idsOf` (the table of ids, one
   read for each run of `nearRuns`), never from a read and a hash. Give
   `Confirmed.ids` numbers near each other: one settled read spans the
@@ -75,7 +72,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 - Warm, `together` runs its parts in turn: parts of ms go through
   `togetherFor`, both on new threads (one in the caller's: 5 to 9 ms lost).
 - A probe that times a pure computation in rounds: pass the round in and
-  build with `-fno-full-laziness`, or GHC computes it once.
+  build with `-fno-full-laziness`, or GHC computes it once. Library code
+  copied in a probe builds at `-O2`, the library at `-O1`, where a `foldr`
+  over `[0 .. 3]` allocated a list per call: time the library's own.
 - A small `ByteString` kept from many reads, even a `BS.copy`, is pinned
   and keeps the block of memory it shares with the reads: 4 GB of live
   data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
@@ -101,9 +100,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 - Cold runs raise the load to 8 to 10: the threads of the encrypted
   drive (`kcryptd`), not another program.
 - `--cold` drops the pages of the index and of the node's files with
-  `posix_fadvise`, which reads nothing and writes nothing. The smallest
-  machine: `systemd-run --user --scope -q -p MemoryMax=8G -p
-  MemorySwapMax=0 taskset -c 0-3 BINARY ... +RTS -N4`.
+  `posix_fadvise`, which reads nothing and writes nothing. A place read
+  again after the drop comes faster, from the drive: one variant a place.
+- The smallest machine: `systemd-run --user --scope -q -p MemoryMax=8G
+  -p MemorySwapMax=0 taskset -c 0-3 BINARY ... +RTS -N4`.
 - `wallet` picks paid addresses with 20 transactions at most: an output
   picked at random pays a busy address more often than not.
   `--join` picks them again at each round, from 500 whole blocks, so a

@@ -4,20 +4,22 @@
 
 -- | The ids of transactions by their numbers, and the walk of the inputs
 -- of a spender: which numbers share a read of the table of ids, the ids
--- of the settled files, and the outpoints that a transaction spends,
--- read from its bytes.
+-- of the settled files, and the inputs of a transaction that spend some
+-- outpoints, read from its bytes.
 module Haskoin.Indexer.Settled.TxsSpec (spec) where
 
 import Data.ByteString qualified as BS
 import Data.Either (isLeft)
+import Data.Map.Strict qualified as Map
 import Data.Serialize (decode, encode)
 import Haskoin.Block.Common (Block (..))
-import Haskoin.Indexer.Hex (hex, txHash)
+import Haskoin.Indexer.Hex (txHash)
 import Haskoin.Indexer.RegtestData (loadBlockAt)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Settled.Confirmed (settledOnly)
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), runLookup)
-import Haskoin.Indexer.Settled.Txs (idsOf, inputOutpoints, nearRuns)
+import Haskoin.Indexer.Settled.Txs (idsOf, inputsSpending, nearRuns)
+import Haskoin.Transaction.Common (OutPoint (..))
 import Test.Hspec
 
 spec :: Spec
@@ -48,30 +50,49 @@ runsSpec = describe "nearRuns" $ do
     nearRuns [] `shouldBe` []
 
 outpointsSpec :: Spec
-outpointsSpec = describe "inputOutpoints" $ do
-  it "gives the 36 bytes of the outpoint of each input of a transaction with a witness, in the order of the inputs" $ do
-    -- Tx 1 of block 126, fd2fe552..., spends output 0 of three
-    -- transactions: each id with its bytes reversed, then the index
+outpointsSpec = describe "inputsSpending" $ do
+  -- Tx 1 of block 126, fd2fe552..., spends output 0 of three
+  -- transactions, in its inputs 0, 1 and 2; tx 1 of block 121,
+  -- 97f612f2..., output 0 of one
+  let first = OutPoint (txHash "76cbf6d5431d450ad5b68251691763499ee99e7d71f9c55e27177caa5f0b68b5") 0
+      third = OutPoint (txHash "a1195c05bbb82b2b5e0ede2c858dbc793aadbb82735d7febfc23ab37da83e808") 0
+      alone = OutPoint (txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9") 0
+  it "gives the index of the input that spends each outpoint asked, in a transaction with a witness" $ do
     raw <- txOfBlock 126 1
-    inputOutpoints raw
-      `shouldBe` Right
-        [ hex "b5680b5faa7c17275ec5f9717d9ee99e496317695182b6d50a451d43d5f6cb7600000000",
-          hex "b4b5592c9333e8b6b2d339a059bd30967175e99bb30bfa640f0abdad0eb885be00000000",
-          hex "08e883da37ab23fceb7f5d7382bbad3a79bc8d852cde0e5e2b2bb8bb055c19a100000000"
-        ]
-  it "gives the outpoint of the input of a transaction without a witness" $ do
-    -- Tx 1 of block 121, 97f612f2..., spends output 0 of a029177c...
+    Map.fromList <$> inputsSpending [third, first] raw `shouldBe` Right (Map.fromList [(first, 0), (third, 2)])
+  it "gives the index of every input when each spends an outpoint asked" $ do
+    -- The three inputs of fd2fe552..., and output 1 of the first
+    -- transaction, which none spends
+    raw <- txOfBlock 126 1
+    let second = OutPoint (txHash "be85b80eadbd0a0f64fa0bb39be975719630bd59a039d3b2b6e833932c59b5b4") 0
+        unspent = OutPoint (txHash "76cbf6d5431d450ad5b68251691763499ee99e7d71f9c55e27177caa5f0b68b5") 1
+    Map.fromList <$> inputsSpending [unspent, third, second, first] raw `shouldBe` Right (Map.fromList [(first, 0), (second, 1), (third, 2)])
+  it "gives the index of the input of a transaction without a witness" $ do
     raw <- txOfBlock 121 1
-    inputOutpoints raw `shouldBe` Right [hex "a91df09c9aacb4d63723814c2c040360a06c738c5024bedf35cc7de27c1729a000000000"]
+    inputsSpending [alone] raw `shouldBe` Right [(alone, 0)]
+  it "gives no index for an outpoint that no input spends" $ do
+    -- Output 1 of the transaction whose output 0 tx 1 of block 121 spends
+    raw <- txOfBlock 121 1
+    let other = OutPoint (txHash "a029177ce27dcc35dfbe24508c736ca06003042c4c812337d6b4ac9a9cf01da9") 1
+    inputsSpending [other] raw `shouldBe` Right []
+  it "stops at the input that spends the last outpoint asked: the bytes after it are not read" $ do
+    -- Input 0 of fd2fe552... ends at byte 153: 4 of version, 2 of the
+    -- marker and its flag, 1 of the count, then 36 + 1 + 105 + 4
+    raw <- txOfBlock 126 1
+    inputsSpending [first] (BS.take 153 raw) `shouldBe` Right [(first, 0)]
+  it "refuses the bytes of a transaction cut inside an input that it walks" $ do
+    -- Cut inside input 1 of fd2fe552..., which ends at byte 194
+    raw <- txOfBlock 126 1
+    inputsSpending [third] (BS.take 170 raw) `shouldSatisfy` isLeft
   it "refuses the bytes of a transaction cut inside its input" $ do
     -- The version, the count of inputs, the outpoint, and 10 bytes of the
     -- script of the one input of 97f612f2...
     raw <- txOfBlock 121 1
-    inputOutpoints (BS.take (4 + 1 + 36 + 10) raw) `shouldSatisfy` isLeft
+    inputsSpending [alone] (BS.take (4 + 1 + 36 + 10) raw) `shouldSatisfy` isLeft
   it "refuses a marker of BIP 144 followed by a flag that is not 1" $ do
     raw <- txOfBlock 126 1
     -- Byte 4 is the marker 0, byte 5 its flag 1
-    inputOutpoints (BS.take 5 raw <> BS.singleton 2 <> BS.drop 6 raw) `shouldSatisfy` isLeft
+    inputsSpending [first] (BS.take 5 raw <> BS.singleton 2 <> BS.drop 6 raw) `shouldSatisfy` isLeft
   where
     -- The bytes of a transaction of a block of the main chain, as the
     -- block holds them: haskoin-core writes a decoded transaction back

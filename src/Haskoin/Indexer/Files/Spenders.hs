@@ -42,9 +42,12 @@
 -- spends the output ('Haskoin.Indexer.Settled.Txs.spendersFrom'). The id
 -- of the spender comes from the table of ids, @ids.dat@, with no read of
 -- the spender. The index of the input in the record, 2 bytes more for
--- each output (8.1 GB on mainnet), would spare that read and that walk:
--- 28 µs and 170 kB of the 63 µs and 282 kB of a full transaction of
--- mainnet, each step in turn on one thread (2026-12-05).
+-- each output (8.1 GB on mainnet), would spare that read, the read of
+-- the place of the spender in @txs.dat@, and the walk, which stops at
+-- the input since 2026-12-05. On mainnet they took 14 µs of the 42 µs of
+-- a whole answer of one recent transaction with the files in memory, and
+-- 26 µs of 59 µs for transactions at random heights; with the pages
+-- dropped first, 79 to 135 µs of 404 to 536 µs, at the median.
 --
 -- == The one file that is written in place
 --

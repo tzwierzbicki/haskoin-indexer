@@ -37,6 +37,8 @@ What to know before work on a file of the index or on the modules of
   index of before then fails to decode, `firstBuild` takes it for a
   manifest cut short, and the program builds again in the same folder,
   with no word of why (tried on regtest with the line `ids`).
+- `loadKeys` in `Files.Sorted` checked the table through lists that two
+  checks shared: 0.5 GB held while the index opened. Walk numbers.
 
 ## Speed of the address records
 

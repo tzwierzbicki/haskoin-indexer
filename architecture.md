@@ -2523,6 +2523,65 @@ haskoin-store on the chain of `bench/check/store_compare.py`, 56,035
 requests with 4,847 differences of known causes, none new, as with the
 program before.
 
+**The walk of a spender to its input, since 2026-12-05.** Of each
+spender of an output, a full transaction reads the bytes and walks its
+inputs for the one that spends the output (`inputsSpending` of
+`Haskoin.Indexer.Settled.Txs`). The walk made a list of the outpoints of
+all the inputs, then looked each up in a map of the bytes of the
+outputs asked. It now reads the outpoint of each input in place, looks
+it up in a map of the outpoints not found yet only when one of them has
+its index, and stops at the input that spends the last one: of the
+spenders of 2,000 transactions at random heights of mainnet, half end
+the walk by byte 184, where half have 665 bytes. One transaction at a
+time on one thread, with the files in memory, the walk of its spenders
+takes 1.6 µs and 1.9 kB instead of 7.1 µs and 66 kB on that sample,
+0.65 µs instead of 2.9 on 2,000 recent transactions of mainnet, and
+0.47 µs instead of 1.5 on 5,000 of testnet4. The whole answer of one
+transaction, its JSON included, takes 58.2 to 59.0 µs instead of 63.7
+to 66.6 on the first sample, 42.2 to 42.3 instead of 44.4 to 45.8 on
+the second, and 41.8 instead of 42.9 to 43.0 on testnet4, and allocates
+214 kB instead of 278, 154 instead of 183, and 158 instead of 175. The
+payout of 1,298 spenders takes 7.1 to 7.2 ms instead of 9.0 to 9.5
+warm (`answers ... time`, 4 cores and 8 GB), and, measured with the
+first version below, 25.2 to 25.6 ms instead of 28.9 to 29.6 cold. A
+transaction of testnet4 with 7,607 outputs, spent by 176 transactions
+of 15 MB, takes 22.9 ms instead of 30.5 to 30.8 for its whole answer.
+A first version scanned the list of the outpoints left at each input:
+34.2 to 34.4 ms for that transaction (16.2 ms instead of 15.2 through
+HTTP), and 26 ms for a spender asked for each of its 1,466 to 5,569
+inputs, where the map takes 0.76 ms and the old walk 1.2.
+
+Under load on testnet4, inside 4 cores and 8 GiB, the walk that scanned
+the list, which the probe times about as the map on the samples above, made
+the sync of a wallet get 1,870 answers a second instead of 1,824 to
+1,833 with 1 client, 2,785 to 2,788 instead of 2,539 to 2,551 with 4,
+and 2,620 to 2,624 instead of 2,424 to 2,431 with 16, at 4 to 8% less
+processor time an answer; one transaction 1 to 3% more, and 100
+transactions 0 to 4% more. Cold, a transaction costs its reads, and the
+gates of `answers` on mainnet showed no difference beyond the drift of
+the drive. The answers have the same bytes on testnet4, before and
+after: 5,000 requests of one transaction, 1,000 of 100, 13,130 of the
+sync and 1,000 of the transactions of a block, 8.0 GB; and both walks
+find the same inputs in the 14,276 spenders of the three samples.
+
+What is left of a spender, with the files in memory, is mostly its
+read: 7.1 µs for the 1.6 spenders of a recent transaction, of which a
+read of their first kilobyte alone takes 4.4 µs, the cost of a read and
+not of its bytes. The index of the input in `spenders.dat` would spare
+that read, the read of the record of the spender in `txs.dat`, and the
+walk (the head of `Haskoin.Indexer.Files.Spenders`). A full transaction
+without them takes 6.9 to 7.2 µs instead of 20.7 to 20.8 on the recent
+transactions of mainnet, and 9.3 to 9.5 instead of 35.1 to 35.2 on those
+at random heights: 14 of the 42 µs of a whole answer, and 26 of 59. With the pages of the files
+dropped before each transaction, each asked once, it takes 154 to 164
+µs instead of 233 to 256 at the median, and 162 to 167 instead of 261
+to 301, of whole answers of 404 to 473 and 490 to 536 µs. Tried and
+dropped: a first read of 1, 2 or 4 kB of each spender, then of
+the whole spender when its inputs go on. On the recent transactions it
+took 15.3 to 16.1 µs against 15.6 for the whole read, and on those at
+random heights 29.3 to 30.1 against 27.7: more of their spenders are
+large.
+
 ### Through HTTP
 
 The same questions, asked of the program `haskoin-indexer` (a release
