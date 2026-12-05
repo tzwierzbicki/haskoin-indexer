@@ -119,6 +119,7 @@ module Haskoin.Indexer.Files.Sorted
     Span (..),
     blockOf,
     bytesBelow,
+    recordsBelow,
 
     -- * A file read in parts
     cutsOf,
@@ -690,6 +691,31 @@ bytesBelow keySize sizeAt key records = go 0
       where
         size = sizeAt records at
 {-# INLINE bytesBelow #-}
+
+-- | How many records have a key below a key, in sorted records of one
+-- size, such as a block that 'blockOf' gives of a file of fixed records:
+-- the rank where the records of the key start, or would start. Bytes
+-- after the last whole record are not a record.
+--
+-- A search by halves: it looks at the keys of about 9 of the 341 records
+-- of 12 bytes of a block.
+recordsBelow ::
+  -- | the size of a record
+  Int ->
+  -- | the key
+  ByteString ->
+  ByteString ->
+  Int
+recordsBelow recordSize key records = go 0 (BS.length records `div` recordSize)
+  where
+    -- The first record of [low, high] whose key is not below the key
+    go :: Int -> Int -> Int
+    go !low !high
+      | low >= high = low
+      | BS.take (BS.length key) (BS.drop (middle * recordSize) records) < key = go (middle + 1) high
+      | otherwise = go low middle
+      where
+        middle = (low + high) `div` 2
 
 -- | Where a file is cut into parts of so many bytes at least, the last
 -- one shorter: the offset and the first key of the block that starts

@@ -47,9 +47,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   (`Settled.Txs.groupEntry`). The tip layer reads the whole record and
   decodes only its entry (`storedOutputsOf`); the transactions of a block
   decode it whole (`decodeStored`, 3 ms for a block).
-- The median of the bench `answers` is printed to 10 µs: a change below
-  that (the K of the groups) needs a throwaway timing of the part alone,
-  on the fields of `Settled.Index.Index`.
+- The median of the bench `answers` is printed to 10 µs, and its `gate`
+  on mainnet gave 4,607 to 7,537 answers a second for one binary: a change
+  of a few µs (the K of the groups, the lookup of an id) needs a throwaway
+  timing of the part alone, on the fields of `Settled.Index.Index`.
 - Time the walk to an entry on records seen once: on one record walked
   again and again, the processor learns its branches (23 µs, 105 µs on a
   first pass). Time `decodeStored` alone: after code that allocates, the

@@ -66,6 +66,7 @@ module Haskoin.Indexer.Files.Txids
   )
 where
 
+import Data.Bits (shiftL, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort, toShort)
@@ -74,7 +75,7 @@ import Data.Serialize (encode)
 import Data.Serialize.Get (getWord32be, runGet)
 import Data.Serialize.Put (putWord32be, runPut)
 import Data.Word (Word32)
-import Haskoin.Indexer.Files.Sorted (FirstKeys, Span (..), blockOf, fixedKeys)
+import Haskoin.Indexer.Files.Sorted (FirstKeys, Span (..), blockOf, fixedKeys, recordsBelow)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), idPrefixSize)
 import Haskoin.Transaction.Common (TxHash)
@@ -129,7 +130,7 @@ sameStarts records = go 1
       | record >= count = []
       | sameAsBefore record (idPrefixSize - 1) =
           let end = until (\next -> next >= count || not (sameAsBefore next (idPrefixSize - 1))) (+ 1) (record + 1)
-           in map numberOf [record - 1 .. end - 1] : go (end + 1)
+           in map (numberAt records) [record - 1 .. end - 1] : go (end + 1)
       | otherwise = go (record + 1)
     -- Whether a record has the bytes of the record before it, from the
     -- byte at this rank down to the first
@@ -137,13 +138,18 @@ sameStarts records = go 1
     sameAsBefore record byte =
       unsafeIndex records (record * txidSize + byte) == unsafeIndex records ((record - 1) * txidSize + byte)
         && (byte == 0 || sameAsBefore record (byte - 1))
-    numberOf :: Int -> Word32
-    numberOf record = BS.foldl' (\n byte -> n * 256 + fromIntegral byte) 0 (BS.take 4 (BS.drop (record * txidSize + idPrefixSize) records))
 
 -- | The numbers of the transactions whose id starts with these 8 bytes,
 -- newest first, with one read of the file at most. None, when no id of
 -- the file starts so. The caller reads each transaction and compares its
 -- id: see the head of the module.
+--
+-- In the block of the id, a search by halves finds the first record of
+-- the 8 bytes ('recordsBelow'), and the others follow it. A list of the
+-- records of the block, each compared with the 8 bytes, made the lookup
+-- of an id in the settled files take 4.1 µs and 21 kB, against 1.65 µs
+-- and 10 kB with the search, on testnet4; on mainnet 4.5 µs against
+-- 2.45 µs, with the block in memory (2026-12-05).
 candidates :: (Monad m) => FirstKeys -> File m -> IdPrefix -> m (Either String [Word32])
 candidates keys file (IdPrefix prefix) = case blockOf keys key of
   Nothing -> pure (Right [])
@@ -152,8 +158,20 @@ candidates keys file (IdPrefix prefix) = case blockOf keys key of
     pure $
       if BS.length bytes < block.size
         then Left "the file of transaction ids ends inside a block"
-        else reverse . map snd <$> mapM decodeTxid (filter ((== key) . BS.take (BS.length key)) (records bytes))
+        else Right (newestFirst bytes (recordsBelow txidSize key bytes) [])
   where
     key = fromShort prefix
-    -- Only the records of the prefix are decoded: a block holds hundreds
-    records bytes = [BS.take txidSize (BS.drop at bytes) | at <- [0, txidSize .. BS.length bytes - txidSize]]
+    -- The numbers of the records of the key from a rank on, each put
+    -- before those of the records before it
+    newestFirst :: ByteString -> Int -> [Word32] -> [Word32]
+    newestFirst bytes !rank found
+      | rank < BS.length bytes `div` txidSize && key `BS.isPrefixOf` BS.drop (rank * txidSize) bytes =
+          newestFirst bytes (rank + 1) (numberAt bytes rank : found)
+      | otherwise = found
+
+-- | The transaction number of the record at a rank of records, from 0.
+-- The record must be whole.
+numberAt :: ByteString -> Int -> Word32
+numberAt records rank = foldl' (\n byte -> n `shiftL` 8 .|. fromIntegral (unsafeIndex records (start + byte))) 0 [0 .. 3]
+  where
+    start = rank * txidSize + idPrefixSize

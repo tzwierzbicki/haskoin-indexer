@@ -48,6 +48,7 @@ where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Haskoin.Indexer.Files.Sorted (recordsBelow)
 import Haskoin.Indexer.Kernel.Sort (Layout (Layout), maxKeySize, sortRecords)
 
 -- | Records of one size, sorted by their bytes.
@@ -100,15 +101,7 @@ keepRecords keep packed = packed {bytes = BS.concat (filter keep (records packed
 -- | The records from the first one whose start is not below these
 -- bytes, in their order.
 recordsFrom :: ByteString -> Packed -> [ByteString]
-recordsFrom key packed = map (recordAt packed) [firstAtLeast 0 (recordCount packed) .. recordCount packed - 1]
-  where
-    -- The first record whose start is not below the key, in [low, high]
-    firstAtLeast low high
-      | low >= high = low
-      | BS.take (BS.length key) (recordAt packed middle) < key = firstAtLeast (middle + 1) high
-      | otherwise = firstAtLeast low middle
-      where
-        middle = (low + high) `div` 2
+recordsFrom key packed = map (recordAt packed) [recordsBelow packed.size key packed.bytes .. recordCount packed - 1]
 
 -- | The records that start with these bytes, in their order.
 startingWith :: ByteString -> Packed -> [ByteString]

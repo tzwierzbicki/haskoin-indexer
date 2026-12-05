@@ -247,6 +247,26 @@ spec = do
     it "refuses a record that passes the end of the bytes" $
       bytesBelow 1 (\_ _ -> 3) "z" "a11b2" `shouldSatisfy` isLeft
 
+  describe "recordsBelow" $ do
+    it "gives the count of the records whose keys are below the key" $
+      -- Records of 3 bytes: a, b and d are records 0, 1 and 2, and c would
+      -- be record 2
+      recordsBelow 3 "c" "a11b22d33" `shouldBe` 2
+    it "gives the rank of the first record of the key, when several records have it" $
+      recordsBelow 3 "b" "a11b22b44b55d33" `shouldBe` 1
+    it "gives 0 for a key below every record" $
+      recordsBelow 3 "a" "b22d33" `shouldBe` 0
+    it "gives the count of all the records for a key above every record" $
+      recordsBelow 3 "z" "a11b22d33" `shouldBe` 3
+    it "gives 0 when there is no record" $
+      recordsBelow 3 "a" "" `shouldBe` 0
+    it "does not take the bytes after the last whole record for a record" $
+      recordsBelow 3 "z" "a11b2" `shouldBe` 1
+    prop "gives the count of the records whose keys are below the key, in any sorted records" $
+      forAll ((,) <$> listOf1 (chooseInt (0, 9)) <*> chooseInt (0, 10)) $ \(keys, key) ->
+        let records = BS.pack [fromIntegral k | k <- sort keys, _ <- [1 .. 3 :: Int]]
+         in recordsBelow 3 (BS.pack (replicate 3 (fromIntegral key))) records === length (filter (< key) keys)
+
   describe "cutsOf" $ do
     it "cuts a file at the first block that is so many bytes after the cut before" $
       -- The blocks start at 0, 4,000, 4,200 and 9,200: 4,000 is less than

@@ -36,9 +36,15 @@
 -- The number has its least significant byte first, on every machine, as
 -- the numbers of the other flat files.
 --
--- The record holds the transaction and not its input: the answer wants
--- the index of the input too, and whoever builds it reads the spender
--- anyway, for its id, and finds the input there.
+-- The record holds the transaction and not its input. The answer wants
+-- the index of the input too: whoever builds it reads the bytes of the
+-- spender in its block file and walks its inputs to find the one that
+-- spends the output ('Haskoin.Indexer.Settled.Txs.spendersFrom'). The id
+-- of the spender comes from the table of ids, @ids.dat@, with no read of
+-- the spender. The index of the input in the record, 2 bytes more for
+-- each output (8.1 GB on mainnet), would spare that read and that walk:
+-- 28 µs and 170 kB of the 63 µs and 282 kB of a full transaction of
+-- mainnet, each step in turn on one thread (2026-12-05).
 --
 -- == The one file that is written in place
 --

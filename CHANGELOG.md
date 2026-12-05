@@ -206,3 +206,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   many of these requests a second, with 27 to 29 % of the processor
   time. On mainnet, all 1.5 million unspent outputs of the largest
   address take 1.2 to 1.5 s instead of 6.1 to 9.9.
+- A transaction by its id is found in its block of the file of ids by a
+  search by halves, where each record of the block was compared. On
+  testnet4 inside 4 cores, 100 raw transactions take 26 % less processor
+  time, and 16 clients get 2,385 such answers a second instead of 1,768;
+  one full transaction and 100 take 3 to 5 % less.

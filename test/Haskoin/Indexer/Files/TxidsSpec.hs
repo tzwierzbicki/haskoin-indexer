@@ -20,7 +20,7 @@ import Haskoin.Indexer.Hex (hex, txHash)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (arbitrary, choose, forAll, listOf, (===))
+import Test.QuickCheck (arbitrary, choose, forAll, ioProperty, listOf, vectorOf, (===))
 
 spec :: Spec
 spec = do
@@ -70,6 +70,20 @@ spec = do
       (keys, file, asked) <- sevenHundred
       candidates keys file (prefix 500) `shouldReturn` Right [1500]
       asked `shouldReturn` [(4092, 4092)]
+    it "gives the first transaction of the file" $ do
+      (keys, file, asked) <- sevenHundred
+      candidates keys file (prefix 0) `shouldReturn` Right [1000]
+      asked `shouldReturn` [(0, 4092)]
+    it "gives the first transaction of a block" $ do
+      -- The second block starts at record 341, byte 4,092
+      (keys, file, asked) <- sevenHundred
+      candidates keys file (prefix 341) `shouldReturn` Right [1341]
+      asked `shouldReturn` [(4092, 4092)]
+    it "gives the last transaction of a block" $ do
+      -- The second block ends with record 681
+      (keys, file, asked) <- sevenHundred
+      candidates keys file (prefix 681) `shouldReturn` Right [1681]
+      asked `shouldReturn` [(4092, 4092)]
     it "reads the last block up to the end of the file" $ do
       -- The third block starts at record 682, byte 8,184, and has the 18
       -- last records: 216 bytes
@@ -95,6 +109,9 @@ spec = do
     it "gives every transaction whose id starts with the same 8 bytes, newest first" $ do
       (keys, file, _) <- fileOf (record 1 3 <> record 2 7 <> record 2 9 <> record 3 4)
       candidates keys file (prefix 2) `shouldReturn` Right [9, 7]
+    it "gives every transaction whose id starts with the same 8 bytes, when they end the file" $ do
+      (keys, file, _) <- fileOf (record 1 3 <> record 2 7 <> record 2 9 <> record 2 12)
+      candidates keys file (prefix 2) `shouldReturn` Right [12, 9, 7]
     it "gives with one read the transactions with the same 8 bytes that a block limit would part" $ do
       -- Records 340 and 341 have the same 8 bytes: the second block
       -- starts at record 340, at byte 340 × 12 = 4,080, and has 341
@@ -102,6 +119,14 @@ spec = do
       (keys, file, asked) <- fileOf (foldMap (\k -> record (if k == 341 then 340 else k) (fromIntegral k)) [0 .. 699])
       candidates keys file (prefix 340) `shouldReturn` Right [341, 340]
       asked `shouldReturn` [(4080, 4092)]
+    prop "gives the transactions of each id that starts with the 8 bytes, newest first, in a file of several blocks" $
+      -- Up to 1,200 records over 301 starts: about 4 records a start, and
+      -- up to 4 blocks of 341 records
+      forAll (choose (0, 1200) >>= \count -> vectorOf count ((,) <$> choose (0, 300) <*> arbitrary)) $ \pairs -> ioProperty $ do
+        let records = Set.toAscList (Set.fromList pairs)
+        (keys, file, _) <- fileOf (foldMap (uncurry record) records)
+        found <- mapM (candidates keys file . prefix) [0 .. 301]
+        pure (found === [Right (reverse [number | (start, number) <- records, start == k]) | k <- [0 .. 301]])
     it "refuses a file that ends inside the block of the id" $ do
       (keys, _, _) <- sevenHundred
       (cut, _) <- countedFile (foldMap (\k -> record k (fromIntegral k)) [0 .. 400])
