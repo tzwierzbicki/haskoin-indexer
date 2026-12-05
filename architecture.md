@@ -2895,12 +2895,14 @@ of the sync). A
 throwaway build with `unsafe` reads, one read at a time for a question,
 no timer for the gate and no count of users gave 16 % more answers on
 the sync with 16 clients. Near its capacity, the indexer's 99th
-percentile of a second rises to about 1 s once every 10 s, a stall
-whose cause was not found. With 128 to 512 clients haskoin-store
-refused 95 to 96 % of the requests with status 429, and the indexer
-answered them all, later. Both were killed by their limit of 8 GiB
-under 16 to 64 pages of 200,000 unspent outputs at once: their limits
-count requests, not memory.
+percentile of a second rose to about 1 s once every 10 s: a burst that
+the load itself repeats, and that the indexer of that time took badly
+("The beat of 10 s was in the load"). With 128 to 512 clients
+haskoin-store refused 95 to 96 % of the requests with status 429, and
+the indexer answered them all, later. Both were killed by their limit
+of 8 GiB under 16 to 64 pages of 200,000 unspent outputs at once: their
+limits count requests, not memory. The indexer of 6da1727 held at most
+505 MiB with 64 such clients ("Large pages under load").
 
 **The knee at 4 clients was Warp's timeouts.** Warp keeps a timeout for
 each connection in time-manager. Version 0.3.2, that of the snapshot,
@@ -3105,6 +3107,73 @@ the processor, in place of STM, gave nothing to the other questions (the
 balances of one address with 64 clients: 149,829 answers a second
 against 149,513), and was not kept.
 
+**The beat of 10 s was in the load, since 2026-12-05.** In the first
+benchmark under load, the indexer's 99th percentile of a second rose to
+about 1 s once every 10 s, near its capacity, in an open loop of the
+sync. No task of the server caused it. `store_load.c` asks the requests
+of a pool in one order drawn from its seed, and starts that order again
+after the last request: every N / R seconds for N requests asked at R a
+second. Some stretch of the order asks costlier requests than the rest,
+so the same burst comes once a cycle. The beat followed that period,
+which the load sets, and not the 10 s of the task that asks the node for
+its facts (`watchFacts`). With the 13,877 requests of one pool, the beat
+came every 11.32 s at 1,228 requests a second (11.30 s by N / R), and
+every 10.26 s at 1,354 (10.25 s). With the 14,018 requests of the first
+benchmark, it came every 10.34 s at 1,354 (10.35 s). With the 13,877
+requests twice over, at 1,354, it came every 20 or 21 s (20.50 s):
+folded on 20.50 s, the 99th percentile of a second rose and fell by
+725 ms; folded on 10 s, by 90 ms, no more than on periods that nothing
+sets (71 ms, the median of ten periods from 6.3 to 15.7 s). The major
+collections did not cause it either: under that load, one came every 68
+to 84 ms (median), and none took more than 9 ms. At 1,354 requests a
+second of the sync, with the same order, on 4 cores and 8 GiB, each
+version of the indexer answered so (milliseconds; the beat is how much
+the 99th percentile of a second rose and fell over a cycle, by the mean
+of each tenth of the cycle):
+
+| Indexer | Median | 99th percentile | 99.9th percentile | Slowest | Beat |
+|---|---|---|---|---|---|
+| 37b9d66 | 10.9 | 251 | 520 | 807 | 315 |
+| b70b74c, time-manager 0.4.2 | 1.78 | 88 | 155 | 301 | 77 |
+| 43c04da, the turns of the gate | 1.18 | 50 | 73 | 109 | 27 |
+| 6da1727 | 0.98 | 44 | 66 | 116 | 21 |
+
+Every version got the same burst; what changed is how it took it. The
+old indexer served fewer requests a second when more ran at once (1,935
+with 4 clients, 1,630 to 1,650 with more: the knee at 4 clients), so a
+burst that raised the count of requests at once also slowed them, and
+the queue grew. time-manager 0.4.2, which removed the knee, removed most
+of the beat, and the turns of the gate most of the rest. With the pool
+twice over, whose burst was the strongest, the 99th percentile of a
+second of 6da1727 rose and fell by 21 ms over a cycle, against 725 ms,
+and its slowest answer took 103 ms, against 1,532 ms with 37b9d66. One
+run of 300 s for each version and each pool, on 2026-12-05.
+
+**Large pages under load, since 2026-12-05.** The indexer of 6da1727 ran
+on testnet4 inside 4 cores and 8 GiB. For 30 s, 4, 16 and then 64
+clients asked pages of 200,000 items of the busiest address without a
+pause, beside 1,000 light requests a second (balances and transactions)
+on 64 connections. The memory did not grow with the clients. Such a page
+is a huge question of the gate, which takes two of the four turns: two
+pages at most are built at once, and a question that waits for its turns
+holds no answer yet. What grew was that wait, by the count of clients:
+
+| Pages of 200,000 | Clients | Resident memory at most | Pages a second | Median time of a page | Light requests: 99th percentile |
+|---|---|---|---|---|---|
+| Unspent outputs, 57 MiB of JSON each | 4 | 494 MiB | 6.3 | 0.60 s | 17.6 ms |
+| | 16 | 477 MiB | 6.4 | 2.47 s | 18.1 ms |
+| | 64 | 505 MiB | 6.3 | 9.58 s | 20.4 ms |
+| Transactions, 22 MiB of JSON each | 4 | 318 MiB | 23.7 | 0.17 s | 49.0 ms |
+| | 16 | 320 MiB | 24.0 | 0.66 s | 48.4 ms |
+| | 64 | 321 MiB | 23.9 | 2.64 s | 48.5 ms |
+
+Every request had its answer. The resident memory reached its peak in
+the first 4 s, and was still there 15 s after the load: the runtime
+keeps the memory that it took. The indexer of the first benchmark under
+load was killed by its limit of 8 GiB with 16 to 64 pages of unspent
+outputs at once; which change ended that was not measured, since no run
+may reach the limit.
+
 **Memory under a load of small requests, since 2026-12-05.** With 16
 clients that asked `/health` without a pause, the resident memory of the
 indexer grew by 20 MiB a second, from 150 to 1,852 MiB in 90 s on
@@ -3140,16 +3209,23 @@ it fell to 219,000 before. Each collection took 1 to 2 ms of processor
 time on testnet4, whose index the collector does not copy: its arrays
 are not made of pointers. On mainnet, it also copies the mempool layer:
 6 to 7 ms a collection with the 32,256 transactions that mainnet's
-mempool held, and 30 ms with 150,000 (measured below). GHC's own major
-collection after 0.3 s without work frees the blocks after a burst: the
-collection every 10 seconds is for a load without a pause. Warp has no
-setting for these blocks, and a shorter timeout does not help: a dead
-block waits for a major collection all the same. `+RTS -A64m` left fewer
-blocks to the old generation (29 MiB after 90 s), but took 470 MiB from
-the start and gave 16 % fewer answers. The fix belongs to recv: blocks
-taken in GHC's heap (`mallocPlainForeignPtrBytes`), where the collector
-counts them, kept the same load at 137 MiB and 285,000 answers a second,
-in a build with a patched recv.
+mempool held, and 30 ms with 150,000 (measured below). Under the sync of
+wallets on testnet4, at 1,472 requests a second (75 % of the capacity
+with 16 clients), the collection changed neither the tail nor the
+memory, in turn A B B A of 300 s each: with it, a 99.9th percentile of
+75.6 and 76.0 ms, a slowest answer of 114 and 113 ms, and 211 and 215
+MiB at most; without it, 75.0 and 76.4 ms, 123 and 112 ms, and 210 and
+222 MiB. That load makes major collections of its own: one every 68 to
+84 ms (median) at 1,354 requests a second. GHC's own major collection
+after 0.3 s without work frees the blocks after a burst: the collection
+every 10 seconds is for a load without a pause. Warp has no setting for
+these blocks, and a shorter timeout does not help: a dead block waits
+for a major collection all the same. `+RTS -A64m` left fewer blocks to
+the old generation (29 MiB after 90 s), but took 470 MiB from the start
+and gave 16 % fewer answers. The fix belongs to recv: blocks taken in
+GHC's heap (`mallocPlainForeignPtrBytes`), where the collector counts
+them, kept the same load at 137 MiB and 285,000 answers a second, in a
+build with a patched recv.
 
 The blocks that waited for a major collection, on testnet4, with
 `/health` asked on 16 connections at a fixed rate, or by 16 clients

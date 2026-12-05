@@ -50,9 +50,8 @@ A trial of `hw` against the indexer: `hw.md`.
 - An answer is encoded inside its turn (`ok` in `reply` of
   `Application`). A lazy body is encoded by Warp after the turn: 200
   answers of blocks at once took 7 GB, and an error in it had no log line.
-- Inside 4 cores and 8 GB, the server held 4.6 GB after 100 to 200 large
-  answers at once, and gave it back only when the next questions came;
-  64 pages of 200,000 unspent outputs at once killed it (haskoin-store: 16).
+- Memory of many pages of 200,000 at once stays flat with the clients:
+  a huge page takes two turns of four ("Large pages under load").
 - Memory that grows under small requests, in `[heap]`: recv's 16 KiB
   blocks wait for a major collection (`freeReceiveBuffers`); an `LD_PRELOAD`
   counter of `malloc(16384)` and `+RTS -S` (no `Gen:  1`) show it.
@@ -80,8 +79,10 @@ A trial of `hw` against the indexer: `hw.md`.
 
 ## Load against haskoin-store
 
-- `store_load.c`, `store_load.py` (series), `load_report.py`: heads say how.
-- The bytes of each answer: `files/WORKLOAD-SERVER-once.csv` of a series.
+- `store_load.c`, `store_load.py` (series), `load_report.py`: heads say
+  how. The bytes of each answer: `files/WORKLOAD-SERVER-once.csv`.
+- Peaks of the p99 of a second every N / R s (pool of N, R a second): the
+  order of `store_load.c` repeats. Twice the pool doubles the period.
 - A knee past as many clients as cores, even on `/health`: time-manager
   0.3 in the binary (`strings` shows it), or a `registerDelay` a request.
 - haskoin-store answers 429 in 0.1 ms past about 112 long requests at
