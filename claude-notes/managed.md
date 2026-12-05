@@ -51,6 +51,10 @@ tried are in `architecture.md`, "The node that the indexer runs".
   signal ended the wait for the node, and a later one killed the program
   after its `try`. Hence `uninterruptibleMask_` in `stop`, and the
   handler of `main` that counts the first signal only.
+- A race of the start, the watch or the stop: delay the thread that waits
+  for the process (`spawn`) by 1 s in a throwaway edit, and the case fails
+  every time. Under load, the spec binary in a loop beside 48 busy loops
+  failed "is not started twice" 8 times in 150 before `hasEnded`.
 - A `bitcoin.conf` with `rpcpassword` makes the node write no cookie:
   `nodeArguments` gives `-rpcpassword=`, which Bitcoin Core 32.1 takes
   for none (`InitRPCAuthentication`).

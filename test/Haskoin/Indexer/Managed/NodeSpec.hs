@@ -14,7 +14,7 @@ import Control.Monad (unless)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as C
-import Data.IORef (IORef, modifyIORef, newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
 import Haskoin.Indexer.Managed.Node
 import Haskoin.Indexer.Managed.Sync (readiness)
@@ -136,7 +136,9 @@ withNode program ready check = withFolderOf [] $ \scratch -> do
   binary <- if program == "/nowhere/bitcoind" then pure program else canonicalizePath program
   events <- newIORef []
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
-  check folder events (withManagedNode (\event -> modifyIORef events (<> [event])) folder settings (const (pure ready)))
+      -- The watch of the node tells its events from a thread of its own
+      tell event = atomicModifyIORef' events (\told -> (told <> [event], ()))
+  check folder events (withManagedNode tell folder settings (const (pure ready)))
 
 -- | Whether a process runs as a node on a folder.
 runs :: FilePath -> ProcessID -> IO Bool

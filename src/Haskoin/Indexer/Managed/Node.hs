@@ -60,7 +60,11 @@
 -- Core stops as on its command @stop@, also while it starts, and waits
 -- for the process to end, with no limit: a node writes its cache to the
 -- drive first, which can take minutes. A second signal to the indexer
--- does not end the wait. The indexer never sends SIGKILL.
+-- does not end the wait. The indexer never sends SIGKILL. A node that
+-- has ended already, by itself or by the stop of another indexer, is not
+-- stopped again: the indexer asks @\/proc@ whether its process still
+-- runs, since the thread that waits for the process can learn of its end
+-- later.
 --
 -- What is pure is apart and tested alone: the file @indexer-node@
 -- ('renderNodeFile', 'parseNodeFile') and the test of a process by its
@@ -90,7 +94,7 @@ import Control.Concurrent (MVar, forkIO, newEmptyMVar, putMVar, readMVar, thread
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (IOException, SomeException, bracket, displayException, mask_, try, uninterruptibleMask_)
-import Control.Monad (void)
+import Control.Monad (unless, void)
 import Data.ByteString.Char8 qualified as C
 import Data.Maybe (isJust, listToMaybe)
 import Data.Void (Void)
@@ -266,17 +270,32 @@ withManagedNode tell folder settingsWith ready action = do
             Right running -> Right . ManagedNode settings <$> newTVarIO running
     stop node = do
       running <- readTVarIO node.running
-      gone <- isJust <$> tryReadMVar running.ended
-      if gone
-        then pure ()
-        else do
-          tell Stopping
-          -- Gone between the two lines: nothing to stop
-          _ <- try (signalProcess sigTERM running.pid) :: IO (Either IOException ())
-          -- A second signal to the indexer does not end the wait: the
-          -- indexer would leave a node that still writes its files
-          uninterruptibleMask_ (readMVar running.ended)
-          tell Stopped
+      over <- hasEnded node.settings.folder running
+      unless over $ do
+        tell Stopping
+        -- Gone between the two lines: nothing to stop
+        _ <- try (signalProcess sigTERM running.pid) :: IO (Either IOException ())
+        -- A second signal to the indexer does not end the wait: the
+        -- indexer would leave a node that still writes its files
+        uninterruptibleMask_ (readMVar running.ended)
+        tell Stopped
+
+-- | Whether a node has ended: the thread that waits for its process has
+-- seen it end, or the process no longer runs as a node on the data
+-- folder.
+--
+-- The second test sees an end at once. A node that the indexer started
+-- is its child: from its end until the thread that waits for it runs
+-- again, its process is a zombie, which gives no arguments. With the
+-- first test alone, a stop in that moment said that it stopped a node
+-- that had ended, and sent SIGTERM to a number of process that the
+-- system may have given to another program. That happened when a second
+-- indexer had taken the node and stopped it, or when the node ended by
+-- itself as the indexer stopped.
+hasEnded :: FilePath -> Running -> IO Bool
+hasEnded folder running = do
+  seen <- isJust <$> tryReadMVar running.ended
+  if seen then pure True else not <$> alive folder running.pid
 
 -- | The node that the file @indexer-node@ of a data folder names, when
 -- its process still runs on that folder.

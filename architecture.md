@@ -2006,7 +2006,15 @@ which could then neither wait for it nor see it end.
 **The stop.** The indexer sends SIGTERM, on which Bitcoin Core stops as
 on its command `stop`, also while it loads its files, and waits with no
 limit. It never sends SIGKILL, and a second signal to the indexer does
-not end the wait: only the first signal counts.
+not end the wait: only the first signal counts. A node that has ended
+already is not stopped again. The thread that waits for the node's
+process learns of its end later than `/proc` does: until that thread
+runs, the process is a zombie, whose `/proc/PID/cmdline` is empty. So the
+stop looks at `/proc/PID/cmdline` too. Before, a stop in that moment said
+"Stopping the node" for a node that had ended, and sent SIGTERM to a
+number of process that the system may have given to another program. A
+test saw it once under load, when a second indexer had taken the node
+and stopped it.
 
 **A node that outlived the indexer.** An indexer that is killed leaves
 its node running, which is the safe outcome for the node's files. The
