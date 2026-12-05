@@ -2157,7 +2157,7 @@ ids and its spenders.
 | Balance of an address | 1 | Its record in the address file |
 | Balance of an address never used | 1 | The same read, which finds no record |
 | Listing of an address | 1, then 1 for each run of transactions near each other | The record, and 1 or 2 reads more when the history is long; then the ids in `ids.dat`, one read for the records from one number to another when the gaps between them are 128 records at most. The table of blocks, in memory, gives the place of each transaction |
-| Unspent outputs of an address | 1, then 2 for each transaction of the page | The same, each transaction once; each output is checked against the output of its transaction. An offset is passed over with no read: the record gives the transaction of each output, and the offset leaves out whole transactions by their counts |
+| Unspent outputs of an address | 1, then 2 for each transaction of the page; from a height, 1 more for each step of a search | The same, each transaction once; each output is checked against the output of its transaction. An offset is passed over with no read: the record gives the transaction of each output, and the offset leaves out whole transactions by their counts. A start at a height or a transaction is found by a search of the unspent outputs, which the record keeps by falling transaction number: none when it falls in the 4,096 bytes that the first read took, else each step reads 256 outputs, 4,096 bytes, and halves the outputs left, 14 steps at most for 2.2 million outputs |
 | Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The scanner kernel checks the bytes of the transaction and hashes them, with nothing decoded, and the id is compared with the id asked |
 | Full transaction by id | 6, then 2 for each spender, and 1 for each run of spenders near each other | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`; then `txs.dat` and the `blk` file for each spender, whose inputs are walked with nothing decoded, and the ids of the spenders in `ids.dat` |
 | Transactions of a block | 3, then the same for each spender outside the block | The block, its undo record, its part of `spenders.dat` |
@@ -2196,6 +2196,7 @@ each measure. Warm: the same run again.
 | Its newest 100 transactions | 4.1 ms | 2.4 ms |
 | Its newest 100 unspent outputs | 3.2 ms | 1.9 ms |
 | Its newest 10,000 unspent outputs | 78 ms | 38 ms |
+| 100 of its unspent outputs from height 800,000 or 950,000, since 2026-12-04 (before: 35 to 37 ms, and 16 to 17 ms) | 1.5 to 1.8 ms | 0.42 to 0.43 ms |
 | Its newest 200,000 transactions | 1.36 s | 1.21 s |
 | Its newest 200,000 unspent outputs | 1.51 s | 1.08 s |
 | All its 1,533,184 unspent outputs | 10.9 s | 10.5 s |
@@ -2891,6 +2892,31 @@ removed were not the cause: in a bare Warp server, the threads moved
 less with 16 clients than with 4 (0.6 moves an answer against 1.0).
 With `-qm` every thread ran on one core, where no edit waits for
 another core.
+
+**The unspent outputs from a height, since 2026-12-04.** A page of
+unspent outputs from a height or a transaction read every unspent output
+of the address to find where the page starts: 35 MB for the 2,227,769
+outputs of the busiest address of testnet4, whose 100 outputs from a
+height took 27 ms, where haskoin-store took 1.1 ms. The record keeps
+the unspent outputs by falling transaction number, so a search finds
+the start (`unspentRank` of `Haskoin.Indexer.Files.Address.Lookup`):
+no read when the start falls in the 4,096 bytes that the lookup of the
+record read, else one read of 256 outputs, 4,096 bytes, for each step,
+which halves the outputs left. The indexer before (b70b74c) and after
+ran on testnet4 near height 164,850, inside 4 cores and 8 GiB, in turn
+A B B A. With 1, 4 and 16 clients that asked 100 outputs of the two
+busy addresses from 100 heights each, the indexer answered 1,942, 2,728
+and 2,826 requests a second instead of 48, 62 and 61, at 1.2 to 1.3 ms
+of processor time an answer instead of 21.5, and stayed under 285 MiB
+resident instead of 703 to 1,131 MiB. One request at a time, 100
+outputs from height 82,356 took 0.73 ms instead of 27.5 for the busiest
+address, and 0.53 ms instead of 7.1 for the second, of 614,804 unspent
+outputs. All answers had the same bytes. A page of 200,000 outputs
+from a height reads 3.2 MB of the list instead of 35 MB, and took 1 to
+4 % less time; the other requests took the time of before, within the
+spread of the runs. On mainnet, 100 outputs of the largest record from
+a height take 0.43 ms instead of 17, and 1.5 to 1.8 ms instead of 35 to
+37 cold ("Measured").
 
 ## The code
 

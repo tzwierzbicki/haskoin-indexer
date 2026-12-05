@@ -32,10 +32,14 @@ module Haskoin.Indexer.Files.Address.Cases
     threeNewer,
     threeNewerBytes,
 
+    -- * An address with 100,000 unspent outputs
+    manyUnspent,
+
     -- * Generated records
     addressDatas,
     histories,
     outputLists,
+    longUnspentDatas,
     joinCases,
 
     -- * The records of a bucket of the first build
@@ -266,6 +270,23 @@ threeNewerBytes =
     ]
     <> BS.replicate 1023 1
 
+-- | An address with 100,000 unspent outputs of 1,000 satoshis: outputs 7
+-- and 8 of the block of transaction 1,000,000 − 3 × N, for N from 0 to
+-- 49,999 (1,000,000 − 3 × 49,999 = 850,003). Its history is these 50,000
+-- transactions. Its outputs take 1.6 MB, far more than a block of a
+-- file: a search among them takes several reads.
+manyUnspent :: AddressData
+manyUnspent =
+  AddressData
+    { key = AddressKey (SBS.pack (replicate 12 0x55)),
+      received = 100000000,
+      history = VU.fromList txs,
+      unspent = VU.fromList [Output tx position 1000 | tx <- txs, position <- [7, 8]],
+      spent = VU.empty
+    }
+  where
+    txs = [1000000, 999997 .. 850003]
+
 -- | Records of a kind of file: a history of a few transactions, or of up
 -- to 3,000, which is three blocks, and outputs in their order. A record
 -- of the base has no spent output.
@@ -293,6 +314,20 @@ outputLists = do
   places <- Set.toList . Set.fromList <$> listOf ((,) <$> choose (0, 50) <*> choose (0, 5))
   amounts <- vectorOf (length places) (choose (0, 2100000000000000))
   pure (VU.fromList [Output tx position amount | ((tx, position), amount) <- zip (sortOn (\(tx, position) -> (Down tx, position)) places) amounts])
+
+-- | Records of the base with 100 to 9,000 unspent outputs: 100 to 3,000
+-- transactions, 1 to 5 numbers apart, with 1 to 3 outputs each. A search
+-- of such a list for a start takes several reads of 256 outputs.
+longUnspentDatas :: Gen AddressData
+longUnspentDatas = do
+  AddressData {key, received, history} <- addressDatas Base
+  count <- chooseInt (100, 3000)
+  txs <- reverse . scanl1 (+) <$> vectorOf count (choose (1, 5))
+  sizes <- vectorOf count (choose (1, 3))
+  amounts <- vectorOf (3 * count) (choose (0, 2100000000000000))
+  let places = [(tx, position) | (tx, size) <- zip txs sizes, position <- [0 .. size - 1]]
+      unspent = VU.fromList [Output tx position amount | ((tx, position), amount) <- zip places amounts]
+  pure AddressData {key, received, history, unspent, spent = VU.empty}
 
 -- | A record of the base and a record of the recent file of the same
 -- address, which a join takes: the recent transactions are above those of

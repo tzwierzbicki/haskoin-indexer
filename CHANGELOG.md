@@ -171,3 +171,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   bounded in `package.yaml`: with 16 clients, 282,000 answers of
   `/health` a second, 35,800 full transactions instead of 18,000, and
   1,799 answers of the sync of a wallet instead of 1,651.
+- A page of unspent outputs from a height or a transaction finds where
+  it starts by a search of a few reads of 4,096 bytes, where it read
+  every unspent output of the address. On testnet4 inside 4 cores, 100
+  unspent outputs of the busiest address from a height take 0.73 ms
+  instead of 27.5 (haskoin-store: 1.1 ms), and 16 clients get 2,826
+  such answers a second instead of 61. On mainnet inside 4 cores and
+  8 GB, 100 unspent outputs of the largest record, 1.5 million outputs,
+  take 0.43 ms instead of 17 when the files are in memory, and 1.5 to
+  1.8 ms instead of 35 to 37 when they are not.

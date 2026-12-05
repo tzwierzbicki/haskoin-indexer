@@ -73,12 +73,19 @@ spec = do
            in counterexample (show (VU.length address.history)) $
                 answer address (\file found -> historyNumbers file found page) === Right expected
     prop "of the unspent outputs is the outputs of the transactions at or below the start, without those to leave out, up to the limit" $
-      forAll (addressDatas Base) $ \address ->
-        forAll (pages 50) $ \page ->
-          let expected = take page.limit (drop page.skip (filter (\output -> atOrBelow page.from output.tx) (VU.toList address.unspent)))
-           in answer address (\file found -> unspentOutputs file found page) === Right expected
+      unspentPages (addressDatas Base)
+    prop "of thousands of unspent outputs is the outputs of the transactions at or below the start, without those to leave out, up to the limit" $
+      unspentPages longUnspentDatas
+  beforeAll (either fail pure (collect . addressStream . pure =<< encodeRecord Base manyUnspent)) onManyUnspent
   where
     atOrBelow from tx = maybe True (tx <=) from
+    -- Pages of the unspent outputs of generated records, with starts up
+    -- to a few above the newest output
+    unspentPages records =
+      forAll records $ \address ->
+        forAll (pages (if VU.null address.unspent then 50 else (VU.head address.unspent).tx)) $ \page ->
+          let expected = take page.limit (drop page.skip (filter (\output -> atOrBelow page.from output.tx) (VU.toList address.unspent)))
+           in answer address (\file found -> unspentOutputs file found page) === Right expected
     -- What a question gives on the file of one record
     answer :: AddressData -> (File Identity -> Found -> Identity (Either String a)) -> Either String a
     answer address question = do
@@ -197,6 +204,19 @@ onThreeBlocks = do
     it "gives the unspent outputs of the transactions at or below a number" $ \(bytes, keys) -> do
       (found, file, _) <- busyAddress bytes keys
       unspentOutputs file found (Page (Just 99991) 1 2) `shouldReturn` Right [Output 99988 6 1000, Output 99986 7 1000]
+    it "finds a start among the outputs that the lookup read with no read" $ \(bytes, keys) -> do
+      (found, file, asked) <- busyAddress bytes keys
+      _ <- unspentOutputs file found (Page (Just 99991) 1 2)
+      asked `shouldReturn` []
+    it "finds a start past the outputs that the lookup read with one read of the others, then one of the page" $ \(bytes, keys) -> do
+      -- The lookup read 4,096 bytes of the record: its start of 26 bytes
+      -- and 254 outputs whole (26 + 254 × 16 = 4,090). The other 146 are
+      -- at byte 3,304 + 254 × 16 = 7,368 of the file, 2,336 bytes; output
+      -- 300, of transaction 100,000 − 2 × 300 = 99,400, at byte
+      -- 3,304 + 300 × 16 = 8,104.
+      (found, file, asked) <- busyAddress bytes keys
+      unspentOutputs file found (Page (Just 99400) 0 2) `shouldReturn` Right [Output 99400 300 1000, Output 99398 301 1000]
+      asked `shouldReturn` [(7368, 2336), (8104, 32)]
     it "gives no output for an address that has none" $ \(bytes, keys) -> do
       Right (Just found) <- pure (runIdentity (findAddress Base keys (bytesFile bytes) (keyOf 100)))
       runIdentity (unspentOutputs (bytesFile bytes) found (newest 10)) `shouldBe` Right []
@@ -205,6 +225,40 @@ onThreeBlocks = do
     it "gives none" $ \(bytes, keys) -> do
       Right (Just found) <- pure (runIdentity (findAddress Base keys (bytesFile bytes) (keyOf 150)))
       runIdentity (spentOutputs (bytesFile bytes) found) `shouldBe` Right []
+
+-- | The tests on a file of one record, of the address with 100,000
+-- unspent outputs of "Haskoin.Indexer.Files.Address.Cases".
+onManyUnspent :: SpecWith (ByteString, FirstKeys)
+onManyUnspent = describe "unspentOutputs of 100,000 outputs, from a start" $ do
+  it "gives the outputs of the transaction at the start, then older ones" $ \(bytes, keys) -> do
+    (found, file, _) <- foundIn bytes keys manyUnspent.key
+    unspentOutputs file found (Page (Just 925000) 0 3) `shouldReturn` Right [Output 925000 7 1000, Output 925000 8 1000, Output 924997 7 1000]
+  it "gives the outputs of the transaction below a start that no transaction has" $ \(bytes, keys) -> do
+    (found, file, _) <- foundIn bytes keys manyUnspent.key
+    unspentOutputs file found (Page (Just 925001) 0 1) `shouldReturn` Right [Output 925000 7 1000]
+  it "leaves out outputs after the start" $ \(bytes, keys) -> do
+    -- The 3 outputs left out are the two of 925,000 and output 7 of
+    -- 924,997 (925,000 − 3)
+    (found, file, _) <- foundIn bytes keys manyUnspent.key
+    unspentOutputs file found (Page (Just 925000) 3 2) `shouldReturn` Right [Output 924997 8 1000, Output 924994 7 1000]
+  it "finds the start with 10 reads of 4,096 bytes at most, then reads the page once" $ \(bytes, keys) -> do
+    -- 100,000 outputs are 391 reads of 256; each step of the search
+    -- halves what is left, and 2^9 = 512 is past 391: 9 steps and the
+    -- last read. The page is 3 outputs of 16 bytes.
+    (found, file, asked) <- foundIn bytes keys manyUnspent.key
+    _ <- unspentOutputs file found (Page (Just 925000) 0 3)
+    sizes <- map snd <$> asked
+    (length sizes <= 11, all (<= 4096) (init sizes), last sizes) `shouldBe` (True, True, 48)
+  it "finds a start above the newest output with no read" $ \(bytes, keys) -> do
+    (found, file, asked) <- foundIn bytes keys manyUnspent.key
+    unspentOutputs file found (Page (Just 2000000) 0 2) `shouldReturn` Right [Output 1000000 7 1000, Output 1000000 8 1000]
+    asked `shouldReturn` []
+  it "gives the oldest outputs for a start at the oldest transaction" $ \(bytes, keys) -> do
+    (found, file, _) <- foundIn bytes keys manyUnspent.key
+    unspentOutputs file found (Page (Just 850003) 0 10) `shouldReturn` Right [Output 850003 7 1000, Output 850003 8 1000]
+  it "gives nothing for a start below the oldest output" $ \(bytes, keys) -> do
+    (found, file, _) <- foundIn bytes keys manyUnspent.key
+    unspentOutputs file found (Page (Just 850002) 0 10) `shouldReturn` Right []
 
 -- | The key of the address with a number: the number in bytes 10 and 11
 -- of 12, so that keys are in the order of the numbers, with room for a
@@ -240,8 +294,13 @@ threeBlocks = collect . addressStream =<< mapM (encodeRecord Base) ([small n | n
 -- | The record of address 150 as a lookup found it, with a file that
 -- counts the reads from then on.
 busyAddress :: ByteString -> FirstKeys -> IO (Found, File IO, IO [(Int, Int)])
-busyAddress bytes keys = do
-  Right (Just found) <- pure (runIdentity (findAddress Base keys (bytesFile bytes) (keyOf 150)))
+busyAddress bytes keys = foundIn bytes keys (keyOf 150)
+
+-- | The record of an address in the bytes of a file as a lookup found
+-- it, with a file that counts the reads from then on.
+foundIn :: ByteString -> FirstKeys -> AddressKey -> IO (Found, File IO, IO [(Int, Int)])
+foundIn bytes keys key = do
+  Right (Just found) <- pure (runIdentity (findAddress Base keys (bytesFile bytes) key))
   (file, asked) <- countedFile bytes
   pure (found, file, asked)
 

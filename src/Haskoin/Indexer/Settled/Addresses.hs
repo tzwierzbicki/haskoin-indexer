@@ -70,7 +70,7 @@ import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Haskoin.Indexer.Files.Address.Join (Totals (..), joinTotals, newestOfBoth)
-import Haskoin.Indexer.Files.Address.Lookup (Found (..), Page (..), findAddress, historyNumbers, newest, spentOutputs, unspentOutputs)
+import Haskoin.Indexer.Files.Address.Lookup (Found (..), Page (..), findAddress, historyNumbers, spentOutputs, unspentOutputs)
 import Haskoin.Indexer.Files.Address.Record (Kind (..), Output (..), Start (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), holdsTx)
 import Haskoin.Indexer.Node.BlockFiles (File)
@@ -211,20 +211,20 @@ newestOutputs newer spent older atLeast = do
 -- transaction may then lack an output that haskoin-store would put in the
 -- page: the whole transaction is taken, and the answer orders and cuts
 -- the outputs as haskoin-store does. When the outputs read end inside a
--- transaction, twice as many are read again: a transaction rarely pays
--- one address hundreds of times.
+-- transaction, twice as many are read again, from a search again when
+-- there is a start: a transaction rarely pays one address hundreds of
+-- times.
 newestIn :: File IO -> Found -> Maybe Word32 -> Int -> Lookup [Output]
-newestIn file found from atLeast = case from of
-  -- From a transaction, the whole list is read in all cases
-  Just _ -> wanted True =<< outputs Page {from, skip = 0, limit = count}
+newestIn file found from atLeast =
   -- One more than asked, which shows whether the last one ends its
   -- transaction
-  Nothing -> grow (if atLeast >= count then count else atLeast + 1)
+  grow (if atLeast >= count then count else atLeast + 1)
   where
     count = found.start.unspentCount
-    outputs page = orDefect AddressFile =<< lift (unspentOutputs file found page)
-    wanted whole got = maybe (grow (min count (2 * length got))) pure (wholeGroups atLeast whole got)
-    grow size = wanted (size >= count) =<< outputs (newest size)
+    outputs size = orDefect AddressFile =<< lift (unspentOutputs file found Page {from, skip = 0, limit = size})
+    -- Fewer outputs than asked are all those from the start
+    wanted size got = maybe (grow (min count (2 * size))) pure (wholeGroups atLeast (size >= count || length got < size) got)
+    grow size = wanted size =<< outputs size
 
 -- | The first outputs of a list, so many of them, with every other output
 -- of the transaction of the last one: see 'settledUnspent'. 'Nothing'

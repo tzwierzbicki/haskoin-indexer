@@ -39,13 +39,15 @@
 --   of the ids that they list, and the unspent outputs by 100 addresses.
 -- * @address KEY@: the questions about the address of an address key, in
 --   hex: its balance, its newest transactions, a page deep in its
---   history, its newest unspent outputs, the largest pages of
+--   history, its newest unspent outputs and a page of them from the same
+--   depth, the largest pages of
 --   haskoin-store, 200,000 items, and all its unspent outputs.
 -- * @time ROUNDS QUESTION@: one question asked ROUNDS times, with the
 --   median and the largest time, alone in its run, so that @+RTS -s@
 --   gives the memory of this question and of the open index: @history
 --   KEY LIMIT@, the newest LIMIT transactions of the address of a key;
---   @unspent KEY LIMIT@, its newest LIMIT unspent outputs; @block
+--   @unspent KEY LIMIT [HEIGHT]@, its newest LIMIT unspent outputs, or
+--   its LIMIT newest at or below a height; @block
 --   HEIGHT@, the block at a height with every id; @full TXID@, a
 --   transaction in full, with the spender of each output.
 -- * @reads pread|mmap COUNT THREADS SEED@: COUNT reads of 4,096 bytes at
@@ -104,7 +106,7 @@ import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (SettledTx (..), readTx)
 import Haskoin.Network.Constants (btc, netByName)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreOutput (..), Transaction (..), TxRef (..))
+import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Util.Marshal (marshalJSON)
 import Data.ByteString.Lazy.Char8 qualified as BL
 import Data.Text qualified as T
@@ -170,7 +172,7 @@ main = do
           line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
     Nothing -> die usage
   where
-    usage = "answers BLOCKS INDEX [--network NAME] [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | time ROUNDS (history KEY LIMIT | unspent KEY LIMIT | block HEIGHT | full TXID) | reads pread|mmap COUNT THREADS SEED)"
+    usage = "answers BLOCKS INDEX [--network NAME] [--cold] [--reads N] [--follow [--best HASH] [--join]] (questions SEED | wallet COUNT USED SEED | address KEY | time ROUNDS (history KEY LIMIT | unspent KEY LIMIT [HEIGHT] | block HEIGHT | full TXID) | reads pread|mmap COUNT THREADS SEED)"
 
 -- | Runs the measures of a mode on the layers of a follower before a
 -- join, again and again while the join runs, and once after it.
@@ -407,6 +409,7 @@ address cold net layers hex = do
         [] -> error "no transaction"
   _ <- measured cold "100 transactions from a block of the history" (orDie (addressTxs layers one (page 100 0 (Just (AtBlock (heightOf middle `div` 2))))))
   _ <- measured cold "newest 100 unspent outputs" (orDie (unspents layers [one] (page 100 0 Nothing)))
+  _ <- measured cold "100 unspent outputs from the same block of the history" (orDie (unspents layers [one] (page 100 0 (Just (AtBlock (heightOf middle `div` 2))))))
   _ <- measured cold "newest 10,000 unspent outputs" (orDie (unspents layers [one] (page 10000 0 Nothing)))
   -- The largest pages that haskoin-store gives: 200,000 items
   refs <- measured cold "newest 200,000 transactions" (orDie (addressTxs layers one (page 200000 0 Nothing)))
@@ -433,11 +436,19 @@ timeQuestion cold net layers rounds question = do
     ["unspent", hex, limit] -> do
       one <- addressOfKey hex
       again ("newest " <> limit <> " unspent outputs") (orDie (unspents layers [one] (page (read limit))) >>= evaluate . force . length)
+    ["unspent", hex, limit, height] -> do
+      one <- addressOfKey hex
+      let from = Limits {limit = read limit, offset = 0, start = Just (AtBlock (read height))}
+          heights = map (\output -> case output.block of BlockRef {height = at} -> at; MemRef _ -> 0)
+      -- Which outputs the page holds, so that a start can be chosen
+      given <- heights <$> orDie (unspents layers [one] from)
+      printf "%d outputs, at heights %s\n" (length given) (if null given then "-" else show (maximum given) <> " to " <> show (minimum given))
+      again (limit <> " unspent outputs from height " <> height) (orDie (unspents layers [one] from) >>= evaluate . force . length)
     ["block", height] -> again ("block " <> height <> " with every id") (orDie (blocksAtHeights layers EveryTx [read height]) >>= evaluate . force . map (length . (.txs)))
     ["full", hex] -> do
       txid <- maybe (die "an id is 64 hex digits") pure (hexToTxHash (T.pack hex))
       again "the transaction in full" (orDie (transactions layers [txid]) >>= evaluate . force . map (length . (.outputs)))
-    _ -> die "a question is history KEY LIMIT, unspent KEY LIMIT, block HEIGHT or full TXID"
+    _ -> die "a question is history KEY LIMIT, unspent KEY LIMIT [HEIGHT], block HEIGHT or full TXID"
 
 -- | An address key from its 24 hex digits.
 keyFromHex :: String -> Maybe AddressKey

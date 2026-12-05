@@ -56,6 +56,21 @@
 -- |                                              | they are past the |
 -- |                                              | first 4,096 bytes |
 -- +----------------------------------------------+-------------------+
+-- | Unspent outputs from a transaction           | 1, then 1 for     |
+-- |                                              | each step of a    |
+-- |                                              | search past the   |
+-- |                                              | first 4,096 bytes,|
+-- |                                              | and 1 for the     |
+-- |                                              | outputs           |
+-- +----------------------------------------------+-------------------+
+--
+-- The unspent outputs from a transaction are found by a search of the
+-- list, which is by falling transaction number: each step reads 256
+-- outputs, 4,096 bytes, in the middle of the outputs left, and halves
+-- them. The 2.2 million unspent outputs of the busiest address of
+-- testnet4 take 14 steps at most, where a read of the whole list took
+-- 35 MB. A step of 16 bytes would take 8 steps more, at the same cost
+-- each: a read of the disk costs its call more than its bytes.
 --
 -- A read of the newest transactions asks for the most bytes that their
 -- blocks can take, 5,119 for each block, and not for their true size,
@@ -73,13 +88,14 @@ module Haskoin.Indexer.Files.Address.Lookup
     pageOf,
     historyNumbers,
     unspentOutputs,
+    unspentRank,
     spentOutputs,
   )
 where
 
 import Control.Monad (when)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT, except, runExceptT, throwE)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
@@ -165,18 +181,58 @@ part file found from size
 
 -- | The unspent outputs of a record that a page wants, newest first.
 --
--- Without a start, the outputs are at a place that is computed, and one
--- read takes them and no other. With a start, the whole list is read.
+-- The outputs are at a place that is computed, and one read takes them
+-- and no other. With a start, 'unspentRank' first finds where the
+-- outputs at or below it begin.
 unspentOutputs :: (Monad m) => File m -> Found -> Page -> m (Either String [Output])
-unspentOutputs file found page = runExceptT $ case page.from of
-  Nothing -> do
-    let first = min count (max 0 page.skip)
-        wanted = min (count - first) (max 0 page.limit)
-    outputs (found.start.unspentAt + outputSize * first) wanted
-  Just _ -> pageOf page (\output -> output.tx) <$> outputs found.start.unspentAt count
+unspentOutputs file found page = runExceptT $ do
+  newer <- maybe (pure 0) (ExceptT . unspentRank file found) page.from
+  let first = newer + min (count - newer) (max 0 page.skip)
+      wanted = min (count - first) (max 0 page.limit)
+  outputsAt file found first wanted
   where
     count = found.start.unspentCount
-    outputs at wanted = VU.toList <$> (except . decodeOutputs =<< part file found at (outputSize * wanted))
+
+-- | How many unspent outputs of a record are of transactions above a
+-- number: the rank of the first output at or below it.
+--
+-- The outputs that the lookup read are tried first, at no cost: they
+-- answer a start at a recent transaction. Else a search halves the
+-- outputs left at each step, with one read of 256 outputs in their
+-- middle: see the head of the module.
+unspentRank :: (Monad m) => File m -> Found -> Word32 -> m (Either String Int)
+unspentRank file found top = runExceptT $ do
+  first <- numbersAt 0 held
+  if held == count || any (<= top) first
+    then pure (newer first)
+    else narrow held count
+  where
+    count = found.start.unspentCount
+    -- How many outputs the bytes that the lookup read hold whole
+    held = max 0 (min count ((BS.length found.loaded - found.start.unspentAt) `div` outputSize))
+    -- The rank is between low and high: the outputs below low are of
+    -- transactions above top, and those from high on are not
+    narrow low high
+      | high - low <= window = (low +) . newer <$> numbersAt low (high - low)
+      | otherwise = step . newer =<< numbersAt middle window
+      where
+        middle = low + (high - low - window) `div` 2
+        -- The outputs read are all above top, or none is, or the rank is
+        -- among them
+        step above
+          | above == window = narrow (middle + window) high
+          | above == 0 = narrow low middle
+          | otherwise = pure (middle + above)
+    window = blockSize `div` outputSize
+    newer = length . takeWhile (> top)
+    numbersAt rank size = map (\output -> output.tx) <$> outputsAt file found rank size
+
+-- | Unspent outputs of a record, from a rank, this many: with one read
+-- at most, and none when there are none.
+outputsAt :: (Monad m) => File m -> Found -> Int -> Int -> ExceptT String m [Output]
+outputsAt _ _ _ 0 = pure []
+outputsAt file found rank size =
+  VU.toList <$> (except . decodeOutputs =<< part file found (found.start.unspentAt + outputSize * rank) (outputSize * size))
 
 -- | The outputs of the base record that a record of the recent file says
 -- are now spent, in the order of the unspent outputs. None in a record

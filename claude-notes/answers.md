@@ -80,6 +80,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   binary is `$(stack path --dist-dir)/build/answers/answers`.
 - `answers ... time ROUNDS QUESTION` asks one question alone (a page, a
   block with its ids, a transaction in full), for `+RTS -s` of it.
+- Its KEY is the first 12 bytes of the SHA-256 of the output script, in
+  hex. Busy keys: mainnet `a51e12c0be17fb8a659556b5` (the largest record,
+  1.5 million unspent outputs), testnet4 `86be243a567dfeb71f040547`
+  (`tb1p0nh8s5ap…`, 2.2 million).
 - Cold runs raise the load to 8 to 10: the threads of the encrypted
   drive (`kcryptd`), not another program.
 - `--cold` drops the pages of the index and of the node's files with

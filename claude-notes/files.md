@@ -60,3 +60,7 @@ What to know before work on a file of the index or on the modules of
 - Hand-written address records are in `test/.../Files/Address/Cases.hs`.
 - `test/Haskoin/Indexer/CountedFile.hs` is a file that counts its reads:
   use it to pin the cost of a lookup.
+- The outputs of `addressDatas` (fewer than 100) all fit in the 4,096 bytes
+  that `findAddress` reads: a lookup of them never reads the list. A test
+  that must reach the reads of `unspentRank` takes `longUnspentDatas` or
+  `manyUnspent` of `Cases`.

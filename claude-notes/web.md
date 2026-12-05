@@ -77,8 +77,7 @@ haskoin-store", and "The calls of the program" in "Following the chain".
 
 ## Load against haskoin-store
 
-- `store_load.c` loads a server, `store_load.py` runs the series, and
-  `load_report.py` makes a report's tables and charts: their heads say how.
+- `store_load.c`, `store_load.py` (series), `load_report.py`: heads say how.
 - A knee past as many clients as cores, even on `/health`: time-manager
   0.3 in the binary (`strings` shows it), or a `registerDelay` a request.
 - haskoin-store answers 429 in 0.1 ms past about 112 long requests at
@@ -89,8 +88,9 @@ haskoin-store", and "The calls of the program" in "Following the chain".
   thread ever seen in `/proc/PID/task`, keeping the counts of the ended.
 - `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace
   only of a child: start the indexer under `strace -f -c`.
-- No chart preview in Chromium during a series: it took 0.5 cores.
-  Snap's Chromium reads no hidden folder: use `~/snap/chromium/common`.
+- Charts open in Chromium from `~/snap/chromium/common`, never in a series.
+- `/health` at 250,000 a second grows the resident memory 20 MB/s, freed
+  once idle: Warp's receive buffers are malloc'd, freed at major GCs only.
 
 ## The JSON of the answers
 
