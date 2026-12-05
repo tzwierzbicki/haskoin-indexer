@@ -23,7 +23,8 @@
 -- the 7 to 8 MB of the transactions of a block, and 0.46 s for 200,000
 -- unspent outputs, most of it for the text of the addresses
 -- ("Haskoin.Indexer.Web.AddressText"). The encoders of this module take
--- 8 ms and 84 ms (@architecture.md@, "Through HTTP").
+-- 8 ms and 84 ms, and 23 ms for the unspent outputs since 2026-12-05
+-- (@architecture.md@, "Through HTTP").
 --
 -- == The design
 --
@@ -35,7 +36,15 @@
 -- of CashAddr, which JSON writes as they are. The numbers are the decimal writers of bytestring,
 -- which aeson uses too. An id is written in hex from its bytes, in
 -- reverse, as haskoin-core writes it; a script in hex as bytestring
--- writes it.
+-- writes it. The unspent outputs of one address in a row share the
+-- string of their address, made once ('unspentsJson').
+--
+-- Each field is a step of the 'Builder', which checks the room left in
+-- the buffer. The fields of an object written as one step instead, after
+-- one check of the room for them all, were tried for the transactions
+-- and rejected (2026-12-05): they allocated 14% less but took 10 to 20%
+-- longer. A transaction of testnet4 took 3.0 µs, of which 1.1 µs for the
+-- text of its addresses.
 --
 -- The tests compare each encoder with the encoder of haskoin-store-data
 -- on generated values, and the routes with a real haskoin-store
@@ -62,7 +71,7 @@ import Data.Maybe (isJust)
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..), headerHash)
 import Haskoin.Crypto.Hash (Hash256 (..))
-import Haskoin.Indexer.Web.AddressText (addressJson)
+import Haskoin.Indexer.Web.AddressText (addressJson, addressJsonBytes)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..), scriptTokens)
 import Haskoin.Transaction.Common (OutPoint (..), TxHash (..))
@@ -237,10 +246,42 @@ txRefsJson :: [TxRef] -> Builder
 txRefsJson = listJson $ \r -> lit "{\"txid\":" <> txHashJson r.txid <> lit ",\"block\":" <> blockRefJson r.block <> lit "}"
 
 -- | Unspent outputs, as @\/address\/unspent@ gives them.
+--
+-- The outputs come by block, so that those of one address are often in
+-- a row, and a page of one address is one row. The string of the address
+-- of a row is made once ('addressJsonBytes') and copied into each of its
+-- outputs: the text of an address takes 0.23 µs in Bech32 and 0.36 µs in
+-- Base58, more than half the time of a page of one address before. An
+-- output whose next output has another address writes its address
+-- straight into the buffer, as before: a page of many addresses pays
+-- only the comparison of each address with the next.
+--
+-- Rejected on 2026-12-05, as slower on a page of many addresses
+-- (@architecture.md@, "The JSON of the indexer"): a grouping of the list
+-- into rows (@groupWith@), which allocated for each output, and a cache
+-- of the previous address alone, which made the bytes of every new one.
 unspentsJson :: Network -> [Unspent] -> Builder
-unspentsJson network = listJson $ \u ->
+unspentsJson network = listJson id . outputs
+  where
+    outputs = \case
+      [] -> []
+      u : rest
+        | sameAsNext u rest -> row (madeOnce u.address) u.address (u : rest)
+        | otherwise -> unspentJson network (maybeAddressJson network u.address) u : outputs rest
+    sameAsNext u = \case
+      v : _ -> v.address == u.address
+      [] -> False
+    -- The outputs of a row, with the string of their address made once
+    row made address = \case
+      u : rest | u.address == address -> unspentJson network made u : row made address rest
+      others -> outputs others
+    madeOnce = maybe (lit "null") (\a -> let bytes = addressJsonBytes network a in byteString bytes)
+
+-- | An unspent output, with the JSON of its address.
+unspentJson :: Network -> Builder -> Unspent -> Builder
+unspentJson network address u =
   lit "{\"address\":"
-    <> maybeAddressJson network u.address
+    <> address
     <> lit ",\"block\":"
     <> blockRefJson u.block
     <> lit ",\"txid\":"

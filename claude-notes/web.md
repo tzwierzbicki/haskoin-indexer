@@ -110,9 +110,11 @@ A trial of `hw` against the indexer: `hw.md`.
 
 ## The JSON of the answers
 
-- A literal of a `Builder` (`OverloadedStrings`) goes through `cstring`
-  of bytestring, one byte and one check at a time. `byteString` of a
-  literal of a `ByteString` (`lit` in `Web.Json`) wrote objects 2.4
-  times as fast; a list of hashes was 3.7 times as fast with `char7`.
+- A literal of a `Builder` (`OverloadedStrings`) writes one byte at a
+  time: `lit` (`byteString` of a `ByteString`) in `Web.Json` wrote objects
+  2.4 times as fast, and `char7` a list of hashes 3.7 times.
+- Slower (2026-12-05): the fields of an object as one step of a builder
+  (`ensureFree` and pokes), 10-20% for a transaction; `groupWith` over a
+  page of unspent outputs, 11-17%. Find rows by comparing with the next.
 - A property of `JsonSpec` whose values hold lists of lists made with
   `listOf` took 134 s: `fewOf` of `StoreValues` bounds each list to 6.

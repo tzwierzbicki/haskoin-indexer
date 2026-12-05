@@ -39,6 +39,8 @@
 --
 -- On the 20,476 addresses of 6 blocks of mainnet, a text took 0.36 µs in
 -- Base58 and 0.23 µs in Bech32, against 1.6 µs with haskoin-core.
+-- 'addressJsonBytes' writes the same bytes into a string of their own,
+-- for an answer that names one address many times.
 --
 -- Every other case is the text of haskoin-core: CashAddr, an address
 -- that a network has no text for, a human-readable part that is not in
@@ -49,6 +51,7 @@
 module Haskoin.Indexer.Web.AddressText
   ( addressText,
     addressJson,
+    addressJsonBytes,
   )
 where
 
@@ -58,7 +61,8 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString)
 import Data.ByteString.Builder.Prim (primBounded)
-import Data.ByteString.Builder.Prim.Internal (BoundedPrim, boundedPrim)
+import Data.ByteString.Builder.Prim.Internal (BoundedPrim, boundedPrim, runB, sizeBound)
+import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Lazy qualified as L
 import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as SBS
@@ -68,7 +72,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Alloc (allocaBytes)
-import Foreign.Ptr (Ptr, plusPtr)
+import Foreign.Ptr (Ptr, minusPtr, plusPtr)
 import Foreign.Storable (peekElemOff, pokeByteOff, pokeElemOff)
 import Haskoin.Address (Address (..), addrToText)
 import Haskoin.Crypto.Hash (Hash160 (..), Hash256 (..))
@@ -93,7 +97,24 @@ addressText network address = case formOf network address of
 addressJson :: Network -> Address -> Builder
 addressJson network address = case formOf network address of
   Written form -> primBounded (formPrim True) form
-  Other -> "\"" <> byteString (encodeUtf8 (fromMaybe (error missing) (addrToText network address))) <> "\""
+  Other -> byteString (haskoinJson network address)
+
+-- | The string of 'addressJson' as bytes of its own, to make once and copy
+-- into each place that names the address. The bytes are written straight
+-- into a string of the most that they take, which is then cut to their
+-- length: no buffer of a 'Builder'.
+addressJsonBytes :: Network -> Address -> ByteString
+addressJsonBytes network address = case formOf network address of
+  Written form -> BI.unsafeCreateUptoN (sizeBound prim) $ \start -> (`minusPtr` start) <$> runB prim form start
+  Other -> haskoinJson network address
+  where
+    prim = formPrim True
+
+-- | The text of haskoin-core between quotes, for an address that this
+-- module does not write: an 'error' for an address without text on its
+-- network.
+haskoinJson :: Network -> Address -> ByteString
+haskoinJson network address = "\"" <> encodeUtf8 (fromMaybe (error missing) (addrToText network address)) <> "\""
   where
     missing = "Address " <> show address <> " has no text form on network " <> network.name
 

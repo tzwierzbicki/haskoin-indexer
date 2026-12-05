@@ -6,6 +6,7 @@
 module Haskoin.Indexer.Web.AddressTextSpec (spec) where
 
 import Control.Exception (ErrorCall, evaluate, try)
+import Data.ByteString (ByteString)
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as L
 import Data.Either (isLeft)
@@ -17,12 +18,12 @@ import Haskoin.Address (Address, addrToText, pubKeyAddress, script32Address, scr
 import Haskoin.Crypto.Hash (Hash160, Hash256)
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.StoreValues (leadingZeros, networks)
-import Haskoin.Indexer.Web.AddressText (addressJson, addressText)
+import Haskoin.Indexer.Web.AddressText (addressJson, addressJsonBytes, addressText)
 import Haskoin.Network.Constants (bch, bchTest4, btc, btcRegTest, btcTest4)
 import Haskoin.Util.Arbitrary.Address (arbitraryBitcoinAddress, arbitraryBitcoinCashAddress)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
-import Test.QuickCheck (Gen, elements, forAll, oneof, (===))
+import Test.QuickCheck (Gen, discard, elements, forAll, oneof, (===))
 
 spec :: Spec
 spec = do
@@ -68,6 +69,20 @@ spec = do
     it "fails for an address that the network has no text for, as haskoin-core does" $ do
       written <- try (evaluate (L.length (toLazyByteString (addressJson bch (witnessPubKeyAddress hash20)))))
       isLeft (written :: Either ErrorCall Int64) `shouldBe` True
+
+  describe "addressJsonBytes" $ do
+    it "writes an address in Base58 between quotes" $
+      addressJsonBytes btc (pubKeyAddress hash20) `shouldBe` "\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\""
+    it "writes the CashAddr of haskoin-core between quotes" $
+      addressJsonBytes bchTest4 (pubKeyAddress hash20) `shouldBe` "\"bchtest:qpm2qsznhks23z7629mms6s4cwef74vcwvqcw003ap\""
+    it "fails for an address that the network has no text for, as haskoin-core does" $ do
+      written <- try (evaluate (addressJsonBytes bch (witnessPubKeyAddress hash20)))
+      isLeft (written :: Either ErrorCall ByteString) `shouldBe` True
+    modifyMaxSuccess (const 5000) . prop "gives the text of haskoin-core between quotes for any address that has one" $
+      forAll ((,) <$> elements networks <*> anyAddress) $ \(network, address) ->
+        case addrToText network address of
+          Nothing -> discard
+          Just text -> addressJsonBytes network address === "\"" <> encodeUtf8 text <> "\""
   where
     -- The hashes of the tests of haskoin-core: the second is the SHA-256
     -- behind the P2WSH vector of BIP 173

@@ -211,3 +211,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   testnet4 inside 4 cores, 100 raw transactions take 26 % less processor
   time, and 16 clients get 2,385 such answers a second instead of 1,768;
   one full transaction and 100 take 3 to 5 % less.
+- The unspent outputs of one address in a row share the text of their
+  address, written once, where each wrote it again. On testnet4 inside
+  4 cores, a page of 200,000 unspent outputs of one address takes 0.15 s
+  instead of 0.20 with one client, and 16 to 20 % less processor time;
+  a page of 100 of them from a height takes 10 to 13 % less, and 4
+  clients get 18,261 such answers a second instead of 16,544. On
+  mainnet, the JSON of the 200,000 unspent outputs of an address in
+  Base58 takes 23 ms instead of 72.

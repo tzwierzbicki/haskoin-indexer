@@ -2551,6 +2551,24 @@ program that runs both in turn:
 | 200,000 transactions of the same address: 23 MB | 39 ms | 11 ms |
 | 100 blocks with the ids of their transactions: 8 MB | 4.7 ms | 4.7 ms |
 
+Since 2026-12-05 the unspent outputs of one address in a row share the
+string of their address, made once, where each wrote it again. In a
+program of the same kind, warm, on 2026-12-05, the 200,000 unspent
+outputs of `1HckjUpRGcrrRAtFaaCAUaGjsPx9oYmLaZ` took 23 ms instead of
+70 to 74, and allocated 261 MB instead of 502; on testnet4, 200,000
+outputs of one address took 29 ms instead of 73 to 74. A page whose
+address changes from one output to the next pays the comparison of each
+address with the next: 200,000 outputs of 2,000 transactions in turn
+took 1.5 to 5.5% longer, 5 to 15 ns an output, in runs where two copies
+of one writer differed by up to 7%. Two other ways were slower
+on such a page: a grouping of the list into rows, by 11 to 17%, and a
+cache of the previous address alone, by 2 to 7%. Through HTTP on
+testnet4 inside 4 cores, against the server before the change (A B B A,
+2026-12-05), a page of 200,000 unspent outputs of one address took
+152 ms instead of 202 at the median with one client, and 16 to 20% less
+processor time; a page of 100 of them from a height 10 to 13% less; the
+unspent outputs of 100 addresses 1.5 to 2.2% less.
+
 Through HTTP, a server of the routes on the settled files alone (a
 program of the measure, with no follower, so that no fold changes the
 index between runs) asked the questions of `bench/http_load.py` with

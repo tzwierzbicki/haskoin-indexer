@@ -20,6 +20,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Lazy qualified as L
 import Data.Serialize (decode)
+import Data.Word (Word32)
 import Haskoin.Address (Address, pubKeyAddress)
 import Haskoin.Block.Common (BlockHeader (..))
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
@@ -67,6 +68,18 @@ spec = do
     it "writes the largest amount, 2^64 - 1, in full, and null for a script without an address" $
       json (unspentsJson btc [Unspent {block = MemRef 0, outpoint = OutPoint (txHash "d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1") 0, value = maxBound, script = "", address = Nothing}])
         `shouldBe` "[{\"address\":null,\"block\":{\"mempool\":0},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":0,\"pkscript\":\"\",\"value\":18446744073709551615}]"
+    it "writes the address in each of several outputs of one address in a row" $
+      json (unspentsJson btc [toP2pkh 0, toP2pkh 1])
+        `shouldBe` "[{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":0,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000},{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":1,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000}]"
+    it "writes null in each of several outputs without an address in a row" $
+      json (unspentsJson btc [withoutAddress 0, withoutAddress 1])
+        `shouldBe` "[{\"address\":null,\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":0,\"pkscript\":\"6a0161\",\"value\":5000},{\"address\":null,\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":1,\"pkscript\":\"6a0161\",\"value\":5000}]"
+    it "writes the address of each output when the address changes from one output to the next" $
+      json (unspentsJson btc [toP2pkh 0, withoutAddress 1, toP2pkh 2])
+        `shouldBe` "[{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":0,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000},{\"address\":null,\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":1,\"pkscript\":\"6a0161\",\"value\":5000},{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":2,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000}]"
+    it "writes null for an output without an address after a row of outputs of one address" $
+      json (unspentsJson btc [toP2pkh 0, toP2pkh 1, withoutAddress 2])
+        `shouldBe` "[{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":0,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000},{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":1,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000},{\"address\":null,\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":2,\"pkscript\":\"6a0161\",\"value\":5000}]"
     sameAsStore "list . marshalEncoding" unspentOf unspentsJson (list . marshalEncoding)
 
   describe "txRefsJson" $ do
@@ -180,6 +193,16 @@ spent = StoreOutput {value = 5000, script = p2pkhScript, spender = Just (Spender
 -- | An output of OP_RETURN with the byte 61.
 opReturn :: StoreOutput
 opReturn = StoreOutput {value = 0, script = hex "6a0161", spender = Nothing, address = Nothing}
+
+-- | An output of 5,000 satoshis to 'p2pkh', at an index of a transaction
+-- of block 209.
+toP2pkh :: Word32 -> Unspent
+toP2pkh index = Unspent {block = BlockRef 209 1, outpoint = OutPoint (txHash "d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1") index, value = 5000, script = p2pkhScript, address = Just p2pkh}
+
+-- | An output of 5,000 satoshis of OP_RETURN, which has no address, at an
+-- index of the same transaction.
+withoutAddress :: Word32 -> Unspent
+withoutAddress index = Unspent {block = BlockRef 209 1, outpoint = OutPoint (txHash "d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1") index, value = 5000, script = hex "6a0161", address = Nothing}
 
 -- | The address of the tests of haskoin-core, and its script.
 p2pkh :: Address
