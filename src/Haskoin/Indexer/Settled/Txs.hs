@@ -102,6 +102,7 @@ module Haskoin.Indexer.Settled.Txs
 
     -- * Ids and places by number
     idsOf,
+    inChain,
     placesOf,
     nearRuns,
 
@@ -330,10 +331,15 @@ findWith readAt idOf confirmed txid = firstOf =<< confirmed.txids (idPrefix txid
 -- the reads run several at once.
 idsOf :: Confirmed -> IndexFile -> [Word32] -> Lookup [TxHash]
 idsOf confirmed source numbers = do
-  case filter (>= confirmed.txCount) numbers of
-    beyond : _ -> defect source (printf "it names transaction %d, and the chain has %d" beyond confirmed.txCount)
-    [] -> pure ()
+  inChain confirmed source numbers
   concat <$> inParallel confirmed.index confirmed.ids (nearRuns numbers)
+
+-- | Nothing when every number is one of a transaction of the chain, and
+-- else a defect of the file that gave the numbers.
+inChain :: Confirmed -> IndexFile -> [Word32] -> Lookup ()
+inChain confirmed source numbers = case filter (>= confirmed.txCount) numbers of
+  beyond : _ -> defect source (printf "it names transaction %d, and the chain has %d" beyond confirmed.txCount)
+  [] -> pure ()
 
 -- | The numbers of a list cut into runs, each read with one read of the
 -- table of ids, in the order of the list: a number joins the run of the

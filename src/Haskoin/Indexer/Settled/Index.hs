@@ -657,19 +657,22 @@ together one other = ExceptT $ do
     both (a, b) = (,) <$> a <*> b
 
 -- | Two lookups about a count of transactions: 'together' for a few, and
--- for many, two at once, each on a thread of its own.
+-- for many, two at once, each on a thread of its own. The parts of a
+-- block of many transactions use it: its transactions, its undo data and
+-- its spenders.
 --
 -- 'together' runs two parts whose bytes are in memory one after the
 -- other, in the thread of the caller: for parts of tens of microseconds,
 -- a thread costs more than it gains. Parts about many transactions take
--- milliseconds each: the places of a page of 200,000 transactions are
--- worked out while their ids are read. On testnet4 inside 4 cores
--- (2026-12-05), such pages of two addresses took 66.6 and 69.4 ms with
--- their parts one after the other; 60.8 and 69.3 ms at once, with the
--- first part in the thread of the caller; 56.5 and 61.4 ms with each
--- part on a thread of its own, as before the attempts from memory; and
--- 54.3 to 60.5 ms before the attempts. Why the thread of the caller is
--- slower for the first part was not found.
+-- milliseconds each. On testnet4 inside 4 cores (2026-12-05), the ids and
+-- the places of pages of 200,000 transactions of two addresses took 66.6
+-- and 69.4 ms with the parts one after the other; 60.8 and 69.3 ms at
+-- once, with the first part in the thread of the caller; 56.5 and 61.4
+-- ms with each part on a thread of its own, as before the attempts from
+-- memory. Why the thread of the caller is slower for the first part was
+-- not found. Such a page now works out its parts run by run, faster
+-- still, and light questions beside it wait less
+-- ('Haskoin.Indexer.Settled.Addresses.txRefs').
 togetherFor :: Int -> Lookup a -> Lookup b -> Lookup (a, b)
 togetherFor count one other
   | count > manyTransactions = ExceptT (both <$> concurrently (runLookup one) (runLookup other))

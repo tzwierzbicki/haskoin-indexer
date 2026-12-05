@@ -2393,8 +2393,9 @@ first part stops at its first read, and the parts then run as they did.
 A lone item, such as the one transaction of a question, runs once, with
 no attempt: it has no other part to wait with. Two halves about more
 than 1,000 transactions, which take milliseconds each, still run at
-once on two threads (`togetherFor`): the ids and the places of a page
-of an address, and a block, its undo data and its spenders. The system
+once on two threads (`togetherFor`): a block, its undo data and its
+spenders. A page of an address reads its ids and works out its places
+run by run ("A page run by run"). The system
 cannot say on tmpfs, which holds its files in memory, and on file
 systems that refuse such reads: tmpfs is read as memory, and the others
 as a drive.
@@ -2427,13 +2428,14 @@ addresses 1,527 and 2,562 with 1 and 16; their unspent outputs 293 and
 527; the sync 1,828 and 2,412 with 1 and 64; the newest transactions of
 an address 13,851 and 36,962 with 1 and 16. Beside the pages of 200,000
 transactions, the light requests of the final program had a median of
-3.2 to 4.4 ms, not 1.2 to 1.7: the halves at once of `togetherFor` keep
-every core busy ("A huge question on a thread of its own"). One
-question at a time, a
-page of the 200,000 newest transactions of an address still takes
+3.2 to 4.4 ms, not 1.2 to 1.7: the halves at once of `togetherFor` kept
+every core busy, until a page worked run by run ("A page run by run").
+One question at a time, a
+page of the 200,000 newest transactions of an address then took
 longer than before: 61.4 ms against 56.6 for the busiest address of
 testnet4, and 56.5 against 54.3 for another, where a page of 200,000
-unspent outputs takes 187 ms against 202, and 175 against 181. On
+unspent outputs took 187 ms against 202, and 175 against 181. Run by
+run, such a page of transactions takes 48 to 49 ms. On
 mainnet inside 4 cores and 8 GB, with the benchmark `answers`, 64
 clients got 10,305 to 10,824 single transactions a second instead of
 4,752 to 4,946 warm (the final program 10,028 to 10,118 against 5,047
@@ -3176,10 +3178,61 @@ transaction did not change. Alone, a page of 200,000 transactions took
 outputs 137 to 139 ms against 141 to 142, measured with the heavy
 questions on their own threads too, which run a huge one the same way.
 
-Without the halves of `togetherFor` at once, the median of the mix was
-1.2 to 2.0 ms against 3.4 to 3.7, its 99th percentile the same, but a
-page of 200,000 transactions alone took 68 to 70 ms instead of 60, and
-74 instead of 65 beside the light requests: not kept.
+**A page run by run, since 2026-12-05.** The thread of its own did not
+free the light requests of the mix: there two or eight clients ask
+pages of 200,000 transactions back to back, and a page read its ids on
+every core while it worked out its places on one more thread, at once
+(`togetherFor`). Now a page cuts its numbers into runs of near
+numbers, as the reads of its ids did, and each run reads its ids and
+works out its places on the threads of `inParallel` (`txRefs` of
+`Haskoin.Indexer.Settled.Addresses`): the threads of a page share all
+its work, from one counter, and end together, where the thread of the
+places ran on beside the others. Why the light requests then wait less
+was not measured: the threads of `inParallel` live as long as the page
+too.
+
+Against faa1f3f, in turn A B B A, on testnet4 inside 4 cores, warm
+(2026-12-05): in the mix, light requests had a median of 1.2 to 1.5 ms
+with 2 clients of pages against 3.2 to 3.4, and 1.5 against 3.1 to 3.5
+with 8, a 99th percentile of 27 to 29 ms against 32 to 33; a page of
+200,000 transactions alone took 47.6 to 48.8 ms against 60.8 to 62.7, and
+gave the same bytes. A page of 200,000 unspent outputs took 140 to 142 ms
+against 142 to 143; 100 full transactions and the sync, with 1, 4 and
+16 clients, got as many answers a second, within 1 %. On mainnet inside
+4 cores, with the benchmark `answers`, the page of the 200,000 newest
+transactions of an address with 1.5 million unspent outputs took 66.0
+to 66.5 ms against 85.9 to 86.8 warm, and 182 to 200 against 201 to
+203 cold. On testnet4, such a page allocates as many bytes, 2,096 a
+transaction against 2,116, and the collector copies 343 against 613.
+With 1,000 light requests a second beside 4 clients that ask such pages
+at 20 a second, light requests had a median of 0.63 to 0.67 ms against
+1.33 to 1.43, and a 99th percentile of 17.6 to 17.7 ms against 23.6 to
+24.4; the server used 44 to 45 s of processor time against 59. Beside 1
+client at 14 pages a second, the median was 0.29 to 0.31 ms against
+0.36 to 0.46, the 90th percentile 10.7 to 10.8 ms against 9.5 to 10.1,
+and the processor time 32 s against 42 to 44. With pages back to back,
+the clients got 18 to 24 % more pages, and the light requests beside
+them had a median of 4.9 ms against 4.0 with 4 clients, and 0.54
+against 0.44 with 1, in one run each.
+
+Four other ways were measured, on the mix and alone. Each kept the
+halves at once, or ran them one after the other.
+
+| Way | Mix, 2 clients | Mix, 8 clients | Page of transactions alone | Page of unspent outputs alone |
+|---|---|---|---|---|
+| A huge question on 2 threads of 4, its share of the turns | 3.3 to 3.5 against 2.8 to 3.1 | 3.3 to 3.5 against 3.3 | 58.9 to 59.1 against 59.2 to 60.1 | 152 to 154 against 137 to 140 |
+| Its first pass from memory on 1 thread, the halves at once | 2.1 to 2.4 against 3.5 to 3.7 | 2.9 to 3.3 against 3.3 to 3.5 | 62.0 to 62.4 against 59.9 to 60.4 | 164 to 167 against 143 to 144 |
+| The ids, then the places on every core | 1.2 to 1.7 against 3.3 to 3.6 | 1.5 to 1.8 against 3.3 to 3.5 | 66.3 to 67.4 against 60.1 to 61.6 | the same |
+| The same on 2 threads | 1.0 against 3.3 to 3.8 | 1.4 against 3.0 to 4.5 | 72.2 to 72.3 against 59.9 to 60.1 | not measured |
+
+The mix in medians of ms, a page alone in ms, each way against the
+program of faa1f3f, but the second, against d7b3b10 with a huge question
+on a thread of its own. A bound on the threads of a huge question, as
+many as its turns give it cores, freed no core for the light requests
+and slowed the pages of unspent outputs, which need every core. The halves one after the other freed cores, but each
+page then took longer alone. Without the halves at once, on the binary
+of d7b3b10, the mix was 1.2 to 2.0 ms against 3.4 to 3.7, and a page
+alone 68 to 70 ms against 60.
 
 **The unspent outputs from a height, since 2026-12-04.** A page of
 unspent outputs from a height or a transaction read every unspent output

@@ -86,7 +86,7 @@ import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..))
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Txs (idsOf, nearRuns, placesOf)
+import Haskoin.Indexer.Settled.Txs (inChain, nearRuns, placesOf)
 import Haskoin.Address (scriptToAddressBS)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..), Unspent (..))
@@ -132,17 +132,33 @@ settledHistory index records = newestOfBoth (pageIn index.addresses.recent recor
 -- | Transactions by their numbers, each by its id and its place in the
 -- chain, in the order of the numbers. The place comes from the table of
 -- blocks, in memory, and the id from the table of ids: no transaction is
--- read, and none is hashed ('idsOf'). The places are worked out on one
--- thread while the ids are read on others: for the 200,000 newest
--- transactions of the largest record of mainnet, on 4 cores and warm,
--- 73 to 76 ms, against 93 to 99 ms one after the other. Each transaction
--- was read from the node's files and hashed before the table of ids: 1.16
--- s.
+-- read, and none is hashed. Each transaction was read from the node's
+-- files and hashed before the table of ids: 1.16 s for the 200,000
+-- newest transactions of the largest record of mainnet.
+--
+-- The numbers are cut into runs of near numbers ('nearRuns'), and each
+-- run reads its ids with one read and works out its places and its
+-- items, on the threads of 'inParallel': from memory on as many threads
+-- as the cores, and the runs whose reads wait for the drive @readsAtOnce@
+-- at a time. The threads so share all the work of the page. Before, the
+-- places of a whole page were worked out on one thread while its ids
+-- were read on the others ('togetherFor'): beside two clients that asked
+-- pages of 200,000 transactions, light requests waited 3.1 to 3.5 ms at
+-- the median, against 1.2 to 1.5 now, and a page alone took 61 to 63 ms,
+-- against 48 to 49 (testnet4, 4 cores, warm, 2026-12-05). Runs taken 4
+-- at a time gave the same page, and light requests that waited 1.2 to
+-- 1.7 ms, against 0.8 to 1.3 run by run in the same screen.
 txRefs :: Confirmed -> [Word32] -> Lookup [TxRef]
 txRefs confirmed numbers = do
-  -- Many: the places on one thread while the ids are read on others
-  (ids, places) <- togetherFor (length numbers) (idsOf confirmed AddressFile numbers) (sequence (blockRefs confirmed numbers) >>= lift . evaluate . force)
-  pure (zipWith (\block txid -> TxRef {block, txid}) places ids)
+  inChain confirmed AddressFile numbers
+  concat <$> inParallel confirmed.index refsOf (nearRuns numbers)
+  where
+    refsOf run = do
+      ids <- confirmed.ids run
+      places <- sequence (blockRefs confirmed run)
+      -- Evaluated by the thread of the run, and not by the one that
+      -- encodes the answer
+      lift (evaluate (force (zipWith (\block txid -> TxRef {block, txid}) places ids)))
 
 -- | The place in the chain of transactions by their numbers, in the order
 -- of the numbers: the height of the block and the index in it.

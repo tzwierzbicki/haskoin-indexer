@@ -252,3 +252,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   such pages, light requests have a median of 3.9 ms instead of 5.4
   beside pages of transactions, and 1.4 ms instead of 4.3 beside pages
   of unspent outputs.
+- A page of the transactions of an address reads its ids and works out
+  their places run by run, on every core, where it worked out all the
+  places on one thread while it read the ids on the others.
+  On testnet4 inside 4 cores, a page of 200,000 transactions takes
+  48 to 49 ms instead of 61 to 63, and light requests beside 2 to 8
+  clients that ask such pages wait 1.2 to 1.5 ms at the median instead
+  of 3.1 to 3.5. At the same rate of pages, the server uses a quarter
+  less processor time.

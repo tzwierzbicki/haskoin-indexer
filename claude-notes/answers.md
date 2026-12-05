@@ -69,12 +69,12 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   (200,000 on 4 cores: 29 ms; a `Maybe` per item and a pass to join them,
   7 ms more). A spec makes a read cold with `fromDrive`; tmpfs counts as
   memory, so a cold file needs a drive and DONTNEED.
-- Warm, `together` runs its parts in turn; `togetherFor` both on new threads
-  (one in the caller's: 5 to 9 ms lost), which triples light waits in a mix.
+- A page's long parts at once (`togetherFor`) tripled light waits in a mix,
+  fewer threads did not help; one item of `inParallel` a run (`txRefs`) did.
 - A probe that times a pure computation in rounds: pass the round in and
-  build with `-fno-full-laziness`, or GHC computes it once. Library code
-  copied in a probe builds at `-O2`, the library at `-O1`, where a `foldr`
-  over `[0 .. 3]` allocated a list per call: time the library's own.
+  build with `-fno-full-laziness`, or GHC computes it once. A copy in a
+  probe builds at `-O2`, the library at `-O1`: a `foldr` over `[0 .. 3]`
+  allocated a list a call, a read of ids 479 B an id, not 700. Time the library.
 - A small `ByteString` kept from many reads, even a `BS.copy`, is pinned
   and keeps the block of memory it shares with the reads: 4 GB of live
   data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
