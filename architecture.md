@@ -2211,8 +2211,9 @@ Rejected:
 - **Each topic on its own address**: two sockets give no order between
   the messages of a block and its `hashblock`.
 
-Measured on 2026-12-06, with the indexer built for release on 4 cores.
-On the mainnet node of Bitcoin Cash, the list of a mempool of 206
+Measured on 2026-12-06, with the indexer built for release on 4 cores
+(`bench/check/mempool_measure.py` on regtest). On the mainnet node of
+Bitcoin Cash, the list of a mempool of 206
 transactions was 13,835 bytes, read in 0.26 to 1.68 ms, and of 34
 transactions 2,311 bytes. On a regtest node of Bitcoin Cash Node 29.2.0
 with mempools of transactions of one input and one output, at a load of
@@ -2234,7 +2235,9 @@ and one of 10,000 that the indexer never saw 0.04 s after the node took
 it; of 100,000, 2.15 s and 0.33 s after, at a load of 3.9 to 5.0. Each
 of these blocks made the node drop messages, and the indexer compared
 its whole mempool: no call for each transaction. On regtest nodes of
-Bitcoin Cash Node, the indexer agreed with the node at the first check,
+Bitcoin Cash Node (`bench/check/mempool_trial.py --net bchreg`, which
+also runs on Bitcoin Core), the indexer agreed with the node at the
+first check,
 0.02 to 0.1 s after a transaction came, a block, a reorganisation, a
 block that only left the chain, and a block of 600 transactions never
 seen; 0.33 s after

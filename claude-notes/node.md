@@ -51,6 +51,15 @@ and the node"; what the node sends in each case is in
   at most (`-blockmaxsize=32000000`), and expires the mempool once a day
   (`-mempoolexpirytaskperiod=0`: each second, with `setmocktime`). What
   it publishes and its mempool calls: `test/data/bch-notify/README.md`.
+- Every stage of the mempool on two regtest nodes of its own:
+  `bench/check/mempool_trial.py` (`--net bchreg` or `btcreg`); lists and
+  comparisons timed: `mempool_measure.py`. Their heads give the usage.
+- Trial ports in 32768-60999 are also those of client sockets: a node
+  then logs `Binding RPC on address 127.0.0.1 port N failed`, or a
+  client connects to itself (`BadStatusLine`). Start the node again.
+- A Bitcoin Cash Node in a trial: `getrawtransaction` of a confirmed
+  transaction needs `-txindex=1`, and `listunspent` hides the outputs
+  with tokens unless its options say `{"includeTokens": true}`.
 - Lost messages in a trial: `SIGSTOP` the indexer while a block of 250
   transactions leaves and joins 150 times (22,000 messages lost none), then
   send a transaction: a loss shows at the next message. Invalidating the
