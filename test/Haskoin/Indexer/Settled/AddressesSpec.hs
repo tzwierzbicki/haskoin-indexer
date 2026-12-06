@@ -4,16 +4,18 @@
 
 -- | The settled part of the answers about an address: how many unspent
 -- outputs a page reads, and each unspent output as haskoin-store answers
--- it, from the index alone.
+-- it, from the index alone, but for the script field of an output with
+-- tokens, from its transaction.
 module Haskoin.Indexer.Settled.AddressesSpec (spec) where
 
 import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Hex (hex, txHash)
-import Haskoin.Indexer.RegtestAddresses (named)
+import Haskoin.Indexer.RegtestAddresses (named, namedAs)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Settled.Addresses
 import Haskoin.Indexer.Settled.Confirmed (settledOnly)
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), runLookup)
+import Haskoin.Network.Constants (bchRegTest)
 import Haskoin.Store.Data (BlockRef (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..))
 import Test.Hspec
@@ -22,6 +24,7 @@ spec :: Spec
 spec = do
   groupsSpec
   unspentSpec
+  tokensSpec
 
 groupsSpec :: Spec
 groupsSpec = describe "wholeGroups" $ do
@@ -76,6 +79,41 @@ unspentSpec = aroundAll withRegtestIndex . describe "unspentsOf" $ do
   where
     mqxiScript = hex "76a9147290b1f3b73e06d05ba2ee5334b1a3e65e8e7cb388ac"
     mnG2Script = hex "76a91449f6432bcd4b9ea228756810bd715be31273105688ac"
-    addressDefect = \case
-      Left (IndexDefect AddressFile _) -> True
-      _ -> False
+
+-- | The outputs with tokens, on the regtest chain of Bitcoin Cash Node:
+-- the record of such an output has the mark of the tokens, bit 62 of its
+-- amount, 2^62 = 4611686018427387904.
+tokensSpec :: Spec
+tokensSpec = aroundAll withCashRegtestIndex . describe "unspentsOf on Bitcoin Cash" $ do
+  -- Tx 2 of block 116 is transaction 123. Its outputs start at output 4
+  -- of the block; its output 4, output 8 of the block, holds 1 fungible
+  -- token and pays 10,000 satoshis to
+  -- bchreg:qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jj.
+  it "gives an output that holds tokens its whole script field, the token prefix then the script of the address, and its amount without the mark" $ \regtest ->
+    -- 4611686018427387904 + 10000 = 4611686018427397904
+    runLookup (unspentsOf (settledOnly regtest.index) qrvrScript [Output {tx = 123, position = 8, amount = 4611686018427397904}])
+      `shouldReturn` Right
+        [ Unspent
+            { block = BlockRef 116 2,
+              outpoint = OutPoint (txHash "5978ffc3f055a296b815a9c13a7c0f140ec59c94c6858e6ef2ca8aaac947fc8a") 4,
+              value = 10000,
+              script = hex "efcffce2e27909504017a6f7a8ca4e8e038d2b31c2a028358c39307b2330334ca7300176a914d83055c3327bdcee931755ebea1bbbaa2c9b703f88ac",
+              address = Just (namedAs bchRegTest "bchreg:qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jj")
+            }
+        ]
+  -- Tx 1 of block 116 is transaction 122; its output 2, output 3 of the
+  -- block, pays 4,999,970,000 satoshis to
+  -- bchreg:qr9gqc9f8ur7emwpn9n0auv325xqza8vtvxx08zxmq, with no tokens.
+  it "refuses an output that its record says holds tokens when its script field in its transaction holds none" $ \regtest -> do
+    -- 4611686018427387904 + 4999970000 = 4611686023427357904
+    found <- runLookup (unspentsOf (settledOnly regtest.index) qr9gScript [Output {tx = 122, position = 3, amount = 4611686023427357904}])
+    addressDefect found `shouldBe` True
+  where
+    qrvrScript = hex "76a914d83055c3327bdcee931755ebea1bbbaa2c9b703f88ac"
+    qr9gScript = hex "76a914ca8060a93f07ecedc19966fef191550c0174ec5b88ac"
+
+-- | Whether a lookup ended with a defect of the address file.
+addressDefect :: Either Failure a -> Bool
+addressDefect = \case
+  Left (IndexDefect AddressFile _) -> True
+  _ -> False

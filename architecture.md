@@ -4917,8 +4917,13 @@ afterwards.
     activation of tokens. The scanner sets bit 62 of the amount of the
     funding record of such an output, and of the spent output in the
     summary of a block of the tip layer ("The settled files").
-    The unspent outputs of an address still give the script of the
-    address, without the token prefix of the field.
+    `/address/unspent` gives the whole script field of an output, as
+    haskoin-store does. For an output with no mark, that is the script of
+    the address, with no read. For a marked output, `unspentsOf` of
+    `Haskoin.Indexer.Settled.Addresses` reads its transaction from the
+    node's block, one read for the outputs of one transaction, and checks
+    that the field holds tokens and the script of the address. A page of
+    200,000 outputs with no tokens reads no block.
 12. A pruned node is refused at the start. A node that was reindexed has
     its blocks at other places, with the same hashes. The first build sees
     it by the digest of the places in the marker of step 2 ("The build as
@@ -5075,9 +5080,9 @@ afterwards.
    of a mainnet node (decision 3, edge case 24). The first build, the tip
    layer, its folds and the join take blocks in the order of the ids, as
    the tests on the blocks of that regtest node show (edge case 8). The
-   scanner gives an output with tokens the address of its locking script
-   (edge case 11). The answers, the mempool and `--net bch` are not
-   written.
+   scanner and the answers give an output with tokens the address of its
+   locking script and its whole script field (edge case 11). The mempool
+   and `--net bch` are not written.
 7. **The node that the indexer runs**: by default the indexer finds or
    downloads `bitcoind`, starts it, waits for the chain, watches it and
    stops it. It is written, and tried on regtest and on testnet4 ("The

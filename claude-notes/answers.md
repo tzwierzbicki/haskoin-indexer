@@ -25,10 +25,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   (`checkListedCoins` of `Wallet/Database/Coin.hs`).
 - `Limits`: limit 0 is all; `AtTx` starts at that transaction, and an
   unknown one gives nothing; `AtBlock h` starts at height h.
-- An unspent output needs no read of the node's files (`unspentsOf`):
-  its script is `addressToScriptBS` of the address asked, `.address` the
-  `scriptToAddressBS` of it. In haskoin-core 3.0.0 a script with longer
-  pushes has no address, so no key: the round trip is the same bytes.
+- An unspent output needs no read of the node's files (`unspentsOf`): its
+  script is the script of the address asked. Only one with the token
+  mark (bit 62 of its amount, `Scan.Tokens`) reads its transaction.
 
 ## Traps that cost a measure
 
@@ -45,6 +44,8 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   the transactions of a block decode it whole (`decodeStored`, 3 ms).
 - `answers` prints its median to 10 µs, its `gate` swung 4,607 to 7,537
   a second for one binary: time a few µs alone, on `Settled.Index.Index`.
+- Compare what two builds allocate for a page at `+RTS -N1`, A B B A: at
+  `-N4` one binary swung by 11 MB of 8.3 GB, at `-N1` by 1 kB (once 15 MB).
 - Time the walk to an entry on records seen once: on one record walked
   again and again, the processor learns its branches (23 µs, 105 µs on a
   first pass). Time `decodeStored` alone: after code that allocates, the
@@ -98,11 +99,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   gate; one SEED for all bounds reads the same places. Warm, 64 clients: its
   client threads never stop, and hold their core a whole slice: a p99 of 15
   to 18 ms, once 48; 48 to 77, and 14 % more answers, with `+RTS -C0.02`.
-- Cold runs raise the load to 8 to 10: the threads of the encrypted
-  drive (`kcryptd`), not another program.
 - `--cold` drops the pages of the index and of the node's files with
-  `posix_fadvise`, which reads nothing and writes nothing. A place read
-  again after the drop comes faster, from the drive: one variant a place.
+  `posix_fadvise`, which reads nothing and writes nothing; its load of 8 to
+  10 is the threads of the encrypted drive (`kcryptd`). A place read again
+  after the drop comes faster, from the drive: one variant a place.
 - The smallest machine: as in `scanner.md`, "Measuring".
 - `wallet` picks paid addresses with 20 transactions at most: an output
   picked at random pays a busy address more often than not.

@@ -10,6 +10,7 @@
 module Haskoin.Indexer.RegtestIndex
   ( Regtest (..),
     withRegtestIndex,
+    withCashRegtestIndex,
     withChangedCopy,
     withIndexCopy,
     Reads (..),
@@ -23,12 +24,12 @@ where
 import Control.Monad (forM_)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Haskoin.Indexer.Build.FirstBuild qualified as FirstBuild
-import Haskoin.Indexer.Build.Runs (builtIndex)
+import Haskoin.Indexer.Build.Runs (builtIndexAs)
 import Haskoin.Indexer.CountedFile (countedReads)
 import Haskoin.Indexer.Follow (FollowSettings (..), followSettings)
 import Haskoin.Indexer.Node.BlockFiles (Place)
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
-import Haskoin.Indexer.RegtestData (NodeBlock, blocksFolder, loadChain, regtestFiles, withFolderOf)
+import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock, bitcoinRegtest, blocksFolderOf, cashRegtest, loadChainFrom, regtestFiles, withFolderOf)
 import Haskoin.Indexer.Layers (Layers, settledLayers)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Constants (btcRegTest)
@@ -52,10 +53,19 @@ data Regtest = Regtest
 -- with it. For 'Test.Hspec.aroundAll': the build runs once for the specs
 -- that share it.
 withRegtestIndex :: (Regtest -> IO a) -> IO a
-withRegtestIndex action =
-  builtIndex id blocksFolder $ \out _ -> do
-    node <- openBlocksFolder btcRegTest blocksFolder
-    chain <- loadChain
+withRegtestIndex = withIndexOf bitcoinRegtest
+
+-- | 'withRegtestIndex' on the data of Bitcoin Cash Node: the 131 blocks
+-- of its chain, all settled.
+withCashRegtestIndex :: (Regtest -> IO a) -> IO a
+withCashRegtestIndex = withIndexOf cashRegtest
+
+-- | 'withRegtestIndex' on the data of the node of a fixture.
+withIndexOf :: Fixture -> (Regtest -> IO a) -> IO a
+withIndexOf fixture action =
+  builtIndexAs fixture.network id (blocksFolderOf fixture) $ \out _ -> do
+    node <- openBlocksFolder fixture.network (blocksFolderOf fixture)
+    chain <- loadChainFrom fixture
     withIndex (settingsFor (out </> "index")) node (\index -> action Regtest {folder = out, index, layers = settledLayers index, chain}) >>= either (fail . describeOpenFailure) pure
 
 -- | Opens a copy of the index of a build on a copy of the regtest folder,

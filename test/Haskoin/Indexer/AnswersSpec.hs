@@ -7,7 +7,8 @@
 -- (@chain.json@) and with the rules of haskoin-store: blocks,
 -- transactions, addresses, the mempool laid over them, the reads that
 -- each question costs, the failures of damaged files, and questions
--- asked at once.
+-- asked at once. Then the answers of the chain of Bitcoin Cash Node
+-- (@test\/data\/bch-regtest@), whose outputs hold tokens.
 module Haskoin.Indexer.AnswersSpec (spec) where
 
 import Control.Concurrent.Async (mapConcurrently)
@@ -21,6 +22,7 @@ import Data.Serialize.Get (getWord32le)
 import Data.Serialize.Put (putWord32le)
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address)
+import Data.Text (Text)
 import Haskoin.Block.Common (BlockHeight, headerHash)
 import Haskoin.Crypto.Hash (doubleSHA256)
 import Haskoin.Indexer.Answers
@@ -29,10 +31,11 @@ import Haskoin.Indexer.Layers (Layers (..), coinsOf, settledLayers)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), emptyMempool)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), child, fan, fanA, fanC, mempoolOf, mh5c, mh5cScript, mqxiScript, outputsAmong, spend)
 import Haskoin.Indexer.Settled.Index (runLookup)
-import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Constants (bchRegTest, btcRegTest)
+import Haskoin.Network.Data (Network)
 import Data.ByteString.Short (toShort)
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
-import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), addressOf, named, nodeAddresses)
+import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), addressAs, addressOf, named, namedAs, nodeAddresses)
 import Haskoin.Indexer.RegtestData (NodeBlock (..), NodeInput (..), NodeOutput (..), NodePrevout (..), NodeTx (..), changeByte, stale40)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..))
@@ -42,19 +45,21 @@ import System.FilePath ((</>))
 import Test.Hspec
 
 spec :: Spec
-spec = aroundAll withRegtestIndex $ do
-  blockSpec
-  blockTxsSpec
-  txSpec
-  balanceSpec
-  historySpec
-  unspentSpec
-  mempoolSpec
-  coinsSpec
-  readsSpec
-  defectSpec
-  atOnceSpec
-  orderSpec
+spec = do
+  aroundAll withRegtestIndex $ do
+    blockSpec
+    blockTxsSpec
+    txSpec
+    balanceSpec
+    historySpec
+    unspentSpec
+    mempoolSpec
+    coinsSpec
+    readsSpec
+    defectSpec
+    atOnceSpec
+    orderSpec
+  aroundAll withCashRegtestIndex cashSpec
 
 blockSpec :: SpecWith Regtest
 blockSpec = describe "blocks" $ do
@@ -144,19 +149,7 @@ balanceSpec :: SpecWith Regtest
 balanceSpec = describe "balances" $ do
   it "gives each address of the chain the balance, the counts and the amount received that the node's blocks give it" $ \regtest -> do
     let addresses = nodeAddresses regtest.chain
-    found <- balances regtest.layers (map addressOf addresses)
-    found
-      `shouldBe` Right
-        [ Balance
-            { address = addressOf node,
-              confirmed = sum [amount | (_, _, amount) <- node.unspent],
-              unconfirmed = 0,
-              utxo = fromIntegral (length node.unspent),
-              txs = fromIntegral (length node.history),
-              received = node.received
-            }
-        | node <- addresses
-        ]
+    balances regtest.layers (map addressOf addresses) `shouldReturn` Right (map (expectedBalance btcRegTest) addresses)
   it "gives zero to an address that no block pays" $ \regtest ->
     balances regtest.layers [unpaid] `shouldReturn` Right [Balance {address = unpaid, confirmed = 0, unconfirmed = 0, utxo = 0, txs = 0, received = 0}]
   it "gives the balances in the order of the addresses, and an address asked twice twice" $ \regtest ->
@@ -192,7 +185,7 @@ unspentSpec = describe "unspents" $ do
   it "gives each address of the chain its unspent outputs, with their scripts and their addresses, as the node's blocks give them" $ \regtest -> do
     let addresses = nodeAddresses regtest.chain
     found <- mapM (\node -> unspents regtest.layers [addressOf node] allOf) addresses
-    sequence found `shouldBe` Right [inOrder (expectedUnspent regtest.chain node) | node <- addresses]
+    sequence found `shouldBe` Right [inOrder (expectedUnspent btcRegTest regtest.chain node) | node <- addresses]
   it "gives the outputs of an address newest first: four of them for mqxi" $ \regtest ->
     fmap (map (\unspent -> (unspent.block, unspent.outpoint.index, unspent.value))) <$> unspents regtest.layers [mqxi] allOf
       `shouldReturn` Right [(BlockRef 206 1, 1, 2499990000), (BlockRef 133 1, 0, 499999223), (BlockRef 124 1, 0, 2000000000), (BlockRef 121 1, 0, 1000000000)]
@@ -207,10 +200,10 @@ unspentSpec = describe "unspents" $ do
     let addresses = nodeAddresses regtest.chain
         cases = [(node, offset) | node <- addresses, offset <- [0 .. fromIntegral (length node.unspent)]]
     found <- mapM (\(node, offset) -> unspents regtest.layers [addressOf node] allOf {limit = 2, offset}) cases
-    sequence found `shouldBe` Right [take 2 (drop (fromIntegral offset) (inOrder (expectedUnspent regtest.chain node))) | (node, offset) <- cases]
+    sequence found `shouldBe` Right [take 2 (drop (fromIntegral offset) (inOrder (expectedUnspent btcRegTest regtest.chain node))) | (node, offset) <- cases]
   it "gives two outputs of two addresses together at any offset: those of their joined list at that offset" $ \regtest -> do
     let both = [node | node <- nodeAddresses regtest.chain, addressOf node `elem` [mnG2, bcrt1qf8my]]
-        joined = inOrder (concatMap (expectedUnspent regtest.chain) both)
+        joined = inOrder (concatMap (expectedUnspent btcRegTest regtest.chain) both)
         offsets = [0 .. fromIntegral (length joined)]
     found <- mapM (\offset -> unspents regtest.layers [mnG2, bcrt1qf8my] allOf {limit = 2, offset}) offsets
     sequence found `shouldBe` Right [take 2 (drop (fromIntegral offset) joined) | offset <- offsets]
@@ -474,9 +467,68 @@ unpaid = named "mfWxJ45yp2SFn7UciZyNpvDKrzbhyfKrY8"
 unknownTx :: TxHash
 unknownTx = txHash "0000000000000000000000000000000000000000000000000000000000000001"
 
--- | The unspent outputs of an address as the node's blocks give them.
-expectedUnspent :: [NodeBlock] -> NodeAddress -> [Unspent]
-expectedUnspent chain node = map unspent node.unspent
+-- | The answers of the chain of Bitcoin Cash Node. Its outputs with
+-- tokens are on key hashes, on script hashes of 20 and of 32 bytes, and
+-- on scripts with no address: @test\/data\/bch-regtest\/README.md@ says
+-- where each is.
+cashSpec :: SpecWith Regtest
+cashSpec = describe "on the chain of Bitcoin Cash Node" $ do
+  it "gives each address of the chain its unspent outputs as the node's blocks give them, with the whole script field of each output that holds tokens: its token prefix, then its locking script" $ \regtest -> do
+    let addresses = nodeAddresses regtest.chain
+    found <- mapM (\node -> unspents regtest.layers [cashNode node] allOf) addresses
+    sequence found `shouldBe` Right [inOrder (expectedUnspent bchRegTest regtest.chain node) | node <- addresses]
+  it "gives each address of the chain the balance, the counts and the amount received that the node's blocks give it, in satoshis with no mark of the tokens" $ \regtest -> do
+    let addresses = nodeAddresses regtest.chain
+    balances regtest.layers (map cashNode addresses) `shouldReturn` Right (map (expectedBalance bchRegTest) addresses)
+  it "lists the transactions of each address of the chain, newest first, as the node's blocks give them" $ \regtest -> do
+    let addresses = nodeAddresses regtest.chain
+        refs = Map.fromList (zip [0 ..] [TxRef (BlockRef height position) (txHash tx.txid) | (height, position, tx) <- placed regtest.chain])
+    found <- mapM (\node -> addressTxs regtest.layers (cashNode node) allOf) addresses
+    sequence found `shouldBe` Right [map (refs Map.!) node.history | node <- addresses]
+  it "gives each output of every transaction its whole script field, as the block holds it" $ \regtest -> do
+    found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
+    map (map (.script) . (.outputs)) <$> found
+      `shouldBe` Right [[wholeField output.tokenPrefix output.script | output <- tx.outputs] | (_, _, tx) <- placed regtest.chain]
+  it "gives each input of every transaction the whole script field and the amount of the output that it spends, as the undo data of the node does" $ \regtest -> do
+    found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
+    map (map spentField . (.inputs)) <$> found
+      `shouldBe` Right [[(\prevout -> (wholeField prevout.tokenPrefix prevout.script, prevout.amount)) <$> input.prevout | input <- tx.inputs] | (_, _, tx) <- placed regtest.chain]
+  it "reads one block of the node's files for each of the 7 transactions whose outputs to bchreg:qputs... hold tokens, and no other for its 46 unspent outputs" $ \regtest -> do
+    (index, readsSoFar) <- countedIndex regtest.index
+    _ <- unspents (settledLayers index) [cashNamed "bchreg:qputsccsykcwcwv8gq25r8xkk255p0lwzq6qdrxf2r"] allOf
+    length . (.blocks) <$> readsSoFar `shouldReturn` 7
+  it "reads no block of the node's files for the 26 unspent outputs of bchreg:pq68..., which hold no tokens" $ \regtest -> do
+    (index, readsSoFar) <- countedIndex regtest.index
+    _ <- unspents (settledLayers index) [cashNamed "bchreg:pq68zqg0j09s4cjlwhfjxs2u7wrzlg9ql5mtk9ee45"] allOf
+    (.blocks) <$> readsSoFar `shouldReturn` []
+  where
+    spentField = \case
+      StoreCoinbase {} -> Nothing
+      StoreInput {pkscript, value} -> Just (pkscript, value)
+    cashNamed = namedAs bchRegTest
+    cashNode = addressAs bchRegTest
+
+-- | The script field of an output of the node: its token prefix, if it
+-- holds tokens, then its locking script.
+wholeField :: Maybe Text -> Text -> BS.ByteString
+wholeField prefix script = hex (fromMaybe "" prefix <> script)
+
+-- | The balance of an address of a network as the node's blocks give it.
+expectedBalance :: Network -> NodeAddress -> Balance
+expectedBalance network node =
+  Balance
+    { address = addressAs network node,
+      confirmed = sum [amount | (_, _, amount) <- node.unspent],
+      unconfirmed = 0,
+      utxo = fromIntegral (length node.unspent),
+      txs = fromIntegral (length node.history),
+      received = node.received
+    }
+
+-- | The unspent outputs of an address of a network as the node's blocks
+-- give them.
+expectedUnspent :: Network -> [NodeBlock] -> NodeAddress -> [Unspent]
+expectedUnspent network chain node = map unspent node.unspent
   where
     txs = Map.fromList (zip [0 ..] [(height, position, tx, first) | block <- chain, let firsts = scanl (+) 0 [length tx.outputs | tx <- block.transactions], (position, tx, first) <- zip3 [0 ..] block.transactions firsts, let height = fromIntegral block.height])
     unspent (number, blockPosition, _) =
@@ -487,8 +539,8 @@ expectedUnspent chain node = map unspent node.unspent
           { block = BlockRef height position,
             outpoint = OutPoint (txHash tx.txid) (fromIntegral index),
             value = output.amount,
-            script = hex output.script,
-            address = Just (addressOf node)
+            script = wholeField output.tokenPrefix output.script,
+            address = Just (addressAs network node)
           }
 
 -- | Unspent outputs in the order of haskoin-store, written here from its

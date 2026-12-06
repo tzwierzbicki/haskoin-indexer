@@ -49,11 +49,13 @@
 -- Each output was once checked against its transaction, but that check
 -- compared the same 12 bytes, and found no such pair either.
 --
--- On Bitcoin Cash, the script of an output that holds tokens starts with
--- token data, which the address does not give (@architecture.md@, edge
--- case 11): the unspent outputs of that network will need it. The amount
--- of its record has the mark of "Haskoin.Indexer.Scan.Tokens", which the
--- value of the output leaves out.
+-- On Bitcoin Cash, the script field of an output that holds tokens starts
+-- with a token prefix, which the address does not give: haskoin-store
+-- gives the whole field, and the wallet tells such an output by its
+-- first byte. Its record has the mark of "Haskoin.Indexer.Scan.Tokens"
+-- in its amount, and only an output with the mark has its transaction
+-- read from the node's files, for its field (@architecture.md@, edge case
+-- 11).
 module Haskoin.Indexer.Settled.Addresses
   ( Records (..),
     findRecords,
@@ -75,7 +77,8 @@ import Control.Monad.Trans.Class (lift)
 import Data.ByteString (ByteString)
 import Data.List (mapAccumL, zipWith4)
 import Data.List.NonEmpty qualified as NE
-import Data.Maybe (fromMaybe)
+import Data.Bifunctor (first)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Word (Word32)
 import Haskoin.Indexer.Files.Address.Join (Totals (..), joinTotals, newestOfBoth)
@@ -83,17 +86,19 @@ import Haskoin.Indexer.Files.Address.Lookup (Found (..), Page (..), findAddress,
 import Haskoin.Indexer.Files.Address.Record (Kind (..), Output (..), Start (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), holdsTx)
 import Haskoin.Indexer.Files.Txs (outputIndex)
+import Haskoin.Indexer.Networks (hasTokens)
 import Haskoin.Indexer.Node.BlockFiles (File)
 import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..))
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
-import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Txs (inChain, nearRuns, placesOf)
+import Haskoin.Indexer.Scan.Tokens (holdsTokens, withoutMark)
+import Haskoin.Indexer.Settled.Txs (SettledTx (..), inChain, nearRuns, placesOf, readTx)
 import Haskoin.Address (scriptToAddressBS)
+import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..), Unspent (..))
-import Haskoin.Transaction.Common (OutPoint (..))
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxOut (..))
 import Haskoin.Util (eitherToMaybe)
 import Text.Printf (printf)
 
@@ -302,7 +307,11 @@ wholeGroups atLeast whole outputs
 --
 -- The script of each output is the script of the address, which the
 -- caller gives, and its address the one of that script: see the head of
--- the module. A record whose position falls outside the outputs of its
+-- the module. On a network with tokens, an output whose record has the
+-- mark of the tokens is the exception: its transaction is read and
+-- decoded, for the script field of the output, which must be a token
+-- prefix and the script of the address; a Bitcoin index has no mark. A
+-- record whose position falls outside the outputs of its
 -- transaction is a defect of the address file. Nothing else of the record
 -- is checked, as for the totals and the history.
 unspentsOf :: Confirmed -> ByteString -> [Output] -> Lookup [Unspent]
@@ -335,8 +344,31 @@ unspentsOf confirmed script outputs = concat <$> inParallel confirmed.index ofRu
     factsOf number txid (place, next) (block, blockEnd) = case blockEnd <|> fmap (\after -> after.firstOutput) next of
       Just end -> pure (block, txid, place, end)
       Nothing -> defect TxsFile (printf "it has no record for transaction %d" (number + 1))
-    answer (block, txid, place, end) group = forM (NE.toList group) $ \output -> case outputIndex place output.position of
+    -- The transaction is read only when an output holds tokens, which only
+    -- a network with tokens has. The cases are apart so that the outputs
+    -- of Bitcoin take the path of before the tokens, with no test of the
+    -- mark of each output.
+    answer facts group
+      | tokens && any (\output -> holdsTokens output.amount) group = do
+          tx <- readTx confirmed AddressFile (numberOf group)
+          forM (NE.toList group) (unspentOf facts (fieldIn tx))
+      | otherwise = forM (NE.toList group) (unspentOf facts (\_ _ -> Just script))
+    tokens = hasTokens confirmed.index.network
+    -- An output as haskoin-store gives it, with its script field
+    unspentOf (block, txid, place, end) fieldOf output = case outputIndex place output.position of
       Just index
-        | output.position < end ->
-            pure $! Unspent {block, outpoint = OutPoint {hash = txid, index}, value = withoutMark output.amount, script, address}
+        | output.position < end, Just field <- fieldOf index output ->
+            pure $! Unspent {block, outpoint = OutPoint {hash = txid, index}, value = withoutMark output.amount, script = field, address}
+        | output.position < end -> defect AddressFile (printf "it gives output %d of transaction %d tokens, which it does not hold" index output.tx)
       _ -> defect AddressFile (printf "it gives output %d of the block to transaction %d, which does not have it" output.position output.tx)
+    -- Inlined, so that the script of the address is known at each output
+    -- of the path with no tokens
+    {-# INLINE unspentOf #-}
+    -- The script field of an output in its transaction: the script of the
+    -- address, or, for an output that holds tokens, its field, if it is a
+    -- token prefix and the script of the address
+    fieldIn found index output
+      | holdsTokens output.amount = case drop (fromIntegral index) found.tx.outputs of
+          held : _ | either (const False) (== (True, script)) (first isJust <$> splitTokenData held.script) -> Just held.script
+          _ -> Nothing
+      | otherwise = Just script
