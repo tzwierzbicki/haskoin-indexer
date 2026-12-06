@@ -24,7 +24,11 @@ node sends in each case is in `test/data/sequence/README.md`.
   with `--node SCRATCH --node-rpc http://127.0.0.1:A`: it asks the node
   for C. Without `--node` the program runs its own node: `managed.md`.
 - `python3 -B -I test/data/sequence/zmtp_record.py HOST PORT sequence
-  OUT` records the channel beside the program, counters included.
+  OUT` records the channel beside the program, counters included. With
+  the topic `""` it records every topic of a Bitcoin Cash Node.
+- A Bitcoin Cash Node of your own needs `-expire=0`: past its upgrade date
+  a release refuses every call but `stop` (−100). What it publishes and
+  its mempool calls: `test/data/bch-notify/README.md`.
 - The line of another node version, for real: a scratch copy with another
   `Node.Version.checkedRelease`, built with `stack build` (seconds), on a
   regtest node of your own. A stopped node deletes its cookie: the line

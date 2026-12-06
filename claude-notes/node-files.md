@@ -3,7 +3,8 @@
 What to know before code reads the block files, the undo files or `xor.dat`
 of a Bitcoin Core node, or uses the modules of `Haskoin.Indexer.Node`. The
 formats themselves are in the module headers and in
-`test/data/regtest/README.md`.
+`test/data/regtest/README.md`; those of a Bitcoin Cash Node, and how they
+differ, in `test/data/bch-regtest/README.md`.
 
 ## Using the readers
 
@@ -31,6 +32,10 @@ formats themselves are in the module headers and in
 
 ## Traps
 
+- haskoin-core's `magic` of a Bitcoin Cash network is its P2P magic
+  (`e3e1f3e8`), not the magic of its files (`f9beb4d9`). For Bitcoin the
+  two are equal, so code that compares a frame with `net.magic` works on
+  Bitcoin only. Regtest shares `fabfb5da` and its genesis with Bitcoin.
 - "Has an undo record" is not "was connected": a block never connected gets
   the record of a rival with the same parent when both have a coinbase
   only, because the undo data is the same byte `00`. Stale block 50 of the

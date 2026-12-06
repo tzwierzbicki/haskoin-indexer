@@ -48,6 +48,13 @@ extra-source-files:
     test/data/regtest/blocks/rev00003.dat
     test/data/regtest/blocks/rev00004.dat
     test/data/regtest/blocks/xor.dat
+    test/data/bch-regtest/README.md
+    test/data/bch-regtest/generate.py
+    test/data/bch-regtest/chain.json
+    test/data/bch-regtest/files.json
+    test/data/bch-regtest/stale.json
+    test/data/bch-regtest/blocks/blk00000.dat
+    test/data/bch-regtest/blocks/rev00000.dat
     test/data/managed/README.md
     test/data/managed/fake-node.sh
     test/data/managed/make.sh
@@ -59,6 +66,10 @@ extra-source-files:
     test/data/sequence/zmtp_record.py
     test/data/sequence/messages.jsonl
     test/data/sequence/steps.jsonl
+    test/data/bch-notify/README.md
+    test/data/bch-notify/record.py
+    test/data/bch-notify/messages.jsonl
+    test/data/bch-notify/steps.jsonl
     test/data/mempool/make_txs.py
 extra-doc-files:
     README.md

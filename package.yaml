@@ -25,6 +25,11 @@ extra-source-files:
   - test/data/regtest/generate.py
   - test/data/regtest/*.json
   - test/data/regtest/blocks/*.dat
+  # The same for a Bitcoin Cash Node: test/data/bch-regtest/README.md
+  - test/data/bch-regtest/README.md
+  - test/data/bch-regtest/generate.py
+  - test/data/bch-regtest/*.json
+  - test/data/bch-regtest/blocks/*.dat
   # What stands for the Bitcoin Core that the indexer downloads and
   # runs: test/data/managed/README.md
   - test/data/managed/README.md
@@ -35,6 +40,10 @@ extra-source-files:
   - test/data/sequence/README.md
   - test/data/sequence/*.py
   - test/data/sequence/*.jsonl
+  # The ZeroMQ messages of a Bitcoin Cash Node: test/data/bch-notify/README.md
+  - test/data/bch-notify/README.md
+  - test/data/bch-notify/*.py
+  - test/data/bch-notify/*.jsonl
   # The generator of the unconfirmed transactions of the tests
   - test/data/mempool/make_txs.py
 language: GHC2024
