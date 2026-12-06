@@ -11,7 +11,7 @@ a node of Bitcoin Core 32.1 on the same machine, and keeps flat arrays and
 sorted files that say where things are. The formats of these files are
 internal to Bitcoin Core, and another release may change them: the
 indexer is checked against Bitcoin Core 32.1 only, and warns of any other
-node.
+node. It refuses a node of Bitcoin Cash.
 
 By default the indexer runs that node itself. It starts `bitcoind`, which
 downloads the chain the first time, and stops it when it stops: "The node
@@ -380,6 +380,20 @@ the indexer could stop on files that it cannot read. The line comes once
 for each version that the node gives, such as after an upgrade of the
 node. `/health` does not change for it.
 
+The indexer refuses a node of Bitcoin Cash. Bitcoin Cash Node keeps the
+data folder, the ports and the formats of the files of Bitcoin Core, and
+its chain is the chain of Bitcoin up to block 478,558: the indexer would
+read its files as those of Bitcoin. So, at its start, a node that names
+itself Bitcoin Cash Node stops the indexer, with `The node at URL is
+Bitcoin Cash Node VERSION, and --net NET is Bitcoin: …`. A node of
+another name gets the warning above, and the indexer goes on. On
+mainnet, the first build and each start also check the block files,
+whatever the node says of itself: they refuse files whose block 478,559
+is the first block of Bitcoin Cash, with `The block files in BLOCKS hold
+the chain of Bitcoin Cash: …` ("Messages"). A node below that height
+holds the blocks of both chains, and passes: the first start after it
+reaches that height refuses it.
+
 The version of the node that runs:
 
 ```console
@@ -540,6 +554,7 @@ of the index, and start the indexer: it builds the index again.
 |---|---|
 | `No block files in BLOCKS: give the data folder of a Bitcoin Core node of NET with --node.` | `--node` is not the data folder or the `-blocksdir` of a node of that network |
 | `The build stopped: The node's block files do not hold the first block of the network: the node is pruned, or the files are those of another network. The indexer needs every block, from the first.` | The node is pruned, or `--net` is not its network |
+| `The node at URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: …` | `--node` and `--node-rpc` name a node of Bitcoin Cash ("The version") |
 | `The node publishes no ZeroMQ sequence notifications, …` | No `zmqpubsequence` line for this network, or another node took its address |
 | `The RPC of the node at URL cannot be reached: WHY. Until it answers, …` | The node is stopped, or its RPC is elsewhere: see `--node-rpc` |
 | `The cookie file of the node, PATH, cannot be read: WHY. …` | The node is stopped, runs as another user, sets `rpcpassword`, or keeps its data folder elsewhere than `--node` |
@@ -858,6 +873,8 @@ It prints these on its standard error, and ends with the exit code 1:
 | Line | Why |
 |---|---|
 | `No block files in BLOCKS: give the data folder of a Bitcoin Core node of NET with --node.` | No `blk*.dat` in the folder of the block files |
+| `The node at URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: give the data folder and the RPC of a node that runs Bitcoin Core.` | The node names itself Bitcoin Cash Node ("The version") |
+| `The block files in BLOCKS hold the chain of Bitcoin Cash: their block 478,559 is HASH, the first block of Bitcoin Cash after its split from Bitcoin, and --net btc is Bitcoin. Give the data folder of a node that runs Bitcoin Core.` | The files of the node hold the chain of Bitcoin Cash, whatever the node says of itself: at the first build, after `The build stopped: `, or at a start ("The version") |
 | `The option --node-rpc is wrong: WHY.` | The address of the RPC cannot be read |
 | `The options --node and --node-data cannot be given together: …`, `The options --node and --bitcoind cannot be given together: …` | `--node` names a node that you run, and the other option is for the node that the indexer runs |
 | `The option --node-rpc needs --node DIR: …` | The indexer reaches the node that it runs with no option |

@@ -11,8 +11,8 @@
 -- Portability : POSIX
 --
 -- What the node says of itself: which program it is, and which release.
--- The indexer warns of a node that is not the release that it is checked
--- against.
+-- The indexer refuses a node of another chain than its network, and warns
+-- of a node that is not the release that it is checked against.
 --
 -- == The problem
 --
@@ -22,6 +22,13 @@
 -- The readers are checked against one release of each
 -- ('Haskoin.Indexer.Networks.Client'). With another one, the index could
 -- be wrong, or the indexer could stop on a file that it cannot read.
+--
+-- The two programs also write files of the same format, and on regtest
+-- the same first block: the indexer would read the files of a node of
+-- Bitcoin Cash as those of Bitcoin, and serve its blocks as blocks of
+-- Bitcoin. Both programs keep the default folder and the default ports of
+-- Bitcoin Core on mainnet, so a user can point the indexer at the wrong
+-- one by mistake.
 --
 -- == The design
 --
@@ -34,6 +41,9 @@
 -- such as @\/Satoshi:32.1.0\/Knots:20251110\/@, is another program,
 -- whatever its version number.
 --
+-- * A program that the indexer knows, of another chain than the network
+--   ('wrongClient'): the indexer refuses to start. Its files would be
+--   read, but they are the blocks of another chain.
 -- * Another program, which the indexer does not know: one line warns,
 --   and the indexer goes on ('versionWarning'). It may be a node of the
 --   right chain, such as Bitcoin Knots, which keeps the formats of
@@ -53,11 +63,13 @@
 -- a version comes that differs from the last one that the node gave
 -- ('versionNews'): a node that starts again with the same version gives
 -- no second line, and a node upgraded while the indexer runs gives one.
+-- Only the start refuses a node of another chain.
 module Haskoin.Indexer.Node.Version
   ( NodeVersion (..),
     describeRelease,
     releaseOf,
     clientOf,
+    wrongClient,
     versionWarning,
     versionNews,
   )
@@ -66,7 +78,8 @@ where
 import Data.List (find)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin.Indexer.Networks (Client (..), Release (..), bitcoinCore, clients)
+import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), Release (..), bitcoinCore, clients, factsOf)
+import Haskoin.Network.Data (Network (..))
 
 -- | What the node says of its version (@getnetworkinfo@).
 data NodeVersion = NodeVersion
@@ -105,6 +118,18 @@ clientOf :: Text -> Maybe Client
 clientOf agent = case T.splitOn "/" agent of
   ["", part, ""] -> find (\client -> (client.agentName <> ":") `T.isPrefixOf` part) clients
   _ -> Nothing
+
+-- | The sentence that refuses a node of a program that serves another
+-- chain than the network, given how the program names the address of
+-- the RPC of the node, or 'Nothing' for any other node.
+wrongClient :: String -> Network -> NodeVersion -> Maybe String
+wrongClient address network version = case clientOf version.agent of
+  Just found
+    | found.chain /= expected.chain ->
+        Just ("The node at " <> address <> " is " <> found.name <> " " <> describeVersion found version.number <> ", and --net " <> network.name <> " is " <> expected.chain <> ": give the data folder and the RPC of a node that runs " <> expected.name <> ".")
+  _ -> Nothing
+  where
+    expected = (factsOf network).client
 
 -- | The line that warns of a node that is not the checked release of the
 -- program of the network, or 'Nothing' for a node of that release.

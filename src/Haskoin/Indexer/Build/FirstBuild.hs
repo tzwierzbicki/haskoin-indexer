@@ -14,7 +14,8 @@
 --
 -- == What it does
 --
--- 'firstBuild' maps the chain, reads what the machine gives the build
+-- 'firstBuild' maps the chain, refuses a chain of another network
+-- ("Haskoin.Indexer.Node.Splits"), reads what the machine gives the build
 -- ("Haskoin.Indexer.Build.Machine"), then runs step 2, the scan, step 3,
 -- the spenders, step 5, the file of transaction ids, and step 4, the
 -- address file, with one budget of memory and one count of processors
@@ -145,8 +146,9 @@ import Haskoin.Indexer.Build.TxidsPlan (Plan (..), planTxids)
 import Haskoin.Indexer.Files.Blocks (entrySize)
 import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, manifestPath, otherVersion)
 import Haskoin.Indexer.Files.Txids (txidSize)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), SurveyError, describeSurveyError, surveyFolder, walksAtOnce)
-import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainTip, chainTo, describeMapError)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Survey (..), SurveyError, describeSurveyError, surveyFolder, walksAtOnce)
+import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainBlock, chainTip, chainTo, describeMapError)
+import Haskoin.Indexer.Node.Splits (ChainMismatch, chainMismatch, describeMismatch)
 import Haskoin.Indexer.Scan.BuildRecord (TxPlace, UndoGroup, WholeId)
 import Haskoin.Indexer.Scan.Plan (filesOfChain)
 import System.Directory (createDirectoryIfMissing, removeDirectory, removePathForcibly)
@@ -250,6 +252,10 @@ data BuildFailure
     SurveyFailed !SurveyError
   | -- | the node's files have no chain to build
     NoChain !MapError
+  | -- | The chain of the node's files is not the chain of the network:
+    -- the files of a node of Bitcoin Cash, given for Bitcoin. The path
+    -- is the folder of the files.
+    WrongChain !FilePath !ChainMismatch
   | -- | The memory that the settings give the build, and the bytes that
     -- its map took of it, which leave nothing to the steps: the build
     -- stops before any step.
@@ -272,6 +278,7 @@ describeBuildFailure :: BuildFailure -> String
 describeBuildFailure = \case
   SurveyFailed failure -> describeSurveyError failure
   NoChain failure -> describeMapError failure
+  WrongChain folder mismatch -> describeMismatch folder mismatch
   MemoryTaken setting mapped ->
     printf "The build may use %d bytes of memory, and the map of the node's files took %d bytes of them, which leaves nothing to the steps. Give the build more memory." setting mapped
   ScanFailed failure -> Scan.describeFailure failure
@@ -339,6 +346,7 @@ fromMarkers settings node tell = do
   marker <- lift (readMarker folders)
   recorded <- lift (readDecoded decode (tipFile folders))
   (chain, rescan) <- either (throwE . NoChain) pure (chooseChain settings.unsettledBlocks settings.bestBlock marker recorded survey.tree survey.pairing)
+  forM_ (chainMismatch node.network (fmap (.block.hash) . chainBlock chain)) (throwE . WrongChain node.path)
   lift (tell (Mapped survey chain mapping))
   resident <- lift residentBytes
   let mapped = max 0 (resident - started)

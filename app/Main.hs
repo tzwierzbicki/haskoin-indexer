@@ -35,11 +35,16 @@
 -- nothing: the log and @\/health@ say so, the indexer follows the node's
 -- files meanwhile, and it reaches the node again by itself.
 --
--- __The version of the node.__ The program asks the node its version
--- before the build, and warns when it is not the release of Bitcoin Core
--- that the indexer is checked against ("Haskoin.Indexer.Node.Version"),
--- but goes on. The build reads only files: a node that does not answer
--- within 5 seconds delays it no more, and the follower asks again.
+-- __The node and its chain.__ The program asks the node its version
+-- before the build. It refuses a node of a program of another chain, such
+-- as Bitcoin Cash Node for a network of Bitcoin, and warns when the node
+-- is not the release that the indexer is checked against
+-- ("Haskoin.Indexer.Node.Version"), but goes on. The build reads only
+-- files: a node that does not answer within 5 seconds delays it no more,
+-- and the follower asks again. The files prove their chain too, by the
+-- blocks where the chains split ("Haskoin.Indexer.Node.Splits"): the
+-- build checks the chain that it maps, before its first step, and each
+-- start checks the chain of the index and of the node's newer blocks.
 --
 -- __Cores.__ The first build and the start of the follower use every
 -- core of the machine by default (@-N@), or @--build-cores@: the runtime
@@ -112,7 +117,8 @@ import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Index (..), describeOpenFailure)
 import Haskoin.Indexer.Settled.Index qualified as Index
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), describeRpcAddress, newRpc, nodeVersion)
-import Haskoin.Indexer.Node.Version (NodeVersion, versionWarning)
+import Haskoin.Indexer.Node.Splits (chainMismatch, describeMismatch)
+import Haskoin.Indexer.Node.Version (NodeVersion, versionWarning, wrongClient)
 import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), factsOf)
 import Haskoin.Indexer.Web.Answers (followedSource, nodeAnswers)
 import Haskoin.Indexer.Web.Application (application)
@@ -171,9 +177,10 @@ main = do
 run :: Options -> MVar () -> FilePath -> FilePath -> Rpc -> RpcAddress -> (IO () -> IO ()) -> IO ()
 run options logLock folder index rpc rpcAddress onSignal = do
   let node = blocksPath options.network folder
-  started <- startVersion options.network rpc
+      described = describeRpcAddress rpcAddress
+  started <- startVersion options.network described rpc
   build options node index
-  serve options logLock node index (Linking rpc (describeRpcAddress rpcAddress) started) onSignal
+  serve options logLock node index (Linking rpc described started) onSignal
 
 -- | Runs a node of the indexer, and the indexer beside it: see the head
 -- of the module.
@@ -287,11 +294,14 @@ drivesOf node index = do
 
 -- | The version of the node, if its RPC answers within 5 seconds, after
 -- the line that warns of a version that the indexer is not checked
--- against, the one of the program of the network.
-startVersion :: Network -> Rpc -> IO (Maybe NodeVersion)
-startVersion network rpc =
+-- against. It stops the program on a node of a program of another chain,
+-- given how the address of its RPC is written.
+startVersion :: Network -> String -> Rpc -> IO (Maybe NodeVersion)
+startVersion network address rpc =
   timeout 5000000 (nodeVersion rpc) >>= \case
-    Just (Right said) -> Just said <$ mapM_ (hPutStrLn stderr) (versionWarning (factsOf network).client said)
+    Just (Right said) -> do
+      mapM_ failWith (wrongClient address network said)
+      Just said <$ mapM_ (hPutStrLn stderr) (versionWarning (factsOf network).client said)
     _ -> pure Nothing
 
 -- | Builds the index when it has no manifest, and tidies the temporary
@@ -348,9 +358,11 @@ serve options logLock node index linking onSignal = do
   folder <- openBlocksFolder options.network node
   putStrLn "Opening the index and reading the node's newer blocks."
   served <- withFollower (followSettings (Index.settingsFor index)) folder Nothing $ \follower -> do
-    ours <- withLayers follower (\layers -> pure (firstBlockOf options.network layers.settled))
+    (ours, mismatch) <- withLayers follower $ \layers ->
+      pure (firstBlockOf options.network layers.settled, chainMismatch options.network (fmap (headerHash . (.header)) . (confirmed layers).entryAt))
     unless ours $
       failWith ("The index in " <> index <> " is not one of the network " <> options.network.name <> ": its first block is another.")
+    mapM_ (failWith . describeMismatch node) mismatch
     cores <- (`serverCoresOn` options) <$> getNumProcessors
     setNumCapabilities cores
     serveFollower options logLock cores linking follower onSignal

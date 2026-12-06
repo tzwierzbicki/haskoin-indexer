@@ -345,7 +345,9 @@ undo record (edge case 4). The node's best block, asked by RPC, names the
 main chain. Without that answer, the main chain is the chain with the most
 work among the chains whose every block but the first has an undo record:
 on a node that is syncing, it ends at the last block that the node
-connected. Number the blocks, then number the transactions with the counts.
+connected. Check that the chain is the one of the network, at the heights
+where the chains split (edge case 24): before any step reads a block. Number
+the blocks, then number the transactions with the counts.
 
 On a mainnet node at height 978,160, with 5,894 block files, the map takes
 1.9 seconds and 0.63 GB of memory with 24 cores, and 1.3 seconds and 0.53
@@ -1837,8 +1839,8 @@ The indexer talks to the node in three ways:
   `getrawtransaction` and `getmempoolentry`, a transaction and the second
   it came, 500 in one request; `getconnectioncount` and
   `getblockchaininfo` every 10 s, for `/health`; `getnetworkinfo` at the
-  start and every 10 s, for the program and the version of the node
-  (decision 2);
+  start and every 10 s, for the program and the version of the node: the
+  start refuses a node of the other chain (decision 2, edge case 24);
   `sendrawtransaction` for `POST /transactions`. The RPC gives the reason when the node refuses a
   transaction, which a peer never learns. The indexer reads the node's
   cookie file at each request, so the user sets no password, and a node
@@ -4087,7 +4089,8 @@ src/Haskoin/Indexer/
   Node/        the node's files and the node itself
     BlockFiles   pure: records of blk files, the XOR key
     UndoFiles    pure: records of rev files, their checksum, the spent outputs
-    Version      pure: the program and the release of the node, a warning
+    Splits       pure: whether a chain is the one of its network, by the splits of Bitcoin Cash
+    Version      pure: the program and the release of the node, a refusal or a warning
     BlockTable   pure: the block records of all the files in three arrays
     HashIndex    pure: hashes in one string of bytes, a row found by its hash
     ChainMap     pure: headers to main chain, block to undo record
@@ -4777,6 +4780,32 @@ afterwards.
     file that the node rewrites in place, as a reindex rewrites its undo
     files, is the same file: its new bytes are read, and the checks of
     edge case 22 apply.
+24. A node of the other chain. Bitcoin and Bitcoin Cash were one chain up
+    to block 478,558. Bitcoin Cash Node writes the files of Bitcoin Core,
+    with the magic bytes of Bitcoin, in the same folders, and its first
+    block is the one of Bitcoin, on regtest too: the readers would map its
+    files as a chain of Bitcoin. The indexer refuses such a node twice.
+    At its start, it asks the node its name (`getnetworkinfo`), and stops
+    on a program of the other chain: Bitcoin Cash Node for a network of
+    Bitcoin, Bitcoin Core for one of Bitcoin Cash
+    (`Haskoin.Indexer.Node.Version`). A program that it does not know,
+    such as Bitcoin Knots or Bitcoin Unlimited, gets the warning of
+    decision 2 and goes on. Then the files prove their chain by the blocks
+    where the chains split (`Haskoin.Indexer.Node.Splits`): the chain of
+    Bitcoin must not hold block 478,559 of Bitcoin Cash, and the chain of
+    Bitcoin Cash must hold its blocks 478,559, 556,767 and 661,648, its
+    first blocks after its splits from Bitcoin, Bitcoin SV and eCash
+    (from the checkpoints of Bitcoin Cash Node 29.2.0, confirmed on a node
+    of Bitcoin Cash). The first build checks the chain that it maps,
+    before its first step, and each start checks the chain of the index
+    and of the node's newer blocks. A chain that ends below a height
+    proves nothing there, and passes: its blocks are those of both
+    chains. The follower does not check each new block: a node passes a
+    split while it is followed only in its first download, and the next
+    start checks it. The chains of regtest have no split, so only the name
+    of the node tells them apart. On testnet4, the files of the other
+    chain start with other magic bytes, and the map finds no block of the
+    network: it says that the node is pruned or of another network.
 
 ## Build order
 
@@ -4812,11 +4841,11 @@ afterwards.
    tested against the first build on regtest, and gives the bytes of the
    first build on mainnet ("Following the chain", "A join of base and
    recent"): it is complete. Of Bitcoin Cash, the facts of its networks
-   (`Haskoin.Indexer.Networks`) and the readers of the files of Bitcoin
-   Cash Node are written, and tested on the files of a regtest node of
-   Bitcoin Cash Node 29.2.0 and of a mainnet node (decision 3). The
-   refusal of a node of the other chain, the scanner, the answers, the
-   mempool and `--net bch` are not written.
+   (`Haskoin.Indexer.Networks`), the readers of the files of Bitcoin Cash
+   Node and the refusal of a node of the other chain are written, and
+   tested on the files of a regtest node of Bitcoin Cash Node 29.2.0 and
+   of a mainnet node (decision 3, edge case 24). The scanner, the
+   answers, the mempool and `--net bch` are not written.
 7. **The node that the indexer runs**: by default the indexer finds or
    downloads `bitcoind`, starts it, waits for the chain, watches it and
    stops it. It is written, and tried on regtest and on testnet4 ("The
@@ -5184,9 +5213,10 @@ seconds in less than two hours.
    `test/data/regtest/README.md` on a node of that release, then change
    the checked release of `bitcoinCore` in `Haskoin.Indexer.Networks` and
    the README together. Bitcoin Cash Node is checked against 29.2 in the
-   same way (`test/data/bch-regtest/README.md`, `bitcoinCashNode`). While
-   the indexer serves, the version that the node gives is compared with
-   Bitcoin Core: the follower does not take the network yet. The alternative to the undo
+   same way (`test/data/bch-regtest/README.md`, `bitcoinCashNode`), and a
+   node of the other chain is refused (edge case 24). While the indexer
+   serves, the version that the node gives is compared with Bitcoin Core:
+   the follower does not take the network yet. The alternative to the undo
    files, all unspent outputs in memory, works with any node but reads the
    blocks one after the other: hours, not minutes.
 3. **Bitcoin first.** Bitcoin Cash Node writes the block and undo files of

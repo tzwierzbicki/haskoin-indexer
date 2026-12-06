@@ -104,7 +104,8 @@ data NetworkFacts = NetworkFacts
     -- 'Nothing' when it does not: then the user runs the node.
     ownNode :: !(Maybe OwnNode),
     -- | The blocks that prove that a chain is the chain of the network,
-    -- and not one that split from it or that it split from.
+    -- and not one that split from it or that it split from. The indexer
+    -- refuses files whose chain fails one of them.
     proofs :: ![Proof]
   }
   deriving (Eq, Show)

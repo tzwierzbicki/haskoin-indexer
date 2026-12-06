@@ -104,6 +104,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   goes on, when the node is another release or not Bitcoin Core. The
   README says how to configure the node, with one network or two on one
   machine.
+- The indexer refuses to start on a node of Bitcoin Cash, which keeps the
+  folders, the ports and the file formats of Bitcoin Core: when the node
+  names itself Bitcoin Cash Node, and on mainnet when its block files hold
+  the first block of Bitcoin Cash at height 478,559, whatever the node
+  says of itself.
 - A restart in 0.8 to 1.8 seconds on mainnet, instead of 5 to 16: the
   indexer keeps, in the folder `follower` of the index, its walk of the
   node's files with the stamp of each file, and the summary of each block

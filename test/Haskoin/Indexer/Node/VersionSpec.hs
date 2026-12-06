@@ -1,23 +1,46 @@
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The version of the node: which nodes get the warning, its line, and
--- when the follower writes it again. The indexer is checked against
--- Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.
+-- | The version of the node: which nodes the start refuses, which get
+-- the warning, its line, and when the follower writes it again. The
+-- indexer is checked against Bitcoin Core 32.1 and Bitcoin Cash Node
+-- 29.2.
 module Haskoin.Indexer.Node.VersionSpec (spec) where
 
 import Haskoin.Indexer.Networks (bitcoinCashNode, bitcoinCore)
 import Haskoin.Indexer.Node.Version
+import Haskoin.Network.Constants (bch, bchRegTest, btc, btcRegTest)
 import Test.Hspec
 
 spec :: Spec
 spec = do
+  refusalSpec
   warningSpec
   cashWarningSpec
   newsSpec
 
 -- The user agents and version numbers of Bitcoin Cash Node are those
 -- that a node of 29.2.0 gives (@test/data/bch-regtest/README.md@).
+refusalSpec :: Spec
+refusalSpec = describe "the refusal of a node of another chain" $ do
+  it "refuses Bitcoin Cash Node 29.2.0 for --net btc, and names the node, the network and the program to run" $
+    wrongClient "http://127.0.0.1:8332" btc cashNode
+      `shouldBe` Just "The node at http://127.0.0.1:8332 is Bitcoin Cash Node 29.2.0, and --net btc is Bitcoin: give the data folder and the RPC of a node that runs Bitcoin Core."
+  it "refuses Bitcoin Cash Node for --net btcreg, with the comments of -uacomment in its user agent" $
+    wrongClient "http://127.0.0.1:18443" btcRegTest NodeVersion {number = 29020000, agent = "/Bitcoin Cash Node:29.2.0(alice)/"}
+      `shouldBe` Just "The node at http://127.0.0.1:18443 is Bitcoin Cash Node 29.2.0, and --net btcreg is Bitcoin: give the data folder and the RPC of a node that runs Bitcoin Core."
+  it "refuses Bitcoin Core 32.1.0 for --net bch" $
+    wrongClient "http://127.0.0.1:8332" bch NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/"}
+      `shouldBe` Just "The node at http://127.0.0.1:8332 is Bitcoin Core 32.1.0, and --net bch is Bitcoin Cash: give the data folder and the RPC of a node that runs Bitcoin Cash Node."
+  it "does not refuse Bitcoin Core for --net btc" $
+    wrongClient "http://127.0.0.1:8332" btc NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/"} `shouldBe` Nothing
+  it "does not refuse another release of Bitcoin Cash Node for --net bchreg" $
+    wrongClient "http://127.0.0.1:18443" bchRegTest NodeVersion {number = 28000100, agent = "/Bitcoin Cash Node:28.0.1/"} `shouldBe` Nothing
+  it "does not refuse a program that it does not know, whatever its chain" $
+    wrongClient "http://127.0.0.1:8332" bch NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/Knots:20251110/"} `shouldBe` Nothing
+  where
+    cashNode = NodeVersion {number = 29020000, agent = "/Bitcoin Cash Node:29.2.0/"}
+
 cashWarningSpec :: Spec
 cashWarningSpec = describe "the warning of the version of a node of Bitcoin Cash" $ do
   it "is not given for Bitcoin Cash Node 29.2.0" $

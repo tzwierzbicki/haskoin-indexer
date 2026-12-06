@@ -164,6 +164,7 @@ library
       Haskoin.Indexer.Node.OpenFiles
       Haskoin.Indexer.Node.Rpc
       Haskoin.Indexer.Node.Sequence
+      Haskoin.Indexer.Node.Splits
       Haskoin.Indexer.Node.UndoFiles
       Haskoin.Indexer.Node.Version
       Haskoin.Indexer.Node.Zmq
@@ -371,6 +372,7 @@ test-suite spec
       Haskoin.Indexer.Node.OpenFilesSpec
       Haskoin.Indexer.Node.RpcSpec
       Haskoin.Indexer.Node.SequenceSpec
+      Haskoin.Indexer.Node.SplitsSpec
       Haskoin.Indexer.Node.UndoFilesSpec
       Haskoin.Indexer.Node.VersionSpec
       Haskoin.Indexer.Node.ZmqSpec
