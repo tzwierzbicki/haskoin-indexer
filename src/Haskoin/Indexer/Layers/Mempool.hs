@@ -58,6 +58,12 @@
 -- that a transaction spends at each answer would cost the reads of the
 -- settled files for every input of every unconfirmed transaction of a
 -- wallet, at each request.
+--
+-- With its bytes, a member keeps where each of its outputs starts in them
+-- ("Haskoin.Indexer.Layers.Outputs"), 4 bytes for each output, so that an
+-- output of a member is read in constant time with no decode ('outputOf'):
+-- a child that comes reads the output of its parent that it spends, and
+-- the unspent outputs of an address are read one by one.
 module Haskoin.Indexer.Layers.Mempool
   ( -- * The layer
     Mempool,
@@ -77,6 +83,7 @@ module Haskoin.Indexer.Layers.Mempool
     -- * Lookups
     memberOf,
     memberTx,
+    outputOf,
     hasTx,
     spenderOf,
     spendersOfTx,
@@ -89,40 +96,30 @@ module Haskoin.Indexer.Layers.Mempool
   )
 where
 
-import Control.DeepSeq (NFData (..))
 import Data.ByteString.Short (ShortByteString, fromShort)
 import Data.Containers.ListUtils (nubOrd)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
 import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin.Address (scriptToAddressBS)
+import Haskoin.Indexer.Layers.Outputs (Coin (..), OutputStarts, outputIn)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Data (BlockRef (..), Prev (..), Spender (..), TxData (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), TxOut (..), decodeTx)
 import Haskoin.Util (eitherToMaybe)
 
--- | An output that an input of the mempool spends: its amount and its
--- script, which give the input its value and its address.
-data Coin = Coin
-  { value :: !Word64,
-    script :: !ShortByteString
-  }
-  deriving (Eq, Show)
-
-instance NFData Coin where
-  rnf coin = rnf coin.value `seq` rnf coin.script
-
 -- | A transaction of the mempool.
 data Member = Member
   { -- | its bytes, as the node gave them, witness included
     raw :: !ShortByteString,
+    -- | where each of its outputs starts in its bytes
+    starts :: {-# UNPACK #-} !OutputStarts,
     -- | the second it came, since 1970
     time :: !Word64,
     -- | the output that each input spends, in the order of the inputs
@@ -268,6 +265,11 @@ hasTx mempool txid = Map.member txid mempool.members
 memberTx :: Member -> Maybe Tx
 memberTx member = eitherToMaybe (decodeTx (fromShort member.raw))
 
+-- | The output that an outpoint names, when a transaction of the mempool
+-- has it: read from the bytes of the transaction, with no decode.
+outputOf :: Mempool -> OutPoint -> Maybe Coin
+outputOf mempool outpoint = memberOf mempool outpoint.hash >>= \member -> outputIn member.raw member.starts outpoint.index
+
 -- | The input of the mempool that spends an output, if one does.
 spenderOf :: Mempool -> OutPoint -> Maybe Spender
 spenderOf mempool outpoint = Map.lookup outpoint mempool.spenders
@@ -345,15 +347,11 @@ unspentOf mempool pool =
       { block = MemRef time,
         outpoint,
         value,
-        script = output.script,
-        address = eitherToMaybe (scriptToAddressBS mempool.network output.script)
+        script,
+        address = eitherToMaybe (scriptToAddressBS mempool.network script)
       }
   | (outpoint, (time, value)) <- Map.toList pool.paid,
     Map.notMember outpoint mempool.spenders,
-    Just output <- [outputOf outpoint]
+    Just coin <- [outputOf mempool outpoint],
+    let script = fromShort coin.script
   ]
-  where
-    decoded = Map.fromList (mapMaybe (\txid -> (txid,) <$> (memberOf mempool txid >>= memberTx)) (nubOrd [outpoint.hash | outpoint <- Map.keys pool.paid]))
-    outputOf outpoint = Map.lookup outpoint.hash decoded >>= \tx -> case drop (fromIntegral outpoint.index) tx.outputs of
-      output : _ -> Just output
-      [] -> Nothing

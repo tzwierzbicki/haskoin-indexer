@@ -50,6 +50,16 @@ rival = transaction([(SPENT, 1, 0xFFFFFFFD)], [(2499980000, MH5C)])
 DOOMED_SPENT = "033f3db57cf768ff15e7876f84ab46e1670ea764a3fea0d12168aa19f2346d7a"
 doomed = transaction([(DOOMED_SPENT, 0, 0xFFFFFFFD)], [(19999980000, MH5C)])
 doomed_child = transaction([(sha256d(doomed)[::-1].hex(), 0, 0xFFFFFFFD)], [(19999970000, MH5C)])
-for name, data in [("spend", spend), ("child", child), ("rival", rival), ("doomed", doomed), ("doomed child", doomed_child)]:
+# A family on what spend and rival spend: fan pays three outputs; fan_a
+# spends its output 1; fan_b spends its output 0 and the output of fan_a,
+# so it is both a child and a grandchild of fan; fan_c spends its output 2,
+# and fan_d the output of fan_c.
+fan = transaction([(SPENT, 1, 0xFFFFFFFD)], [(700000000, MH5C), (800000000, MQXI), (999980000, MH5C)])
+fan_id = sha256d(fan)[::-1].hex()
+fan_a = transaction([(fan_id, 1, 0xFFFFFFFD)], [(799990000, MH5C)])
+fan_b = transaction([(fan_id, 0, 0xFFFFFFFD), (sha256d(fan_a)[::-1].hex(), 0, 0xFFFFFFFD)], [(1499980000, MH5C)])
+fan_c = transaction([(fan_id, 2, 0xFFFFFFFD)], [(999970000, MH5C)])
+fan_d = transaction([(sha256d(fan_c)[::-1].hex(), 0, 0xFFFFFFFD)], [(999960000, MH5C)])
+for name, data in [("spend", spend), ("child", child), ("rival", rival), ("doomed", doomed), ("doomed child", doomed_child), ("fan", fan), ("fan a", fan_a), ("fan b", fan_b), ("fan c", fan_c), ("fan d", fan_d)]:
     print(name, sha256d(data)[::-1].hex(), data.hex())
 print("mh5C", base58check(bytes([0x6F]) + bytes.fromhex("11" * 20)))

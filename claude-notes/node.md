@@ -1,21 +1,36 @@
 # The node and the mempool
 
 What to know before work on `Node.Rpc`, `Node.Zmq`, `Node.Sequence`,
-`Layers.Mempool`, `Follow.Node`, `/health`, `POST /transactions`, the
-options of the program, or a run against a node. The design and the
-measures are in `architecture.md`, "The mempool and the node"; what the
-node sends in each case is in `test/data/sequence/README.md`.
+`Layers.Mempool`, `Layers.Outputs`, `Follow.Node`, `/health`,
+`POST /transactions`, the options of the program, or a run against a
+node. The design and the measures are in `architecture.md`, "The mempool
+and the node"; what the node sends in each case is in
+`test/data/sequence/README.md`.
 
 ## Tests
 
 - Unconfirmed transactions on outputs of the regtest chain: `MempoolTxs`,
-  made by `python3 -B test/data/mempool/make_txs.py`; `fromChain` gives
-  a confirmed transaction as a mempool member. A follower with a mempool:
+  made by `python3 -B test/data/mempool/make_txs.py`; `fan` and its four
+  descendants have a child that spends a sibling. `fromChain` gives a
+  confirmed transaction as a mempool member. A follower with a mempool:
   `changeMempool follower (const (mempoolOf pool))` (`FollowSpec`).
 - The order of the changes is tested on `Follow.Node.applyChanges`
-  (`Follow/NodeSpec`), with no node.
+  (`Follow/NodeSpec`), with no node; a whole mempool read on `loadMempool`.
 - The command line: `readLine` of the test module `CommandLine` reads it
   as the program does. `Options` has no `Show`: compare its fields.
+
+## Measures of the mempool layer
+
+- In memory, with no node: a throwaway built with `-itest` against the
+  release library, `RegtestIndex.withRegtestIndex` for the `Layers`, and
+  transactions made with haskoin-core's `Tx` and `encode`. The follower
+  after its request is `membersOf` then `applyChanges` (exported in a copy).
+- The live bytes of a mempool: keep its inputs in an `IORef` up to the
+  second reading, or they die before it and the difference is wrong.
+- A pure function timed in rounds (the walk of `Layers.Outputs`): GHC
+  shares the work between the rounds, which then take no time. Compile
+  the Main with `-fno-full-laziness -fno-cse`, and call a NOINLINE
+  function in each round.
 
 ## Runs against a node
 

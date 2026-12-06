@@ -19,6 +19,14 @@
 --   which input 0 of @6d2fd30c…@ spends in block 216, and pays
 --   19,999,980,000 to mh5C; 'doomedChild' spends its output, and pays
 --   19,999,970,000 to mh5C. They came at 1,750,150,200 and 1,750,150,300.
+-- * A family on what 'spend' and 'rival' spend, for a transaction with
+--   descendants at several depths. 'fan' pays 700,000,000 to mh5C,
+--   800,000,000 to mqxi and 999,980,000 to mh5C: a fee of 10,000.
+--   'fanA' spends its output 1; 'fanB' spends its output 0 and the output
+--   of 'fanA', so it is both a child and a grandchild of 'fan'; 'fanC'
+--   spends its output 2, and 'fanD' the output of 'fanC'. Each pays mh5C
+--   what it spends less 10,000. They came at 1,750,150,400 to
+--   1,750,150,800, 100 seconds apart, in that order.
 --
 -- 'fromChain' gives a transaction of a block of the chain as though it
 -- were unconfirmed, for a test of a block that confirms it.
@@ -29,7 +37,13 @@ module Haskoin.Indexer.MempoolTxs
     rival,
     doomed,
     doomedChild,
+    fan,
+    fanA,
+    fanB,
+    fanC,
+    fanD,
     fromChain,
+    outputsAmong,
     mempoolOf,
     mqxiScript,
     mh5cScript,
@@ -39,16 +53,18 @@ where
 
 import Data.ByteString.Short (toShort)
 import Data.ByteString (ByteString)
+import Data.Word (Word64)
 import Data.Text (Text)
 import Haskoin.Address (Address)
 import Haskoin.Indexer.Hex (hex, txHash)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), Member (..), Mempool, addTx, emptyMempool)
+import Haskoin.Indexer.Layers.Outputs (outputIn, outputStarts)
 import Data.Serialize (decode, encode)
 import Haskoin.Block.Common (Block (..))
 import Haskoin.Indexer.RegtestAddresses (named)
 import Haskoin.Indexer.RegtestData (NodeBlock (..), NodeInput (..), NodePrevout (..), NodeTx (..), loadBlockAt, loadChain)
 import Haskoin.Network.Constants (btcRegTest)
-import Haskoin.Transaction.Common (Tx, TxHash, decodeTx)
+import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, decodeTx)
 
 -- | An unconfirmed transaction: its id, the transaction, and what the
 -- mempool layer keeps of it.
@@ -94,6 +110,39 @@ doomedChild =
     1750150300
     [Coin {value = 19999980000, script = toShort mh5cScript}]
 
+-- | See the head of the module.
+fan, fanA, fanB, fanC, fanD :: Pooled
+fan =
+  pooled
+    "382824fe754f6445094f16fe3b6b9837fde23306383f69c94a5dc0a87af29f00"
+    "02000000016b8e8e1b5d6cf5e8669070bf58d1682f69231cc2f7e15e9ae3cc4162853f1a830100000000fdffffff030027b929000000001976a914111111111111111111111111111111111111111188ac0008af2f000000001976a9147290b1f3b73e06d05ba2ee5334b1a3e65e8e7cb388ace07b9a3b000000001976a914111111111111111111111111111111111111111188ac00000000"
+    1750150400
+    [Coin {value = 2499990000, script = toShort mqxiScript}]
+fanA =
+  pooled
+    "f069d506b3b19f49cc0844ab64e6ee4ba980f0d6dde41fb52b8bd3a59c3ab259"
+    "0200000001009ff27aa8c05d4ac9693f380633e2fd37986b3bfe164f0945644f75fe2428380100000000fdffffff01f0e0ae2f000000001976a914111111111111111111111111111111111111111188ac00000000"
+    1750150500
+    [Coin {value = 800000000, script = toShort mqxiScript}]
+fanB =
+  pooled
+    "da3657ee94f423a6668930686357dc15bc7956268bd8f4e52e21a1c865d832ee"
+    "0200000002009ff27aa8c05d4ac9693f380633e2fd37986b3bfe164f0945644f75fe2428380000000000fdffffff59b23a9ca5d38b2bb51fe4ddd6f080a94beee664ab4408cc499fb1b306d569f00000000000fdffffff01e0e06759000000001976a914111111111111111111111111111111111111111188ac00000000"
+    1750150600
+    [Coin {value = 700000000, script = toShort mh5cScript}, Coin {value = 799990000, script = toShort mh5cScript}]
+fanC =
+  pooled
+    "6f0a587081102800c8c53f251eac90f1e6fd885a62e633193c135f515d164635"
+    "0200000001009ff27aa8c05d4ac9693f380633e2fd37986b3bfe164f0945644f75fe2428380200000000fdffffff01d0549a3b000000001976a914111111111111111111111111111111111111111188ac00000000"
+    1750150700
+    [Coin {value = 999980000, script = toShort mh5cScript}]
+fanD =
+  pooled
+    "f16ee113691430a627724a1e3d2e987ff570bb4082a91ad6fe050549713cfd71"
+    "02000000013546165d515f133c1933e6625a88fde6f190ac1e253fc5c80028108170580a6f0000000000fdffffff01c02d9a3b000000001976a914111111111111111111111111111111111111111188ac00000000"
+    1750150800
+    [Coin {value = 999970000, script = toShort mh5cScript}]
+
 -- | The transaction at a place of the block of the main chain at a
 -- height, as though it came unconfirmed at a second: its bytes from the
 -- block file, decoded by haskoin-core, and its coins from the node's
@@ -106,7 +155,7 @@ fromChain height place time = do
   let tx = block.txs !! place
       node = (chain !! height).transactions !! place
       coins = [Coin {value = prevout.amount, script = toShort (hex prevout.script)} | NodeInput {prevout = Just prevout} <- node.inputs]
-  pure Pooled {txid = txHash node.txid, tx, member = Member {raw = toShort (encode tx), time = fromIntegral time, coins}}
+  pure Pooled {txid = txHash node.txid, tx, member = pooledMember (encode tx) (fromIntegral time) coins}
 
 -- | A transaction of an id and bytes in hex, that came at a second and
 -- spends coins.
@@ -115,8 +164,21 @@ pooled txid bytes time coins =
   Pooled
     { txid = txHash txid,
       tx = either error id (decodeTx (hex bytes)),
-      member = Member {raw = toShort (hex bytes), time = fromIntegral time, coins}
+      member = pooledMember (hex bytes) (fromIntegral time) coins
     }
+
+-- | What the mempool layer keeps of a transaction of these bytes, that
+-- came at a second and spends coins.
+pooledMember :: ByteString -> Word64 -> [Coin] -> Member
+pooledMember bytes time coins = Member {raw = toShort bytes, starts = maybe (error "the outputs of a transaction of the tests are not in its bytes") id (outputStarts (toShort bytes)), time, coins}
+
+-- | The output that an outpoint names among unconfirmed transactions, as
+-- the follower gives those that come together to
+-- 'Haskoin.Indexer.Layers.coinsOf'.
+outputsAmong :: [Pooled] -> OutPoint -> Maybe Coin
+outputsAmong txs outpoint = case [one.member | one <- txs, one.txid == outpoint.hash] of
+  member : _ -> outputIn member.raw member.starts outpoint.index
+  [] -> Nothing
 
 -- | A mempool of regtest with transactions, added in their order.
 mempoolOf :: [Pooled] -> Mempool
@@ -127,7 +189,7 @@ mqxiScript, mh5cScript :: ByteString
 mqxiScript = hex "76a9147290b1f3b73e06d05ba2ee5334b1a3e65e8e7cb388ac"
 mh5cScript = hex "76a914111111111111111111111111111111111111111188ac"
 
--- | The address mh5CE8Nbj38iND267s4XnvhSmhDW7yWc6Q, which only 'spend',
--- 'child' and 'rival' pay.
+-- | The address mh5CE8Nbj38iND267s4XnvhSmhDW7yWc6Q, which no transaction
+-- of the regtest chain pays: only those of this module do.
 mh5c :: Address
 mh5c = named "mh5CE8Nbj38iND267s4XnvhSmhDW7yWc6Q"

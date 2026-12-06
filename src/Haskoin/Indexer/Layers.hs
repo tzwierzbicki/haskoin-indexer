@@ -66,7 +66,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort, toShort)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (partition)
+import Data.List (partition, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Vector.Storable qualified as VS
@@ -78,7 +78,8 @@ import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
-import Haskoin.Indexer.Layers.Mempool (Coin (..), Mempool, emptyMempool, memberOf, memberTx)
+import Haskoin.Indexer.Layers.Mempool (Coin (..), Mempool, emptyMempool)
+import Haskoin.Indexer.Layers.Mempool qualified as Mempool
 import Haskoin.Indexer.Layers.Tip
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Node.BlockFiles (Place)
@@ -332,27 +333,38 @@ blockTxsOf block summary = mapM txAt (zip offsets (drop 1 offsets <> [BS.length 
       pure (txid, tx)
 
 -- | The output that each input of some transactions spends, by the output
--- that it names: found in the transactions that a lookup gives, those
--- that come with them, which may spend each other, then in the mempool
--- layer, then in the confirmed chain. An output that none of them has is
--- missing from the map: its spender cannot join the mempool.
+-- that it names: found among the outputs that a lookup gives, those of
+-- the transactions that come with them, which may spend each other, then
+-- in the mempool layer, then in the confirmed chain. An output that none
+-- of them has is missing from the map: its spender cannot join the
+-- mempool.
 --
+-- An output in memory is read from the bytes of its transaction, with no
+-- decode ('Haskoin.Indexer.Layers.Outputs.outputIn'): the children of a
+-- parent of many outputs cost each a lookup, not a decode of the parent.
 -- Each transaction of the chain that is spent from is read once, several
--- at once, and only the outputs spent are kept of it.
-coinsOf :: Layers -> (TxHash -> Maybe Tx) -> [Tx] -> Lookup (Map OutPoint Coin)
+-- at once, its outputs walked once for all those that are spent, and
+-- only those are kept of it.
+coinsOf :: Layers -> (OutPoint -> Maybe Coin) -> [Tx] -> Lookup (Map OutPoint Coin)
 coinsOf layers given txs = do
   let outpoints = nubOrd [input.outpoint | tx <- txs, input <- tx.inputs]
-      inMemory = Map.fromList [(outpoint, coin) | outpoint <- outpoints, Just coin <- [near outpoint]]
-      parents = Map.fromListWith (<>) [(outpoint.hash, [outpoint]) | outpoint <- outpoints, Map.notMember outpoint inMemory]
+      inMemory = Map.fromList [(outpoint, coin) | outpoint <- outpoints, Just coin <- [given outpoint <|> Mempool.outputOf layers.mempool outpoint]]
+      parents = Map.fromListWith (<>) [(outpoint.hash, [outpoint.index]) | outpoint <- outpoints, Map.notMember outpoint inMemory]
   found <- inParallel layers.settled fromChain (Map.toList parents)
   pure (Map.union inMemory (Map.fromList (concat found)))
   where
     chain = confirmed layers
-    near outpoint = (given outpoint.hash <|> (memberOf layers.mempool outpoint.hash >>= memberTx)) >>= \tx -> coinAt tx outpoint
     fromChain (txid, wanted) =
       findTx chain txid >>= \case
         Nothing -> pure []
-        Just found -> lift (evaluate (force [(outpoint, coin) | outpoint <- wanted, Just coin <- [coinAt found.tx outpoint]]))
-    coinAt tx outpoint = case drop (fromIntegral outpoint.index) tx.outputs of
-      output : _ -> Just Coin {value = output.value, script = toShort output.script}
-      [] -> Nothing
+        Just found -> lift (evaluate (force [(OutPoint txid at, Coin {value = output.value, script = toShort output.script}) | (at, output) <- itemsAt wanted found.tx.outputs]))
+
+-- | The items of a list at some indexes, with their indexes, in the order
+-- of the list: one walk of the list, which stops at the last index.
+itemsAt :: [Word32] -> [a] -> [(Word32, a)]
+itemsAt wanted = go 0 (nubOrd (sort wanted))
+  where
+    go at (next : later) (item : rest)
+      | at == next = (at, item) : go (at + 1) later rest
+      | otherwise = go (at + 1) (next : later) rest
+    go _ _ _ = []

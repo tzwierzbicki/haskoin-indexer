@@ -1889,18 +1889,41 @@ first window, at the cost of holding the mempool changes during the
 call.
 
 **The mempool layer** (`Layers.Mempool`). For each transaction: its
-bytes, the second it came, as the node's `getmempoolentry` gives it, and
-the amount and script of each output that it spends. These outputs are
-found in the transactions that come with it, then in the mempool layer,
-then in the tip layer and the settled files. A transaction that spends an
-output found nowhere is left out and counted ("held" in `/health`): it
-cannot happen with a node whose chain the index follows, except for a
-moment while the indexer reads the whole mempool and the node changes.
+bytes, the second it came, as the node's `getmempoolentry` gives it, the
+amount and script of each output that it spends, and where each of its
+own outputs starts in its bytes, 4 bytes for each output
+(`Layers.Outputs`). These outputs are found in the transactions that come
+with it, then in the mempool layer, then in the tip layer and the settled
+files. An output of the first two is read in the bytes of its
+transaction, at its place, with no decode of the transaction. The walk
+that finds the places takes the bytes only when they are one whole
+transaction, as the decoder of haskoin-core does: a transaction can
+never take an output from bytes that do not decode. A transaction that
+spends an output found nowhere is left out and counted ("held" in
+`/health`): it cannot happen with a node whose chain the index follows,
+except for a moment while the indexer reads the whole mempool and the
+node changes.
 Maps by id, by spent output, and by address key give each answer what it
 joins: the history of an address, newest first, then the chain; its
 balance, by the rules of haskoin-store (`applySummary` of its
 `Pooled.hs`); its unspent outputs; the spender of an output; the
 transaction itself, with `MemRef` and the second it came.
+
+**The cost of a change.** Bitcoin Core limits how many unconfirmed
+ancestors and descendants a transaction may have. A node of Bitcoin Cash
+does not: its mempool may hold a parent with thousands of children, or a
+chain of thousands. So a change of the layer costs what it changes, not
+what the family of the transaction holds. A transaction that comes costs
+the lookups of its inputs and outputs in the maps, and one walk of its
+bytes for the places of its outputs. An output that it spends in the
+mempool is read at its place: a child costs the same whatever the size of
+its parent. A whole mempool read costs the bytes of its transactions
+once.
+
+An answer for an address costs what the mempool holds for it, as in
+haskoin-store: its unspent outputs are read each at its place, and its
+balance sums what the mempool pays it and spends of it, which
+haskoin-store keeps as a sum (`MemSummary`).
 
 The indexer keeps no transaction that left the mempool without a block.
 haskoin-store keeps it and marks it deleted. `hw` treats both the same:
@@ -1971,6 +1994,48 @@ the chain, a load of 2 to 5 at the starts and of 0 to 7 over the hours:
   the second that the node gives (`getmempoolentry`, `gettxout`). Twice,
   the indexer was asked for every transaction of the node's mempool,
   28,873 and 31,495: it gave each one, as unconfirmed.
+
+### Measured in memory: the families of Bitcoin Cash
+
+On 2026-12-06, a program apart (not in the repository) ran the code of
+the mempool layer, built for release, on the regtest index, with
+transactions that it made in memory: no node and no drive. It ran with
+4 cores (`+RTS -N4 -qg`), each shape once, while a node of Bitcoin Cash
+synced on the machine (a load of 0.4 to 1.2). Processor time:
+
+| Shape | N | Before | After |
+|-------|---|--------|-------|
+| A parent of N outputs, then its N children, one call each | 1,000 | 0.149 s | 0.008 s |
+| | 10,000 | 18.1 s | 0.094 s |
+| | 50,000 | 517 s (*) | 0.51 s |
+| The same family read as a whole mempool | 1,000 | 0.142 s | 0.003 s |
+| | 10,000 | 16.4 s | 0.025 s |
+| | 50,000 | 520 s | 0.135 s |
+| The unspent outputs of an address that one parent pays N times | 10,000 | 0.118 s | 0.0003 s |
+| | 50,000 | 2.09 s | 0.0012 s |
+| A chain of N, one call each | 50,000 | 0.68 s | 0.62 s |
+| A chain of N read as a whole mempool | 50,000 | 0.22 s | 0.18 s |
+
+(*) The first 2,000 children took 20.7 s, 10.3 ms each: the time of
+50,000 is that many times 50,000. Before, each child decoded its parent,
+whose size grows with N: the time grew as N², and the parent of 50,000
+outputs made 2.5 TB of allocation for one read of the whole mempool.
+After, a child costs 8 to 10 µs whatever N. Such a parent is not
+standard for Bitcoin Core, whose transactions are at most 100 kB, about
+3,000 outputs.
+
+On a mempool of 30,000 transactions shaped like the mempool of mainnet
+(1 to 3 inputs and 1 to 3 outputs, a tenth in chains of 2 to 4), the
+time did not change beyond the spread of the runs, in the order before,
+after, after, before: a transaction that comes, 1.420 to 1.430 s for all
+before and 1.401 to 1.431 s after (3 times); a whole mempool read, 0.264
+to 0.285 s before and 0.276 to 0.279 s after (4 times). The walk of
+the bytes for the places of the outputs takes 24 ns a transaction of
+this shape, and 27 ns with a witness of two items for each input. The
+places cost 48.6 bytes of live memory a transaction of this mempool: 3
+words in the member, and an array of 16 bytes and the places. On the
+1.7 kB that a transaction of mainnet costs ("Measured on mainnet"), that
+is 3%.
 
 ## The node that the indexer runs
 

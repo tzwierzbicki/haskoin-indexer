@@ -100,6 +100,7 @@ module Haskoin.Indexer.Follow.Node
     -- * Following it
     withNodeTiming,
     applyChanges,
+    loadMempool,
     loadSize,
     loadsAtOnce,
   )
@@ -112,7 +113,7 @@ import Control.Concurrent.STM (TQueue, TVar, atomically, check, flushTQueue, mod
 import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import Control.Monad (forever, when)
 import Data.ByteString (ByteString)
-import Data.ByteString.Short (toShort)
+import Data.ByteString.Short (ShortByteString, toShort)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isSuffixOf)
 import Data.Map.Strict (Map)
@@ -125,15 +126,16 @@ import Haskoin.Indexer.Follow (Follower, changeMempool, withLayers)
 import Haskoin.Indexer.Follow.Loop (Timing (..), followSeconds, retrySeconds)
 import Haskoin.Indexer.Layers (Layers (..), coinsOf, confirmed)
 import Haskoin.Indexer.Layers.Mempool (Coin, Member (..), Mempool, addTx, emptyMempool, mempoolSize, removeTx)
+import Haskoin.Indexer.Layers.Outputs (OutputStarts, outputIn, outputStarts)
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Node.Rpc (NodeFacts, Rpc, RpcFailure, Snapshot (..), bestBlockHash, describeRpcFailure, mempoolEntries, mempoolSnapshot, nodeFacts, nodeVersion, rpcAddress, sequenceAddress)
 import Haskoin.Indexer.Node.Version (NodeVersion, versionNews)
 import Haskoin.Indexer.Node.Sequence (Change (..), Meaning (..), meaningOf)
 import Haskoin.Indexer.Node.Zmq (ZmqError (..), ZmqMessage (..), describeZmqAddress, parseZmqAddress, reachableAddress, subscribe)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
-import Haskoin.Indexer.Settled.Index (describeFailure, runLookup)
+import Haskoin.Indexer.Settled.Index (Lookup, describeFailure, runLookup)
 import Haskoin.Network.Data (Network)
-import Haskoin.Transaction.Common (OutPoint, Tx (..), TxHash, TxIn (..), decodeTx)
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), decodeTx)
 
 -- | The node of the indexer: its RPC, and what the indexer knows of it.
 data Node = Node
@@ -403,18 +405,14 @@ applyRun link changes
       mempoolEntries link.node.rpc [txid | Added txid _ <- changes] >>= \case
         Left failure -> pure (Just ("the RPC of the node did not give the transactions that came: " <> rpcReason link failure))
         Right entries -> do
-          let decoded = decodedOf (Map.fromList [(txid, entry) | (txid, Just entry) <- zip [txid | Added txid _ <- changes] entries])
-          found <- withLayers link.follower $ \layers -> runLookup (coinsOf layers (fmap txOf . (`Map.lookup` decoded)) (map txOf (Map.elems decoded)))
+          let received = Map.fromList [(txid, entry) | (txid, Just entry) <- zip [txid | Added txid _ <- changes] entries]
+          found <- withLayers link.follower $ \layers -> runLookup (membersOf layers (cameOf received) received)
           case found of
             Left failure -> pure (Just ("the outputs that new transactions spend could not be read: " <> describeFailure failure))
-            Right coins -> do
-              let members = Map.mapMaybe (memberOf coins) decoded
-                  held = Map.size decoded - Map.size members
+            Right (members, held) -> do
               changeMempool link.follower (applyChanges members changes)
               when (held > 0) $ updateState link (\now -> NodeState {stage = now.stage, facts = now.facts, held = now.held + held})
               pure Nothing
-  where
-    txOf (tx, _, _) = tx
 
 -- | The mempool after changes, in their order, given the transactions that
 -- may join it, by their ids: one that is not given does not join it, and
@@ -461,41 +459,65 @@ listed rpc = go (5 :: Int)
           | best == again || tries <= 1 -> pure (Right (again, list))
           | otherwise -> go (tries - 1)
 
--- | The transactions that the node gave, decoded, with their bytes and the
--- second that each entered the mempool; one that does not decode is left
--- out.
-decodedOf :: Map TxHash (ByteString, Word64) -> Map TxHash (Tx, ByteString, Word64)
-decodedOf = Map.mapMaybe (\(raw, time) -> either (const Nothing) (\tx -> Just (tx, raw, time)) (decodeTx raw))
+-- | A transaction that the node gave, as the mempool layer keeps it but
+-- for the outputs that it spends: its bytes, where its outputs start in
+-- them, and the second that it entered the mempool.
+data Came = Came
+  { raw :: !ShortByteString,
+    starts :: !OutputStarts,
+    time :: !Word64
+  }
+
+-- | The transactions that the node gave, each walked once for where its
+-- outputs start; one whose bytes are not one whole transaction is left out
+-- ('outputStarts').
+cameOf :: Map TxHash (ByteString, Word64) -> Map TxHash Came
+cameOf = Map.mapMaybe (\(bytes, time) -> let raw = toShort bytes in (\starts -> Came {raw, starts, time}) <$> outputStarts raw)
+
+-- | The transactions of a part of those that the node gave that can join
+-- the mempool, by their ids, and the count of those that cannot: an
+-- output that they spend was found nowhere. The outputs are found among
+-- all the transactions that came, read in their bytes, then in the
+-- layers ('coinsOf'). A transaction whose bytes are not one whole
+-- transaction is left out, and not counted: it is not in the transactions
+-- that came, and it does not decode, as 'outputStarts' and the decode
+-- agree.
+membersOf :: Layers -> Map TxHash Came -> Map TxHash (ByteString, Word64) -> Lookup (Map TxHash (Tx, Member), Int)
+membersOf layers came part = do
+  let decoded = Map.mapMaybeWithKey (\txid (bytes, _) -> Map.lookup txid came >>= \one -> (,one) <$> either (const Nothing) Just (decodeTx bytes)) part
+      given outpoint = Map.lookup outpoint.hash came >>= \one -> outputIn one.raw one.starts outpoint.index
+  coins <- coinsOf layers given (map fst (Map.elems decoded))
+  let members = Map.mapMaybe (uncurry (memberOf coins)) decoded
+  pure (members, Map.size decoded - Map.size members)
 
 -- | A transaction as the mempool layer keeps it, when every output that it
 -- spends was found.
-memberOf :: Map OutPoint Coin -> (Tx, ByteString, Word64) -> Maybe (Tx, Member)
-memberOf coins (tx, raw, time) = do
+memberOf :: Map OutPoint Coin -> Tx -> Came -> Maybe (Tx, Member)
+memberOf coins tx one = do
   spent <- mapM (\input -> Map.lookup input.outpoint coins) tx.inputs
-  pure (tx, Member {raw = toShort raw, time, coins = spent})
+  pure (tx, Member {raw = one.raw, starts = one.starts, time = one.time, coins = spent})
 
 -- | The mempool layer of the transactions of a list of the node's
 -- mempool, by their ids, with the count of those that spend an output
 -- found nowhere. The outputs that they spend are found among them first,
 -- then in the chain of the layers: the mempool of the layers is the one
--- that the list replaces. The transactions are taken 'loadSize' at a
--- time, so that only those are decoded at once.
+-- that the list replaces. The transactions are decoded 'loadSize' at a
+-- time, so that only those are decoded at once; their bytes and where
+-- their outputs start are kept for all, as the layer keeps them.
 loadMempool :: (String -> IO ()) -> Network -> Layers -> Map TxHash (ByteString, Word64) -> IO (Mempool, Int)
 loadMempool logLine network layers entries = go (emptyMempool network) 0 (chunksOf loadSize (Map.toList entries))
   where
     chain = Layers {settled = layers.settled, tip = layers.tip, mempool = emptyMempool network}
-    given txid = Map.lookup txid entries >>= either (const Nothing) Just . decodeTx . fst
+    came = cameOf entries
     go mempool held [] = pure (mempool, held)
-    go mempool held (part : rest) = do
-      let decoded = decodedOf (Map.fromList part)
-      runLookup (coinsOf chain given [tx | (tx, _, _) <- Map.elems decoded]) >>= \case
+    go mempool held (part : rest) =
+      runLookup (membersOf chain came (Map.fromList part)) >>= \case
         Left failure -> do
           logLine ("The outputs that transactions of the mempool spend could not be read: " <> describeFailure failure)
           go mempool (held + length part) rest
-        Right coins -> do
-          let members = Map.mapMaybe (memberOf coins) decoded
-              grown = Map.foldlWithKey' (\pool txid (tx, member) -> addTx txid tx member pool) mempool members
-          go grown (held + length part - Map.size members) rest
+        Right (members, notJoined) -> do
+          let grown = Map.foldlWithKey' (\pool txid (tx, member) -> addTx txid tx member pool) mempool members
+          go grown (held + notJoined) rest
 
 -- | The transactions that a request asks the node for: 500. A request of
 -- 500 transactions and their entries is about 300 kB to answer on

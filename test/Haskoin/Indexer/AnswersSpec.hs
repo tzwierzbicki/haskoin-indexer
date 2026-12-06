@@ -27,7 +27,7 @@ import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Build.Runs (overwriteAt)
 import Haskoin.Indexer.Layers (Layers (..), coinsOf, settledLayers)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), emptyMempool)
-import Haskoin.Indexer.MempoolTxs (Pooled (..), child, mempoolOf, mh5c, mqxiScript, spend)
+import Haskoin.Indexer.MempoolTxs (Pooled (..), child, fan, fanA, fanC, mempoolOf, mh5c, mh5cScript, mqxiScript, outputsAmong, spend)
 import Haskoin.Indexer.Settled.Index (runLookup)
 import Haskoin.Network.Constants (btcRegTest)
 import Data.ByteString.Short (toShort)
@@ -277,7 +277,7 @@ mempoolSpec = describe "the mempool laid over the chain" $ do
 coinsSpec :: SpecWith Regtest
 coinsSpec = describe "the outputs that new transactions spend" $ do
   it "are found among the transactions given, and in the chain" $ \regtest ->
-    runLookup (coinsOf regtest.layers (\txid -> if txid == spend.txid then Just spend.tx else Nothing) [spend.tx, child.tx])
+    runLookup (coinsOf regtest.layers (outputsAmong [spend]) [spend.tx, child.tx])
       `shouldReturn` Right
         ( Map.fromList
             [ (OutPoint (txHash "831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b") 1, Coin {value = 2499990000, script = toShort mqxiScript}),
@@ -287,6 +287,16 @@ coinsSpec = describe "the outputs that new transactions spend" $ do
   it "are found in the mempool of the layers" $ \regtest ->
     runLookup (coinsOf regtest.layers {mempool = mempoolOf [spend]} (const Nothing) [child.tx])
       `shouldReturn` Right (Map.fromList [(OutPoint (txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b") 0, Coin {value = 1000000000, script = toShort mqxiScript})])
+  it "are read from a parent in the mempool, each spent output with its own amount and script" $ \regtest ->
+    -- fanA spends output 1 of fan, 800,000,000 to mqxi, and fanC its
+    -- output 2, 999,980,000 to mh5C
+    runLookup (coinsOf regtest.layers {mempool = mempoolOf [fan]} (const Nothing) [fanA.tx, fanC.tx])
+      `shouldReturn` Right
+        ( Map.fromList
+            [ (OutPoint (txHash "382824fe754f6445094f16fe3b6b9837fde23306383f69c94a5dc0a87af29f00") 1, Coin {value = 800000000, script = toShort mqxiScript}),
+              (OutPoint (txHash "382824fe754f6445094f16fe3b6b9837fde23306383f69c94a5dc0a87af29f00") 2, Coin {value = 999980000, script = toShort mh5cScript})
+            ]
+        )
   it "leave out an output that neither the chain nor the mempool has" $ \regtest ->
     runLookup (coinsOf regtest.layers {mempool = emptyMempool btcRegTest} (const Nothing) [child.tx]) `shouldReturn` Right Map.empty
 
