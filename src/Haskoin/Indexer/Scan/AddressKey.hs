@@ -23,7 +23,7 @@
 -- The key of an address is the first 12 bytes of the SHA-256 of its
 -- output script. An address has one output script on its network, so it
 -- has one key, and a wallet that asks about an address gives its script
--- ('Haskoin.Address.addressToScriptBS') to get the key.
+-- ('addressScript') to get the key.
 --
 -- A script has a key when it has an address, and it has an address
 -- exactly when haskoin-core gives it one on the network
@@ -52,6 +52,7 @@ module Haskoin.Indexer.Scan.AddressKey
   ( AddressKey (..),
     addressKeySize,
     addressKey,
+    addressScript,
     scriptKey,
   )
 where
@@ -62,7 +63,7 @@ import Data.ByteString.Short (ShortByteString, fromShort, toShort)
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.String (IsString (..))
-import Haskoin.Address (addressToScriptBS, scriptToAddressBS)
+import Haskoin.Address (Address, addressToScriptBS, isCashAddress, scriptToAddressBS)
 import Haskoin.Crypto.Hash (sha256)
 import Haskoin.Network.Data (Network)
 import Haskoin.Util (decodeHex, eitherToMaybe, encodeHex)
@@ -97,6 +98,22 @@ addressKeySize = 12
 -- its address is the one of the script after the prefix.
 addressKey :: Network -> ByteString -> Maybe AddressKey
 addressKey network script = scriptKey <$> (eitherToMaybe (scriptToAddressBS network script) >>= addressToScriptBS)
+
+-- | The script of the outputs that the index lists under an address, or
+-- 'Nothing' for an address that has none: the script of its key.
+--
+-- An address that no output script has gets 'Nothing': a CashAddr of a
+-- type or a size that has no constructor of its own in haskoin-core
+-- ('isCashAddress'), among them the token-aware addresses of type 2
+-- and 3. haskoin-core gives a token-aware address the script of its plain
+-- form ('addressToScriptBS'), but Haskoin Store keys its tables by the
+-- address as 'scriptToAddressBS' gives it, which is never such an
+-- address: it answers a token-aware address with an empty list and a
+-- zero balance, and so does the index.
+addressScript :: Address -> Maybe ByteString
+addressScript address
+  | isCashAddress address = Nothing
+  | otherwise = addressToScriptBS address
 
 -- | The first 12 bytes of the SHA-256 of a script: its address key, when
 -- the script has an address. This does not look at the script.

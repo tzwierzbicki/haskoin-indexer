@@ -21,7 +21,7 @@ import Data.Serialize (encode, runGet, runPut)
 import Data.Serialize.Get (getWord32le)
 import Data.Serialize.Put (putWord32le)
 import Data.Word (Word32, Word64)
-import Haskoin.Address (Address)
+import Haskoin.Address (Address, cashAddress)
 import Data.Text (Text)
 import Haskoin.Block.Common (BlockHeight, headerHash)
 import Haskoin.Crypto.Hash (doubleSHA256)
@@ -493,6 +493,21 @@ cashSpec = describe "on the chain of Bitcoin Cash Node" $ do
     found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
     map (map spentField . (.inputs)) <$> found
       `shouldBe` Right [[(\prevout -> (wholeField prevout.tokenPrefix prevout.script, prevout.amount)) <$> input.prevout | input <- tx.inputs] | (_, _, tx) <- placed regtest.chain]
+  it "gives a token-aware address of type 2 no unspent output, no transaction and a zero balance, as haskoin-store does, though its plain form holds 46 outputs" $ \regtest -> do
+    -- The plain form is bchreg:qputsccsykcwcwv8gq25r8xkk255p0lwzq6qdrxf2r,
+    -- of the key hash 78b86310...
+    let tokenAware = cashAddressOf 2 "78b8631025b0ec39874015419cd6b2a940bfee10"
+    unspents regtest.layers [tokenAware] allOf `shouldReturn` Right []
+    addressTxs regtest.layers tokenAware allOf `shouldReturn` Right []
+    balances regtest.layers [tokenAware] `shouldReturn` Right [Balance {address = tokenAware, confirmed = 0, unconfirmed = 0, utxo = 0, txs = 0, received = 0}]
+  it "gives the token-aware addresses of type 3, of a script hash of 20 bytes and of one of 32 bytes, no unspent output and a zero balance, as haskoin-store does" $ \regtest -> do
+    -- The plain forms hold 26 outputs and 2 outputs with tokens
+    let tokenAware = [cashAddressOf 3 "3471010f93cb0ae25f75d323415cf3862fa0a0fd", cashAddressOf 3 "2e279821d03ae1f122ebb0372ed7fa0045efeeb446cbc12c4972f1e6fd357a9b"]
+    unspents regtest.layers tokenAware allOf `shouldReturn` Right []
+    fmap (map (\balance -> (balance.confirmed, balance.utxo, balance.txs, balance.received))) <$> balances regtest.layers tokenAware `shouldReturn` Right [(0, 0, 0, 0), (0, 0, 0, 0)]
+  it "gives a CashAddr of type 2 with a hash of 32 bytes, which no script has, a zero balance" $ \regtest -> do
+    let other = cashAddressOf 2 "2e279821d03ae1f122ebb0372ed7fa0045efeeb446cbc12c4972f1e6fd357a9b"
+    balances regtest.layers [other] `shouldReturn` Right [Balance {address = other, confirmed = 0, unconfirmed = 0, utxo = 0, txs = 0, received = 0}]
   it "reads one block of the node's files for each of the 7 transactions whose outputs to bchreg:qputs... hold tokens, and no other for its 46 unspent outputs" $ \regtest -> do
     (index, readsSoFar) <- countedIndex regtest.index
     _ <- unspents (settledLayers index) [cashNamed "bchreg:qputsccsykcwcwv8gq25r8xkk255p0lwzq6qdrxf2r"] allOf
@@ -505,6 +520,7 @@ cashSpec = describe "on the chain of Bitcoin Cash Node" $ do
     spentField = \case
       StoreCoinbase {} -> Nothing
       StoreInput {pkscript, value} -> Just (pkscript, value)
+    cashAddressOf version bytes = fromMaybe (error "not a CashAddr") (cashAddress version (hex bytes))
     cashNamed = namedAs bchRegTest
     cashNode = addressAs bchRegTest
 

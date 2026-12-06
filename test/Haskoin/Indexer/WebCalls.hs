@@ -17,6 +17,7 @@ module Haskoin.Indexer.WebCalls
     withoutNode,
     serve,
     serveLayers,
+    serveLayersOn,
     serveFollower,
     serveLogged,
     call,
@@ -41,6 +42,7 @@ import Haskoin.Indexer.Web.Gate (newGate, turnsOn)
 import Haskoin.Indexer.Web.Health (defaultHealthLimits)
 import Haskoin.Indexer.Web.Limits (WebLimits)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Network)
 import Network.HTTP.Types (Method, RequestHeaders, ResponseHeaders, decodePathSegments, parseQuery, statusCode)
 import Network.Socket (SockAddr)
 import Network.Wai (Application, RequestBodyLength (..), defaultRequest, responseToStream, setRequestBodyChunks)
@@ -67,6 +69,11 @@ withoutNode = noNode defaultHealthLimits btcRegTest "0.1.0"
 -- | The routes of layers that do not change, with bounds, without a node.
 serveLayers :: WebLimits -> Layers -> IO Application
 serveLayers limits layers = serve limits (layerAnswers withoutNode layers)
+
+-- | 'serveLayers' for an indexer of a network: the addresses of the
+-- requests and of the answers are those of the network.
+serveLayersOn :: Network -> WebLimits -> Layers -> IO Application
+serveLayersOn network limits layers = fst <$> serveSource limits (fixedSource network (layerAnswers (noNode defaultHealthLimits network "0.1.0") layers))
 
 -- | The routes of the layers of a follower, with bounds, without a node:
 -- each request takes the layers of now.

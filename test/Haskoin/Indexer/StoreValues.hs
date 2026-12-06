@@ -26,19 +26,21 @@ where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Maybe (fromMaybe)
 import Data.Serialize (decode, encode)
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address, scriptToAddressBS)
 import Haskoin.Crypto.Hash (Hash160)
 import Haskoin.Network.Constants (allNets)
 import Haskoin.Network.Data (Network)
+import Haskoin.Script.CashToken (encodeTokenPrefix)
 import Haskoin.Script.Standard (encodeOutput)
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..))
 import Haskoin.Util (eitherToMaybe)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHeader)
-import Haskoin.Util.Arbitrary.Script (arbitraryScriptOutput)
+import Haskoin.Util.Arbitrary.Script (arbitraryScriptOutput, arbitraryTokenData)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryOutPoint, arbitraryTxHash)
 import Test.QuickCheck
 
@@ -139,11 +141,19 @@ blockRefOf =
 
 -- | An output script and its address on a network: one of each kind that
 -- haskoin-core writes, @OP_RETURN@ and a public key without an address
--- among them, or bytes that are no script at all.
+-- among them, or bytes that are no script at all. Or the script field
+-- of an output that holds tokens: a valid token prefix before such a
+-- script, or the same field with other flags, most often no valid
+-- prefix. On Bitcoin, such a field is a script like any other.
 scriptOf :: Network -> Gen (ByteString, Maybe Address)
 scriptOf network = do
-  script <- oneof [either (const B.empty) encode . encodeOutput <$> arbitraryScriptOutput network, bytes]
-  pure (script, eitherToMaybe (scriptToAddressBS network script))
+  field <- frequency [(3, script), (1, (<>) <$> prefix <*> script), (1, (<>) <$> (withFlags <$> prefix <*> arbitrary) <*> script)]
+  pure (field, eitherToMaybe (scriptToAddressBS network field))
+  where
+    script = oneof [either (const B.empty) encode . encodeOutput <$> arbitraryScriptOutput network, bytes]
+    prefix = fromMaybe B.empty . encodeTokenPrefix <$> arbitraryTokenData
+    -- The byte after 0xef and the category of 32 bytes holds the flags
+    withFlags field flags = B.take 33 field <> B.singleton flags <> B.drop 34 field
 
 -- | A witness: no item, or some, empty ones among them.
 witnessOf :: Gen [ByteString]

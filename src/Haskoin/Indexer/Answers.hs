@@ -97,7 +97,7 @@ import Data.Maybe (catMaybes)
 import Data.Ord (Down (..), comparing)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64, byteSwap32)
-import Haskoin.Address (Address, addressToScriptBS)
+import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Address.Join (Totals (..), newestOfBoth)
 import Haskoin.Indexer.Files.Address.Lookup (Page (..), pageOf)
@@ -107,7 +107,7 @@ import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Layers.Mempool (AddressPool (..), Member (..), Mempool, addressPool, memTxData, memberOf, memberTx, spendersOfTx, summaryOf)
 import Haskoin.Indexer.Layers.Mempool qualified as Mempool
 import Haskoin.Indexer.Layers.Tip (Below (..), Tip, tipBelow, tipFundings, tipSpent)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey, scriptKey)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressScript, scriptKey)
 import Haskoin.Indexer.Scan.Summary (Spent (..))
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Addresses
@@ -270,10 +270,10 @@ tipAddress tip key = TipAddress {funded = tipFundings tip key, spent = tipSpent 
 tipHistory :: TipAddress -> [Word32]
 tipHistory atTip = Set.toDescList (Set.fromList (map (\output -> output.tx) atTip.funded <> map (\spent -> spent.spender) atTip.spent))
 
--- | The key of an address in the address file: none for an address with
--- no script.
+-- | The key of an address in the address file: none for an address that
+-- no output script has ('addressScript').
 keyOf :: Address -> Maybe AddressKey
-keyOf address = scriptKey <$> addressToScriptBS address
+keyOf address = scriptKey <$> addressScript address
 
 -- | Which part of a list a question wants, as the limits of haskoin-store
 -- say it. The list is newest first: the start is applied first, then the
@@ -393,7 +393,7 @@ unspents layers addresses limits = runLookup $ do
     Just from -> do
       -- The key of each address, with its script, which is the script of
       -- each of its outputs of the chain ('unspentsOf')
-      let keyed = nubOrdOn fst [(scriptKey script, script) | address <- addresses, Just script <- [addressToScriptBS address]]
+      let keyed = nubOrdOn fst [(scriptKey script, script) | address <- addresses, Just script <- [addressScript address]]
       parts <- inParallel layers.settled (partOf from . fst) keyed
       let pooled = sortBy unspentOrder (concatMap fst parts)
           offset = fromIntegral limits.offset

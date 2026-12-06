@@ -7,6 +7,8 @@
 -- that haskoin-store gives for the same requests, the bounds, the forms,
 -- the publication of a transaction, the failures of the files, the
 -- turns, the report of @\/health@ and the search of a block by its time.
+-- Then, on the chain of Bitcoin Cash Node, the forms of an address and
+-- the outputs that hold tokens.
 --
 -- The expected answers come from the node's description of the chain
 -- (@chain.json@) and from its block files, and the errors from the
@@ -31,22 +33,24 @@ import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication 
 import Haskoin.Indexer.Web.Health (HealthLimits (..), Tips (..), defaultHealthLimits, healthOf)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), defaultLimits)
 import Haskoin.Indexer.WebCalls
-import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Constants (bchRegTest, btcRegTest)
 import Haskoin.Store.Data (BlockHealth (..), CountHealth (..), HealthCheck (..), Healthy (..), MaxHealth (..), MempoolHealth (..), MempoolSync (..), TimeHealth (..), healthText)
 import Network.Wai (Application)
 import Test.Hspec
 
 spec :: Spec
-spec = aroundAll withRegtestIndex $ do
-  answerSpec
-  listSpec
-  errorSpec
-  boundSpec
-  formSpec
-  publishSpec
-  serverSpec
-  healthSpec
-  timeSpec
+spec = do
+  aroundAll withRegtestIndex $ do
+    answerSpec
+    listSpec
+    errorSpec
+    boundSpec
+    formSpec
+    publishSpec
+    serverSpec
+    healthSpec
+    timeSpec
+  aroundAll withCashRegtestIndex cashSpec
 
 answerSpec :: SpecWith Regtest
 answerSpec = describe "answers" $ do
@@ -366,6 +370,58 @@ otherTx = L.dropEnd 8 coinbase240 <> "f0000000"
 -- | The reply of haskoin-store to what it does not have.
 notFound :: Reply
 notFound = Reply 404 [("Content-Type", "application/json")] "{\"error\":\"not-found-or-invalid-arg\",\"message\":\"Item not found or argument invalid\"}"
+
+-- | The routes on the index of the chain of Bitcoin Cash Node: the forms
+-- of an address that a request may give, as haskoin-store reads them
+-- (@textToAddr@ of haskoin-core), and the outputs that hold tokens. The
+-- addresses are those of the key hash d83055c3... and of the script hash
+-- of 32 bytes 2e279821..., written by an encoder of CashAddr and of
+-- Base58 apart from haskoin-core, whose plain forms are those that the
+-- node gives.
+cashSpec :: SpecWith Regtest
+cashSpec = describe "on the chain of Bitcoin Cash Node" $ do
+  it "answers /address/balances of a CashAddr with the balance that the node's blocks give it" $ \regtest -> do
+    app <- cashApp regtest
+    -- 1 unspent output of 10,000 that holds tokens, from tx 2 of block
+    -- 116; 3 transactions: the coinbase of block 2, 5,000,000,000, tx 1
+    -- of block 111, which spends it, and tx 2 of block 116; 5,000,000,000
+    -- + 10,000 = 5,000,010,000 received
+    (.body) <$> get app "/address/balances?addresses=bchreg:qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jj"
+      `shouldReturn` qrvrq4Balance
+  it "gives the same balance, with the address written as a CashAddr with its prefix in lowercase, to the CashAddr without its prefix, in capitals, and to the Base58 address of the network" $ \regtest -> do
+    app <- cashApp regtest
+    mapM (fmap (.body) . get app . ("/address/balances?addresses=" <>)) ["qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jj", "BCHREG:QRVRQ4WRXFAAEM5NZA27H6SMHW4ZEXMS8UYU0KF8JJ", "n1E49s7FVZvwo5PevGqe4DaPW2URYGiDvG"]
+      `shouldReturn` [qrvrq4Balance, qrvrq4Balance, qrvrq4Balance]
+  it "answers /address/unspent of a script hash of 32 bytes with its 2 outputs, newest first, each with its whole script field, its plain address and its tokens" $ \regtest -> do
+    app <- cashApp regtest
+    -- Output 1 of tx 4 of block 118: 400 fungible tokens (fd9001); output
+    -- 0 of tx 1 of block 118: a minting NFT (flags 22), no fungible token
+    (.body) <$> get app "/address/unspent?addresses=bchreg:pvhz0xpp6qawrufzawcrwtkhlgqytmlwk3rvhsfvf9e0rehax4afksyj4uqal&limit=0"
+      `shouldReturn` "[{\"address\":\"bchreg:pvhz0xpp6qawrufzawcrwtkhlgqytmlwk3rvhsfvf9e0rehax4afksyj4uqal\",\"block\":{\"height\":118,\"position\":4},\"txid\":\"3ea2cca971848a9a6e37055611bc1f9c27f55cddfdce34af5829b44a5865883b\",\"index\":1,\"pkscript\":\"efcffce2e27909504017a6f7a8ca4e8e038d2b31c2a028358c39307b2330334ca710fd9001aa202e279821d03ae1f122ebb0372ed7fa0045efeeb446cbc12c4972f1e6fd357a9b87\",\"value\":6000,\"token\":{\"category\":\"a74c3330237b30398c3528a0c2312b8d038e4ecaa8f7a61740500979e2e2fccf\",\"amount\":\"400\"}},{\"address\":\"bchreg:pvhz0xpp6qawrufzawcrwtkhlgqytmlwk3rvhsfvf9e0rehax4afksyj4uqal\",\"block\":{\"height\":118,\"position\":1},\"txid\":\"022d73ba6f9bacdabdbc23b96ed1a6746d0d2aaa15825295f81f10e491879045\",\"index\":0,\"pkscript\":\"efcffce2e27909504017a6f7a8ca4e8e038d2b31c2a028358c39307b2330334ca722aa202e279821d03ae1f122ebb0372ed7fa0045efeeb446cbc12c4972f1e6fd357a9b87\",\"value\":10000,\"token\":{\"category\":\"a74c3330237b30398c3528a0c2312b8d038e4ecaa8f7a61740500979e2e2fccf\",\"amount\":\"0\",\"nft\":{\"capability\":\"minting\",\"commitment\":\"\"}}}]"
+  it "answers a token-aware address of type 2 with no unspent output, no transaction and a zero balance that names it, with status 200, as haskoin-store does" $ \regtest -> do
+    app <- cashApp regtest
+    mapM (get app) ["/address/unspent?addresses=bchreg:zrvrq4wrxfaaem5nza27h6smhw4zexms8urkug8pdp", "/address/bchreg:zrvrq4wrxfaaem5nza27h6smhw4zexms8urkug8pdp/transactions", "/address/balances?addresses=zrvrq4wrxfaaem5nza27h6smhw4zexms8urkug8pdp"]
+      `shouldReturn` map answered ["[]", "[]", "[{\"address\":\"bchreg:zrvrq4wrxfaaem5nza27h6smhw4zexms8urkug8pdp\",\"confirmed\":0,\"unconfirmed\":0,\"utxo\":0,\"txs\":0,\"received\":0}]"]
+  it "answers a token-aware address of type 3 of a script hash of 32 bytes with no unspent output and a zero balance, with status 200" $ \regtest -> do
+    app <- cashApp regtest
+    mapM (get app) ["/address/unspent?addresses=bchreg:rvhz0xpp6qawrufzawcrwtkhlgqytmlwk3rvhsfvf9e0rehax4afkzhw59py5", "/address/balances?addresses=bchreg:rvhz0xpp6qawrufzawcrwtkhlgqytmlwk3rvhsfvf9e0rehax4afkzhw59py5"]
+      `shouldReturn` map answered ["[]", "[{\"address\":\"bchreg:rvhz0xpp6qawrufzawcrwtkhlgqytmlwk3rvhsfvf9e0rehax4afkzhw59py5\",\"confirmed\":0,\"unconfirmed\":0,\"utxo\":0,\"txs\":0,\"received\":0}]"]
+  it "answers a CashAddr of type 2 with a hash of 32 bytes, and one of type 15, with a zero balance, with status 200" $ \regtest -> do
+    app <- cashApp regtest
+    mapM (get app) ["/address/balances?addresses=bchreg:zvhz0xpp6qawrufzawcrwtkhlgqytmlwk3rvhsfvf9e0rehax4afkt2qqa4u9", "/address/balances?addresses=bchreg:0rvrq4wrxfaaem5nza27h6smhw4zexms8uxxs3dkxd"]
+      `shouldReturn` map answered ["[{\"address\":\"bchreg:zvhz0xpp6qawrufzawcrwtkhlgqytmlwk3rvhsfvf9e0rehax4afkt2qqa4u9\",\"confirmed\":0,\"unconfirmed\":0,\"utxo\":0,\"txs\":0,\"received\":0}]", "[{\"address\":\"bchreg:0rvrq4wrxfaaem5nza27h6smhw4zexms8uxxs3dkxd\",\"confirmed\":0,\"unconfirmed\":0,\"utxo\":0,\"txs\":0,\"received\":0}]"]
+  it "refuses a CashAddr in mixed case, a CashAddr of mainnet, a Base58 address of mainnet, a Bech32 address and a word in a parameter, as haskoin-store does" $ \regtest -> do
+    app <- cashApp regtest
+    mapM (get app . ("/address/unspent?addresses=" <>)) notAddresses
+      `shouldReturn` [refused ("Invalid value for parameter addresses: " <> L.fromStrict text) | text <- notAddresses]
+  it "answers the same forms in the path of /address/{address}/transactions with 404, as haskoin-store does" $ \regtest -> do
+    app <- cashApp regtest
+    mapM (\text -> get app ("/address/" <> text <> "/transactions")) notAddresses `shouldReturn` map (const notFound) notAddresses
+  where
+    cashApp regtest = serveLayersOn bchRegTest defaultLimits regtest.layers
+    answered = Reply 200 [("Content-Type", "application/json")]
+    qrvrq4Balance = "[{\"address\":\"bchreg:qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jj\",\"confirmed\":10000,\"unconfirmed\":0,\"utxo\":1,\"txs\":3,\"received\":5000010000}]"
+    notAddresses = ["bchreg:qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jJ", "bitcoincash:qrvrq4wrxfaaem5nza27h6smhw4zexms8u6jasgrkg", "1Li6rp2GgYVh1xv3ChsGEJN4e2sif9eSx5", "bcrt1qf8myx27dfw02y2r4dqgt6u2muvf8xyzkwzanxj", "notanaddress"]
 
 -- | The reply of haskoin-store to a request that is wrong.
 refused :: L.ByteString -> Reply

@@ -4923,7 +4923,12 @@ afterwards.
     `Haskoin.Indexer.Settled.Addresses` reads its transaction from the
     node's block, one read for the outputs of one transaction, and checks
     that the field holds tokens and the script of the address. A page of
-    200,000 outputs with no tokens reads no block.
+    200,000 outputs with no tokens reads no block. The JSON of an output
+    with tokens has its `token` field, and the plain CashAddr of its
+    locking script, as haskoin-store-data 4.0.0 writes them. A
+    token-aware address (CashAddr of type 2 or 3) has no key, as in
+    haskoin-store, which keys its tables by the address as asked: no
+    transaction, no unspent output and a zero balance.
 12. A pruned node is refused at the start. A node that was reindexed has
     its blocks at other places, with the same hashes. The first build sees
     it by the digest of the places in the marker of step 2 ("The build as
@@ -5471,6 +5476,20 @@ seconds in less than two hours.
    scanner gives an output with a token the address of its locking script
    (edge case 11); `--net bch` is not written. It has no `sequence` channel,
    so its mempool would be read by RPC at intervals.
+   The first build of that node at height 980,550 (2026-12-06, 24 cores,
+   a budget of 34 GB) took 268 seconds: the map 4.9, step 2 184, step 3
+   26, step 5 10 and step 4 41. It held 12.5 GB at most, in step 2, and
+   113.3 GB of the drive at its peak, with its temporary files kept to
+   the end. The index is 41.0 GB, for 418,487,947 transactions,
+   1,156,696,240 outputs and 368,626,339 address keys. Its unspent
+   outputs are those of `gettxoutsetinfo` at that block, 58,784,019
+   outputs for 20,126,444.32740003 coins (`bench/check/totals_check.c
+   --cash`), of which 908,523 hold tokens; 12,454,983 funding records
+   have the mark of the tokens. The unspent outputs of 267 addresses paid
+   in its last 60 blocks, 1,325 outputs of which 502 hold tokens, are
+   those of `scantxoutset`, script fields and tokens included, and 300 of
+   their transactions in full, 5,790 outputs and 2,801 inputs, those of
+   `getrawtransaction`.
 4. **Answers that differ from haskoin-store.** Step 3 found these, in
    `Haskoin.Indexer.Answers`:
    - The indexer returns only blocks of the main chain at a height.

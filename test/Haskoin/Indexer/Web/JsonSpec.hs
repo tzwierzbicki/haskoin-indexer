@@ -24,9 +24,10 @@ import Data.Word (Word32)
 import Haskoin.Address (Address, pubKeyAddress)
 import Haskoin.Block.Common (BlockHeader (..))
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
+import Haskoin.Indexer.RegtestAddresses (namedAs)
 import Haskoin.Indexer.StoreValues
 import Haskoin.Indexer.Web.Json
-import Haskoin.Network.Constants (bch, btc, btcRegTest)
+import Haskoin.Network.Constants (bch, bchRegTest, btc, btcRegTest)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..), TxHash (..))
@@ -56,6 +57,9 @@ spec = do
     it "writes a field of tokens on a network of Bitcoin Cash: null for an output without them" $
       json (transactionsJson bch [coinbase240 [] [opReturn]])
         `shouldBe` "[{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"size\":171,\"version\":2,\"locktime\":239,\"fee\":0,\"inputs\":[],\"outputs\":[{\"address\":null,\"pkscript\":\"6a0161\",\"value\":0,\"spent\":false,\"spender\":null,\"token\":null}],\"block\":{\"height\":240,\"position\":0},\"deleted\":false,\"time\":1750149400,\"rbf\":false,\"weight\":576}]"
+    it "writes an output that holds tokens on Bitcoin Cash with its whole script field, the plain CashAddr of its locking script and its tokens" $
+      json (transactionsJson bchRegTest [coinbase240 [] [withTokens]])
+        `shouldBe` "[{\"txid\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"size\":171,\"version\":2,\"locktime\":239,\"fee\":0,\"inputs\":[],\"outputs\":[{\"address\":\"bchreg:qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jj\",\"pkscript\":\"efcffce2e27909504017a6f7a8ca4e8e038d2b31c2a028358c39307b2330334ca7300176a914d83055c3327bdcee931755ebea1bbbaa2c9b703f88ac\",\"value\":10000,\"spent\":false,\"spender\":null,\"token\":{\"category\":\"a74c3330237b30398c3528a0c2312b8d038e4ecaa8f7a61740500979e2e2fccf\",\"amount\":\"1\",\"nft\":{\"capability\":\"none\",\"commitment\":\"\"}}}],\"block\":{\"height\":240,\"position\":0},\"deleted\":false,\"time\":1750149400,\"rbf\":false,\"weight\":576}]"
     it "writes no transaction as an empty list" $
       json (transactionsJson btc []) `shouldBe` "[]"
     sameAsStore "list . marshalEncoding" transactionOf transactionsJson (list . marshalEncoding)
@@ -80,6 +84,14 @@ spec = do
     it "writes null for an output without an address after a row of outputs of one address" $
       json (unspentsJson btc [toP2pkh 0, toP2pkh 1, withoutAddress 2])
         `shouldBe` "[{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":0,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000},{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":1,\"pkscript\":\"76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac\",\"value\":5000},{\"address\":null,\"block\":{\"height\":209,\"position\":1},\"txid\":\"d27861eb8815ea7ab1aaf5760090a1300ad4720c583773ae3beb5d16046b93d1\",\"index\":2,\"pkscript\":\"6a0161\",\"value\":5000}]"
+    it "writes an unspent output that holds tokens on Bitcoin Cash with its whole script field, the plain CashAddr of its locking script and its tokens" $
+      json (unspentsJson bchRegTest [Unspent {block = BlockRef 116 2, outpoint = OutPoint (txHash "5978ffc3f055a296b815a9c13a7c0f140ec59c94c6858e6ef2ca8aaac947fc8a") 4, value = 10000, script = withTokens.script, address = withTokens.address}])
+        `shouldBe` "[{\"address\":\"bchreg:qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jj\",\"block\":{\"height\":116,\"position\":2},\"txid\":\"5978ffc3f055a296b815a9c13a7c0f140ec59c94c6858e6ef2ca8aaac947fc8a\",\"index\":4,\"pkscript\":\"efcffce2e27909504017a6f7a8ca4e8e038d2b31c2a028358c39307b2330334ca7300176a914d83055c3327bdcee931755ebea1bbbaa2c9b703f88ac\",\"value\":10000,\"token\":{\"category\":\"a74c3330237b30398c3528a0c2312b8d038e4ecaa8f7a61740500979e2e2fccf\",\"amount\":\"1\",\"nft\":{\"capability\":\"none\",\"commitment\":\"\"}}}]"
+    it "writes null for the tokens of an unspent output on Bitcoin Cash whose field starts with the byte of a prefix but holds none" $
+      -- Output 0 of tx 1 of block 111 of the Bitcoin Cash regtest node:
+      -- ef 00, a prefix cut inside its category
+      json (unspentsJson bchRegTest [Unspent {block = BlockRef 111 1, outpoint = OutPoint (txHash "d2061a30efd116a8ba185f9cadc92ded88aa277e919fc2a0322eeb379c3f2810") 0, value = 1000, script = hex "ef00", address = Nothing}])
+        `shouldBe` "[{\"address\":null,\"block\":{\"height\":111,\"position\":1},\"txid\":\"d2061a30efd116a8ba185f9cadc92ded88aa277e919fc2a0322eeb379c3f2810\",\"index\":0,\"pkscript\":\"ef00\",\"value\":1000,\"token\":null}]"
     sameAsStore "list . marshalEncoding" unspentOf unspentsJson (list . marshalEncoding)
 
   describe "txRefsJson" $ do
@@ -189,6 +201,20 @@ spending =
 -- | An output to 'p2pkh' that input 3 of a transaction spends.
 spent :: StoreOutput
 spent = StoreOutput {value = 5000, script = p2pkhScript, spender = Just (Spender (txHash "831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b") 3), address = Just p2pkh}
+
+-- | Output 4 of tx 2 of block 116 of the Bitcoin Cash regtest node:
+-- 10,000 satoshis, 1 fungible token and an NFT with no capability and no
+-- commitment, of the category a74c3330..., on the key hash d83055c3....
+-- Its prefix: ef, the category of 32 bytes, the flags 30 (an NFT and an
+-- amount, capability 0), the amount 01.
+withTokens :: StoreOutput
+withTokens =
+  StoreOutput
+    { value = 10000,
+      script = hex "efcffce2e27909504017a6f7a8ca4e8e038d2b31c2a028358c39307b2330334ca7300176a914d83055c3327bdcee931755ebea1bbbaa2c9b703f88ac",
+      spender = Nothing,
+      address = Just (namedAs bchRegTest "bchreg:qrvrq4wrxfaaem5nza27h6smhw4zexms8uyu0kf8jj")
+    }
 
 -- | An output of OP_RETURN with the byte 61.
 opReturn :: StoreOutput
