@@ -94,9 +94,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 - Its KEY: the first 12 bytes of the SHA-256 of the output script, in
   hex. Busy keys: mainnet `a51e12c0be17fb8a659556b5` (1.5 million unspent
   outputs), testnet4 `86be243a567dfeb71f040547` (2.2 million).
-- `answers ... --cold gate 64 RUNS 800 SEED tx100` asks through the gate
-  of the server: the cost of a bound on a drive. Give each bound the same
-  SEED, so that each cold run reads the same places.
+- `answers ... --cold gate 64 RUNS 800 SEED tx100` asks through the server's
+  gate; one SEED for all bounds reads the same places. Warm, 64 clients: a
+  p99 of 50 to 80 ms is the 20 ms time slice of the benchmark's own threads.
 - Cold runs raise the load to 8 to 10: the threads of the encrypted
   drive (`kcryptd`), not another program.
 - `--cold` drops the pages of the index and of the node's files with

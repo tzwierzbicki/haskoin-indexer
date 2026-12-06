@@ -5,11 +5,14 @@
 #
 #   python3 -I bench/check/load_report.py OUT --runs DIR...
 #       [--timing LABEL=DIR...] [--soak DIR] [--ctx LOG...] [--strace DIR]
-#       [--floor DIR]
+#       [--floor DIR] [--servers NAME=TEXT...]
 #
 # OUT receives the CSV tables and the SVG charts. --runs names the folders
 # of store_load.py run (their runs.csv are read together, told apart by
-# their labels). --timing names the folders of store_timing.py, each with
+# their labels). --servers names the servers of the runs, in the order of
+# the legends, each with the text of its legend: by default
+# indexer=haskoin-indexer store=haskoin-store; the runs of a server that
+# it leaves out are not drawn. --timing names the folders of store_timing.py, each with
 # the label of its setting, such as small=DIR. --soak names the folder of
 # the runs whose memory each second is drawn (the longest run of each
 # server with the label "soak"). --ctx names the logs of the context
@@ -24,8 +27,9 @@
 #
 # Why this script: no plotting library is installed on the machines of
 # the measures; the charts are plain SVG, which GitHub shows, with the
-# colours of the light and the dark theme (prefers-color-scheme). The
-# indexer is blue and haskoin-store orange in every chart.
+# colours of the light and the dark theme (prefers-color-scheme). Each
+# server takes the slot of the palette of its place in --servers: by
+# default the indexer is blue and haskoin-store orange in every chart.
 import csv, json, math, os, statistics, sys
 
 ARGS = sys.argv[1:]
@@ -44,8 +48,9 @@ def values(name):
 
 # ---------------------------------------------------------------- the charts
 
-# Slots 1 and 2 of the reference palette of the dataviz method (validated
-# for light and dark surfaces); text never wears a series colour.
+# Slots 1 to 4 of the reference palette of the dataviz method (blue,
+# orange, aqua, yellow; validated for light and dark surfaces, the first
+# three on every pair); text never wears a series colour.
 STYLE = """<style>
 text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 .title{font-size:15px;font-weight:600;fill:#191919}
@@ -55,18 +60,27 @@ text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 .grid{stroke:#e7e7e7;stroke-width:1}
 .base{stroke:#c2c2c2;stroke-width:1}
 .link{stroke:#c2c2c2;stroke-width:1.5}
-.indexer{stroke:#257de0;fill:#257de0}
-.store{stroke:#f47230;fill:#f47230}
+.s1{stroke:#257de0;fill:#257de0}
+.s2{stroke:#f47230;fill:#f47230}
+.s3{stroke:#00b894;fill:#00b894}
+.s4{stroke:#f2a600;fill:#f2a600}
 polyline.line,line.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 .dot{stroke:#ffffff;stroke-width:2}
 @media (prefers-color-scheme:dark){
 .title,.key{fill:#efefef}.sub,.axis,.label{fill:#9c9c9c}
 .grid{stroke:#303030}.base,.link{stroke:#474747}
-.indexer{stroke:#338ced;fill:#338ced}.store{stroke:#e76624;fill:#e76624}
+.s1{stroke:#338ced;fill:#338ced}.s2{stroke:#e76624;fill:#e76624}
+.s3{stroke:#00a888;fill:#00a888}.s4{stroke:#d28e05;fill:#d28e05}
 .dot{stroke:#191919}}
 </style>"""
-NAMES = {"indexer": "haskoin-indexer", "store": "haskoin-store"}
-SERVERS = ["indexer", "store"]
+# The text of each server in the legends, in their order
+NAMES = dict(spec.split("=", 1) for spec in values("--servers")) or {"indexer": "haskoin-indexer", "store": "haskoin-store"}
+SERVERS = list(NAMES)
+
+
+def slot(name):
+    """The class of a server's colour: the slot of its place."""
+    return f"s{SERVERS.index(name) + 1}"
 
 
 def esc(text):
@@ -123,8 +137,8 @@ def svg(width, height, body, title, subtitle):
 def legend(x, y, series):
     out = []
     for name in series:
-        out += [f'<line class="{name} line" x1="{x}" y1="{y}" x2="{x + 18}" y2="{y}"/>',
-                f'<circle class="{name} dot" cx="{x + 9}" cy="{y}" r="4"/>', f'<text class="key" x="{x + 24}" y="{y + 4}">{esc(NAMES[name])}</text>']
+        out += [f'<line class="{slot(name)} line" x1="{x}" y1="{y}" x2="{x + 18}" y2="{y}"/>',
+                f'<circle class="{slot(name)} dot" cx="{x + 9}" cy="{y}" r="4"/>', f'<text class="key" x="{x + 24}" y="{y + 4}">{esc(NAMES[name])}</text>']
         x += 30 + 7.2 * len(NAMES[name])
     return out
 
@@ -162,7 +176,8 @@ def line_panels(path, title, subtitle, panels, x_label, y_label, x_log=2, y_log=
     else:
         x_ticks, step = linear_ticks(max(xs))
         x_low, x_high = 0, max(max(xs), x_ticks[-1])
-    body = legend(left, 68, [s for s in SERVERS if any(s in data for _, data in panels)])
+    # the legend names only the servers that the chart draws
+    body = legend(left, 68, [s for s in SERVERS if any(data.get(s) for _, data in panels)])
     for i, (panel_title, data) in enumerate(panels):
         x0 = left + i * (pw + gap)
         sx = Scale(x_low, x_high, x0 + 8, x0 + pw - 8, bool(x_log))
@@ -185,15 +200,15 @@ def line_panels(path, title, subtitle, panels, x_label, y_label, x_log=2, y_log=
             points = [(x, y) for x, y in sorted(data.get(name, [])) if y is not None and y > 0]
             if not points:
                 continue
-            body.append(f'<polyline class="{name} line" points="' + " ".join(f"{sx(x):.1f},{sy(y):.1f}" for x, y in points) + '"/>')
+            body.append(f'<polyline class="{slot(name)} line" points="' + " ".join(f"{sx(x):.1f},{sy(y):.1f}" for x, y in points) + '"/>')
             # a dot for each point of a short series; a series of every
             # second (the soak) is a line only
-            body += [f'<circle class="{name} dot" cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="4"><title>{esc(NAMES[name])}: {x:g}, {y:,.4g}</title></circle>'
+            body += [f'<circle class="{slot(name)} dot" cx="{sx(x):.1f}" cy="{sy(y):.1f}" r="4"><title>{esc(NAMES[name])}: {x:g}, {y:,.4g}</title></circle>'
                      for x, y in points] if len(points) <= 40 else []
             ends.append((sy(points[-1][1]), name, points[-1][1]))
         # the value at the end of each line, when the ends lie apart
         ends.sort()
-        if len(ends) < 2 or ends[1][0] - ends[0][0] >= 16:
+        if all(b[0] - a[0] >= 16 for a, b in zip(ends, ends[1:])):
             for y, name, v in ends:
                 body.append(f'<text class="label" x="{x0 + pw - 4}" y="{y - 8:.1f}" text-anchor="end">{end_value(v)}</text>')
     body.append(f'<text class="label" x="{left + (width - left - right) / 2}" y="{top + panel_height + 40}" text-anchor="middle">{esc(x_label)}</text>')
@@ -209,7 +224,7 @@ def dot_rows(path, title, subtitle, rows, x_label, width=860, label_width=430):
     top, row, right = 92, 20, 24
     sx = Scale(low, high, label_width + 8, width - right, True)
     bottom = top + row * len(rows)
-    body = legend(16, 68, SERVERS)
+    body = legend(16, 68, [s for s in SERVERS if any(data.get(s) for _, data in rows)])
     for t in log_ticks(low, high):
         body.append(f'<line class="grid" x1="{sx(t):.1f}" x2="{sx(t):.1f}" y1="{top - 6}" y2="{bottom}"/>')
         body.append(f'<text class="axis" x="{sx(t):.1f}" y="{bottom + 16}" text-anchor="middle">{number(t)}</text>')
@@ -217,10 +232,11 @@ def dot_rows(path, title, subtitle, rows, x_label, width=860, label_width=430):
         y = top + row * i + row / 2
         body.append(f'<text class="label" x="{label_width}" y="{y + 4:.1f}" text-anchor="end">{esc(label)}</text>')
         present = [s for s in SERVERS if data.get(s)]
-        if len(present) == 2:
-            body.append(f'<line class="link" x1="{sx(data["indexer"]):.1f}" x2="{sx(data["store"]):.1f}" y1="{y:.1f}" y2="{y:.1f}"/>')
+        if len(present) >= 2:
+            low, high = min(data[s] for s in present), max(data[s] for s in present)
+            body.append(f'<line class="link" x1="{sx(low):.1f}" x2="{sx(high):.1f}" y1="{y:.1f}" y2="{y:.1f}"/>')
         for s in present:
-            body.append(f'<circle class="{s} dot" cx="{sx(data[s]):.1f}" cy="{y:.1f}" r="4.5"><title>{esc(NAMES[s])}: {data[s]:,.4g}</title></circle>')
+            body.append(f'<circle class="{slot(s)} dot" cx="{sx(data[s]):.1f}" cy="{y:.1f}" r="4.5"><title>{esc(NAMES[s])}: {data[s]:,.4g}</title></circle>')
     body.append(f'<text class="label" x="{(label_width + width) / 2}" y="{bottom + 36}" text-anchor="middle">{esc(x_label)}</text>')
     write(path, svg(width, bottom + 48, body, title, subtitle))
 
@@ -325,11 +341,14 @@ def series(rows, key, value, refused=False):
 
 
 def timing_table(label, folder):
+    """The cases of a folder of store_timing.py, with the columns of each
+    server of --servers that it timed."""
     rows = list(csv.DictReader(open(os.path.join(folder, "summary.csv"))))
-    return [{"setting": label, "route": r["route"], "input": r["input"], "store median ms": r["store median ms"], "store p95 ms": r["store p95 ms"],
-             "indexer median ms": r["indexer median ms"], "indexer p95 ms": r["indexer p95 ms"], "ratio store/indexer": r["ratio store/indexer"],
-             "store bytes": r["store bytes"], "indexer bytes": r["indexer bytes"], "same bytes": r["same bytes"],
-             "store cpu ms/request": r.get("store cpu ms/request", ""), "indexer cpu ms/request": r.get("indexer cpu ms/request", "")} for r in rows]
+    timed = [s for s in SERVERS if rows and f"{s} median ms" in rows[0]]
+    each = lambda r, key: {f"{s} {key}": r.get(f"{s} {key}", "") for s in timed}
+    return [{"setting": label, "route": r["route"], "input": r["input"]} | each(r, "median ms") | each(r, "p95 ms")
+            | {k: v for k, v in r.items() if k.startswith("ratio store/") and k.split("/", 1)[1] in timed}
+            | each(r, "bytes") | {"same bytes": r["same bytes"]} | each(r, "cpu ms/request") for r in rows]
 
 
 def case_label(row, busy):
@@ -354,7 +373,7 @@ def main():
         write_csv(os.path.join(out, f"one-at-a-time-{label}.csv"), timing[label])
     if "small" in timing:
         busy = []
-        rows = [(case_label(r, busy), {"indexer": float(r["indexer median ms"]), "store": float(r["store median ms"])})
+        rows = [(case_label(r, busy), {s: float(r[f"{s} median ms"]) for s in SERVERS if r.get(f"{s} median ms")})
                 for r in timing["small"] if r["route"] != "POST /transactions" or "new" not in r["input"]]
         dot_rows(os.path.join(out, "one-at-a-time.svg"), "Every route, one request at a time",
                  "Median time of a request, testnet4, each server on 4 cores and 8 GB, warm caches", rows, "milliseconds (log scale)",

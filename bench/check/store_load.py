@@ -6,7 +6,7 @@
 #   python3 -I bench/check/store_load.py pools DIR --rpc URL [--cookie FILE]
 #       --indexer URL [--address ADDRESS...] [--depth N] [--seed N]
 #   python3 -I bench/check/store_load.py run OUT --tool BIN --pools DIR
-#       --workload NAME --server NAME URL PID [--server NAME URL PID]
+#       --workload NAME --server NAME URL PID [--server NAME URL PID...]
 #       (--clients N,... | --rates R,... | --mixed WORKLOAD RATE N,...)
 #       [--duration S] [--warmup S] [--repeat N] [--connections N]
 #       [--timeout S] [--gzip] [--source ADDRESS] [--client-cpus CPUS]
@@ -46,8 +46,9 @@
 # one of its processes: the measures take every process of its cgroup, so
 # a container counts with its Valkey). For each point, a number of
 # clients (closed loop) or a rate (open loop, on --connections, 256 by
-# default), each server is loaded in turn, the order alternating: A B,
-# then B A (--repeat 2). When the two runs of a server at a point differ
+# default), each server is loaded in turn, in the order of the --server
+# options, then back: A B then B A with two servers, A B C then C B A
+# with three (--repeat 2). When the two runs of a server at a point differ
 # by more than 15 % in requests per second, it runs a third time. With
 # --mixed WORKLOAD RATE N,..., the light WORKLOAD is asked at RATE (open
 # loop) while N clients ask the heavy --workload without pause (closed
@@ -57,10 +58,10 @@
 # cabal, haskell-dev), and everything but the servers must keep fewer
 # than --max-other cores busy (0.3) over 5 seconds; before each run, no
 # such build. Each server then answers every request of the workload
-# once (the tool with --once), which warms both alike and gives the size
+# once (the tool with --once), which warms all alike and gives the size
 # of each of its answers, so that the runs count the answers whose size
 # changed; without --gzip, the requests whose sizes differ between the
-# two servers are counted as well. Around each
+# servers are counted as well. Around each
 # run: the processor time of the server's cgroup (the time of a request
 # is that of a second over the answers of a second, since the time of
 # the cgroup covers the warm-up too), its memory each second (the
@@ -566,8 +567,8 @@ def tool(url, requests, extra, raw_id, taskset):
 def expected_sizes(workload, servers):
     """The file of the requests of a workload for each server, with the
     size of each of its answers, which each server gives once, so that
-    both servers have seen every request before the runs. Without --gzip,
-    the requests whose sizes differ between the servers are counted: both
+    every server has seen every request before the runs. Without --gzip,
+    the requests whose sizes differ between the servers are counted: all
     should give the same bytes. /health and the best block change with
     each block: they are not checked."""
     lines = read_requests(os.path.join(POOLS, workload + ".tsv"))

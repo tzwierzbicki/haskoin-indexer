@@ -59,10 +59,10 @@ A trial of `hw` against the indexer: `hw.md`.
 
 ## Timing against haskoin-store
 
-- `store_timing.py` (its head says how) times both servers on a chain of
-  real data, or on a WORK of `store_compare.py --keep`: there give
-  `--depth 0`, whose deeper blocks are empty. `--publish WALLET` spends
-  90 confirmed coins a run: mine a block between two runs.
+- `store_timing.py` (its head says how) times the servers (`--server NAME
+  URL` adds one) on real data, or on a WORK of `store_compare.py --keep`:
+  there give `--depth 0`, whose deeper blocks are empty. `--publish WALLET`
+  spends 90 confirmed coins a run: mine a block between two runs.
 - haskoin-store on testnet4 from a local node: one container with Valkey
   inside, `--peer 127.0.0.1:48333 --node-rpc http://COOKIE@127.0.0.1:48332
   --no-blockchain-info`. It synced in 15 minutes to 17 GB. Until it ends,
