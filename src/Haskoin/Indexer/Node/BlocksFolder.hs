@@ -408,7 +408,10 @@ surveyFolder readers folder = runExceptT $ do
   -- must not keep the walks of the block files beside the tree
   strangeEnds <- lift . evaluate . force $ strange UndoFile undoWalks <> strange BlockFile blockWalks
   blocks <- lift . evaluate $ mconcat (map (.records) (Map.elems blockWalks))
-  tree <- ExceptT (either (fmap Left . whyUnmapped folder blockWalks) (pure . Right) (linkBlocks folder.network blocks))
+  -- Evaluated now, for the same reason: the walks would stay beside the
+  -- tables while the blocks are linked, 70 MB more on mainnet
+  recordless <- lift . evaluate $ firstWithoutRecord blockWalks
+  tree <- ExceptT (either (fmap Left . whyUnmapped folder recordless) (pure . Right) (linkBlocks folder.network blocks))
   pairings <-
     lift . pooled readers (Map.toList undoWalks) $ \(number, walk) ->
       let inFile = blocksOfFile tree number
@@ -432,15 +435,23 @@ surveyFolder readers folder = runExceptT $ do
     strange kind walks =
       [(fileName kind number, offset) | (number, Walk {end = NotARecord offset}) <- Map.toList walks]
 
--- | Why the blocks of a folder make no chain, given the walks of its block
--- files: 'OtherNetworks' when the first block file has no record at all
--- and starts with the magic bytes of other networks, else the failure of
--- the map. A pruned node has deleted its first files, and the others
--- have records: its failure stays the one of the map. The first bytes
--- are read again, unmasked, only in this case: the walks keep no bytes.
-whyUnmapped :: BlocksFolder -> Map Int (Walk records) -> MapError -> IO SurveyError
-whyUnmapped folder walks failure = case (failure, Map.lookupMin walks) of
-  (NoFirstBlock, Just (number, Walk {end = NotARecord 0})) -> do
+-- | The number of the first block file of the walks, when it has no
+-- record at all: all that 'whyUnmapped' needs of the walks.
+firstWithoutRecord :: Map Int (Walk records) -> Maybe Int
+firstWithoutRecord walks = case Map.lookupMin walks of
+  Just (number, Walk {end = NotARecord 0}) -> Just number
+  _ -> Nothing
+
+-- | Why the blocks of a folder make no chain, given its first block file
+-- when that file has no record at all ('firstWithoutRecord'):
+-- 'OtherNetworks' when that file starts with the magic bytes of other
+-- networks, else the failure of the map. A pruned node has deleted its
+-- first files, and the others have records: its failure stays the one of
+-- the map. The first bytes are read again, unmasked, only in this case:
+-- the walks keep no bytes.
+whyUnmapped :: BlocksFolder -> Maybe Int -> MapError -> IO SurveyError
+whyUnmapped folder recordless failure = case (failure, recordless) of
+  (NoFirstBlock, Just number) -> do
     found <- networksOfFile folder number
     pure (if null found then Unmapped failure else OtherNetworks folder.network found)
   _ -> pure (Unmapped failure)

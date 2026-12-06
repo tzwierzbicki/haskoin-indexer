@@ -5535,10 +5535,13 @@ seconds in less than two hours.
    mempool by its hints and by comparisons with the whole mempool of the
    node ("Following a node of Bitcoin Cash").
    The first build of that node at height 980,550 (2026-12-06, 24 cores,
-   a budget of 34 GB) took 268 seconds: the map 4.9, step 2 184, step 3
-   26, step 5 10 and step 4 41. It held 12.5 GB at most, in step 2, and
-   113.3 GB of the drive at its peak, with its temporary files kept to
-   the end. The index is 41.0 GB, for 418,487,947 transactions,
+   a budget of 34 GB) took 137 seconds on a drive trimmed that day: the
+   map 4.1, step 2 87, step 3 20, step 5 4.3 and step 4 20. It held 13.3
+   GB at most, in step 2. Before the trim, the same build took 268
+   seconds, step 2 184 of them, and 113.3 GB of the drive at its peak,
+   with its temporary files kept to the end. The two builds, the second
+   with the final code of the Bitcoin Cash work, gave the same bytes. The
+   index is 41.0 GB, for 418,487,947 transactions,
    1,156,696,240 outputs and 368,626,339 address keys. Its unspent
    outputs are those of `gettxoutsetinfo` at that block, 58,784,019
    outputs for 20,126,444.32740003 coins (`bench/check/totals_check.c

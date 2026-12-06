@@ -14,6 +14,10 @@ differ, in `test/data/bch-regtest/README.md`.
   tree pairing` without it. Read the `ChainMap` with `chainBlock`,
   `chainBlocks`, `chainTip`, `chainByFile`: `b.block.*`, and `b.undo` is the
   place of the undo record.
+- A change to `surveyFolder`: nothing may use the walks of the block
+  files after their tables are joined, or they stay live while the blocks
+  are linked. Check `maximum residency` of `scan-chain BLOCKS --records
+  --files 5798-5897 +RTS -s` on mainnet: 261.5 MB; 335 MB with the walks.
 - A block is a row of arrays (`BlockTable`, `HashIndex`). `chainBlocks`,
   `linkedBlocks` and `fileBlocks` build lazy lists of a million values: read
   one once and do not keep it, keep the `ChainMap` and ask again.
