@@ -90,6 +90,12 @@
 # files/, the requests with their sizes.
 import base64, csv, http.client, json, os, random, re, subprocess, sys, threading, time, urllib.parse
 
+# addresses.py, beside this script: python3 -I leaves this folder out of
+# the path, and the import must leave no cache in it
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import addresses  # noqa: E402
+
 ARGS = sys.argv[1:]
 
 
@@ -168,31 +174,10 @@ class Node:
         return [r for i in range(0, len(params), size) for r in self.batch([(method, p) for p in params[i:i + size]])]
 
 
-BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-
-
-def bech32_address(prefix, program):
-    """The Bech32 address of a witness program of version 0 (BIP 173), as
-    store_timing.py makes the addresses that were never used."""
-    def polymod(values):
-        check = 1
-        for value in values:
-            top = check >> 25
-            check = (check & 0x1ffffff) << 5 ^ value
-            for i, g in enumerate([0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]):
-                check ^= g if (top >> i) & 1 else 0
-        return check
-    bits = "".join(f"{byte:08b}" for byte in program)
-    data = [0] + [int(bits[i:i + 5].ljust(5, "0"), 2) for i in range(0, len(bits), 5)]
-    expanded = [ord(c) >> 5 for c in prefix] + [0] + [ord(c) & 31 for c in prefix]
-    check = polymod(expanded + data + [0] * 6) ^ 1
-    return prefix + "1" + "".join(BECH32[d] for d in data + [(check >> 5 * (5 - i)) & 31 for i in range(6)])
-
-
-def balances(indexer, addresses):
+def balances(indexer, names):
     found = []
-    for i in range(0, len(addresses), 100):
-        found += fetch_json(indexer, "/address/balances?addresses=" + ",".join(addresses[i:i + 100]))
+    for i in range(0, len(names), 100):
+        found += fetch_json(indexer, "/address/balances?addresses=" + ",".join(names[i:i + 100]))
     return found
 
 
@@ -270,7 +255,7 @@ def make_pools(folder):
     with_txs = [h for h in range(settled + 1) if counts[h] > 1]
     seen = set()
     for block in node.each("getblock", [[hashes[h], 2] for h in rng.sample(with_txs, min(800, len(with_txs)))], 5):
-        seen |= {o["scriptPubKey"]["address"] for tx in block["tx"] for o in tx["vout"] if "address" in o["scriptPubKey"]}
+        seen |= {a for tx in block["tx"] for o in tx["vout"] for a in addresses.of_script(o["scriptPubKey"])}
     known = balances(indexer, sorted(seen))
     typical = [b for b in known if 1 <= b["txs"] <= 1000]
     small = [b["address"] for b in typical if b["txs"] <= 100]
@@ -278,7 +263,6 @@ def make_pools(folder):
     rng.shuffle(typical)
     rng.shuffle(small)
     say(f"{len(seen):,} addresses paid, {len(typical):,} of 1 to 1,000 transactions, {len(small):,} of 1 to 100")
-    prefix = next(a.split("1")[0] for a in seen if a.lower().startswith(("bc1", "tb1", "bcrt1")))
     busy = values("--address") or [max(known, key=lambda b: b["txs"])["address"]]
     heights = [str(h) for h in range(settled + 1)]
     pick = lambda items, n: ",".join(rng.sample(items, n))
@@ -310,7 +294,7 @@ def make_pools(folder):
         used = small[40 * w:40 * w + 40]
         if len(used) < 40:
             break
-        sync += sync_requests(indexer, used, [bech32_address(prefix, rng.randbytes(20)) for _ in range(40)], settled)
+        sync += sync_requests(indexer, used, [addresses.never_used(seen, rng) for _ in range(40)], settled)
     pools["sync"] = sync
     for name, lines in pools.items():
         write_requests(os.path.join(folder, name + ".tsv"), lines)

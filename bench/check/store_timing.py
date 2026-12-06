@@ -43,10 +43,11 @@
 #   inputs and outputs among those of 100 random blocks;
 # - addresses: those of the outputs of these 100 blocks, which the
 #   server of --inputs-from gives 1,000 transactions or fewer: one with
-#   1 transaction, the one nearest to 1,000, and 100 at random; 100 more
-#   that were never used, made at random in Bech32 with the prefix of the
-#   network; and the busy addresses of --address, or else the one with
-#   the most transactions among those of the blocks.
+#   the fewest (1 on a real chain), the one nearest to 1,000, and 100 at
+#   random; 100 more that were never used, made at random for the
+#   network (Bech32 on Bitcoin, CashAddr on Bitcoin Cash:
+#   addresses.never_used); and the busy addresses of --address, or else
+#   the one with the most transactions among those of the blocks.
 #
 # Each case is a route and an input, such as the transactions of the
 # block with the most. For each case, the script waits until all the
@@ -112,6 +113,12 @@
 # of another machine. A time is that of the bytes sent, without the
 # client's decompression.
 import base64, bisect, csv, http.client, itertools, json, math, os, random, statistics, subprocess, sys, tempfile, time, urllib.parse
+
+# addresses.py, beside this script: python3 -I leaves this folder out of
+# the path, and the import must leave no cache in it
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import addresses  # noqa: E402
 
 args = sys.argv[1:]
 if not args or args[0].startswith("-"):
@@ -200,30 +207,10 @@ def in_batches(method, params, size=500):
 
 # ---------------------------------------------------------------- the inputs
 
-BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-
-
-def bech32_address(prefix, program):
-    """The Bech32 address of a witness program of version 0 (BIP 173)."""
-    def polymod(values):
-        check = 1
-        for value in values:
-            top = check >> 25
-            check = (check & 0x1ffffff) << 5 ^ value
-            for i, g in enumerate([0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]):
-                check ^= g if (top >> i) & 1 else 0
-        return check
-    bits = "".join(f"{byte:08b}" for byte in program)
-    data = [0] + [int(bits[i:i + 5].ljust(5, "0"), 2) for i in range(0, len(bits), 5)]
-    expanded = [ord(c) >> 5 for c in prefix] + [0] + [ord(c) & 31 for c in prefix]
-    check = polymod(expanded + data + [0] * 6) ^ 1
-    return prefix + "1" + "".join(BECH32[d] for d in data + [(check >> 5 * (5 - i)) & 31 for i in range(6)])
-
-
-def balances(addresses):
+def balances(names):
     found = []
-    for i in range(0, len(addresses), 100):
-        status, body = fetch(INPUTS, "/address/balances?addresses=" + ",".join(addresses[i:i + 100]))
+    for i in range(0, len(names), 100):
+        status, body = fetch(INPUTS, "/address/balances?addresses=" + ",".join(names[i:i + 100]))
         found += json.loads(body) if status == 200 else []
     return found
 
@@ -255,19 +242,18 @@ def choose_inputs():
         for tx in block["tx"]:
             largest = max(largest, (len(tx["vin"]) + len(tx["vout"]), tx["txid"]))
             for output in tx["vout"]:
-                address = output["scriptPubKey"].get("address")
-                if address:
+                for address in addresses.of_script(output["scriptPubKey"]):
                     seen[address] = seen.get(address, 0) + 1
     known = balances(sorted(seen))
     typical = sorted((b for b in known if 1 <= b["txs"] <= 1000), key=lambda b: b["address"])
     chosen = [b["address"] for b in rng.sample(typical, min(len(typical), 2120))]
     near = sorted((h for h in range(settled + 1) if counts[h] > 1 and h != middle),
                   key=lambda h: (abs(math.log(counts[h]) - math.log(counts[middle])), -h))[:10]
-    single = next(b["address"] for b in typical if b["txs"] == 1)
+    # 1 transaction on a real chain; more on a small chain of regtest
+    single = min(typical, key=lambda b: (b["txs"], b["address"]))["address"]
     medium = min(typical, key=lambda b: (abs(math.log(b["txs"]) - math.log(1000)), b["address"]))["address"]
     busy = values("--address") or [max(known, key=lambda b: b["txs"])["address"]]
-    prefix = next(a.split("1")[0] for a in seen if a.lower().startswith(("bc1", "tb1", "bcrt1")))
-    unused = [bech32_address(prefix, rng.randbytes(20)) for _ in range(100)]
+    unused = [addresses.never_used(seen, rng) for _ in range(100)]
     return {"settled": settled, "few": [few, hashes[few], counts[few]], "middle": [middle, hashes[middle], counts[middle]],
             "many": [many, hashes[many], most], "heights": rng.sample(range(settled + 1), 100), "txids": txids[:100],
             "large tx": [largest[1], largest[0]], "single": single, "medium": medium,
@@ -609,7 +595,7 @@ def new_transactions(count):
     out = []
     for coin in spendable_coins(count)[:count]:
         USED.add((coin["txid"], coin["vout"]))
-        address = rpc_wallet("getnewaddress", "", "bech32")
+        address = rpc_wallet("getnewaddress")
         raw = rpc("createrawtransaction", [{"txid": coin["txid"], "vout": coin["vout"]}], [{address: f"{coin['amount'] - 0.0001:.8f}"}])
         out.append(rpc_wallet("signrawtransactionwithwallet", raw)["hex"])
     return out
