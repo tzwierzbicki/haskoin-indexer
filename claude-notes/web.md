@@ -5,7 +5,8 @@ program in `app/`, `Haskoin.Indexer.Follow.Loop`, the scripts `store_*`
 and `load_report.py` of `bench/check/`, or `bench/http_load.py`. The
 design and the results are in `architecture.md`: decisions 1, 4, 6 and
 8, "Through HTTP" with "Against haskoin-store", and "The calls of the
-program" in "Following the chain". A trial of `hw`: `hw.md`.
+program" in "Following the chain". A trial of `hw`: `hw.md`. The
+comparison of `store_compare.py`: `compare.md`.
 
 ## haskoin-store as the reference
 
@@ -21,22 +22,6 @@ program" in "Following the chain". A trial of `hw`: `hw.md`.
   5,000 full items, an offset of 50,000, 100 items without a limit, a
   cache of 1 GB of RocksDB blocks; its runtime `-N -T -A64m` (`+RTS
   --info`). It gzips every answer when asked, at level 1, and `hw` asks.
-
-## The comparison
-
-- `python3 -I bench/check/store_compare.py WORK --indexer BIN --bitcoind
-  DIR --keep` keeps the chain and the servers; `--reuse` then asks again
-  without making the chain. After `--keep`, stop the node, the containers
-  `compare-store-PORT` and `compare-valkey-PORT`, and the pid in
-  `WORK/indexer.pid`. The indexer's log is `WORK/indexer.err`.
-- The default ports, 39201 on, lie in Linux's range of outgoing ports
-  (32768 to 60999): a bind failed once; `--ports 29201` avoids it.
-- Bitcoin Core 32 wallets skip the blocks older than their birth: with
-  mocked times, `setmocktime` before `createwallet`. Amounts go to the
-  RPC as strings of 8 decimals: a float is refused.
-- A difference with a cause that `architecture.md` lists is counted by
-  `known`, the others go to `WORK/differences.txt`. `--reuse
-  --mempool-only` asks the mempool stages again on a kept WORK.
 
 ## Measures
 
@@ -74,6 +59,9 @@ program" in "Following the chain". A trial of `hw`: `hw.md`.
 - `store_suite.py` runs every step of the comparison: `--dry-run`, then
   `--quick` (15 minutes on testnet4, two servers), then the full run. The
   same command resumes after a stop. Bytes: `files/WORKLOAD-SERVER-once.csv`.
+- Its pools need 100 addresses of 1 to 1,000 transactions, paid 100
+  blocks or more below the best: a chain of `store_compare.py` had 12.
+  There, run `store_timing.py` alone.
 - Beside another project's builds, `store_load.py` waits up to 30 minutes
   a run: `--max-other 100 --max-load 1000` let the quick trial run.
 - Series before 2026-12-05 repeat one order a pass: their peaks of the p99

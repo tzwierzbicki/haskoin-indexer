@@ -2245,6 +2245,18 @@ messages were lost; 21.8 and 29.2 s after transactions were evicted or
 expired, with no message; and 2.4 s after the node started again. It
 found the node past its date of expiry 18.8 s after the date.
 
+**haskoin-store does not see these departures.** haskoin-store 2.1.0
+hears of the transactions of Bitcoin Cash Node as its peer and through
+its RPC, and keeps a transaction that the node evicted or let expire as
+unconfirmed, not deleted, though it reads the node's whole mempool every
+minute. On a regtest node, it still gave such a transaction after four
+of these reads, 2.5 minutes after the node evicted it, and forgot it
+only when its shared mempool started again, because its chain moved by
+more than 50 blocks at once. Meanwhile `hw` sees through it a payment
+that no block will hold. The indexer forgets the transaction at its
+next comparison, and agrees with the node's unspent outputs. The
+comparison with haskoin-store counts these answers apart (decision 4).
+
 ## The node that the indexer runs
 
 By default the indexer runs its own node of Bitcoin Core, and `--node DIR`
@@ -4599,7 +4611,12 @@ shows that it limits the build.
   indexer, and asks both the same requests; "Decisions for you", decision
   4, gives the result. Both servers follow the chain while it grows, and
   the indexer folds once. Three stages of unconfirmed transactions
-  follow, with `/health` and `POST /transactions`. The test suite pins
+  follow, with `/health` and `POST /transactions`. With `--chain bch`,
+  the same runs on a regtest node of Bitcoin Cash Node, on the chain of
+  the test data of Bitcoin Cash, with each address in every form that
+  haskoin-store reads, and five stages that move tokens, two of which
+  end with no message of the node. `bench/check/hw_trial.py` then runs
+  `hw` against the servers that a run kept. The test suite pins
   each route on the regtest data (`WebSpec`), and the routes and the loop
   of a follower (`Follow.LoopSpec`): a block of the tip layer, a block
   that joins at a wake, a block that joins during a fold beside the
@@ -5606,6 +5623,43 @@ seconds in less than two hours.
    payments to itself, the second on the unconfirmed change of the first,
    saw both unconfirmed and then confirmed, and sent every coin back
    ("The trial on testnet4").
+
+   On 2026-12-06 the image held haskoin-store 2.1.0. With it, the run on
+   Bitcoin gave the same 56,035 requests and 4,847 differences, and its
+   stages 5,274 requests and 311 differences, none new.
+
+   **On Bitcoin Cash** (`--chain bch`), haskoin-store 2.1.0 and the
+   indexer followed a regtest Bitcoin Cash Node 29.2.0 while it made the
+   chain of the test data of Bitcoin Cash: tokens of every kind on each
+   kind of script, blocks whose transactions spend a later transaction of
+   the same block, stale blocks and blocks out of order. With the cases in
+   the tip layer of the indexer, at block 131, both servers got 57,874
+   requests, each address also in every form that haskoin-store reads or
+   refuses; at block 280, once the indexer had folded the cases into its
+   files, 58,037. In both, 7,425 answers differ, by the causes above:
+   1,087 from blocks of other branches, which the cases hold more of,
+   6,337 from numbers of 2^32 or more, and 1 from the page of the
+   reference. The five stages of unconfirmed transactions with tokens
+   (the head of the script) gave 8,229 requests and 820 differences, none
+   new: 416 from the second that a transaction entered the mempool, 7 from
+   the facts of `/health`, 2 from transactions that haskoin-store refuses
+   before the node does, and one cause of Bitcoin Cash.
+   - **A transaction that left the node's mempool with no message** (395
+     answers): the node evicted it from its full mempool, or let it
+     expire. haskoin-store keeps it unconfirmed, and the indexer forgets
+     it ("Following a node of Bitcoin Cash"). In these two stages, the
+     script also checks that the indexer gives the unspent outputs and
+     balances of the node's `scantxoutset` for the addresses concerned.
+
+   `bench/check/hw_trial.py` then ran `hw` against both servers, on each
+   chain. A throwaway wallet synced on the indexer alone, received a
+   payment, unconfirmed then confirmed, sent one through the indexer and
+   saw its change, and followed a reorganisation that took the payment out
+   of its block and then put it in a block of the new branch. On Bitcoin
+   Cash, it received an output with fungible tokens: it named the coin as
+   one that holds tokens, locked it, refused to spend it, and left it out
+   of a payment of all its coins. The same wallet then synced on
+   haskoin-store, and gave the same balance, transactions and coins.
 
    What the comparison does not ask differs by design:
    - A request names at most 200,000 addresses or heights, and 5,000 ids

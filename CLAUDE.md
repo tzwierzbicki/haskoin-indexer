@@ -131,8 +131,10 @@ Read a file before any work on what its line names.
   base and recent, the modules of `Haskoin.Indexer.Layers` and
   `Haskoin.Indexer.Follow`, or the benchmark `follow`.
 - `claude-notes/web.md`: before work on the routes, the modules of
-  `Haskoin.Indexer.Web`, the gate, the program in `app/`, or the
-  comparison with haskoin-store.
+  `Haskoin.Indexer.Web`, the gate, the program in `app/`, or the timing
+  and load against haskoin-store.
+- `claude-notes/compare.md`: before work on `bench/check/store_compare.py`
+  or `bench/check/hw_trial.py`, or a run of either.
 - `claude-notes/hw.md`: before a trial of `hw` against the indexer.
 - `claude-notes/managed.md`: before work on the node that the indexer
   runs, the modules of `Haskoin.Indexer.Managed`, the download of Bitcoin
