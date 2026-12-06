@@ -561,7 +561,7 @@ The program `haskoin-indexer` has one command. With no option, it runs a
 node of mainnet for itself, and the first start waits until that node has
 downloaded the chain: "The node that the indexer runs". The first start
 then builds the
-index from the files of the node. For mainnet this took 7.3 to 7.7
+index from the files of the node. For mainnet this took about 8
 minutes on a machine of 24 cores with a drive of flash, and 12 minutes
 inside 4 cores and 8 GB of the same machine. A drive of flash that
 receives no TRIM, such as one under disk encryption without discards,
@@ -714,6 +714,16 @@ of a wallet of 5,000 addresses 55 ms and 80 to 90 ms. Of the lists of
 200,000 items, measured without HTTP, the unspent outputs of an address
 take 0.67 s with 24 cores against 0.74 s with 4, and the transactions of
 an address 0.12 s against 0.08 s.
+
+The runtime of GHC takes options of its own, between `+RTS` and `-RTS`
+on the command line. The program runs with a time slice of 1 ms
+(`-C0.001`), in place of GHC's 20 ms. A thread runs for a slice before
+the next thread of its core, so a small request that comes to a core
+busy with a request of 200,000 items waits less. On testnet4 inside 4
+cores and 8 GB, beside clients that asked such requests, the 99th
+percentile of the small requests was 7 to 8 ms in place of 25 to 26.
+Idle, the program wakes about 70 times a second in place of 15. Started
+with `+RTS -C0.02 -RTS` among its options, it runs with GHC's slice.
 
 ## Routes
 

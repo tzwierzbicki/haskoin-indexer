@@ -290,3 +290,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   at a time on testnet4 waits 8 % longer at its 99th centile. The
   program raises its limit of open files to the most that the system
   allows, as the first build did.
+- The program runs with a time slice of 1 ms, in place of GHC's 20 ms, so
+  that a light request waits less behind a request of 200,000 items: the
+  99th percentile of light requests beside such pages fell from 25 ms to
+  8 ms on testnet4. `+RTS -C0.02 -RTS` gives GHC's slice back.

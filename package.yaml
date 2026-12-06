@@ -133,11 +133,16 @@ executables:
   haskoin-indexer:
     main: Main.hs
     source-dirs: app
-    # All cores: the first build and the reads of a request run in parallel
+    # All cores: the first build and the reads of a request run in
+    # parallel. A time slice of 1 ms, not GHC's 20: a light request that
+    # comes to a core where a page of 200,000 items runs waits until the
+    # slice of that page ends ("Why the runtime keeps its default
+    # options, all but the slice" in architecture.md). +RTS -C0.02 -RTS
+    # on the command line gives GHC's slice back.
     ghc-options:
       - -threaded
       - -rtsopts
-      - -with-rtsopts=-N
+      - '"-with-rtsopts=-N -C0.001"'
     dependencies:
       - haskoin-indexer
 # Tools of the developers, which are not installed
@@ -150,12 +155,14 @@ benchmarks:
     # Named, so that the other benchmark is not one of its modules
     other-modules:
       - Measure
-    # All cores, as the first build. -T for the statistics of the
-    # collector, which the program prints.
+    # The options of the runtime of the program, so that a measure is
+    # what the program does: all cores, and a time slice of 1 ms (+RTS
+    # -C0.02 -RTS to compare with a measure made before 2026-12-06). -T
+    # for the statistics of the collector, which the benchmark prints.
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T"'
+      - '"-with-rtsopts=-N -T -C0.001"'
     dependencies:
       - haskoin-indexer
   # Steps 2 to 5 of the first build into files, together or one alone,
@@ -165,10 +172,11 @@ benchmarks:
     source-dirs: bench
     other-modules:
       - Measure
+    # As scan-chain: the options of the program, and -T
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T"'
+      - '"-with-rtsopts=-N -T -C0.001"'
     dependencies:
       - haskoin-indexer
   # The cost of each question of the wallet on the settled files, and
@@ -179,10 +187,11 @@ benchmarks:
     source-dirs: bench
     other-modules:
       - Measure
+    # As scan-chain: the options of the program, and -T
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T"'
+      - '"-with-rtsopts=-N -T -C0.001"'
     dependencies:
       - haskoin-indexer
   # The start of the follower of the chain, a new block, a fold and the
@@ -193,10 +202,11 @@ benchmarks:
     source-dirs: bench
     other-modules:
       - Measure
+    # As scan-chain: the options of the program, and -T
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T"'
+      - '"-with-rtsopts=-N -T -C0.001"'
     dependencies:
       - haskoin-indexer
 tests:

@@ -14,7 +14,7 @@ This document proposes the design of an indexer that answers every question
   that are written once, one flat file that is updated in place, a small
   journal while a fold writes, and the last blocks in memory.
 - The **first build** reads every block once, in parallel on all cores, and
-  never writes at a random place. On mainnet it took 7.3 to 7.7 minutes
+  never writes at a random place. On mainnet it took about 8 minutes
   on the machine it is developed on (24 cores, 60 GB of memory, NVMe),
   and 12 minutes when it may use 4 cores and 8 GB only ("Expected cost of
   the first build"). The indexer is not made for that machine (principle 7).
@@ -1067,7 +1067,10 @@ TRIM ("Steps 3, 4 and 5 past the cache"), where the builds without TRIM
 that read every file through the cache took 13 to 14.5 minutes ("The build
 as one run"). Since step 2 writes the table of ids, the build takes 7.3 to
 7.7 minutes on 24 cores, and 12 minutes inside 4 cores and 8 GB ("The table
-of ids in the build"). A slower drive or fewer cores make the build longer
+of ids in the build"). With the index of the spending input, which step 3
+writes since 2026-12-05, the first of the builds of 2026-12-06 took 475
+seconds on 24 cores, 7.9 minutes ("Why the runtime keeps its default
+options, all but the slice" has the eight builds). A slower drive or fewer cores make the build longer
 in proportion, and an encrypted drive can lower the rate. The rate of the
 reads is measured: on the development machine, whose drive is encrypted,
 the scan of ids read the 787 GB of the block files at 4.0 GB a second, with
@@ -3343,18 +3346,18 @@ to run.
 **A huge question on a thread of its own, since 2026-12-05.** Held
 connections ("Each connection held on a core") made the light requests
 wait behind the pages of 200,000 items. GHC's runtime lets a thread run
-for a slice of 20 ms before the next thread of its core runs, and it
-hands a thread that waits for its core to a core that has nothing to
-run, but it never moves a held thread. A page ran on the held thread of
-its connection, so a light request that came on that core waited until
-the slice of the page ended. Now a huge question, about more than 5,000
-items, runs its turn, its reads and the encoding of its answer, on a
-thread of its own that no core holds (`apart` of
-`Haskoin.Indexer.Web.Gate`), and the thread of its connection waits for
-it. A light or heavy question keeps the thread of its connection: it
-ends within milliseconds, and a thread of its own for the heavy ones
-too cost the balances of 100 addresses 1.3 to 2.3 % of their answers a
-second with 1 and 4 clients.
+for a slice of 20 ms by default (1 ms in the program since 2026-12-06)
+before the next thread of its core runs, and it hands a thread that
+waits for its core to a core that has nothing to run, but it never moves
+a held thread. A page ran on the held thread of its connection, so a
+light request that came on that core waited until the slice of the page
+ended. Now a huge question, about more than 5,000 items, runs its turn,
+its reads and the encoding of its answer, on a thread of its own that no
+core holds (`apart` of `Haskoin.Indexer.Web.Gate`), and the thread of
+its connection waits for it. A light or heavy question keeps the thread
+of its connection: it ends within milliseconds, and a thread of its own
+for the heavy ones too cost the balances of 100 addresses 1.3 to 2.3 %
+of their answers a second with 1 and 4 clients.
 
 Light requests at 1,000 a second on 64 connections (the balance of one
 address, a transaction by its id), beside pages of 200,000 items asked
@@ -3362,8 +3365,10 @@ back to back by 4 clients or by 1, on testnet4 inside 4 cores: the
 median and the 99th percentile in ms, and the pages answered a second.
 "Own thread" is this change. With no connection held, one client that
 asks one transaction at a time lost two thirds of its answers. The
-slices are an option of the runtime, measured and not set ("Why the
-runtime keeps its default options"):
+slices are an option of the runtime. The other columns ran with GHC's
+slice of 20 ms; the program has run with the slice of 1 ms since
+2026-12-06 ("Why the runtime keeps its default options, all but the
+slice"):
 
 | Pages beside | 6da1727 | d7b3b10 | Own thread | No connection held | Slice of 5 ms | Slice of 1 ms |
 |---|---|---|---|---|---|---|
@@ -3842,7 +3847,8 @@ transaction in a thread of its own, made 131 major collections with
 32,256 transactions in the mempool and 94 with 150,000, and the
 collector took 20 and 26 % of the processor time. The same transactions
 read one by one in each thread made 26, and the collector took 6 % (the
-table of "Why the runtime keeps its default options").
+table of "Why the runtime keeps its default options, all but the
+slice").
 
 Two ways cut the pause, measured the same way. The non-moving collector
 (`+RTS -xn`) paused 0.2 to 0.7 ms at both sizes, and the load gave 1 to
@@ -4835,11 +4841,12 @@ afterwards.
   nothing else spends. A record that the drive damaged gives a wrong
   spender, as a damaged history gives a wrong transaction (the decision
   above).
-- **Why the runtime keeps its default options.** On 2026-12-01 the
-  options of the collector that the GHC user guide suggests were
-  measured against the defaults on mainnet, on 24 cores and inside 4
-  cores and 8 GB, with the benches of the join, the fold, the start and
-  the answers (two runs each, four for the defaults of the answers):
+- **Why the runtime keeps its default options, all but the slice.** On
+  2026-12-01 the options of the collector that the GHC user guide
+  suggests were measured against the defaults on mainnet, on 24 cores
+  and inside 4 cores and 8 GB, with the benches of the join, the fold,
+  the start and the answers (two runs each, four for the defaults of the
+  answers):
 
 | Measure | Default | `-AL256m` | `-A64m -n4m` | `-qn4` | `-qg` |
 |---|---|---|---|---|---|
@@ -4915,43 +4922,118 @@ cost is for the code to remove. Neither `-n` (chunks of a large
 allocation area) nor `-I` (the collection after 0.3 s without work,
 which frees Warp's blocks after a burst) was measured.
 
-On 2026-12-05 a shorter slice was measured, and is not set: its gain
-comes with a cost, and the choice is the maintainer's. A thread runs
-for a slice, 20 ms by default (`-C`), before the next thread of its
-core. Only `-C` counts: the runtime ticks as often as the slice needs
-it, and `-V0.001` alone, ticks of 1 ms with a slice of 20, changed
-nothing. Beside pages of 200,000 items, a light request waits for the
-slice of a thread of a page to end ("A huge question on a thread of its
-own" has the table). The slice was measured on d7b3b10. With a slice
-of 1 ms (`+RTS -C0.001`), beside 4 clients that ask pages of
+Since 2026-12-06 the program runs with a time slice of 1 ms, in place
+of GHC's 20 ms: `package.yaml` links it with `-N -C0.001`. The
+maintainer chose it after the measures below. A thread runs for a slice
+before the next thread of its core. Only `-C` counts: the runtime ticks
+as often as the slice needs it, and `-V0.001` alone, ticks of 1 ms with a
+slice of 20, changed nothing. Beside pages of 200,000 items, a light
+request waits for the slice of a thread of a page to end ("A huge
+question on a thread of its own" has the table), and the slice of 1 ms
+cut the 99th percentile of such requests to about a third. Over HTTP it
+cost nothing measurable elsewhere, and the first build of mainnet took
+no longer with it than the drift of the drive from one build to the
+next; an idle server wakes more often. `+RTS -C0.02 -RTS` gives a
+user GHC's slice back. The benchmarks are linked with the slice of the
+program, so that they measure what the program does: a measure made
+before 2026-12-06 ran with 20 ms, and a run with `+RTS -C0.02` compares
+with it.
+
+The slice was first measured on d7b3b10, on 2026-12-05. With a slice of
+1 ms (`+RTS -C0.001`), beside 4 clients that ask pages of
 transactions, the light requests had a median of 1.74 ms and a 99th
 percentile of 11.9 ms, against 5.39 and 34.5 (3.85 and 27.9 with a huge
 question on its own thread); in the mix, 1.1 to 1.3 and 12 to 13 ms
 against 3.2 to 4.4 and 32 to 43.
 
-The slice of 1 ms costs the questions that run on several threads at
-once with several clients: each core goes through the scheduler of the
+On d7b3b10, in turn A B B A against the same code with GHC's slice, the
+slice of 1 ms cost the questions that run on several threads at once
+with several clients: each core goes through the scheduler of the
 runtime 1,000 times a second, and the threads of its requests take turns
-more often. Against d7b3b10, in turn A B B A: the balances of 100
-addresses gave 2,732 to 2,746 answers a second instead of 2,840 to 2,848
-with 4 clients (3.7 % fewer), 1.9 % fewer with 16 and 1.7 % with 64, for
-2 to 3 % more processor time an answer; one transaction with 64 clients
-1.4 % fewer (99th percentile 3.3 ms against 2.9); `/health` 0.5 to 1 %
-fewer with 16 and 64. Ticks of 1 ms without the slice cost nothing. With
-1 client, one transaction gave 14,709 to 14,829 answers a second against
-14,589 to 14,614, both with a median of 58 µs, and the sync 3 % more.
-The sync with 4 to 64 clients, 100 transactions, and a page of 200,000
-alone did not change beyond the noise. A slice of 5 ms halves both the
-gain and the cost: the balances of 100 addresses 1.0 to 1.8 % fewer, one
-transaction with 64 clients 0.8 % fewer. Idle, the server woke 70 times
-a second instead of 15 (4,197 switches of its threads in 60 s, against
-918), for 50 ms of processor in 60 s against 40: the runtime stops its
-ticks once the program is idle, and starts them again at each request or
-block. The first build of testnet4 inside 4 cores took 10.7 to 12.7 s
-against 9.4 to 11.2 s, in turn A B B A twice: its first step, which
-reads the blocks on every core, 5.8 to 6.4 s against 5.0 to 6.8, so up
-to a tenth more, near the noise of the machine. To try it, start the
-program with `+RTS -C0.001 -RTS`.
+more often. The balances of 100 addresses gave 2,732 to 2,746 answers a
+second instead of 2,840 to 2,848 with 4 clients (3.7 % fewer), 1.9 %
+fewer with 16 and 1.7 % with 64, for 2 to 3 % more processor time an
+answer; one transaction with 64 clients 1.4 % fewer (99th percentile 3.3
+ms against 2.9); `/health` 0.5 to 1 % fewer with 16 and 64. Ticks of 1
+ms without the slice cost nothing. With 1 client, one transaction gave
+14,709 to 14,829 answers a second against 14,589 to 14,614, both with a
+median of 58 µs, and the sync 3 % more. The sync with 4 to 64 clients,
+100 transactions, and a page of 200,000 alone did not change beyond the
+noise. A slice of 5 ms halves both the gain and the cost: the balances
+of 100 addresses 1.0 to 1.8 % fewer, one transaction with 64 clients 0.8
+% fewer. Idle, the server woke 70 times a second instead of 15 (4,197
+switches of its threads in 60 s, against 918), for 50 ms of processor in
+60 s against 40: the runtime stops its ticks once the program is idle,
+and starts them again at each request or block. The first build of
+testnet4 inside 4 cores took 10.7 to 12.7 s against 9.4 to 11.2 s, in
+turn A B B A twice: its first step, which reads the blocks on every
+core, 5.8 to 6.4 s against 5.0 to 6.8, so up to a tenth more, near the
+noise of the machine.
+
+On 2026-12-06 the final benchmark against haskoin-store measured the
+slice again on 2bdc53d, over HTTP on testnet4 inside 4 cores and 8 GB:
+the same server, started a second time with `+RTS -C0.001`, ran in turn
+with the one with GHC's slice. On five light questions with 16 and 64
+clients (`/health`, the best block with 10 heights, one full
+transaction, the balances of one address, the history of an address),
+the slice moved the answers a second by −1.0 to +2.5 %, the 99th
+percentile by −0.33 to +0.11 ms, and the processor time of an answer by
+2 % at most: within the spread of two runs. The balances of 100
+addresses gave 1 to 4 % more answers a second with it, from 1 to 128
+clients (3,382 against 3,302 with 4), with a 99th percentile lower by
+0.02 to 1.0 ms, where d7b3b10 had lost 1.7 to 3.7 %; the server with
+the slice had just started, the other had served for 3.4 hours. Among
+light requests at 12,606 a second on 64 connections, beside 2 or 8
+clients that asked pages of 200,000 transactions, the 99th percentile
+of the light requests was 7.1 and 8.1 ms against 25.2 and 26.1, their
+median 0.94 and 1.09 ms against 0.89 and 0.78, for 23.9 and 24.7 pages
+a second against 24.1 and 25.2 (2 % fewer with 8 clients). In the
+benchmark `answers` on mainnet, whose clients are threads of the
+benchmark (the mode `gate`, 64 clients that ask one transaction each,
+warm, inside 4 cores and 8 GB), the slice cut the 99th percentile to 15
+to 18 ms in 3 runs of 4, 48 in the other, against 48 to 77 ms in 5 runs
+of 6, 0.57 in the other, and the answers a second by 14 % (a median of
+13,886 against 16,144). Such a client never stops on a read from
+memory, so it holds its core until its slice ends. Over HTTP the thread
+of a connection stops after each answer: one transaction with 64
+clients had a 99th percentile of 1.12 ms, and 1.23 with the slice.
+
+On 2026-12-06 the first build of mainnet was timed with both slices:
+the benchmark `first-build` of 40249c2, one binary, on 24 cores with a
+budget of 30 GB, to height 978,084, with the node's files dropped from
+the cache before each build; A with GHC's slice, B with `+RTS -C0.001`.
+Each build wrote an index of 151.7 GB, the same size each time, took
+337.3 to 337.8 GB of the drive at its peak, and held 20.1 to 22.8 GB of
+memory at most, in step 5. The drive got slower from one build to the
+next, whatever the slice, so the builds ran in turn, A B B A, in two
+series (seconds):
+
+| Build | Slice | Whole | Map | Step 2 | Step 3 | Step 5 | Step 4 | User and system time of the processors |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 20 ms | 475.2 | 3.8 | 325.9 | 54.0 | 19.2 | 69.0 | 2,295 and 609 |
+| 2 | 1 ms | 586.8 | 3.9 | 430.1 | 50.4 | 17.3 | 82.0 | 2,231 and 541 |
+| 3 | 1 ms | 679.7 | 3.8 | 494.7 | 54.8 | 20.8 | 102.1 | 2,230 and 572 |
+| 4 | 20 ms | 745.2 | 3.9 | 579.9 | 48.7 | 17.0 | 92.3 | 2,195 and 499 |
+| 5 | 20 ms | 660.5 | 3.9 | 493.7 | 54.3 | 20.5 | 85.0 | 2,226 and 464 |
+| 6 | 1 ms | 658.1 | 3.8 | 437.6 | 56.4 | 29.9 | 126.9 | 2,241 and 496 |
+| 7 | 1 ms | 683.7 | 3.8 | 512.5 | 55.2 | 17.9 | 90.9 | 2,237 and 502 |
+| 8 | 20 ms | 777.1 | 3.8 | 566.4 | 57.6 | 22.9 | 123.0 | 2,206 and 495 |
+
+The first series ran back to back. The second started each build once
+the drive was back at 40 °C, 3 to 4 minutes after the build before: each
+time the drive was at 80 °C within 2.5 minutes, near its warning limit
+of 82 °C, and the builds still got slower one after the other. What grew
+was the time that the threads waited for the drive: in step 2, 5,063 to
+8,157 seconds summed over the threads for the reads, and 3,314 to 8,437
+for the writes. What the threads computed took the same time whatever
+the slice: in step 2 the scan 982 to 1,077 seconds summed over the
+threads, in step 3 the join 395 to 468, in step 4 the sort 454 to 475.
+In turn A B B A, the builds with the slice of 1 ms took 3.8 % longer in
+the first series and 6.7 % less in the second, and in each pair of an A
+and a B side by side, the B took from 12 % less to 23.5 % more. So the
+slice cost the first build nothing that these builds can tell apart from
+the drift of the drive, which took the same build from 475 to 777
+seconds in less than two hours.
 
 ## Decisions for you
 

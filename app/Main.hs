@@ -51,6 +51,15 @@
 -- next in turn ('connectionsInTurn'): the runtime would move it to a core
 -- that sleeps.
 --
+-- __The time slice.__ The program is linked with a time slice of 1 ms
+-- (@-C0.001@ in @package.yaml@), in place of GHC's 20 ms. A thread runs
+-- for a slice before the next thread of its core, so a light request that
+-- comes to the core of a page of 200,000 items waits until the slice of
+-- the page ends. The shorter slice cut the 99th percentile of such
+-- requests to about a third, for an idle server that wakes more often
+-- ("Why the runtime keeps its default options, all but the slice" of
+-- @architecture.md@). @+RTS -C0.02 -RTS@ gives GHC's slice back.
+--
 -- __Memory.__ While it serves, a thread collects the whole heap every 10
 -- seconds ('freeReceiveBuffers'): else, with the recv of Hackage, the
 -- memory that Warp receives the requests in waits for a major collection,

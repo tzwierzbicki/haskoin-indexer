@@ -98,9 +98,9 @@ the chain"; each module header says why it is built as it is.
   joined records 7, the new ones 5, the walk 3 and its edits 1.6; the ids
   9 GB per quarter of buckets. Most is buffers of what it reads and writes.
 - A join or a fold on 24 cores is slower than on 4: each collection of
-  the runtime stops every core (`+RTS -qn4` takes most of it back, see
-  "Why the runtime keeps its default options" of `architecture.md`).
-  Time both.
+  the runtime stops every core (`+RTS -qn4` takes most of it back: "Why
+  the runtime keeps its default options, all but the slice", in
+  `architecture.md`). Time both.
 
 ## Traps that cost a measure
 

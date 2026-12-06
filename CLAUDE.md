@@ -172,8 +172,11 @@ Read a file before any work on what its line names.
   instead; `vector` then needs `-package-id` (`ghc-pkg field vector id`).
 - Run every program on mainnet data in `systemd-run --user --scope -p
   MemoryMax=40G -p MemorySwapMax=0`: a leak outside it stops the session too.
-- Timings that read or write the drive drift slower run after run (whole
-  builds: 574 to 732 s in one night): run variants in turn, A B B A.
+- Timings that read or write the drive drift slower run after run, also
+  from a cool drive (whole builds: 475 to 777 s in 2 hours): run A B B A.
+- The program and the benchmarks run with a time slice of 1 ms (`-C0.001`);
+  measures before 2026-12-06 ran with 20 ms: compare under `+RTS -C0.02`.
+  A running program's tick: `it_interval` of its timerfd, `/proc/PID/fdinfo`.
 - A haskoin-core hash has no exported constructor: `decode` its 32 bytes, or
   read hex (`Hash256` in the order of the hash, `TxHash` reversed).
 - hspec: data loaded inside `ioProperty` is loaded for every case. Load it
@@ -183,8 +186,7 @@ Read a file before any work on what its line names.
 - Before a helper is written in a spec, look in `test/Haskoin/Indexer`:
   `RegtestData` loads the regtest data without the code under test,
   `RegtestReads` gives it through the readers, `Hex` decodes hex.
-- Python that imports `generate.py` leaves a `__pycache__` in the test
-  data: run it with `-B`.
+- Python that imports `generate.py` leaves a `__pycache__`: run it with `-B`.
 - Stack compiles a `.c` file again only if it is newer than its `.o`: touch
   the `.c` files after new `cc-options`, or an `rsync -a` into a release tree.
 - `cbits/check/run.sh` runs the kernels under the address and
@@ -199,10 +201,9 @@ Read a file before any work on what its line names.
 - Two benchmarks in one `source-dirs` need explicit `other-modules` in
   `package.yaml`, or hpack makes each main a module of the other.
 - Stack does not compile a file again after `touch`: prove "no warning" in
-  a scratch copy with `--ghc-options=-fforce-recomp`.
+  a copy with `--ghc-options=-fforce-recomp`. `stack path --dist-dir` is relative.
 - A local binding without arguments, such as `stop = Left . Stopped rank`,
   is not generalised under GHC2024: give it a signature.
-- `stack path --dist-dir` prints a path relative to the package.
 - `pkill -f` and `pgrep -f` match the shell that runs them: stop a program
   by the pid of `$!`, kept in a file. `(cd X && cmd) &` gives the subshell's.
 - `+RTS -hT` gives a census of the heap by type without a profiling build.

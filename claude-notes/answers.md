@@ -95,15 +95,15 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   hex. Busy keys: mainnet `a51e12c0be17fb8a659556b5` (1.5 million unspent
   outputs), testnet4 `86be243a567dfeb71f040547` (2.2 million).
 - `answers ... --cold gate 64 RUNS 800 SEED tx100` asks through the server's
-  gate; one SEED for all bounds reads the same places. Warm, 64 clients: a
-  p99 of 50 to 80 ms is the 20 ms time slice of the benchmark's own threads.
+  gate; one SEED for all bounds reads the same places. Warm, 64 clients: its
+  client threads never stop, and hold their core a whole slice: a p99 of 15
+  to 18 ms, once 48; 48 to 77, and 14 % more answers, with `+RTS -C0.02`.
 - Cold runs raise the load to 8 to 10: the threads of the encrypted
   drive (`kcryptd`), not another program.
 - `--cold` drops the pages of the index and of the node's files with
   `posix_fadvise`, which reads nothing and writes nothing. A place read
   again after the drop comes faster, from the drive: one variant a place.
-- The smallest machine: `systemd-run --user --scope -q -p MemoryMax=8G
-  -p MemorySwapMax=0 taskset -c 0-3 BINARY ... +RTS -N4`.
+- The smallest machine: as in `scanner.md`, "Measuring".
 - `wallet` picks paid addresses with 20 transactions at most: an output
   picked at random pays a busy address more often than not.
   `--join` picks them again at each round, from 500 whole blocks, so a
