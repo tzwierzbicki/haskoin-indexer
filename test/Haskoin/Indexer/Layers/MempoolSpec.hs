@@ -9,6 +9,7 @@
 module Haskoin.Indexer.Layers.MempoolSpec (spec) where
 
 import Data.IntMap.Strict qualified as IntMap
+import Data.List (elemIndex, sort)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Haskoin.Indexer.Hex (txHash)
@@ -45,6 +46,14 @@ changeSpec = describe "a change of the mempool" $ do
     newestTime (removeTx spendId (mempoolOf [spend])) `shouldBe` Nothing
   it "lists a transaction and those that spend its outputs, parents first" $
     descendants [spendId] (mempoolOf [child, spend]) `shouldBe` [spendId, childId]
+  it "lists every descendant once, at any depth, also one that spends the outputs of two of them" $
+    -- fanB spends outputs of fan and of fanA; fanD spends the output of
+    -- fanC, which spends an output of fan
+    sort (descendants [fanId] fanFamily) `shouldBe` sort [fanId, fanAId, fanBId, fanCId, fanDId]
+  it "lists each parent before the transactions that spend its outputs, also when a child spends the output of a sibling" $
+    let listed = descendants [fanId] fanFamily
+        comesFirst parent spender = elemIndex parent listed < elemIndex spender listed
+     in [(parent, spender) | (parent, spender) <- fanSpends, not (comesFirst parent spender)] `shouldBe` []
 
 blockSpec :: Spec
 blockSpec = describe "the mempool after a block" $ do
@@ -54,6 +63,9 @@ blockSpec = describe "the mempool after a block" $ do
     mempoolSize (afterBlock [(rivalId, rival.tx)] (mempoolOf [spend, child])) `shouldBe` 0
   it "keeps the transactions that the block does not touch" $
     mempoolSize (afterBlock [(rivalId, rival.tx)] (mempoolOf [child])) `shouldBe` 1
+  it "loses every descendant of a transaction that spends what a transaction of the block spends, at any depth" $
+    -- fan spends the output that rival spends
+    mempoolSize (afterBlock [(rivalId, rival.tx)] fanFamily) `shouldBe` 0
 
 spenderSpec :: Spec
 spenderSpec = describe "the spenders of the mempool" $ do
@@ -102,7 +114,21 @@ addressSpec = describe "what the mempool holds for an address" $ do
     keyOf script = maybe (error "no key") id (addressKey btcRegTest script) :: AddressKey
 
 -- | The ids of the transactions, as make_txs.py gives them.
-spendId, childId, rivalId :: TxHash
+spendId, childId, rivalId, fanId, fanAId, fanBId, fanCId, fanDId :: TxHash
 spendId = txHash "be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b"
 childId = txHash "8447fcdbf07a7727cbaf63d239dee490ec6c77ee6b749726390b1989a9d506e3"
 rivalId = txHash "ca84df8ed2633a60d4649a3e44bfac8af6108c37a2f8765b68b374710302bedd"
+fanId = txHash "382824fe754f6445094f16fe3b6b9837fde23306383f69c94a5dc0a87af29f00"
+fanAId = txHash "f069d506b3b19f49cc0844ab64e6ee4ba980f0d6dde41fb52b8bd3a59c3ab259"
+fanBId = txHash "da3657ee94f423a6668930686357dc15bc7956268bd8f4e52e21a1c865d832ee"
+fanCId = txHash "6f0a587081102800c8c53f251eac90f1e6fd885a62e633193c135f515d164635"
+fanDId = txHash "f16ee113691430a627724a1e3d2e987ff570bb4082a91ad6fe050549713cfd71"
+
+-- | The mempool of fan and its four descendants.
+fanFamily :: Mempool
+fanFamily = mempoolOf [fan, fanA, fanB, fanC, fanD]
+
+-- | Each parent of the family of fan, with a transaction that spends one
+-- of its outputs.
+fanSpends :: [(TxHash, TxHash)]
+fanSpends = [(fanId, fanAId), (fanId, fanBId), (fanAId, fanBId), (fanId, fanCId), (fanCId, fanDId)]

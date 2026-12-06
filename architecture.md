@@ -1918,7 +1918,9 @@ the lookups of its inputs and outputs in the maps, and one walk of its
 bytes for the places of its outputs. An output that it spends in the
 mempool is read at its place: a child costs the same whatever the size of
 its parent. A whole mempool read costs the bytes of its transactions
-once.
+once. A block that conflicts with a transaction of the mempool removes it
+with its descendants, found in one walk that takes each of them, and each
+input that spends one of them, once (`descendants`).
 
 An answer for an address costs what the mempool holds for it, as in
 haskoin-store: its unspent outputs are read each at its place, and its
@@ -2001,7 +2003,7 @@ On 2026-12-06, a program apart (not in the repository) ran the code of
 the mempool layer, built for release, on the regtest index, with
 transactions that it made in memory: no node and no drive. It ran with
 4 cores (`+RTS -N4 -qg`), each shape once, while a node of Bitcoin Cash
-synced on the machine (a load of 0.4 to 1.2). Processor time:
+synced on the machine (a load of 0.4 to 1.6). Processor time:
 
 | Shape | N | Before | After |
 |-------|---|--------|-------|
@@ -2015,6 +2017,10 @@ synced on the machine (a load of 0.4 to 1.2). Processor time:
 | | 50,000 | 2.09 s | 0.0012 s |
 | A chain of N, one call each | 50,000 | 0.68 s | 0.62 s |
 | A chain of N read as a whole mempool | 50,000 | 0.22 s | 0.18 s |
+| A block in conflict with the parent of N outputs, which leaves with its N children | 1,000 | 0.0105 s | 0.008 s |
+| | 10,000 | 0.65 s | 0.085 s |
+| | 50,000 | 18.7 s | 0.59 s |
+| A block in conflict with the first of a chain of N | 50,000 | 0.57 s | 0.51 s |
 
 (*) The first 2,000 children took 20.7 s, 10.3 ms each: the time of
 50,000 is that many times 50,000. Before, each child decoded its parent,
@@ -2022,20 +2028,23 @@ whose size grows with N: the time grew as N², and the parent of 50,000
 outputs made 2.5 TB of allocation for one read of the whole mempool.
 After, a child costs 8 to 10 µs whatever N. Such a parent is not
 standard for Bitcoin Core, whose transactions are at most 100 kB, about
-3,000 outputs.
+3,000 outputs. In the block of the parent of 50,000 outputs, the walk
+that finds the descendants took 17.5 s before: it put each child at the
+end of the list still to see, which it copied. It takes 0.054 s after.
 
 On a mempool of 30,000 transactions shaped like the mempool of mainnet
 (1 to 3 inputs and 1 to 3 outputs, a tenth in chains of 2 to 4), the
 time did not change beyond the spread of the runs, in the order before,
 after, after, before: a transaction that comes, 1.420 to 1.430 s for all
 before and 1.401 to 1.431 s after (3 times); a whole mempool read, 0.264
-to 0.285 s before and 0.276 to 0.279 s after (4 times). The walk of
-the bytes for the places of the outputs takes 24 ns a transaction of
-this shape, and 27 ns with a witness of two items for each input. The
-places cost 48.6 bytes of live memory a transaction of this mempool: 3
-words in the member, and an array of 16 bytes and the places. On the
-1.7 kB that a transaction of mainnet costs ("Measured on mainnet"), that
-is 3%.
+to 0.285 s before and 0.276 to 0.279 s after (4 times); a block that
+confirms 2,000 of them and conflicts with a chain, 0.027 to 0.029 s
+before and 0.027 to 0.030 s after (3 times). The walk of the bytes for
+the places of the outputs takes 24 ns a transaction of this shape, and
+27 ns with a witness of two items for each input. The places cost 48.6
+bytes of live memory a transaction of this mempool: 3 words in the
+member, and an array of 16 bytes and the places. On the 1.7 kB that a
+transaction of mainnet costs ("Measured on mainnet"), that is 3%.
 
 ## The node that the indexer runs
 

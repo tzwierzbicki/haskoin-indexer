@@ -243,14 +243,29 @@ afterBlock block mempool = foldl' (flip removeTx) mempool (confirmedHere <> desc
         ]
 
 -- | Transactions of the mempool and every transaction that spends their
--- outputs, at any depth, each once, parents before children.
+-- outputs, at any depth, each once, parents first: each transaction comes
+-- before every transaction that spends one of its outputs. An id that the
+-- mempool does not have is left out.
+--
+-- The walk goes in depth, with a stack of its own, and notes a
+-- transaction once every transaction that spends its outputs is noted:
+-- the reverse of that order puts the parents first. A walk in breadth
+-- does not, when a child also spends the output of a sibling. Each
+-- transaction and each input that spends it is taken once: a parent of
+-- many children, or a long chain, costs what it holds, times the
+-- logarithm of the size of the mempool.
 descendants :: [TxHash] -> Mempool -> [TxHash]
-descendants roots mempool = go Set.empty roots
+descendants roots mempool = walk [] Set.empty (map Enter roots)
   where
-    go _ [] = []
-    go seen (txid : rest)
-      | txid `Set.member` seen || Map.notMember txid mempool.members = go seen rest
-      | otherwise = txid : go (Set.insert txid seen) (rest <> map (\spender -> spender.txid) (IntMap.elems (spendersOfTx mempool txid)))
+    walk noted _ [] = noted
+    walk noted seen (Leave txid : rest) = walk (txid : noted) seen rest
+    walk noted seen (Enter txid : rest)
+      | txid `Set.member` seen || Map.notMember txid mempool.members = walk noted seen rest
+      | otherwise = walk noted (Set.insert txid seen) ([Enter spender.txid | spender <- IntMap.elems (spendersOfTx mempool txid)] <> (Leave txid : rest))
+
+-- | A step of the walk of 'descendants': a transaction to look at, or one
+-- whose descendants are all noted.
+data Step = Enter !TxHash | Leave !TxHash
 
 -- | A transaction of the mempool, by its id.
 memberOf :: Mempool -> TxHash -> Maybe Member
