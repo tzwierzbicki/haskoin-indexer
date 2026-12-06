@@ -157,11 +157,11 @@ recordsAgainstTheNode scan = do
         scanned.totals.amount `shouldBe` sum [output.amount | tx <- node.transactions, output <- tx.outputs]
     it "gives each block the weight that the node gives: three times its size without the witness, plus its size" $
       everyBlock scan $ \node asked scanned ->
-        3 * scanned.totals.baseSize + BS.length asked.blockBytes `shouldBe` node.weight
+        Just (3 * scanned.totals.baseSize + BS.length asked.blockBytes) `shouldBe` node.weight
     it "counts the transactions of each block, and those whose two ids differ: they have a witness" $
       everyBlock scan $ \node _ scanned ->
         (scanned.totals.txCount, scanned.totals.witnessTxCount)
-          `shouldBe` (length node.transactions, length [() | tx <- node.transactions, tx.txid /= tx.wtxid])
+          `shouldBe` (length node.transactions, length [() | tx <- node.transactions, Just tx.txid /= tx.wtxid])
     it "counts the inputs and the outputs of each block" $
       everyBlock scan $ \node _ scanned ->
         (scanned.totals.inputCount, scanned.totals.outputCount)

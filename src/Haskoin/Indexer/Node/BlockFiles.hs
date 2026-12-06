@@ -12,9 +12,9 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The block files of a Bitcoin Core node, @blk*.dat@: the key that masks
--- them, and the place, the header and the count of transactions of each
--- block they hold.
+-- The block files of a node of Bitcoin Core or of Bitcoin Cash Node,
+-- @blk*.dat@: the key that masks them, and the place, the header and the
+-- count of transactions of each block they hold.
 --
 -- == The problem
 --
@@ -25,16 +25,21 @@
 -- is never read whole here: it is walked from record to record, and about
 -- 100 bytes are read for each block.
 --
--- == The format, as Bitcoin Core 32.1 writes it
+-- == The format, as Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0 write it
 --
 -- A block file is a sequence of records with nothing between them. A
--- record is the 4 magic bytes of the network, the length of the block in 4
+-- record is the 4 magic bytes of the files of the network
+-- ('Haskoin.Indexer.Networks.fileMagic'), the length of the block in 4
 -- bytes (little-endian), then the block. A block starts with its header of
--- 80 bytes and the count of its transactions as a compact size.
+-- 80 bytes and the count of its transactions as a compact size. The magic
+-- bytes of the files are not always those of haskoin-core's network,
+-- which are those of the messages between nodes: Bitcoin Cash Node writes
+-- the magic bytes of Bitcoin in its files.
 --
 -- Byte N of the file is masked: it is combined by exclusive or with byte N
 -- modulo 8 of the key in @xor.dat@. A node without that file has a key of
--- zeros. The node reserves space ahead, so a file that it still writes
+-- zeros, which masks nothing: Bitcoin Core before version 28, and Bitcoin
+-- Cash Node. The node reserves space ahead, so a file that it still writes
 -- ends with zero bytes, which it does not mask.
 --
 -- == The design
@@ -79,6 +84,7 @@ module Haskoin.Indexer.Node.BlockFiles
     xorKey,
     noXorKey,
     xorKeyBytes,
+    masksBytes,
     unmask,
 
     -- * A file and its records
@@ -121,6 +127,7 @@ import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as VGM
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
+import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf)
 import Haskoin.Network.Data (Network (..))
 
 -- $unboxed
@@ -128,25 +135,33 @@ import Haskoin.Network.Data (Network (..))
 -- two constructors that this needs are exported because the instances
 -- name them, and serve nobody else.
 
--- | The 8 bytes that mask the block and undo files of a node.
-newtype XorKey = XorKey ByteString
+-- | The 8 bytes that mask the block and undo files of a node, and whether
+-- they mask anything: a key of zeros does not. The second is known when
+-- the key is made, so that a read of a node that masks nothing skips the
+-- unmasking for the cost of one test ('Haskoin.Indexer.Kernel.Scan.unmask').
+data XorKey = XorKey !ByteString !Bool
   deriving (Eq, Show)
 
 -- | The key from the content of @xor.dat@, which must be 8 bytes.
 xorKey :: ByteString -> Either String XorKey
 xorKey bytes
-  | BS.length bytes == keySize = Right (XorKey bytes)
+  | BS.length bytes == keySize = Right (XorKey bytes (BS.any (/= 0) bytes))
   | otherwise = Left ("the key of xor.dat has " <> show (BS.length bytes) <> " bytes, not 8")
 
 -- | The key of a node that has no @xor.dat@: 8 zero bytes, which mask
--- nothing. Bitcoin Core before version 28 writes its files this way.
+-- nothing. Bitcoin Core before version 28 and Bitcoin Cash Node write
+-- their files this way.
 noXorKey :: XorKey
-noXorKey = XorKey (BS.replicate keySize 0)
+noXorKey = XorKey (BS.replicate keySize 0) False
 
 -- | The 8 bytes of a key, as @xor.dat@ holds them: for code that unmasks
 -- in other ways than 'unmask', such as the kernel in C.
 xorKeyBytes :: XorKey -> ByteString
-xorKeyBytes (XorKey key) = key
+xorKeyBytes (XorKey key _) = key
+
+-- | Whether a key masks any byte: whether it is not 8 zero bytes.
+masksBytes :: XorKey -> Bool
+masksBytes (XorKey _ masks) = masks
 
 -- | Bytes of a key.
 keySize :: Int
@@ -161,8 +176,8 @@ keySize = 8
 -- time. For a block or a whole file,
 -- 'Haskoin.Indexer.Kernel.Scan.unmask' gives the same answer, in C.
 unmask :: XorKey -> Int -> ByteString -> ByteString
-unmask (XorKey key) offset bytes
-  | BS.all (== 0) key = bytes
+unmask (XorKey key masks) offset bytes
+  | not masks = bytes
   | otherwise = BS.packZipWith xor bytes mask
   where
     -- The key, turned so that it starts with the byte of this offset
@@ -300,6 +315,7 @@ walkRecords ::
   m (Either FileError (Walk records))
 walkRecords pack startSize tailSize decode net key number from file = go (Found [] [] 0) from from
   where
+    fileMagic = (factsOf net).fileMagic
     -- found: the records so far, evaluated at each step. before: where
     -- the last one starts. start: where the next one should.
     go !found before start = do
@@ -307,7 +323,7 @@ walkRecords pack startSize tailSize decode net key number from file = go (Found 
       let (frame, content) = BS.splitAt frameSize (unmask key start masked)
       case runGet getFrame frame of
         Right (magic, size)
-          | magic == net.magic ->
+          | magic == fileMagic ->
               let place = Place {file = number, offset = start + frameSize, size}
                   next = place.offset + size + tailSize
                in if BS.length content < min startSize (size + tailSize)
@@ -344,8 +360,8 @@ data Found a records = Found [records] [a] !Int
 packSize :: Int
 packSize = 1024
 
--- | The magic bytes, as the number that haskoin-core keeps for a network,
--- and the length of the content.
+-- | The magic bytes, as a number in the form of
+-- 'Haskoin.Indexer.Networks.fileMagic', and the length of the content.
 getFrame :: Get (Word32, Int)
 getFrame = (,) <$> getWord32be <*> (fromIntegral <$> getWord32le)
 

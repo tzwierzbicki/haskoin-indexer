@@ -59,8 +59,8 @@ import Data.Aeson (Value, withObject, (.:))
 import Data.Aeson.Types (parseEither)
 import Data.Text qualified as T
 import Haskoin.Indexer.Managed.Node (Readiness (..))
+import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf)
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call)
-import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Network)
 
 -- | Whether the RPC of a node answers, and what the node does when it
@@ -100,7 +100,7 @@ chainStateOf = either (Left . Unreadable) Right . parseEither (withObject "info"
 -- | Whether a node of a network has the chain: its first download is
 -- over, or the network is regtest, which has none.
 downloaded :: Network -> ChainState -> Bool
-downloaded network state = network == btcRegTest || not state.initial
+downloaded network state = (factsOf network).regtest || not state.initial
 
 -- | The hundredths of the chain that a node has checked, rounded down:
 -- 100 only when it has all of it.

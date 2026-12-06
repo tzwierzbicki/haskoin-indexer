@@ -4,7 +4,8 @@
 
 -- | The map of the chain, from the walks of the files of the regtest node,
 -- against the chain that the node gives in @chain.json@, the blocks it
--- left in @stale.json@, and the places of @files.json@.
+-- left in @stale.json@, and the places of @files.json@. The same, in
+-- fewer cases, for the regtest node of Bitcoin Cash Node.
 module Haskoin.Indexer.Node.ChainMapSpec (spec) where
 
 import Control.DeepSeq (force)
@@ -22,6 +23,7 @@ import Haskoin.Block.Common (BlockHash, BlockHeader (..), blockHashToHex, header
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.Node.BlockTable (blockTable)
+import Haskoin.Indexer.Node.BlocksFolder (Survey (..))
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Indexer.RegtestData
@@ -278,6 +280,34 @@ spec = do
       -- is before its rival in blk00000.dat.
       let chainMap = bestChain tree (pairByChecksum (blocksOfFile tree 0) (take 41 (undo !! 0)))
       [(b.block.height, blockHashToHex b.block.hash) | b <- drop 40 (chainBlocks chainMap)] `shouldBe` [(40, block40)]
+
+  describe "the map of the chain of Bitcoin Cash Node" $ do
+    it "links the 137 blocks of its block file at the heights that the node gives: 131 of the main chain and 6 stale" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      described <- loadChainAndStaleFrom cashRegtest
+      length (unlinked survey.tree) `shouldBe` 0
+      Map.fromList [(blockHashToHex b.hash, fromIntegral b.height) | b <- linkedBlocks survey.tree]
+        `shouldBe` Map.fromList [(b.hash, b.height) | b <- described]
+    it "gives each of the 133 records of its undo file to the block that files.json gives it to" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      placed <- loadPlacedUndoFrom cashRegtest
+      Map.size placed `shouldBe` 133
+      Map.intersectionWith (,) (undoByHash survey.tree survey.pairing) placed `shouldBe` Map.map (\place -> (place, place)) placed
+    it "gives no record to stale blocks 51 and 121, which the node never connected" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      map (undoByHash survey.tree survey.pairing Map.!?) [blockHash "5d05f449e4e8678e670508eae067e2d88329e8e47ab796d53c026870f8e7ff39", blockHash "62de612adbbb9f7abe70c8621cae4fd50b334eb5c7f72ecb4265697191409aff"]
+        `shouldBe` [Nothing, Nothing]
+    it "leaves no doubt and no record without a block" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      (survey.pairing.doubts, survey.pairing.unmatched) `shouldBe` ([], [])
+    it "puts blocks 30 to 32 at their heights, at the places where they came in the file: 32 first" $ do
+      chainMap <- chainAs cashRegtest.network (blocksFolderOf cashRegtest)
+      [(b.block.height, b.block.place) | b <- take 3 (drop 30 (chainBlocks chainMap))]
+        `shouldBe` [(30, Place 0 6778 185), (31, Place 0 6573 197), (32, Place 0 6378 187)]
+    it "takes blocks 120 and 121 of the main chain, not stale block 120, which the node connected for a time, nor stale block 121, which it never connected" $ do
+      chainMap <- chainAs cashRegtest.network (blocksFolderOf cashRegtest)
+      [blockHashToHex b.block.hash | b <- take 2 (drop 120 (chainBlocks chainMap))]
+        `shouldBe` ["71423dcfdd972165f68b0a7ff63521d36680fe3efea6f61ed5fbc1bb3b809965", "6ebc47513167db7a8317206948adce9302a79fe2ff994bf4a2dc8462759708d0"]
 
   describe "chainTo" $ do
     it "gives for the hash of block 240 the map that bestChain gives" $ do

@@ -113,6 +113,7 @@ import Haskoin.Indexer.Settled.Index (Index (..), describeOpenFailure)
 import Haskoin.Indexer.Settled.Index qualified as Index
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), describeRpcAddress, newRpc, nodeVersion)
 import Haskoin.Indexer.Node.Version (NodeVersion, versionWarning)
+import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), factsOf)
 import Haskoin.Indexer.Web.Answers (followedSource, nodeAnswers)
 import Haskoin.Indexer.Web.Application (application)
 import Haskoin.Indexer.Web.Compress (compressed)
@@ -170,7 +171,7 @@ main = do
 run :: Options -> MVar () -> FilePath -> FilePath -> Rpc -> RpcAddress -> (IO () -> IO ()) -> IO ()
 run options logLock folder index rpc rpcAddress onSignal = do
   let node = blocksPath options.network folder
-  started <- startVersion rpc
+  started <- startVersion options.network rpc
   build options node index
   serve options logLock node index (Linking rpc (describeRpcAddress rpcAddress) started) onSignal
 
@@ -286,11 +287,11 @@ drivesOf node index = do
 
 -- | The version of the node, if its RPC answers within 5 seconds, after
 -- the line that warns of a version that the indexer is not checked
--- against.
-startVersion :: Rpc -> IO (Maybe NodeVersion)
-startVersion rpc =
+-- against, the one of the program of the network.
+startVersion :: Network -> Rpc -> IO (Maybe NodeVersion)
+startVersion network rpc =
   timeout 5000000 (nodeVersion rpc) >>= \case
-    Just (Right said) -> Just said <$ mapM_ (hPutStrLn stderr) (versionWarning said)
+    Just (Right said) -> Just said <$ mapM_ (hPutStrLn stderr) (versionWarning (factsOf network).client said)
     _ -> pure Nothing
 
 -- | Builds the index when it has no manifest, and tidies the temporary
@@ -298,7 +299,7 @@ startVersion rpc =
 build :: Options -> FilePath -> FilePath -> IO ()
 build options node index = do
   blocks <- hasBlockFiles node
-  unless blocks $ failWith ("No block files in " <> node <> ": give the data folder of a Bitcoin Core node of " <> options.network.name <> " with --node.")
+  unless blocks $ failWith ("No block files in " <> node <> ": give the data folder of a " <> (factsOf options.network).client.name <> " node of " <> options.network.name <> " with --node.")
   built <- doesFileExist (manifestPath index)
   let temporary = maybe index id options.temporary
   createDirectoryIfMissing True index

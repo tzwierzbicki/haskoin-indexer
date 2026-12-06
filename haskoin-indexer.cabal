@@ -155,6 +155,7 @@ library
       Haskoin.Indexer.Managed.Release
       Haskoin.Indexer.Managed.Room
       Haskoin.Indexer.Managed.Sync
+      Haskoin.Indexer.Networks
       Haskoin.Indexer.Node.BlockFiles
       Haskoin.Indexer.Node.BlocksFolder
       Haskoin.Indexer.Node.BlockTable
@@ -361,6 +362,7 @@ test-suite spec
       Haskoin.Indexer.Managed.RoomSpec
       Haskoin.Indexer.Managed.SyncSpec
       Haskoin.Indexer.MempoolTxs
+      Haskoin.Indexer.NetworksSpec
       Haskoin.Indexer.Node.BlockFilesSpec
       Haskoin.Indexer.Node.BlocksFolderSpec
       Haskoin.Indexer.Node.BlockTableSpec

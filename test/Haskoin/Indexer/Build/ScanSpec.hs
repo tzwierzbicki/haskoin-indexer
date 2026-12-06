@@ -85,7 +85,7 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
       totals <- recordsOf (totalsFile folders) :: IO [BlockResult]
       -- The weight of a block is three times its size without the
       -- witness data, plus its size
-      [(block.txCount, 3 * block.baseSize + node.size, block.fees, block.amount, block.inputCount, block.outputCount) | (node, block) <- zip reference.nodes totals]
+      [(block.txCount, Just (3 * block.baseSize + node.size), block.fees, block.amount, block.inputCount, block.outputCount) | (node, block) <- zip reference.nodes totals]
         `shouldBe` [ (node.txCount, node.weight, sum [fee | NodeTx {fee = Just fee} <- node.transactions], sum [output.amount | tx <- node.transactions, output <- tx.outputs], sum [length tx.inputs | tx <- node.transactions], sum [length tx.outputs | tx <- node.transactions])
                    | node <- reference.nodes
                    ]

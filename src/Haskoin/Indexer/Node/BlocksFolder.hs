@@ -11,9 +11,9 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The @blocks@ folder of a Bitcoin Core node on disk: its key, its files,
--- a block or an undo record at a known place, and the survey that walks
--- every file for the map of the chain.
+-- The @blocks@ folder of a node on disk, of Bitcoin Core or of Bitcoin
+-- Cash Node: its key, its files, a block or an undo record at a known
+-- place, and the survey that walks every file for the map of the chain.
 --
 -- This is the input and output of the readers of the node's files, and
 -- nothing else. What the bytes mean is in the pure modules
@@ -153,8 +153,8 @@ data BlocksFolder = BlocksFolder
   { -- | the folder: @blocks@ in the data directory of the node for
     -- mainnet, and in a folder of that directory for another network
     path :: !FilePath,
-    -- | the network of the node, for the magic bytes of its records and
-    -- for its first block
+    -- | the network of the node, for the magic bytes of its records
+    -- ('Haskoin.Indexer.Networks.fileMagic') and for its first block
     network :: !Network,
     -- | the key that masks the files
     key :: !XorKey,
@@ -168,9 +168,9 @@ data BlocksFolder = BlocksFolder
 openBlocksFolder :: Network -> FilePath -> IO BlocksFolder
 openBlocksFolder network path = BlocksFolder path network <$> readXorKey path <*> (newOpenFiles =<< keptBound)
 
--- | The key of @xor.dat@ in this folder. A folder without that file has a
--- key of zeros, which masks nothing. A file that is not 8 bytes throws an
--- 'IOError'.
+-- | The key of @xor.dat@ in this folder. A folder without that file, such
+-- as the one of a node of Bitcoin Cash Node, has a key of zeros, which
+-- masks nothing. A file that is not 8 bytes throws an 'IOError'.
 readXorKey :: FilePath -> IO XorKey
 readXorKey path = do
   exists <- doesFileExist file

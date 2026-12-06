@@ -5,7 +5,9 @@
 -- | The reader of undo files against the files of the regtest node, and
 -- against the spent outputs that the node gives in @chain.json@ and
 -- @stale.json@ (@prevout@). @files.json@ says which block each record
--- belongs to.
+-- belongs to. The same for the regtest node of Bitcoin Cash Node, whose
+-- undo data stores the outputs with tokens and those of a script hash of
+-- 32 bytes (P2SH32) in forms of their own.
 module Haskoin.Indexer.Node.UndoFilesSpec (spec) where
 
 import Control.Monad (forM, forM_)
@@ -15,7 +17,7 @@ import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Either (isLeft)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromJust)
+import Data.Maybe (fromJust, fromMaybe)
 import Data.Serialize.Get (runGet)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
@@ -71,6 +73,68 @@ spec = do
       masked <- loadUndoFile 0
       regtestKey <- loadKey
       walkUndoBytes regtestKey 0 (BS.take 6102 masked) `shouldBe` Left (TruncatedRecord 0 6094)
+
+  describe "undoRecords, on the undo file of Bitcoin Cash Node" $ do
+    it "finds the 133 records of rev00000.dat at the offsets and with the sizes that files.json has" $ do
+      files <- loadFilesFrom cashRegtest
+      Right walk <- walkUndoFileFrom cashRegtest 0
+      length walk.records `shouldBe` 133
+      map (.place) walk.records `shouldBe` [Place 0 r.offset r.size | file <- files.undoFiles, r <- file.records]
+    it "gives each record one entry for each transaction of its block but the coinbase" $ do
+      files <- loadFilesFrom cashRegtest
+      blocks <- loadBlocksByHashFrom cashRegtest
+      Right walk <- walkUndoFileFrom cashRegtest 0
+      map (.txCount) walk.records `shouldBe` [(blocks Map.! r.block).txCount - 1 | file <- files.undoFiles, r <- file.records]
+    it "reads the count of 257 entries of block 119, which takes 3 bytes" $ do
+      Right walk <- walkUndoFileFrom cashRegtest 0
+      [r | r <- walk.records, r.place.offset == 6313] `shouldBe` [UndoRecord (Place 0 6313 6278) 257]
+    it "ends with the file, which is cut here after its records" $ do
+      Right walk <- walkUndoFileFrom cashRegtest 0
+      walk.end `shouldBe` FileEnd
+    it "finds the same 133 records with the 1,035,349 zero bytes of the node put back, and ends at byte 13,227" $ do
+      bytes <- loadUndoFileFrom cashRegtest 0
+      Right cut <- pure (walkUndoBytesAs cashRegtest.network noXorKey 0 bytes)
+      Right whole <- pure (walkUndoBytesAs cashRegtest.network noXorKey 0 (bytes <> BS.replicate 1035349 0))
+      whole.records `shouldBe` cut.records
+      whole.end `shouldBe` Reserved 13227
+    it "gives each of the 133 records the checksum that files.json has, with the hash of the block before its block" $ do
+      records <- loadRecordsFrom cashRegtest
+      blocks <- loadBlocksByHashFrom cashRegtest
+      length records `shouldBe` 133
+      forM_ records $ \(placed, stored) ->
+        encodeHex (undoChecksum (parentOf blocks placed) (BS.dropEnd 32 stored)) `shouldBe` placed.checksum
+
+  describe "decodeUndo, on the undo file of Bitcoin Cash Node" $ do
+    it "gives every output that every block of the main chain and every connected stale block spends, as the node gives it, with the token prefix before the locking script" $ do
+      records <- loadRecordsFrom cashRegtest
+      blocks <- loadBlocksByHashFrom cashRegtest
+      spentOutputs <- forM records $ \(placed, stored) -> do
+        Right spent <- pure (checkUndo (parentOf blocks placed) stored >>= decodeUndo)
+        spent `shouldBe` nodeSpent (blocks Map.! placed.block)
+        pure (sum (map length spent))
+      -- The 544 inputs of the main chain that are not of a coinbase, and
+      -- the one of stale block 120, which the node connected
+      sum spentOutputs `shouldBe` 544 + 1
+    it "gives the minting NFT on a P2SH32 script that input 0 of tx 1 of block 118 spends as its whole script field of 69 bytes: the token prefix, then the locking script" $ do
+      Right ((spent : _) : _) <- undoOfHeightFrom cashRegtest 118
+      -- ef, the category of 32 bytes, the bit field 22; then OP_HASH256,
+      -- a push of 32 bytes, OP_EQUAL
+      spent
+        `shouldBe` SpentOutput 116 False 10000 (hex "efcffce2e27909504017a6f7a8ca4e8e038d2b31c2a028358c39307b2330334ca722aa202e279821d03ae1f122ebb0372ed7fa0045efeeb446cbc12c4972f1e6fd357a9b87")
+    it "gives the P2SH32 output of the coinbase of block 12 that tx 1 of block 116 spends" $ do
+      Right (spent : _) <- undoOfHeightFrom cashRegtest 116
+      spent `shouldBe` [SpentOutput 12 True 5000000000 (hex "aa202e279821d03ae1f122ebb0372ed7fa0045efeeb446cbc12c4972f1e6fd357a9b87")]
+
+  describe "decodeStored, on the undo file of Bitcoin Cash Node" $ do
+    it "gives a script field with tokens and a P2SH32 script as the undo data stores them: as they are, in no short form" $ do
+      Right undo118 <- storedUndoOfHeightFrom cashRegtest 118
+      Right undo116 <- storedUndoOfHeightFrom cashRegtest 116
+      Right ((stored118 : _) : _) <- pure (decodeStored undo118)
+      Right (stored116 : _) <- pure (decodeStored undo116)
+      (stored118, stored116)
+        `shouldBe` ( StoredOutput 116 False 10000 (WholeScript (hex "efcffce2e27909504017a6f7a8ca4e8e038d2b31c2a028358c39307b2330334ca722aa202e279821d03ae1f122ebb0372ed7fa0045efeeb446cbc12c4972f1e6fd357a9b87")),
+                     [StoredOutput 12 True 5000000000 (WholeScript (hex "aa202e279821d03ae1f122ebb0372ed7fa0045efeeb446cbc12c4972f1e6fd357a9b87"))]
+                   )
 
   describe "undoChecksum" $ do
     it "gives the undo data of block 1, the byte 00, the checksum that files.json has" $
@@ -416,19 +480,29 @@ recordOfBlock1 = hex "002228d16e17f5c12fb0d6e40fedd17f7ca18001331156329d084b8ee4
 
 -- | The blocks of the main chain and the stale blocks, by hash.
 loadBlocksByHash :: IO (Map Text NodeBlock)
-loadBlocksByHash = do
-  blocks <- loadChainAndStale
+loadBlocksByHash = loadBlocksByHashFrom bitcoinRegtest
+
+-- | The blocks of the main chain and the stale blocks of a fixture, by
+-- hash.
+loadBlocksByHashFrom :: Fixture -> IO (Map Text NodeBlock)
+loadBlocksByHashFrom fixture = do
+  blocks <- loadChainAndStaleFrom fixture
   pure (Map.fromList [(b.hash, b) | b <- blocks])
 
 -- | Each record of files.json with its bytes in its undo file, unmasked:
 -- the undo data and the checksum. The places are those of files.json.
 loadRecords :: IO [(PlacedUndo, ByteString)]
-loadRecords = do
-  files <- loadFiles
-  regtestKey <- loadKey
+loadRecords = loadRecordsFrom bitcoinRegtest
+
+-- | Each record of the files.json of a fixture with its bytes in its undo
+-- file, unmasked.
+loadRecordsFrom :: Fixture -> IO [(PlacedUndo, ByteString)]
+loadRecordsFrom fixture = do
+  files <- loadFilesFrom fixture
+  fileKey <- loadKeyFrom fixture
   fmap concat . forM (zip [0 ..] files.undoFiles) $ \(number, file) -> do
-    masked <- loadUndoFile number
-    pure [(r, unmask regtestKey r.offset (BS.take (r.size + 32) (BS.drop r.offset masked))) | r <- file.records]
+    masked <- loadUndoFileFrom fixture number
+    pure [(r, unmask fileKey r.offset (BS.take (r.size + 32) (BS.drop r.offset masked))) | r <- file.records]
 
 -- | The hash of the block before the block of a record.
 parentOf :: Map Text NodeBlock -> PlacedUndo -> BlockHash
@@ -437,22 +511,34 @@ parentOf blocks placed = blockHash (fromJust (blocks Map.! placed.block).previou
 -- | The undo data of the block of the main chain at a height, without its
 -- checksum, when the checksum is right.
 storedUndoOfHeight :: Int -> IO (Either String ByteString)
-storedUndoOfHeight height = do
-  chain <- loadChain
-  records <- loadRecords
-  blocks <- loadBlocksByHash
+storedUndoOfHeight = storedUndoOfHeightFrom bitcoinRegtest
+
+-- | The undo data of the block of the main chain of a fixture at a
+-- height, without its checksum, when the checksum is right.
+storedUndoOfHeightFrom :: Fixture -> Int -> IO (Either String ByteString)
+storedUndoOfHeightFrom fixture height = do
+  chain <- loadChainFrom fixture
+  records <- loadRecordsFrom fixture
+  blocks <- loadBlocksByHashFrom fixture
   [(placed, stored)] <- pure [r | r <- records, (fst r).block == (chain !! height).hash]
   pure (checkUndo (parentOf blocks placed) stored)
 
 -- | The outputs that the block of the main chain at a height spends.
 undoOfHeight :: Int -> IO (Either String [[SpentOutput]])
-undoOfHeight height = (>>= decodeUndo) <$> storedUndoOfHeight height
+undoOfHeight = undoOfHeightFrom bitcoinRegtest
+
+-- | The outputs that the block of the main chain of a fixture at a height
+-- spends.
+undoOfHeightFrom :: Fixture -> Int -> IO (Either String [[SpentOutput]])
+undoOfHeightFrom fixture height = (>>= decodeUndo) <$> storedUndoOfHeightFrom fixture height
 
 -- | The outputs that a block spends, as the node gives them: the prevout
--- of each input of each transaction but the coinbase.
+-- of each input of each transaction but the coinbase. The script of an
+-- output with tokens is its whole script field, as the undo data of
+-- Bitcoin Cash Node stores it: the token prefix, then the locking script.
 nodeSpent :: NodeBlock -> [[SpentOutput]]
 nodeSpent block =
-  [ [ SpentOutput (fromIntegral p.height) p.fromCoinbase p.amount (hex p.script)
+  [ [ SpentOutput (fromIntegral p.height) p.fromCoinbase p.amount (hex (fromMaybe "" p.tokenPrefix <> p.script))
     | input <- tx.inputs,
       Just p <- [input.prevout]
     ]

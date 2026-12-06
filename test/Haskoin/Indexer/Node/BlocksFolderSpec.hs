@@ -4,7 +4,8 @@
 
 -- | The readers on the @blocks@ folder of the regtest node on disk, from
 -- end to end, against what the node says of its chain in @chain.json@,
--- @stale.json@ and @files.json@.
+-- @stale.json@ and @files.json@. The same on the folder of the regtest
+-- node of Bitcoin Cash Node.
 module Haskoin.Indexer.Node.BlocksFolderSpec (spec) where
 
 import Control.Concurrent (myThreadId, threadDelay)
@@ -13,7 +14,7 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.ByteString qualified as BS
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromJust)
+import Data.Maybe (fromJust, fromMaybe)
 import Haskoin.Block.Common (BlockHeader (..), blockHashToHex)
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.Node.BlockFiles
@@ -22,7 +23,7 @@ import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestReads
-import Haskoin.Network.Constants (btc, btcRegTest)
+import Haskoin.Network.Constants (bch, btc, btcRegTest)
 import Haskoin.Util (encodeHex)
 import System.Directory (removeFile)
 import System.FilePath ((</>))
@@ -187,6 +188,65 @@ spec = do
         -- blk00000.dat has 55,567 bytes and blocks 0 to 127
         survey.strangeEnds `shouldBe` [("blk00000.dat", 55567)]
         chainLength (bestChain survey.tree survey.pairing) `shouldBe` 128
+
+  describe "the folder of Bitcoin Cash Node" $ do
+    it "has the key of zeros, which masks nothing, as it has no xor.dat" $ do
+      folder <- openBlocksFolder cashRegtest.network (blocksFolderOf cashRegtest)
+      (folder.key, masksBytes folder.key) `shouldBe` (noXorKey, False)
+    it "reads each block of files.json with the size and the header that the node gives" $ do
+      folder <- openBlocksFolder cashRegtest.network (blocksFolderOf cashRegtest)
+      files <- loadFilesFrom cashRegtest
+      described <- loadChainAndStaleFrom cashRegtest
+      let byHash = Map.fromList [(b.hash, (b.size, b.header)) | b <- described]
+      forM_ (zip [0 ..] files.blockFiles) $ \(number, file) ->
+        forM_ file.blocks $ \placed -> do
+          block <- readBlock folder (Place number placed.offset placed.size)
+          (BS.length block, encodeHex (BS.take 80 block)) `shouldBe` byHash Map.! placed.hash
+    it "finds the 137 blocks and the 133 undo records of the node" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      (linkedCount survey.tree, survey.undoCount) `shouldBe` (137, 133)
+    it "gives a map with the 131 blocks of chain.json, in height order, though some came out of it" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      chain <- loadChainFrom cashRegtest
+      length chain `shouldBe` 131
+      [(fromIntegral b.block.height, blockHashToHex b.block.hash) | b <- chainBlocks (bestChain survey.tree survey.pairing)]
+        `shouldBe` [(b.height, b.hash) | b <- chain]
+    it "gives a map with the 6 blocks of stale.json as stale" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      stale <- loadStaleFrom cashRegtest
+      length stale `shouldBe` 6
+      sort [(fromIntegral b.height, blockHashToHex b.hash) | b <- staleBlocks (bestChain survey.tree survey.pairing)]
+        `shouldBe` sort [(b.height, b.hash) | b <- stale]
+    it "gives each block of the main chain the place of its block and of its undo record that files.json has" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      blocks <- loadPlacedBlocksFrom cashRegtest
+      undo <- loadPlacedUndoFrom cashRegtest
+      [(b.block.place, b.undo) | b <- chainBlocks (bestChain survey.tree survey.pairing)]
+        `shouldBe` [(blocks Map.! hash, undo Map.!? hash) | b <- chainBlocks (bestChain survey.tree survey.pairing), let hash = b.block.hash]
+    it "reads its one undo file whole, as its block file holds blocks of two branches" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      survey.readWhole `shouldBe` [0]
+    it "finds no file that ends with bytes that are neither records nor reserved" $ do
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      survey.strangeEnds `shouldBe` []
+    it "gives every output that every input of every block of the main chain spends, as the node gives it: the token prefix, then the locking script" $ do
+      folder <- openBlocksFolder cashRegtest.network (blocksFolderOf cashRegtest)
+      survey <- surveyAs cashRegtest.network (blocksFolderOf cashRegtest)
+      chain <- loadChainFrom cashRegtest
+      counts <- forM (zip (drop 1 (chainBlocks (bestChain survey.tree survey.pairing))) (drop 1 chain)) $ \(block, described) -> do
+        record <- readUndo folder (fromJust block.undo)
+        Right spent <- pure (checkUndo block.block.header.prev record >>= decodeUndo)
+        [[(fromIntegral o.height, o.coinbase, o.amount, encodeHex o.script) | o <- outputs] | outputs <- spent]
+          `shouldBe` [ [(p.height, p.fromCoinbase, p.amount, fromMaybe "" p.tokenPrefix <> p.script) | input <- tx.inputs, Just p <- [input.prevout]]
+                     | tx <- drop 1 described.transactions
+                     ]
+        pure (sum (map length spent))
+      -- 130 blocks, and the 544 inputs of the main chain that are not of
+      -- a coinbase
+      (length counts, sum counts) `shouldBe` (130, 544)
+    it "refuses the folder of the regtest node as the folder of a mainnet node of Bitcoin Cash, whose files start with other magic bytes" $ do
+      result <- surveyFolder 2 =<< openBlocksFolder bch (blocksFolderOf cashRegtest)
+      fmap (const ()) result `shouldBe` Left (Unmapped NoFirstBlock)
 
   describe "describeSurveyError" $
     it "names the byte and the number of the file of a record that passes the end of its file" $

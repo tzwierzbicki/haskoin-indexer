@@ -107,6 +107,7 @@ import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Files.Address.Lookup (newest, historyNumbers)
 import Haskoin.Indexer.Files.Blocks (blockAt)
 import Haskoin.Indexer.Files.Manifest (Manifest (..))
+import Haskoin.Indexer.Networks (networkNamed)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKey)
@@ -120,7 +121,7 @@ import Haskoin.Indexer.Settled.Txs (SettledTx (..), readTx)
 import Haskoin.Indexer.Web.Gate (inTurn, newGate, weightOf)
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Indexer.Web.Routes (Question (..))
-import Haskoin.Network.Constants (btc, netByName)
+import Haskoin.Network.Constants (btc)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Util.Marshal (marshalJSON)
@@ -221,7 +222,7 @@ options :: [String] -> Maybe (FilePath, FilePath, Run)
 options (blocks : folder : rest) = (blocks,folder,) <$> go Run {net = btc, cold = False, atOnce = 32, follow = False, join = False, named = Nothing, mode = []} rest
   where
     go run = \case
-      "--network" : name : more -> netByName name >>= \net -> go run {net} more
+      "--network" : name : more -> networkNamed name >>= \net -> go run {net} more
       "--cold" : more -> go run {cold = True} more
       "--reads" : n : more -> go run {atOnce = read n} more
       "--follow" : more -> go run {follow = True} more

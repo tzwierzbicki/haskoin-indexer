@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 
 -- | The table of block records and the groups of its rows, on the block
--- files of the regtest node and on a few made-up records.
+-- files of the regtest nodes of Bitcoin Core and of Bitcoin Cash Node, and
+-- on a few made-up records.
 module Haskoin.Indexer.Node.BlockTableSpec (spec) where
 
 import Control.Monad (forM)
@@ -9,6 +10,7 @@ import Data.ByteString qualified as BS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.Node.BlockTable
+import Haskoin.Indexer.RegtestData (cashRegtest)
 import Haskoin.Indexer.RegtestReads
 import Test.Hspec
 
@@ -25,6 +27,11 @@ spec = do
       let table = blockTable records
           record = records !! 131
       (placeAt table 131, txCountAt table 131, headerAt table 131) `shouldBe` (record.place, record.txCount, record.header)
+    it "holds the 137 records of the block file of Bitcoin Cash Node, each at its row" $ do
+      records <- loadBlockRecordsFrom cashRegtest 0
+      let table = blockTable records
+      rowCount table `shouldBe` 137
+      map (recordAt table) [0 .. 136] `shouldBe` records
     it "leaves out a record whose header has not 80 bytes" $
       map (.place) (rowsOfTable (blockTable [madeUp 0 8, BlockRecord (Place 0 300 100) (BS.replicate 79 7) 1, madeUp 0 600]))
         `shouldBe` [Place 0 8 100, Place 0 600 100]

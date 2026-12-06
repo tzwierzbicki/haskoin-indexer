@@ -69,10 +69,11 @@ import Haskoin.Indexer.Build.Txids qualified as Txids
 import Haskoin.Indexer.Build.TxidsFiles (TxidsMarker (..))
 import Haskoin.Indexer.Files.IdTable (idRecordSize)
 import Haskoin.Indexer.Files.Manifest (encodeManifest)
+import Haskoin.Indexer.Networks (networkNamed)
 import Haskoin.Indexer.Node.BlocksFolder
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Scan.Plan (FileBlocks (..), filesOfChain, firstTxNumbers)
-import Haskoin.Network.Constants (btc, netByName)
+import Haskoin.Network.Constants (btc)
 import Haskoin.Network.Data (Network)
 import Measure
 import System.Directory (listDirectory)
@@ -466,7 +467,7 @@ parseOptions = \case
     go options = \case
       [] -> Right options
       "--build" : path : rest -> go options {buildPath = Just path} rest
-      "--network" : name : rest -> maybe (Left ("no network " <> name)) (\net -> go options {chosenNetwork = net} rest) (netByName name)
+      "--network" : name : rest -> maybe (Left ("no network " <> name)) (\net -> go options {chosenNetwork = net} rest) (networkNamed name)
       "--memory" : size : rest | Just bytes <- sizeBytes size -> go options {memoryLimit = Just bytes} rest
       "--step" : n : rest | Just step <- readMaybe n, step `elem` [2, 3, 4, 5 :: Int] -> go options {onlyStep = Just step} rest
       "--keep" : rest -> go options {keep = True} rest
@@ -496,7 +497,7 @@ usage =
   \  --step           the one step to run, on what the steps before it left: 2, the scan, 3, the spenders, 4, the addresses,\n\
   \                   which needs steps 3 and 5, or 5, the transaction ids. Without it, the whole build.\n\
   \  --build          the folder of the temporary files, instead of the index folder\n\
-  \  --network        btc (the default), btctest, btctest4, btcreg, bch, ...\n\
+  \  --network        btc (the default), btctest4, btcreg, bch, bchtest4 or bchreg\n\
   \  --memory         the memory that the whole build may use, its map included: bytes, or with M or G for MiB or GiB\n\
   \  --keep           the whole build keeps its temporary files\n\
   \  --unsettled      the blocks at the top of the chain that the whole build leaves out: 100 by default\n\

@@ -43,6 +43,7 @@ import Data.List (intercalate)
 import Data.Version (showVersion)
 import Data.Word (Word64)
 import Haskoin.Indexer.Node.Rpc (RpcAddress, parseRpcAddress)
+import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf)
 import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
 import Haskoin.Network.Data (Network (..))
 import Options.Applicative
@@ -140,9 +141,12 @@ parser =
       Just n | n > 0 -> Right n
       _ -> Left ("The " <> what <> " must be a whole number above 0.")
 
--- | The networks of Bitcoin Core, by the names of haskoin-store. The
--- testnet3 of Bitcoin Core is left out: haskoin-core gives it up for
--- testnet4.
+-- | The networks that @--net@ takes: those of Bitcoin Core, by the names
+-- of haskoin-store. The testnet3 of Bitcoin Core is left out:
+-- haskoin-core gives it up for testnet4. The networks of Bitcoin Cash
+-- are not taken yet, though the indexer knows them
+-- ('Haskoin.Indexer.Networks.knownNetworks'): it reads their files, and
+-- does not serve them yet.
 networks :: [Network]
 networks = [btc, btcTest4, btcRegTest]
 
@@ -164,34 +168,27 @@ serverCoresOn :: Int -> Options -> Int
 serverCoresOn machine options = min machine options.cores
 
 -- | The folder of the block files of a node of a network, from its data
--- folder or its @-blocksdir@, as Bitcoin Core places it.
+-- folder or its @-blocksdir@, as Bitcoin Core and Bitcoin Cash Node place
+-- it.
 blocksPath :: Network -> FilePath -> FilePath
 blocksPath network folder = networkFolder network folder </> "blocks"
 
 -- | The cookie file of the RPC of a node of a network, from its data
--- folder, as Bitcoin Core places it.
+-- folder, as Bitcoin Core and Bitcoin Cash Node place it.
 cookiePath :: Network -> FilePath -> FilePath
 cookiePath network folder = networkFolder network folder </> ".cookie"
 
 -- | The folder of a network in a folder of a node.
 networkFolder :: Network -> FilePath -> FilePath
-networkFolder network folder
-  | network == btcTest4 = folder </> "testnet4"
-  | network == btcRegTest = folder </> "regtest"
-  | otherwise = folder
+networkFolder network folder = maybe folder (folder </>) (factsOf network).subfolder
 
 -- | The address of the RPC of the node that the options give, or why it
--- is none: by default, this machine on the port of Bitcoin Core for the
+-- is none: by default, this machine on the port of the program of the
 -- network.
 rpcAddressOf :: Options -> Either String RpcAddress
-rpcAddressOf options = case parseRpcAddress port (maybe "http://127.0.0.1" id options.nodeRpc) of
+rpcAddressOf options = case parseRpcAddress (factsOf options.network).rpcPort (maybe "http://127.0.0.1" id options.nodeRpc) of
   Left why -> Left ("The option --node-rpc is wrong: " <> why <> ".")
   Right address -> Right address
-  where
-    port
-      | options.network == btcTest4 = 48332
-      | options.network == btcRegTest = 18443
-      | otherwise = 8332
 
 -- | A size in bytes, or in MiB or GiB with the suffix M or G.
 sizeBytes :: String -> Maybe Int

@@ -163,7 +163,7 @@ blocksSpec = describe "blocks.dat of spendersToFiles" $ do
   it "holds what chain.json gives each block: its transactions, its inputs, its outputs, its weight, its fees and the amount of its outputs" $ \nodes ->
     spent plain 2 ample $ \folders _ -> do
       entries <- readEntries (blocksFile folders)
-      [(fromIntegral entry.txCount, fromIntegral entry.inputCount, fromIntegral entry.outputCount, fromIntegral entry.weight, entry.fees, entry.outputValue) | entry <- entries]
+      [(fromIntegral entry.txCount, fromIntegral entry.inputCount, fromIntegral entry.outputCount, Just (fromIntegral entry.weight), entry.fees, entry.outputValue) | entry <- entries]
         `shouldBe` [ (node.txCount, sum [length tx.inputs | tx <- node.transactions], sum [length tx.outputs | tx <- node.transactions], node.weight, sum [fee | NodeTx {fee = Just fee} <- node.transactions], sum [output.amount | tx <- node.transactions, output <- tx.outputs])
                    | node <- nodes
                    ]

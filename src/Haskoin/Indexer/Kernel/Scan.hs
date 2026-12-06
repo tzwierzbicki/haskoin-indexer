@@ -93,6 +93,7 @@ module Haskoin.Indexer.Kernel.Scan
 where
 
 import Control.Exception (bracket)
+import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BI
@@ -437,13 +438,16 @@ instance Storable KernelBlock where
 --
 -- The same answer as 'Haskoin.Indexer.Node.BlockFiles.unmask', which
 -- builds a mask as large as the bytes: this one makes the one copy that a
--- pure function needs, and the kernel works on 8 bytes at a time.
+-- pure function needs, and the kernel works on 8 bytes at a time. A key
+-- of zeros gives the bytes themselves, with no copy.
 unmask :: XorKey -> Int -> ByteString -> ByteString
-unmask key offset bytes = unsafePerformIO $
-  unsafeUseAsCStringLen bytes $ \(masked, size) ->
-    BI.create size $ \copy -> do
-      copyBytes copy (castPtr masked) size
-      unmaskInPlace key offset copy size
+unmask key offset bytes
+  | not (BlockFiles.masksBytes key) = bytes
+  | otherwise = unsafePerformIO $
+      unsafeUseAsCStringLen bytes $ \(masked, size) ->
+        BI.create size $ \copy -> do
+          copyBytes copy (castPtr masked) size
+          unmaskInPlace key offset copy size
 
 -- | Unmasks this count of bytes where they are: for the buffer that a
 -- whole file was read into, which is too large to copy, and for a record
@@ -454,10 +458,16 @@ unmask key offset bytes = unsafePerformIO $
 -- on a read of 300 bytes, a @safe@ call cost 60 to 95 ns more, as much as
 -- the mask itself (2026-12-05). A larger mask, up to a whole file, hands
 -- the core over, so that it does not delay the collector of every core.
+--
+-- A key of zeros, which masks nothing, makes no call: the files of
+-- Bitcoin Cash Node, and of Bitcoin Core before version 28. The pass over
+-- the bytes took 1.83 s of the 7.9 s that the 24 workers of a scan of
+-- testnet4 spent on the processor, 12.5 GB (2026-12-06).
 unmaskInPlace :: XorKey -> Int -> Ptr Word8 -> Int -> IO ()
 unmaskInPlace key offset bytes size =
-  unsafeUseAsCStringLen (BlockFiles.xorKeyBytes key) $ \(keyPtr, _) ->
-    (if size <= 65536 then c_unmaskSmall else c_unmask) bytes (fromIntegral (max 0 size)) (castPtr keyPtr) (fromIntegral offset)
+  when (BlockFiles.masksBytes key) $
+    unsafeUseAsCStringLen (BlockFiles.xorKeyBytes key) $ \(keyPtr, _) ->
+      (if size <= 65536 then c_unmaskSmall else c_unmask) bytes (fromIntegral (max 0 size)) (castPtr keyPtr) (fromIntegral offset)
 
 -- | @haskoin_indexer_scan_blocks@: scans the blocks at these places of a
 -- buffer, and gives the count of blocks that it refused.

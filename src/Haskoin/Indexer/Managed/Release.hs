@@ -25,7 +25,7 @@
 -- == The design
 --
 -- This module holds, for each kind of machine, the name of the archive
--- of the checked release ('Haskoin.Indexer.Node.Version.checkedRelease')
+-- of the checked release ('Haskoin.Indexer.Networks.bitcoinCore')
 -- and its SHA-256, copied from the file @SHA256SUMS@ of that release,
 -- which the builders of Bitcoin Core sign. The indexer keeps a download
 -- only when its SHA-256 is the one written here
@@ -34,8 +34,8 @@
 -- and anyone can compare the hashes here with the signed list: the
 -- README says how, in "The Bitcoin Core that the indexer downloads".
 --
--- A new release of Bitcoin Core changes 'archives' and
--- 'Haskoin.Indexer.Node.Version.checkedRelease' together, after the
+-- A new release of Bitcoin Core changes 'archives' and the checked
+-- release of 'Haskoin.Indexer.Networks.bitcoinCore' together, after the
 -- checks of @test\/data\/regtest\/README.md@ on a node of that release.
 module Haskoin.Indexer.Managed.Release
   ( Archive (..),
@@ -47,7 +47,8 @@ module Haskoin.Indexer.Managed.Release
   )
 where
 
-import Haskoin.Indexer.Node.Version (checkedRelease, describeRelease)
+import Haskoin.Indexer.Networks (Client (..), bitcoinCore)
+import Haskoin.Indexer.Node.Version (describeRelease)
 
 -- | An archive of a release of Bitcoin Core for one kind of machine.
 data Archive = Archive
@@ -70,7 +71,7 @@ data Archive = Archive
 -- | The release that the indexer downloads, as Bitcoin Core writes it:
 -- the one that the indexer is checked against.
 releaseName :: String
-releaseName = describeRelease checkedRelease
+releaseName = describeRelease bitcoinCore.checked
 
 -- | The name of the folder that keeps the @bitcoind@ of the release.
 releaseFolder :: String

@@ -46,7 +46,7 @@ module Haskoin.Indexer.Managed.Command
   )
 where
 
-import Haskoin.Network.Constants (btcRegTest, btcTest4)
+import Haskoin.Indexer.Networks (NetworkFacts (..), OwnNode (..), factsOf)
 import Haskoin.Network.Data (Network)
 
 -- | The ports of a node on this machine.
@@ -94,9 +94,7 @@ nodeArguments settings =
     "-printtoconsole=0"
   ]
 
--- | The name that Bitcoin Core gives a network in @-chain@.
+-- | The name that Bitcoin Core gives a network in @-chain@: @main@ for
+-- a network whose node the indexer does not run, which never comes here.
 chainName :: Network -> String
-chainName network
-  | network == btcTest4 = "testnet4"
-  | network == btcRegTest = "regtest"
-  | otherwise = "main"
+chainName network = maybe "main" (.chain) (factsOf network).ownNode

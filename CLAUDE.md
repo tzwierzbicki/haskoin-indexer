@@ -184,8 +184,8 @@ Read a file before any work on what its line names.
 - CI runs all the specs in one process, `haskell-dev test` in 8: a spec that
   depends on what others left fails on CI only. Check: `spec +RTS -N4 -H3g`.
 - Before a helper is written in a spec, look in `test/Haskoin/Indexer`:
-  `RegtestData` loads the regtest data without the code under test,
-  `RegtestReads` gives it through the readers, `Hex` decodes hex.
+  `RegtestData` loads the regtest data (`…From cashRegtest`: of Bitcoin Cash
+  Node), `RegtestReads` gives it through the readers, `Hex` decodes hex.
 - Python that imports `generate.py` leaves a `__pycache__`: run it with `-B`.
 - Stack compiles a `.c` file again only if it is newer than its `.o`: touch
   the `.c` files after new `cc-options`, or an `rsync -a` into a release tree.

@@ -24,7 +24,9 @@
 -- 'nodeChoice' reads the options: @--node DIR@ names a node that the user
 -- runs, and without it the indexer runs its own. The options that make
 -- sense for one of the two only are refused with the other, with a
--- sentence that says which is which.
+-- sentence that says which is which. The indexer runs a node of the
+-- networks of Bitcoin only ('Haskoin.Indexer.Networks.ownNode'): a
+-- network of Bitcoin Cash needs @--node@.
 --
 -- 'firstStart' then says whether the indexer may start a node of its
 -- own without a word. It may not when all of this holds: it has never
@@ -62,8 +64,8 @@ module Haskoin.Indexer.Managed.Choice
 where
 
 import Control.Applicative ((<|>))
+import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), factsOf)
 import Haskoin.Indexer.Options (Options (..))
-import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Network (..))
 
 -- | The node of the indexer.
@@ -83,8 +85,10 @@ nodeChoice options = case options.node of
     | otherwise -> Right (TheirNode folder)
   Nothing
     | Just _ <- options.nodeRpc -> Left "The option --node-rpc needs --node DIR: it gives the RPC of a node that you run. The indexer reaches the node that it runs itself with no option."
+    | Nothing <- facts.ownNode -> Left ("The indexer runs no node of " <> options.network.name <> " itself: give --node DIR, the data folder of a node that you run with " <> facts.client.name <> ".")
     | otherwise -> Right OwnNode
   where
+    facts = factsOf options.network
     together option what = "The options --node and " <> option <> " cannot be given together: --node names a node that you run, and " <> what <> "."
 
 -- | What the indexer does before it starts a node of its own.
@@ -145,7 +149,7 @@ question network sign own =
     <> "Run a node of its own? [y/N] "
   where
     chain
-      | network == btcRegTest = "on a new chain"
+      | (factsOf network).regtest = "on a new chain"
       | otherwise = "which downloads the whole chain"
 
 -- | What the indexer says after a no, given the sign.

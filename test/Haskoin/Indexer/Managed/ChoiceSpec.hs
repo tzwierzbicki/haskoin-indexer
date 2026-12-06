@@ -7,7 +7,8 @@ module Haskoin.Indexer.Managed.ChoiceSpec (spec) where
 
 import Haskoin.Indexer.CommandLine (readLine)
 import Haskoin.Indexer.Managed.Choice
-import Haskoin.Network.Constants (btc, btcRegTest)
+import Haskoin.Indexer.Options (Options (..))
+import Haskoin.Network.Constants (bch, btc, btcRegTest)
 import Test.Hspec
 
 spec :: Spec
@@ -25,6 +26,11 @@ spec = do
       (readLine ["--node", "/n", "--node-data", "/d"] >>= nodeChoice) `shouldBe` Left "The options --node and --node-data cannot be given together: --node names a node that you run, and --node-data gives the folder of the node that the indexer runs itself."
     it "cannot be a node of the user with a program of the indexer" $
       (readLine ["--node", "/n", "--bitcoind", "/usr/bin/bitcoind"] >>= nodeChoice) `shouldBe` Left "The options --node and --bitcoind cannot be given together: --node names a node that you run, and --bitcoind gives the program of the node that the indexer runs itself."
+    it "is never one that the indexer runs on a network of Bitcoin Cash, which --net does not take yet" $
+      -- The options of the program with the network that --net bch will
+      -- give
+      (readLine [] >>= \options -> nodeChoice (options :: Options) {network = bch})
+        `shouldBe` Left "The indexer runs no node of bch itself: give --node DIR, the data folder of a node that you run with Bitcoin Cash Node."
     it "has no RPC to name when the indexer runs it" $
       (readLine ["--node-rpc", "http://127.0.0.1:8332"] >>= nodeChoice) `shouldBe` Left "The option --node-rpc needs --node DIR: it gives the RPC of a node that you run. The indexer reaches the node that it runs itself with no option."
   describe "the first start of a node of the indexer" $ do

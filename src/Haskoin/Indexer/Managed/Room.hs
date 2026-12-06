@@ -37,36 +37,15 @@ module Haskoin.Indexer.Managed.Room
 where
 
 import Data.Word (Word64)
-import Haskoin.Network.Constants (btc, btcTest4)
+import Haskoin.Indexer.Networks (Need (..), NetworkFacts (..), OwnNode (..), factsOf)
 import Haskoin.Network.Data (Network (..))
 
--- | The room that a network needs, in GB of a billion bytes.
-data Need = Need
-  { -- | the files of its node
-    node :: !Word64,
-    -- | the first build of its index, at its peak, the index included
-    build :: !Word64
-  }
-  deriving (Eq, Show)
-
 -- | The room that a network took, as measured: see the head of the
--- module.
---
--- * Mainnet in December 2026, at height 978,160: 897 GB of block and
---   undo files and 13 GB for the set of unspent outputs; 338 GB at the
---   peak of the first build, at height 978,084, the table of ids and
---   the inputs of the spenders included (@architecture.md@, "Room on
---   the drive").
--- * testnet4 in December 2026, at height 164,707: 15 GB for the node;
---   3.7 GB at the peak of the first build, at height 164,538, whose
---   index has 1.6 GB, the table of ids and the inputs of the spenders
---   included.
--- * A regtest chain is what the user mines.
+-- module, and the measures in "Haskoin.Indexer.Networks". A network
+-- whose node the indexer does not run needs none here: the indexer
+-- never starts such a node.
 needOf :: Network -> Need
-needOf network
-  | network == btc = Need {node = 910, build = 338}
-  | network == btcTest4 = Need {node = 15, build = 4}
-  | otherwise = Need {node = 0, build = 0}
+needOf network = maybe Need {node = 0, build = 0} (.room) (factsOf network).ownNode
 
 -- | The room that is free for the two folders, in bytes.
 data Drives = Drives

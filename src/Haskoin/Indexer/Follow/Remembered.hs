@@ -54,9 +54,13 @@
 -- whose undo records moved as a walk of every file does.
 --
 -- A remembered walk holds for one folder of the node, its t'NodeKey': its
--- device and inode, the magic bytes of its network and the key that masks
--- its files. A copy of the folder, or another one, has another
--- inode. It also holds for the table of blocks that it checked, by the
+-- device and inode, the magic bytes of its files and the key that masks
+-- them. A copy of the folder, or another one, has another inode. The
+-- magic bytes are those that the walk looked for at the start of each
+-- record ('Haskoin.Indexer.Networks.fileMagic'), and not those of the
+-- network of haskoin-core: the walk depends on the first, and the second
+-- differ on Bitcoin Cash only, where nothing of the walk depends on them.
+-- On Bitcoin the two are the same bytes. It also holds for the table of blocks that it checked, by the
 -- 'Haskoin.Indexer.Files.Blocks.placesDigest' of its blocks: a table that
 -- starts with the same blocks at the same places, as after a fold, takes
 -- it, and the blocks that the fold settled are found among its records.
@@ -112,10 +116,10 @@ import Data.Serialize.Put (Put, putByteString, putInt64le, putWord32le, putWord6
 import Data.Word (Word32, Word64)
 import Haskoin.Indexer.Files.Blocks (Blocks, placesDigest)
 import Haskoin.Indexer.Kernel.Sha256 (sha256)
+import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf)
 import Haskoin.Indexer.Node.BlockFiles (BlockRecord (..), Place (..), headerSize, xorKeyBytes)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), FileStamp (..), folderStamp)
 import Haskoin.Indexer.Node.UndoFiles (UndoRecord (..))
-import Haskoin.Network.Data (Network (..))
 import System.Directory (createDirectoryIfMissing, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 
@@ -157,8 +161,8 @@ checksumSize :: Int
 checksumSize = 32
 
 -- | The folder of the node whose files a walk read: its device and its
--- inode, the magic bytes of its network, and the key that masks its
--- files. See the head of the module.
+-- inode, the magic bytes of its files, and the key that masks them. See
+-- the head of the module.
 data NodeKey = NodeKey
   { device :: !Word64,
     inode :: !Word64,
@@ -171,7 +175,7 @@ data NodeKey = NodeKey
 nodeKeyOf :: BlocksFolder -> IO NodeKey
 nodeKeyOf folder = do
   (device, inode) <- folderStamp folder
-  pure NodeKey {device, inode, magic = folder.network.magic, key = xorKeyBytes folder.key}
+  pure NodeKey {device, inode, magic = (factsOf folder.network).fileMagic, key = xorKeyBytes folder.key}
 
 -- | A file of the node as a walk found it.
 data RememberedFile record = RememberedFile
@@ -256,8 +260,8 @@ walkMagic = "HIXWALK1"
 --
 -- * the 8 bytes @HIXWALK1@;
 -- * the folder of the node: its device and its inode, 8 bytes each, the
---   magic bytes of its network, 4, and its key, a count of 4 bytes and
---   the bytes;
+--   magic bytes of its files, 4, and its key, a count of 4 bytes and the
+--   bytes;
 -- * the count of blocks of the table, 8 bytes, and the digest of their
 --   places, 32;
 -- * the block files, then the undo files: their count, 4 bytes, and for

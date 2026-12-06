@@ -113,8 +113,8 @@ txSpec :: SpecWith Regtest
 txSpec = describe "transactions" $ do
   it "gives every transaction of the chain its block, its place, its size, its weight and its fee, as the node gives them" $ \regtest -> do
     found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
-    map (\tx -> (tx.txid, tx.block, tx.size, tx.weight, tx.fee)) <$> found
-      `shouldBe` Right [(txHash tx.txid, BlockRef height position, fromIntegral tx.size, fromIntegral tx.weight, fromMaybe 0 tx.fee) | (height, position, tx) <- placed regtest.chain]
+    map (\tx -> (tx.txid, tx.block, tx.size, Just tx.weight, tx.fee)) <$> found
+      `shouldBe` Right [(txHash tx.txid, BlockRef height position, fromIntegral tx.size, fromIntegral <$> tx.weight, fromMaybe 0 tx.fee) | (height, position, tx) <- placed regtest.chain]
   it "gives each input of every transaction the script and the amount of the output that it spends, as the undo data of the node does" $ \regtest -> do
     found <- transactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
     map (map spentOutput . (.inputs)) <$> found
@@ -132,7 +132,7 @@ txSpec = describe "transactions" $ do
     fmap (map (.txid)) <$> transactions regtest.layers [tx, unknownTx, tx] `shouldReturn` Right [tx]
   it "gives the raw form of every transaction of the chain as the bytes that the node holds: their double SHA-256 is the node's wtxid" $ \regtest -> do
     raw <- rawTransactions regtest.layers [txHash tx.txid | (_, _, tx) <- placed regtest.chain]
-    map (TxHash . doubleSHA256) <$> raw `shouldBe` Right [txHash tx.wtxid | (_, _, tx) <- placed regtest.chain]
+    map (Just . TxHash . doubleSHA256) <$> raw `shouldBe` Right [txHash <$> tx.wtxid | (_, _, tx) <- placed regtest.chain]
   it "leaves out of the raw transactions an id that no transaction has" $ \regtest ->
     fmap length <$> rawTransactions regtest.layers [unknownTx] `shouldReturn` Right 0
   where

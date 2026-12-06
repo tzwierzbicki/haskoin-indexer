@@ -43,7 +43,7 @@ againstTheNode scan = do
         map (.size) (VS.toList scanned.txs) `shouldBe` map (.size) node.transactions
     it "gives each transaction the weight that the node gives: three times its size without the witness, plus its size" $
       everyBlock scan $ \node _ scanned ->
-        map txWeight (VS.toList scanned.txs) `shouldBe` map (.weight) node.transactions
+        map (Just . txWeight) (VS.toList scanned.txs) `shouldBe` map (.weight) node.transactions
     it "gives each transaction the counts of inputs and outputs that the node lists" $
       everyBlock scan $ \node _ scanned ->
         [(tx.inputCount, tx.outputCount) | tx <- VS.toList scanned.txs]
@@ -61,7 +61,7 @@ againstTheNode scan = do
         scanned.merkleRoot `shouldBe` fromString (T.unpack (T.take 64 (T.drop 72 node.header)))
     it "gives each block the weight that the node gives" $
       everyBlock scan $ \node bytes scanned ->
-        blockWeight (BS.length bytes) scanned `shouldBe` node.weight
+        Just (blockWeight (BS.length bytes) scanned) `shouldBe` node.weight
     it "gives each block the sum of the amounts of its outputs" $
       everyBlock scan $ \node _ scanned ->
         scanned.amount `shouldBe` sum [output.amount | tx <- node.transactions, output <- tx.outputs]

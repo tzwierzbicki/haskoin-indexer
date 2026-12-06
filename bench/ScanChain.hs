@@ -46,6 +46,7 @@ import Haskoin.Block.Common (BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Files.UndoGroups (buildGroupSize)
 import Haskoin.Indexer.Kernel.Scan (BlockPlace (..), unmask)
 import Haskoin.Indexer.Kernel.ScanRecords (BlockJob (..), UndoPlace (..), addressKinds, capacityBytes, scanBlockRecords)
+import Haskoin.Indexer.Networks (networkNamed)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.BlocksFolder
 import Haskoin.Indexer.Node.ChainMap
@@ -53,7 +54,7 @@ import Haskoin.Indexer.Scan.Chain
 import Haskoin.Indexer.Scan.Plan
 import Haskoin.Indexer.Scan.Reference (scanRecords)
 import Haskoin.Indexer.Scan.Totals
-import Haskoin.Network.Constants (btc, netByName)
+import Haskoin.Network.Constants (btc)
 import Haskoin.Network.Data (Network)
 import Measure
 import System.Environment (getArgs)
@@ -285,7 +286,7 @@ parseOptions = \case
   where
     go options = \case
       [] -> Right options
-      "--network" : name : rest -> maybe (Left ("no network " <> name)) (\net -> go options {chosenNetwork = net} rest) (netByName name)
+      "--network" : name : rest -> maybe (Left ("no network " <> name)) (\net -> go options {chosenNetwork = net} rest) (networkNamed name)
       "--workers" : n : rest | Just count <- readMaybe n, count > 0 -> go options {chosenWorkers = Just count} rest
       "--memory" : size : rest | Just bytes <- sizeBytes size -> go options {memoryLimit = Just bytes} rest
       "--files" : range : rest
@@ -301,7 +302,7 @@ parseOptions = \case
 usage :: String
 usage =
   "\n\nscan-chain BLOCKS_FOLDER [--network NAME] [--workers N] [--memory SIZE] [--files FIRST-LAST] [--records | --agree STEP]\n\
-  \  --network  btc (the default), btctest, btctest4, btcreg, bch, ...\n\
+  \  --network  btc (the default), btctest4, btcreg, bch, bchtest4 or bchreg\n\
   \  --workers  the block files scanned at once, instead of the count from the memory\n\
   \  --memory   the memory that the whole program may use: bytes, or with M or G for MiB or GiB\n\
   \  --files    the numbers of the first and of the last block file to scan\n\

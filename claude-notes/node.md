@@ -45,9 +45,9 @@ and the node"; what the node sends in each case is in
   a release refuses every call but `stop` (−100). What it publishes and
   its mempool calls: `test/data/bch-notify/README.md`.
 - The line of another node version, for real: a scratch copy with another
-  `Node.Version.checkedRelease`, built with `stack build` (seconds), on a
-  regtest node of your own. A stopped node deletes its cookie: the line
-  then says the cookie cannot be read, not that the RPC is unreachable.
+  `checked` release in `Haskoin.Indexer.Networks`, built with `stack
+  build`, on a regtest node of your own. A stopped node deletes its cookie:
+  the line then says the cookie cannot be read, not that the RPC is down.
 - `getrawtransaction TXID 2` has no `prevout` for a transaction of the
   mempool: take the spent amounts from `gettxout`, or from the parent in
   the mempool.

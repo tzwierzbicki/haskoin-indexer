@@ -1,0 +1,338 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Networks
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The networks that the indexer knows, and what it knows of each: one
+-- record for each network, in one place.
+--
+-- == The problem
+--
+-- The indexer needs facts of a network that haskoin-core does not hold:
+-- where the node keeps its files, the port of its RPC, the program that
+-- serves it, the room that its node takes. They were spread over the
+-- modules that use them, as chains of comparisons with the networks of
+-- Bitcoin. Bitcoin Cash brings three more networks, with another program,
+-- Bitcoin Cash Node, and one fact that haskoin-core holds otherwise: the
+-- magic bytes of the node's files. haskoin-core keeps, in the field
+-- @magic@ of its t'Network', the magic bytes of the messages between
+-- nodes. Bitcoin Core writes the same bytes at the start of each record
+-- of its files, but Bitcoin Cash Node writes those of Bitcoin
+-- (@diskMagic@ of its @chainparams.cpp@): its mainnet files start with
+-- @f9beb4d9@, its messages with @e3e1f3e8@.
+--
+-- == The design
+--
+-- t'NetworkFacts' holds the facts of one network, and 'factsOf' finds
+-- the record of a network of haskoin-core by its name. The rest of the
+-- indexer still passes the t'Network' of haskoin-core, which the readers,
+-- the scanner and the answers take already, and asks this module for
+-- the rest. A record passed in its place would have changed every
+-- function that takes a network, for no fact more.
+--
+-- The six networks are those of Bitcoin and of Bitcoin Cash, by the
+-- names of haskoin-core, which are those of haskoin-store: @btc@,
+-- @btctest4@, @btcreg@, @bch@, @bchtest4@ and @bchreg@. The testnet3 of
+-- each and the other test networks of Bitcoin Cash are left out. The
+-- option @--net@ accepts fewer ("Haskoin.Indexer.Options"): the networks
+-- that the indexer serves.
+--
+-- One fact is not here: whether the node masks its files. The folder
+-- says it, by its @xor.dat@: Bitcoin Core writes one from version 28,
+-- Bitcoin Cash Node never does. The readers take the key of the folder,
+-- and a key of zeros masks nothing ("Haskoin.Indexer.Node.BlockFiles").
+module Haskoin.Indexer.Networks
+  ( -- * The networks
+    NetworkFacts (..),
+    factsOf,
+    knownNetworks,
+    networkNamed,
+
+    -- * The programs that serve them
+    Client (..),
+    Release (..),
+    bitcoinCore,
+    bitcoinCashNode,
+    clients,
+
+    -- * The node that the indexer runs
+    OwnNode (..),
+    Need (..),
+
+    -- * The blocks that tell the chains apart
+    Split (..),
+    Proof (..),
+    bitcoinCashSplits,
+  )
+where
+
+import Data.List (find)
+import Data.Text (Text)
+import Data.Word (Word32, Word64)
+import Haskoin.Block.Common (BlockHash, BlockHeight)
+import Haskoin.Network.Constants (bch, bchRegTest, bchTest4, btc, btcRegTest, btcTest4)
+import Haskoin.Network.Data (Network (..))
+
+-- | What the indexer knows of a network.
+data NetworkFacts = NetworkFacts
+  { -- | the network of haskoin-core, whose name is the name that @--net@
+    -- takes
+    network :: !Network,
+    -- | the 4 magic bytes at the start of each record of the block and
+    -- undo files, as a number read from them in their order
+    fileMagic :: !Word32,
+    -- | the folder of the network in the data folder of the node, or
+    -- none for mainnet, whose files are in the data folder itself
+    subfolder :: !(Maybe FilePath),
+    -- | the port of the RPC of the node when its configuration names none
+    rpcPort :: !Int,
+    -- | the program that serves the network, whose files the readers are
+    -- checked against
+    client :: !Client,
+    -- | Whether a node of the network makes a chain of its own: regtest.
+    -- It has no chain to download, and says for ever that its first
+    -- download goes on.
+    regtest :: !Bool,
+    -- | What the indexer needs to run a node of the network itself, or
+    -- 'Nothing' when it does not: then the user runs the node.
+    ownNode :: !(Maybe OwnNode),
+    -- | The blocks that prove that a chain is the chain of the network,
+    -- and not one that split from it or that it split from.
+    proofs :: ![Proof]
+  }
+  deriving (Eq, Show)
+
+-- | A program that serves the nodes of a chain, as the indexer tells it
+-- from what a node says of itself (@getnetworkinfo@).
+data Client = Client
+  { -- | its name for the user, such as @Bitcoin Core@
+    name :: !String,
+    -- | The name of the one part of its user agent, before the colon and
+    -- the version: @Satoshi@ in @\/Satoshi:32.1.0\/@.
+    agentName :: !Text,
+    -- | What divides its version number into the form of Bitcoin Core,
+    -- 10,000 times the major number, plus 100 times the minor number,
+    -- plus the third number: 1 for Bitcoin Core, whose 320100 is 32.1.0,
+    -- and 100 for Bitcoin Cash Node, whose 29020000 is 29.2.0.
+    versionScale :: !Int,
+    -- | The release that the readers of the indexer are checked against:
+    -- the release that wrote the files of a fixture of @test\/data@.
+    checked :: !Release,
+    -- | the chain that it serves, for the user
+    chain :: !String
+  }
+  deriving (Eq, Show)
+
+-- | A release of a program: its major and minor numbers. Two versions
+-- that differ in their third number only are the same release: both
+-- programs keep that number for fixes.
+data Release = Release
+  { major :: !Int,
+    minor :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | Bitcoin Core, checked against 32.1: @test\/data\/regtest@. The
+-- README names this release at its head, in its requirements and in its
+-- section on the configuration of Bitcoin Core: change it there too,
+-- and the archives that the indexer downloads
+-- ("Haskoin.Indexer.Managed.Release"), after the checks of
+-- @test\/data\/regtest\/README.md@ on a node of the new release.
+bitcoinCore :: Client
+bitcoinCore =
+  Client
+    { name = "Bitcoin Core",
+      agentName = "Satoshi",
+      versionScale = 1,
+      checked = Release {major = 32, minor = 1},
+      chain = "Bitcoin"
+    }
+
+-- | Bitcoin Cash Node, checked against 29.2: @test\/data\/bch-regtest@.
+-- Its version number has two more digits than the one of Bitcoin Core,
+-- for a fourth number that its releases leave at 0
+-- (@clientversion.h@ of 29.2.0).
+bitcoinCashNode :: Client
+bitcoinCashNode =
+  Client
+    { name = "Bitcoin Cash Node",
+      agentName = "Bitcoin Cash Node",
+      versionScale = 100,
+      checked = Release {major = 29, minor = 2},
+      chain = "Bitcoin Cash"
+    }
+
+-- | The programs that the indexer knows.
+clients :: [Client]
+clients = [bitcoinCore, bitcoinCashNode]
+
+-- | What the indexer needs to run the node of a network itself.
+data OwnNode = OwnNode
+  { -- | the name of the network in the option @-chain@ of @bitcoind@
+    chain :: !String,
+    -- | the room on the drive that the node and the first build take
+    room :: !Need
+  }
+  deriving (Eq, Show)
+
+-- | The room that a network needs, in GB of a billion bytes.
+data Need = Need
+  { -- | the files of its node
+    node :: !Word64,
+    -- | the first build of its index, at its peak, the index included
+    build :: !Word64
+  }
+  deriving (Eq, Show)
+
+-- | A split of two chains: from a height, each has a block of its own.
+data Split = Split
+  { -- | the height of the first block that differs
+    height :: !BlockHeight,
+    -- | the block of Bitcoin Cash at that height
+    block :: !BlockHash,
+    -- | the chain on the other side of the split, for the user
+    other :: !String
+  }
+  deriving (Eq, Show)
+
+-- | A block that proves which chain a node holds.
+data Proof
+  = -- | the chain of the network holds the block of Bitcoin Cash of this
+    -- split
+    Holds !Split
+  | -- | the chain of the network holds another block at the height of
+    -- this split
+    Lacks !Split
+  deriving (Eq, Show)
+
+-- | The three splits that Bitcoin Cash went through, and its first block
+-- after each, from the checkpoints of Bitcoin Cash Node 29.2.0
+-- (@checkpointData@ of @src\/chainparams.cpp@), and confirmed by
+-- @getblockhash@ on a node of Bitcoin Cash in December 2026:
+--
+-- * 478,559, in August 2017: Bitcoin Cash split from Bitcoin. Up to block
+--   478,558 the two chains are one.
+-- * 556,767, in November 2018: Bitcoin SV split from Bitcoin Cash.
+-- * 661,648, in November 2020: eCash split from Bitcoin Cash.
+--
+-- The block of Bitcoin at 478,559 is not written here: no source on hand
+-- gave it. A chain whose block 478,559 is the one of Bitcoin Cash is not
+-- the chain of Bitcoin, which is all that the indexer needs to know.
+bitcoinCashSplits :: [Split]
+bitcoinCashSplits =
+  [ fromBitcoin,
+    Split {height = 556767, block = "0000000000000000004626ff6e3b936941d341c5932ece4357eeccac44e6d56c", other = "Bitcoin SV"},
+    Split {height = 661648, block = "0000000000000000029e471c41818d24b8b74c911071c4ef0b4a0509f9b5a8ce", other = "eCash"}
+  ]
+
+-- | The split of Bitcoin Cash from Bitcoin: the first of
+-- 'bitcoinCashSplits'.
+fromBitcoin :: Split
+fromBitcoin = Split {height = 478559, block = "000000000000000000651ef99cb9fcbe0dadde1d424bd9f15ff20136191a5eec", other = "Bitcoin"}
+
+-- | The six networks that the indexer knows.
+--
+-- The room of the networks of Bitcoin, as measured:
+--
+-- * Mainnet in December 2026, at height 978,160: 897 GB of block and
+--   undo files and 13 GB for the set of unspent outputs; 338 GB at the
+--   peak of the first build, at height 978,084, the table of ids and
+--   the inputs of the spenders included (@architecture.md@, "Room on
+--   the drive").
+-- * testnet4 in December 2026, at height 164,707: 15 GB for the node;
+--   3.7 GB at the peak of the first build, at height 164,538, whose
+--   index has 1.6 GB, the table of ids and the inputs of the spenders
+--   included.
+-- * A regtest chain is what the user mines.
+--
+-- The ports and the folders of Bitcoin Cash Node are those of its
+-- @chainparamsbase.cpp@: on mainnet and regtest, they are those of
+-- Bitcoin Core; on testnet4, the port of the RPC is 28332, where Bitcoin
+-- Core has 48332.
+allFacts :: [NetworkFacts]
+allFacts =
+  [ NetworkFacts
+      { network = btc,
+        fileMagic = 0xf9beb4d9,
+        subfolder = Nothing,
+        rpcPort = 8332,
+        client = bitcoinCore,
+        regtest = False,
+        ownNode = Just OwnNode {chain = "main", room = Need {node = 910, build = 338}},
+        proofs = [Lacks fromBitcoin]
+      },
+    NetworkFacts
+      { network = btcTest4,
+        fileMagic = 0x1c163f28,
+        subfolder = Just "testnet4",
+        rpcPort = 48332,
+        client = bitcoinCore,
+        regtest = False,
+        ownNode = Just OwnNode {chain = "testnet4", room = Need {node = 15, build = 4}},
+        proofs = []
+      },
+    NetworkFacts
+      { network = btcRegTest,
+        fileMagic = 0xfabfb5da,
+        subfolder = Just "regtest",
+        rpcPort = 18443,
+        client = bitcoinCore,
+        regtest = True,
+        ownNode = Just OwnNode {chain = "regtest", room = Need {node = 0, build = 0}},
+        proofs = []
+      },
+    NetworkFacts
+      { network = bch,
+        fileMagic = 0xf9beb4d9,
+        subfolder = Nothing,
+        rpcPort = 8332,
+        client = bitcoinCashNode,
+        regtest = False,
+        ownNode = Nothing,
+        proofs = map Holds bitcoinCashSplits
+      },
+    NetworkFacts
+      { network = bchTest4,
+        fileMagic = 0xcd22a792,
+        subfolder = Just "testnet4",
+        rpcPort = 28332,
+        client = bitcoinCashNode,
+        regtest = False,
+        ownNode = Nothing,
+        proofs = []
+      },
+    NetworkFacts
+      { network = bchRegTest,
+        fileMagic = 0xfabfb5da,
+        subfolder = Just "regtest",
+        rpcPort = 18443,
+        client = bitcoinCashNode,
+        regtest = True,
+        ownNode = Nothing,
+        proofs = []
+      }
+  ]
+
+-- | The six networks: Bitcoin, then Bitcoin Cash, mainnet first.
+knownNetworks :: [Network]
+knownNetworks = map (.network) allFacts
+
+-- | A network that the indexer knows, by its name.
+networkNamed :: String -> Maybe Network
+networkNamed name = (.network) <$> find (\facts -> facts.network.name == name) allFacts
+
+-- | The facts of a network that the indexer knows. A network of
+-- haskoin-core that is not one of 'knownNetworks', such as a testnet3,
+-- is a mistake of the code: nothing reads its name from the user but
+-- through 'networkNamed' or "Haskoin.Indexer.Options".
+factsOf :: Network -> NetworkFacts
+factsOf network = case find (\facts -> facts.network.name == network.name) allFacts of
+  Just facts -> facts
+  Nothing -> error ("the indexer knows no network " <> network.name)

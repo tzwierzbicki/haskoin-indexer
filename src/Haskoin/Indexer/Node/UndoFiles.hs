@@ -12,9 +12,9 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The undo files of a Bitcoin Core node, @rev*.dat@: where each undo
--- record is, its checksum, and the outputs that a block spends, decoded
--- from its undo data.
+-- The undo files of a node of Bitcoin Core or of Bitcoin Cash Node,
+-- @rev*.dat@: where each undo record is, its checksum, and the outputs
+-- that a block spends, decoded from its undo data.
 --
 -- == The problem
 --
@@ -27,13 +27,13 @@
 -- is complete by itself, and the blocks can be read in any order, on all
 -- cores.
 --
--- == The format, as Bitcoin Core 32.1 writes it
+-- == The format, as Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0 write it
 --
 -- An undo file is a sequence of records, masked like a block file. A
--- record is the 4 magic bytes of the network, the length of the undo data
--- in 4 bytes (little-endian), the undo data, and a checksum of 32 bytes
--- that the length does not count. The checksum is the double SHA-256 of
--- the hash of the block before, followed by the undo data.
+-- record is the 4 magic bytes of the files of the network, the length of
+-- the undo data in 4 bytes (little-endian), the undo data, and a checksum
+-- of 32 bytes that the length does not count. The checksum is the double
+-- SHA-256 of the hash of the block before, followed by the undo data.
 --
 -- The undo data of a block is a list, with one entry for each transaction
 -- but the coinbase. An entry is the list of the outputs that the inputs of
@@ -48,11 +48,19 @@
 --    are short forms of the three oldest kinds of script, and any other
 --    value is the length of the script plus 6. See t'SpentOutput'.
 --
+-- Bitcoin Cash Node stores the script of an output that holds tokens with
+-- its token data first, as the output has them in its block: the whole
+-- field, always in the long form, never in forms 0 to 5. It has no short
+-- form for a script hash of 32 bytes either. The decoder reads both as
+-- any script of the long form, and gives the bytes of the field.
+--
 -- == What the format does not promise
 --
 -- This format is internal to Bitcoin Core. It is checked here against
--- files that version 32.1 wrote (@test\/data\/regtest\/README.md@), and
--- three facts come from the source of Bitcoin Core and not from that data:
+-- files that Bitcoin Core 32.1 wrote (@test\/data\/regtest\/README.md@),
+-- and files that Bitcoin Cash Node 29.2.0 wrote
+-- (@test\/data\/bch-regtest\/README.md@). Three facts come from the
+-- source of Bitcoin Core and not from that data:
 --
 -- * __Undo data of before version 0.15.__ Until 2017, the field of point 2
 --   held the version of the transaction that made the output, and the

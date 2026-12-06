@@ -44,7 +44,11 @@ file, whose size is still my estimate.
 
 The formats of Bitcoin Core's block files, undo files and `xor.dat` are
 checked against files that a Bitcoin Core 32.1 node wrote on regtest.
-`test/data/regtest/README.md` says what the check proves.
+`test/data/regtest/README.md` says what the check proves. Those of
+Bitcoin Cash Node 29.2.0 are checked in the same way
+(`test/data/bch-regtest/README.md`): the same formats, with no mask, with
+tokens and scripts of 32-byte hashes in the undo data, and with the magic
+bytes of Bitcoin in the files of mainnet.
 
 ## What the wallet asks
 
@@ -329,9 +333,10 @@ records, 71.6 GB on mainnet, are deleted before step 5 writes its file.
 Each step plans with the whole memory of the build, so the steps run one
 after the other. "The build as one run" below says how they are joined.
 
-**Step 1: map the chain (seconds).** Read the key of `blocks/xor.dat`. Walk
-each `rev` file from record to record and read only the count of entries of
-each undo record, 17 bytes. Then walk each `blk` file the same way and read
+**Step 1: map the chain (seconds).** Read the key of `blocks/xor.dat`, or
+take a key of zeros, which masks nothing, when the node has none, as
+Bitcoin Cash Node. Walk each `rev` file from record to record and read
+only the count of entries of each undo record, 17 bytes. Then walk each `blk` file the same way and read
 only the 80-byte header and the count of transactions of each block, 97
 bytes. The undo files come first because the node can write during the
 walk: every undo record that was seen then belongs to a block that is seen
@@ -1190,7 +1195,7 @@ the walk before found it. Three rules keep this as safe as a walk:
   as git's "racily clean" files. These are the last files, which the
   next start walks anyway.
 - The file holds for one folder of the node, by its device and inode,
-  the magic bytes of its network and the key that masks its files, and
+  the magic bytes of its files and the key that masks them, and
   for one table of blocks: a SHA-256 of the places of the blocks that
   the walk checked and of the hash of the last of them, which commits to
   every header below it. A table that starts with the same blocks at the
@@ -1832,7 +1837,8 @@ The indexer talks to the node in three ways:
   `getrawtransaction` and `getmempoolentry`, a transaction and the second
   it came, 500 in one request; `getconnectioncount` and
   `getblockchaininfo` every 10 s, for `/health`; `getnetworkinfo` at the
-  start and every 10 s, for the version of the node (decision 2);
+  start and every 10 s, for the program and the version of the node
+  (decision 2);
   `sendrawtransaction` for `POST /transactions`. The RPC gives the reason when the node refuses a
   transaction, which a peer never learns. The indexer reads the node's
   cookie file at each request, so the user sets no password, and a node
@@ -4081,6 +4087,7 @@ src/Haskoin/Indexer/
   Node/        the node's files and the node itself
     BlockFiles   pure: records of blk files, the XOR key
     UndoFiles    pure: records of rev files, their checksum, the spent outputs
+    Version      pure: the program and the release of the node, a warning
     BlockTable   pure: the block records of all the files in three arrays
     HashIndex    pure: hashes in one string of bytes, a row found by its hash
     ChainMap     pure: headers to main chain, block to undo record
@@ -4149,6 +4156,7 @@ src/Haskoin/Indexer/
     Addresses    the record of an address, its history, its unspent outputs
   CacheFirst   input/output: reads from the page cache first, and the parts of a question tried with their bytes in memory only
   Answers      the questions of the wallet, as values of haskoin-store-data
+  Networks     pure: the facts of each network, its files, its node and the blocks that prove its chain
   Options      the command line of the program
   Managed/     the node that the indexer runs
     Choice       pure: the node that the options ask for, the question before a first start
@@ -4598,14 +4606,21 @@ afterwards.
    that are not in the main chain. Step 1 finds the place of every block of
    the main chain. The others are skipped.
 2. Block files are XOR-masked since Bitcoin Core 28. A node without
-   `xor.dat` has a key of zeros.
+   `xor.dat` has a key of zeros: Bitcoin Core before 28, and Bitcoin Cash
+   Node. A key of zeros masks nothing, and the readers do not pass over
+   the bytes: on testnet4 the pass took 1.83 s of the 7.9 s of processor
+   time of a scan of the block files, summed over its 24 workers.
 3. The node reserves space ahead in its files, so a file can end with zero
    bytes. The node does not mask them: once the file is unmasked, they read
    as the key repeated, not as zeros. The reader stops at the first record
-   that does not start with the network's magic bytes or does not fit in the
-   file. A file that the node has left for the next one ends exactly at its
-   last record. A record that passes the end of its file is refused, and
-   bytes that are neither a record nor reserved space are reported.
+   that does not start with the magic bytes of the network's files or does
+   not fit in the file. A file that the node has left for the next one ends
+   exactly at its last record. A record that passes the end of its file is
+   refused, and bytes that are neither a record nor reserved space are
+   reported. The magic bytes of the files are not always those of the
+   network's messages, which haskoin-core keeps: Bitcoin Cash Node writes
+   those of Bitcoin in its files, `f9beb4d9` on mainnet, where its messages
+   start with `e3e1f3e8` (`Haskoin.Indexer.Networks`).
 4. An undo file holds its records in the order in which the node first
    connected the blocks. This is not the order of the block file. It holds
    the records of blocks that left the main chain, and no record for a block
@@ -4796,7 +4811,12 @@ afterwards.
 6. **Join of base and recent**, then Bitcoin Cash. The join is written,
    tested against the first build on regtest, and gives the bytes of the
    first build on mainnet ("Following the chain", "A join of base and
-   recent"): it is complete. Bitcoin Cash is not written.
+   recent"): it is complete. Of Bitcoin Cash, the facts of its networks
+   (`Haskoin.Indexer.Networks`) and the readers of the files of Bitcoin
+   Cash Node are written, and tested on the files of a regtest node of
+   Bitcoin Cash Node 29.2.0 and of a mainnet node (decision 3). The
+   refusal of a node of the other chain, the scanner, the answers, the
+   mempool and `--net bch` are not written.
 7. **The node that the indexer runs**: by default the indexer finds or
    downloads `bitcoind`, starts it, waits for the chain, watches it and
    stops it. It is written, and tried on regtest and on testnet4 ("The
@@ -5162,13 +5182,28 @@ seconds in less than two hours.
    upgrades the node before the indexer is checked against the new
    release. To support a new release: run the checks of
    `test/data/regtest/README.md` on a node of that release, then change
-   `checkedRelease` and the README together. The alternative to the undo
+   the checked release of `bitcoinCore` in `Haskoin.Indexer.Networks` and
+   the README together. Bitcoin Cash Node is checked against 29.2 in the
+   same way (`test/data/bch-regtest/README.md`, `bitcoinCashNode`). While
+   the indexer serves, the version that the node gives is compared with
+   Bitcoin Core: the follower does not take the network yet. The alternative to the undo
    files, all unspent outputs in memory, works with any node but reads the
    blocks one after the other: hours, not minutes.
-3. **Bitcoin first.** Bitcoin Cash Node descends from an old Bitcoin Core,
-   so I expect the same file formats without the XOR mask, but I have not
-   checked. It has no `sequence` channel, so its mempool would be read by
-   RPC at intervals.
+3. **Bitcoin first.** Bitcoin Cash Node writes the block and undo files of
+   Bitcoin Core, with no `xor.dat`: the readers read them with no
+   unmasking, and compare each record with the magic bytes of the files
+   of the network (`Haskoin.Indexer.Networks`), which are not those of
+   its messages. Its undo data keeps a coin with a token, and a P2SH32
+   script, whole (`test/data/bch-regtest/README.md`). On a mainnet node of
+   Bitcoin Cash Node 29.2.0 at height 980,542, the map found every block
+   linked to the first one, no stale block, no strange end of a file, and
+   the best block of the node. Every undo record of the main chain
+   decoded: 1,031,323,344 spent outputs, none refused, 11,546,207 of them
+   with a token. The scan with the kernels read the 218 GB of blocks and
+   the 30 GB of undo data in 43 s, 5.0 GB/s, with no failed block. The
+   scanner gives no address to an output with a token: the scanner, the
+   answers and `--net bch` are not written. It has no `sequence` channel,
+   so its mempool would be read by RPC at intervals.
 4. **Answers that differ from haskoin-store.** Step 3 found these, in
    `Haskoin.Indexer.Answers`:
    - The indexer returns only blocks of the main chain at a height.

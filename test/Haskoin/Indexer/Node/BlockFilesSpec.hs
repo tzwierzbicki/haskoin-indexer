@@ -4,7 +4,7 @@
 
 -- | The reader of block files against the files of the regtest node, and
 -- against what the node says of them in @files.json@, @chain.json@ and
--- @stale.json@.
+-- @stale.json@. The same for the regtest node of Bitcoin Cash Node.
 module Haskoin.Indexer.Node.BlockFilesSpec (spec) where
 
 import Control.Monad (forM, forM_)
@@ -20,7 +20,7 @@ import Haskoin.Indexer.Hex (hex, key)
 import Haskoin.Indexer.Node.BlockFiles
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestReads
-import Haskoin.Network.Constants (btc, btcRegTest)
+import Haskoin.Network.Constants (bch, btc, btcRegTest)
 import Haskoin.Util (encodeHex)
 import Test.Hspec
 
@@ -34,7 +34,7 @@ spec = do
     it "takes the 8 bytes that files.json has" $ do
       files <- loadFiles
       bytes <- loadXorKey
-      encodeHex bytes `shouldBe` files.xorKey
+      Just (encodeHex bytes) `shouldBe` files.xorKey
     it "refuses a key of 7 bytes" $
       xorKey (BS.replicate 7 1) `shouldBe` Left "the key of xor.dat has 7 bytes, not 8"
 
@@ -139,6 +139,37 @@ spec = do
       -- 21 blocks and the look after the last one: 22 × 97 = 2134, of the
       -- 65,451 bytes of the file
       readIORef asked `shouldReturn` 2134
+
+  describe "blockRecords, on the block file of Bitcoin Cash Node" $ do
+    it "finds the 137 blocks of blk00000.dat, 131 of the main chain and 6 stale, at the offsets and with the sizes that files.json has" $ do
+      files <- loadFilesFrom cashRegtest
+      Right walk <- walkBlockFileFrom cashRegtest 0
+      length walk.records `shouldBe` 137
+      map (.place) walk.records `shouldBe` [Place 0 b.offset b.size | file <- files.blockFiles, b <- file.blocks]
+    it "gives each block the header and the count of transactions that the node gives" $ do
+      files <- loadFilesFrom cashRegtest
+      described <- loadChainAndStaleFrom cashRegtest
+      let byHash = Map.fromList [(b.hash, (b.header, b.txCount)) | b <- described]
+      Right walk <- walkBlockFileFrom cashRegtest 0
+      [(encodeHex r.header, r.txCount) | r <- walk.records]
+        `shouldBe` [byHash Map.! b.hash | file <- files.blockFiles, b <- file.blocks]
+    it "reads the count of 258 transactions of block 119, which takes 3 bytes" $ do
+      Right walk <- walkBlockFileFrom cashRegtest 0
+      [r.txCount | r <- walk.records, r.place == Place 0 31746 30910] `shouldBe` [258]
+    it "ends with the file, which is cut here after its records" $ do
+      Right walk <- walkBlockFileFrom cashRegtest 0
+      walk.end `shouldBe` FileEnd
+    it "ends at the 16,711,572 zero bytes that the node reserved, put back at the end of the file: at offset 65,644" $ do
+      bytes <- loadBlockFileFrom cashRegtest 0
+      Right walk <- pure (walkBlockBytesAs cashRegtest.network noXorKey 0 (bytes <> BS.replicate 16711572 0))
+      (length walk.records, walk.end) `shouldBe` (137, Reserved 65644)
+    it "finds the records by the magic bytes that Bitcoin Cash Node writes in the files of bchreg, fabfb5da, and not by those of its messages, dab5bffa" $ do
+      bytes <- loadBlockFileFrom cashRegtest 0
+      encodeHex (BS.take 4 bytes) `shouldBe` "fabfb5da"
+      fmap (length . (.records)) (walkBlockBytesAs cashRegtest.network noXorKey 0 bytes) `shouldBe` Right 137
+    it "finds no block when it reads the file as one of mainnet Bitcoin Cash, whose files start with f9beb4d9" $ do
+      bytes <- loadBlockFileFrom cashRegtest 0
+      runIdentity (blockRecords id bch noXorKey 0 (bytesFile bytes)) `shouldBe` Right (Walk [] (NotARecord 0))
 
   describe "compactSize" $ do
     it "reads one byte below 253" $
