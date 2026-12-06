@@ -5,15 +5,17 @@
 -- | The changes of the mempool that the indexer makes from the messages
 -- of the node's channel @sequence@, with the transactions that it read
 -- from the node, and the mempool that it makes of a whole list of the
--- node's mempool.
+-- node's mempool; and, for a node of Bitcoin Cash, what it asks the node
+-- for after hints, what a comparison with the node's list changes, the
+-- stage while it runs, and the warnings of the node's date of expiry.
 module Haskoin.Indexer.Follow.NodeSpec (spec) where
 
 import Data.ByteString.Short (fromShort, toShort)
 import Data.Map.Strict qualified as Map
-import Haskoin.Indexer.Follow.Node (applyChanges, loadMempool)
+import Haskoin.Indexer.Follow.Node (Cause (..), Comparison (..), NodeWay (..), Stage (..), applyChanges, compareWith, expiryNews, loadMempool, showsLoading, unknownOf)
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), Member (..), emptyMempool, hasTx, memberOf, mempoolSize)
-import Haskoin.Indexer.MempoolTxs (Pooled (..), child, fan, fanA, fanB, fanC, fanD, mempoolOf, mh5cScript, rival, spend)
+import Haskoin.Indexer.MempoolTxs (Pooled (..), child, doomed, doomedChild, fan, fanA, fanB, fanC, fanD, mempoolOf, mh5cScript, rival, spend)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
 import Haskoin.Indexer.Node.Sequence (Change (..))
 import Haskoin.Network.Constants (btcRegTest)
@@ -24,6 +26,10 @@ spec :: Spec
 spec = do
   changesSpec
   reloadSpec
+  lookUpSpec
+  comparisonSpec
+  stageSpec
+  expirySpec
 
 changesSpec :: Spec
 changesSpec = describe "the changes of the mempool" $ do
@@ -60,3 +66,67 @@ reloadSpec = aroundAll withRegtestIndex $ describe "a whole mempool read" $ do
     snd <$> loadMempool (const (pure ())) btcRegTest regtest.layers family `shouldReturn` 0
   where
     family = Map.fromList [(one.txid, (fromShort one.member.raw, one.member.time)) | one <- [fan, fanA, fanB, fanC, fanD]]
+
+lookUpSpec :: Spec
+lookUpSpec = describe "the transactions that hints named" $ do
+  it "are asked of the node once each, in the order of the hints" $
+    unknownOf (const False) [child.txid, spend.txid, child.txid] `shouldBe` [child.txid, spend.txid]
+  it "are not asked of the node when the layers have them" $
+    unknownOf (== spend.txid) [spend.txid, rival.txid, spend.txid] `shouldBe` [rival.txid]
+
+comparisonSpec :: Spec
+comparisonSpec = describe "a list of the node's mempool, compared with the mempool layer" $ do
+  it "reads from the node the transactions of the list that the mempool does not have, in the order of the list" $
+    (compareWith none [spend.txid, child.txid, rival.txid] (mempoolOf [spend])).missing `shouldBe` [child.txid, rival.txid]
+  it "reads none that the chain of the layers holds" $
+    (compareWith (== spend.txid) [spend.txid, child.txid] (emptyMempool btcRegTest)).missing `shouldBe` [child.txid]
+  it "leaves alone a transaction that both have: it is neither read again nor removed" $
+    compareWith none [spend.txid] (mempoolOf [spend]) `shouldBe` Comparison {missing = [], gone = []}
+  it "removes a transaction that the list does not have, and leaves its parent that the list has" $
+    (compareWith none [spend.txid] (mempoolOf [spend, child])).gone `shouldBe` [child.txid]
+  it "removes a transaction that the list does not have with each one that spends its outputs, parents first" $
+    -- doomedChild spends the output of doomed, which the list lacks too
+    (compareWith none [spend.txid, child.txid] (mempoolOf [spend, child, doomed, doomedChild])).gone `shouldBe` [doomed.txid, doomedChild.txid]
+  it "removes every transaction of the mempool when the node's mempool is empty" $
+    -- fan, fanA, fanB, fanC and fanD: 5
+    length (compareWith none [] (mempoolOf [fan, fanA, fanB, fanC, fanD])).gone `shouldBe` 5
+  where
+    none = const False
+
+stageSpec :: Spec
+stageSpec = describe "the stage while the mempool is compared with the node's" $ do
+  it "shows the mempool as being read after a connection, so that /health fails until the comparison ends" $
+    showsLoading Unknown Nothing `shouldBe` True
+  it "stays as it is after a lost message, so that /health stays well" $
+    showsLoading Gap Nothing `shouldBe` False
+  it "stays as it is at the turn of a comparison" $
+    showsLoading Turn Nothing `shouldBe` False
+  it "stays as it is while the notifications are not heard, which the stage says already" $
+    showsLoading Unknown (Just (NoChannel HintsWay "tcp://127.0.0.1:28342: the node closed the connection")) `shouldBe` False
+
+expirySpec :: Spec
+expirySpec = describe "the warning of the node's date of expiry" $ do
+  -- 1810382400, 2027-05-15 at 12:00 UTC: the date of expiry of Bitcoin
+  -- Cash Node 29.2.0 on mainnet
+  it "says nothing 30 days or more before the date" $
+    -- 1810382400 - 30 × 86400 = 1807790400
+    expiryNews 1807790400 (Just 1810382400) Nothing `shouldBe` Nothing
+  it "says, less than 30 days before, the whole days left and the date" $
+    -- 1810382400 - 1807790401 = 2591999 s, 29 days and 86399 s
+    expiryNews 1807790401 (Just 1810382400) Nothing
+      `shouldBe` Just ("The node's release of Bitcoin Cash Node expires in 29 days, on 2027-05-15 at 12:00 UTC: update the node before then. After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails.", 29)
+  it "says it once a day" $
+    -- 1810382400 - 1807794001 = 2588399 s, 29 days and 82799 s
+    expiryNews 1807794001 (Just 1810382400) (Just 29) `shouldBe` Nothing
+  it "says it again the next day" $
+    -- 1810382400 - 1807876801 = 2505599 s, 28 days and 86399 s
+    snd <$> expiryNews 1807876801 (Just 1810382400) (Just 29) `shouldBe` Just 28
+  it "says less than a day on the last day" $
+    -- 1810382400 - 1810378800 = 3600 s
+    expiryNews 1810378800 (Just 1810382400) (Just 1)
+      `shouldBe` Just ("The node's release of Bitcoin Cash Node expires in less than a day, on 2027-05-15 at 12:00 UTC: update the node before then. After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails.", 0)
+  it "says that the release expired once the date is past" $
+    expiryNews 1810382401 (Just 1810382400) (Just 0)
+      `shouldBe` Just ("The node's release of Bitcoin Cash Node expired on 2027-05-15 at 12:00 UTC, and may be out of consensus with the network: update the node.", -1)
+  it "says nothing of a node with no date of expiry, as Bitcoin Core" $
+    expiryNews 1807790401 Nothing Nothing `shouldBe` Nothing

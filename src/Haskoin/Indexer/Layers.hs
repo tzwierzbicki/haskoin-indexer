@@ -52,6 +52,7 @@ module Haskoin.Indexer.Layers
     summarise,
     blockTxsOf,
     coinsOf,
+    tipHoldsTx,
   )
 where
 
@@ -69,6 +70,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.List (partition, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Serialize (encode)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader, BlockHeight)
@@ -76,6 +78,7 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, hei
 import Haskoin.Indexer.Files.IdTable (decodeIdRecord)
 import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
+import Haskoin.Indexer.Files.Txids (idPrefix)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), Mempool, emptyMempool)
@@ -363,6 +366,14 @@ coinsOf layers given txs = do
       findTx chain txid >>= \case
         Nothing -> pure []
         Just found -> lift (evaluate (force [(OutPoint txid at, Coin {value = output.value, script = toShort output.script}) | (at, output) <- itemsAt wanted found.tx.outputs]))
+
+-- | Whether a block of the tip layer holds the transaction of an id, from
+-- memory: the ids of the layer that start with its first 8 bytes, each
+-- whole. A transaction that a hint of the node names and that a block of
+-- the tip layer holds is not asked of the node
+-- ("Haskoin.Indexer.Follow.Node").
+tipHoldsTx :: Tip -> TxHash -> Bool
+tipHoldsTx tip txid = Just (WholeId (toShort (encode txid))) `elem` tipIds tip (tipTxids tip (idPrefix txid))
 
 -- | The items of a list at some indexes, with their indexes, in the order
 -- of the list: one walk of the list, which stops at the last index.

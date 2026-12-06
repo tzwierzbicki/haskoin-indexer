@@ -18,14 +18,18 @@
 -- * @getbestblockhash@: the best block, which the follower brings the
 --   tip layer to.
 -- * @getrawmempool false true@: the ids of the mempool, with the sequence
---   of the next change, when the mempool is read whole.
+--   of the next change, when the mempool is read whole. Bitcoin Cash Node
+--   refuses the second parameter and has no sequence: @getrawmempool@
+--   alone gives it the ids.
 -- * @getrawtransaction@ and @getmempoolentry@: a transaction of the
---   mempool and the time that it entered it, several in one request.
+--   mempool and the time that it entered it, several in one request; for
+--   Bitcoin Cash Node, the entries first ('mempoolEntriesFirst').
 -- * @sendrawtransaction@: a transaction to publish.
 -- * @getconnectioncount@ and @getblockchaininfo@: the peers of the node
---   and its best header, for @\/health@.
--- * @getzmqnotifications@: where the node publishes the channel
---   @sequence@, so that the user gives no second address.
+--   and its best header, for @\/health@, and the date when a release of
+--   Bitcoin Cash Node expires.
+-- * @getzmqnotifications@: where the node publishes its ZeroMQ
+--   notifications, so that the user gives no second address.
 -- * @getnetworkinfo@: the version of the node, which the indexer checks
 --   ("Haskoin.Indexer.Node.Version").
 --
@@ -57,6 +61,8 @@ module Haskoin.Indexer.Node.Rpc
     rpcAddress,
     RpcFailure (..),
     describeRpcFailure,
+    expired,
+    loading,
     call,
     callMany,
 
@@ -64,13 +70,15 @@ module Haskoin.Indexer.Node.Rpc
     bestBlockHash,
     Snapshot (..),
     mempoolSnapshot,
+    mempoolIds,
     mempoolEntries,
+    mempoolEntriesFirst,
     Sent (..),
     sendTransaction,
     sentOf,
     NodeFacts (..),
     nodeFacts,
-    sequenceAddress,
+    zmqNotifications,
     nodeVersion,
 
     -- * Pure parts
@@ -79,11 +87,12 @@ module Haskoin.Indexer.Node.Rpc
     answersOf,
     cookieCredentials,
     versionOf,
+    expiryOf,
   )
 where
 
 import Control.Exception (displayException, fromException, try)
-import Data.Aeson (FromJSON (..), Value (..), eitherDecode, object, withObject, (.:), (.=))
+import Data.Aeson (FromJSON (..), Value (..), eitherDecode, object, withObject, (.:), (.:?), (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
@@ -216,6 +225,24 @@ describeRpcFailure address = \case
   Unreadable why -> "The RPC at " <> describeRpcAddress address <> " gave an answer that is not one of Bitcoin Core: " <> why <> "."
   NodeError code message -> "The node answered with error " <> show code <> ": " <> T.unpack message <> "."
 
+-- | Whether a failure says that the node is a release of Bitcoin Cash
+-- Node past its date of expiry: it then refuses every call but @stop@,
+-- with error −100 (@RPC_DISABLED@), until it is updated or started with
+-- @expire=0@.
+expired :: RpcFailure -> Bool
+expired = \case
+  NodeError (-100) _ -> True
+  _ -> False
+
+-- | Whether a failure says that the node is still loading, at its start:
+-- error −28 (@RPC_IN_WARMUP@), which Bitcoin Core and Bitcoin Cash Node
+-- give to every call until they have read their block index and their
+-- chain.
+loading :: RpcFailure -> Bool
+loading = \case
+  NodeError (-28) _ -> True
+  _ -> False
+
 -- | The body of a request of calls, each a method and its parameters,
 -- numbered from 0 by their order: one call, or several in a batch.
 callsBody :: [(Text, [Value])] -> L.ByteString
@@ -230,8 +257,10 @@ answerOf :: L.ByteString -> Either RpcFailure Value
 answerOf body = either (Left . Unreadable) id (eitherDecode body >>= parseEither callAnswer)
 
 -- | The results of a batch of so many calls, in their order, each with
--- its error, from the answer of the node.
+-- its error, from the answer of the node. One call is sent alone
+-- ('callsBody'), and its answer is one object.
 answersOf :: Int -> L.ByteString -> Either RpcFailure [Either RpcFailure Value]
+answersOf 1 body = either (Left . Unreadable) (Right . pure) (eitherDecode body >>= parseEither callAnswer)
 answersOf count body = do
   answers <- either (Left . Unreadable) Right (eitherDecode body >>= parseEither (mapM numbered))
   let ordered = sortOn fst answers
@@ -331,14 +360,55 @@ mempoolSnapshot rpc = resultOf snapshot <$> call rpc "getrawmempool" [Bool False
 -- transaction that the mempool of the node no longer has gives
 -- 'Nothing'.
 mempoolEntries :: Rpc -> [TxHash] -> IO (Either RpcFailure [Maybe (ByteString, Word64)])
-mempoolEntries rpc txids = fmap pairs <$> callMany rpc (concat [[("getrawtransaction", [hex txid]), ("getmempoolentry", [hex txid])] | txid <- txids])
+mempoolEntries rpc txids = fmap pairs <$> callMany rpc (concat [[("getrawtransaction", [hexId txid]), ("getmempoolentry", [hexId txid])] | txid <- txids])
   where
-    hex = String . txHashToHex
     pairs = \case
       raw : entry : rest -> ((,) <$> rawOf raw <*> timeOf entry) : pairs rest
       _ -> []
-    rawOf = either (const Nothing) Just . resultOf (\value -> parseJSON value >>= maybe (fail "not hex") pure . decodeHex)
-    timeOf = either (const Nothing) Just . resultOf (withObject "entry" (.: "time"))
+
+-- | The ids of the mempool of the node, as @getrawmempool@ lists them
+-- with no parameter: with no sequence, which Bitcoin Cash Node does not
+-- have.
+mempoolIds :: Rpc -> IO (Either RpcFailure [TxHash])
+mempoolIds rpc = resultOf parseJSON <$> call rpc "getrawmempool" []
+
+-- | 'mempoolEntries', asked in two requests: the entries of all the
+-- transactions, and then the bytes of those that the mempool has.
+--
+-- Bitcoin Cash Node answers @getrawtransaction@ of a transaction of a
+-- block, with no index of transactions, by reading that whole block from
+-- its files, under its main lock (@GetTransaction@ of its
+-- @validation.cpp@): a block of 32 MB for each id. Most ids that the node
+-- announces and the mempool of the indexer does not have are those of a
+-- block that it has just connected: the first request leaves them out,
+-- for the price of a lookup in the node's mempool each. A transaction
+-- that a block confirms between the two requests is still read from its
+-- block.
+mempoolEntriesFirst :: Rpc -> [TxHash] -> IO (Either RpcFailure [Maybe (ByteString, Word64)])
+mempoolEntriesFirst rpc txids =
+  callMany rpc [("getmempoolentry", [hexId txid]) | txid <- txids] >>= \case
+    Left failure -> pure (Left failure)
+    Right entries -> do
+      let times = map timeOf entries
+      fmap (joined times . map rawOf) <$> callMany rpc [("getrawtransaction", [hexId txid]) | (txid, Just _) <- zip txids times]
+  where
+    -- Each time with the next bytes, for the transactions that have one
+    joined (Just time : times) (raw : raws) = ((,time) <$> raw) : joined times raws
+    joined (Nothing : times) raws = Nothing : joined times raws
+    joined _ _ = []
+
+-- | A transaction id as a parameter of a call.
+hexId :: TxHash -> Value
+hexId = String . txHashToHex
+
+-- | The bytes of a transaction, from the answer to @getrawtransaction@.
+rawOf :: Either RpcFailure Value -> Maybe ByteString
+rawOf = either (const Nothing) Just . resultOf (\value -> parseJSON value >>= maybe (fail "not hex") pure . decodeHex)
+
+-- | The second that a transaction entered the mempool, from the answer to
+-- @getmempoolentry@.
+timeOf :: Either RpcFailure Value -> Maybe Word64
+timeOf = either (const Nothing) Just . resultOf (withObject "entry" (.: "time"))
 
 -- | What the node did with a transaction to publish.
 data Sent
@@ -354,10 +424,13 @@ sendTransaction rpc tx = sentOf <$> call rpc "sendrawtransaction" [String (encod
 
 -- | What the node did with a transaction, from its answer, as
 -- haskoin-store reads it: an error that says that the node has the
--- transaction already is no refusal.
+-- transaction already is no refusal. A node that still loads ('loading')
+-- or that is past its date of expiry ('expired') did not look at the
+-- transaction: it could not be asked, as a node that does not answer.
 sentOf :: Either RpcFailure Value -> Either RpcFailure Sent
 sentOf = \case
   Right _ -> Right Taken
+  Left failure | loading failure || expired failure -> Left failure
   Left (NodeError _ why)
     | "already" `T.isInfixOf` why -> Right Taken
     | otherwise -> Right (Declined why)
@@ -372,23 +445,29 @@ data NodeFacts = NodeFacts
   }
   deriving (Eq, Show)
 
--- | The peers and the best header of the node, in one request.
-nodeFacts :: Rpc -> IO (Either RpcFailure NodeFacts)
+-- | The peers and the best header of the node, in one request, with the
+-- second that its release expires when it gives one ('expiryOf').
+nodeFacts :: Rpc -> IO (Either RpcFailure (NodeFacts, Maybe Word64))
 nodeFacts rpc =
   callMany rpc [("getconnectioncount", []), ("getblockchaininfo", [])] >>= \case
     Left failure -> pure (Left failure)
-    Right [count, info] -> pure (NodeFacts <$> resultOf parseJSON count <*> resultOf (withObject "info" (.: "headers")) info)
+    Right [count, info] -> pure ((,) <$> (NodeFacts <$> resultOf parseJSON count <*> resultOf (withObject "info" (.: "headers")) info) <*> (expiryOf <$> info))
     Right _ -> pure (Left (Unreadable "two calls gave another count of results"))
 
--- | The address where the node publishes the channel @sequence@, as it
--- names it, or 'Nothing' when it does not publish it.
-sequenceAddress :: Rpc -> IO (Either RpcFailure (Maybe String))
-sequenceAddress rpc = resultOf channels <$> call rpc "getzmqnotifications" []
+-- | The second, since 1970, at which a release of Bitcoin Cash Node
+-- expires, from its answer to @getblockchaininfo@
+-- (@upgrade_status.software_expiration_time@): after it, the node refuses
+-- every call ('expired'). 'Nothing' from Bitcoin Core, which has no such
+-- date, and from a node started with @expire=0@.
+expiryOf :: Value -> Maybe Word64
+expiryOf = either (const Nothing) id . parseEither (withObject "info" (\info -> info .:? "upgrade_status" >>= maybe (pure Nothing) (withObject "upgrade" (.:? "software_expiration_time"))))
+
+-- | The notifications that the node publishes over ZeroMQ, each its type,
+-- such as @pubsequence@, and its address as the node names it.
+zmqNotifications :: Rpc -> IO (Either RpcFailure [(Text, String)])
+zmqNotifications rpc = resultOf channels <$> call rpc "getzmqnotifications" []
   where
-    channels value = do
-      listed <- parseJSON value
-      found <- mapM (withObject "notification" (\one -> (,) <$> one .: "type" <*> one .: "address")) listed
-      pure (lookup ("pubsequence" :: Text) found)
+    channels value = parseJSON value >>= mapM (withObject "notification" (\one -> (,) <$> one .: "type" <*> one .: "address"))
 
 -- | The version of the node (@getnetworkinfo@).
 nodeVersion :: Rpc -> IO (Either RpcFailure NodeVersion)

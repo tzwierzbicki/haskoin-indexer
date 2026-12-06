@@ -58,6 +58,7 @@ module Haskoin.Indexer.Networks
     -- * The programs that serve them
     Client (..),
     Release (..),
+    NodeWay (..),
     bitcoinCore,
     bitcoinCashNode,
     clients,
@@ -127,8 +128,25 @@ data Client = Client
     -- the release that wrote the files of a fixture of @test\/data@.
     checked :: !Release,
     -- | the chain that it serves, for the user
-    chain :: !String
+    chain :: !String,
+    -- | how the indexer follows a node of the program: by what the
+    -- program publishes over ZeroMQ, the same on each of its networks
+    way :: !NodeWay
   }
+  deriving (Eq, Show)
+
+-- | How the indexer follows a node, by what its program publishes over
+-- ZeroMQ ("Haskoin.Indexer.Follow.Node"). It is a fact of the program, not
+-- of the network: a release that publishes other notifications would
+-- change it on every network of that program.
+data NodeWay
+  = -- | the channel @sequence@ of Bitcoin Core, which says each change of
+    -- the best block and of the mempool, in order
+    SequenceWay
+  | -- | the notifications @hashtx@ and @hashblock@ of Bitcoin Cash Node,
+    -- which say nothing of a transaction that leaves the mempool: hints,
+    -- and comparisons of the mempool with the node's
+    HintsWay
   deriving (Eq, Show)
 
 -- | A release of a program: its major and minor numbers. Two versions
@@ -153,7 +171,8 @@ bitcoinCore =
       agentName = "Satoshi",
       versionScale = 1,
       checked = Release {major = 32, minor = 1},
-      chain = "Bitcoin"
+      chain = "Bitcoin",
+      way = SequenceWay
     }
 
 -- | Bitcoin Cash Node, checked against 29.2: @test\/data\/bch-regtest@.
@@ -167,7 +186,8 @@ bitcoinCashNode =
       agentName = "Bitcoin Cash Node",
       versionScale = 100,
       checked = Release {major = 29, minor = 2},
-      chain = "Bitcoin Cash"
+      chain = "Bitcoin Cash",
+      way = HintsWay
     }
 
 -- | The programs that the indexer knows.

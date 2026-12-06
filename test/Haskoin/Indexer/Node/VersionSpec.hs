@@ -80,15 +80,20 @@ warningSpec = describe "the warning of the version of the node" $ do
 newsSpec :: Spec
 newsSpec = describe "the line on a version that the node gives" $ do
   it "is the warning at the first answer of a node of another release" $
-    versionNews Nothing release33
+    versionNews bitcoinCore Nothing release33
       `shouldBe` Just "The node is Bitcoin Core 33.0.0, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read."
   it "is not written again when the node gives the version that it gave last" $
-    versionNews (Just release33) release33 `shouldBe` Nothing
+    versionNews bitcoinCore (Just release33) release33 `shouldBe` Nothing
   it "is the warning when the node comes back with another release than the checked one" $
-    versionNews (Just release321) release33
+    versionNews bitcoinCore (Just release321) release33
       `shouldBe` Just "The node is Bitcoin Core 33.0.0, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read."
   it "is not given when the node comes back with the checked release" $
-    versionNews (Just release33) release321 `shouldBe` Nothing
+    versionNews bitcoinCore (Just release33) release321 `shouldBe` Nothing
+  it "is not given for the checked release of Bitcoin Cash Node, on a network of Bitcoin Cash" $
+    versionNews bitcoinCashNode Nothing NodeVersion {number = 29020000, agent = "/Bitcoin Cash Node:29.2.0/"} `shouldBe` Nothing
+  it "names another release of Bitcoin Cash Node, 29.3.0, against the checked release of that program, on a network of Bitcoin Cash" $
+    versionNews bitcoinCashNode (Just NodeVersion {number = 29020000, agent = "/Bitcoin Cash Node:29.2.0/"}) NodeVersion {number = 29030000, agent = "/Bitcoin Cash Node:29.3.0/"}
+      `shouldBe` Just "The node is Bitcoin Cash Node 29.3.0, and the indexer is checked against Bitcoin Cash Node 29.2 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Cash Node: the index could be wrong, or the indexer could stop on files that it cannot read."
   where
     release321 = NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/"}
     release33 = NodeVersion {number = 330000, agent = "/Satoshi:33.0.0/"}

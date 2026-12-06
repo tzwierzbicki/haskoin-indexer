@@ -4,10 +4,12 @@
 
 -- | The pure parts of the RPC of the node: the addresses that the option
 -- @--node-rpc@ takes, the cookie, the bodies of the requests, and the
--- answers, written as Bitcoin Core 32.1 answers on regtest.
+-- answers, written as Bitcoin Core 32.1 answers on regtest, and as
+-- Bitcoin Cash Node 29.2.0 answers where they differ.
 module Haskoin.Indexer.Node.RpcSpec (spec) where
 
 import Data.Aeson (Value (..))
+import Data.Text (Text)
 import Haskoin.Indexer.Node.Rpc
 import Haskoin.Indexer.Node.Version (NodeVersion (..))
 import Test.Hspec
@@ -20,6 +22,7 @@ spec = do
   answerSpec
   sentSpec
   versionSpec
+  expirySpec
 
 addressSpec :: Spec
 addressSpec = describe "an address of the RPC" $ do
@@ -83,6 +86,11 @@ answerSpec = describe "an answer of the node" $ do
   it "gives the error of each call of a batch beside the others" $
     answersOf 2 "[{\"result\":\"a\",\"error\":null,\"id\":0},{\"result\":null,\"error\":{\"code\":-5,\"message\":\"Transaction not in mempool\"},\"id\":1}]"
       `shouldBe` Right [Right (String "a"), Left (NodeError (-5) "Transaction not in mempool")]
+  it "gives the result of a batch of one call, which is sent and answered alone" $
+    answersOf 1 "{\"result\":\"a\",\"error\":null,\"id\":0}" `shouldBe` Right [Right (String "a")]
+  it "gives the error of a batch of one call beside no other" $
+    answersOf 1 "{\"result\":null,\"error\":{\"code\":-5,\"message\":\"Transaction not in mempool\"},\"id\":0}"
+      `shouldBe` Right [Left (NodeError (-5) "Transaction not in mempool")]
   it "refuses a batch whose answers are not one for each call" $
     answersOf 2 "[{\"result\":\"a\",\"error\":null,\"id\":0}]" `shouldBe` Left (Unreadable "the answer has 1 results for 2 calls")
 
@@ -96,6 +104,12 @@ sentSpec = describe "what the node did with a transaction to publish" $ do
     sentOf (Left (NodeError (-26) "min relay fee not met, 0 < 110")) `shouldBe` Right (Declined "min relay fee not met, 0 < 110")
   it "could not be asked when its RPC cannot be reached" $
     sentOf (Left (Unreachable "Connection refused")) `shouldBe` Left (Unreachable "Connection refused")
+  it "could not be asked when the node is past its date of expiry, though the node answers with an error" $
+    sentOf (Left (NodeError (-100) expiredMessage)) `shouldBe` Left (NodeError (-100) expiredMessage)
+  it "could not be asked when the node still loads, though the node answers with an error: it did not refuse the transaction" $
+    -- Error -28 (RPC_IN_WARMUP), with the message of Bitcoin Core at its
+    -- start
+    sentOf (Left (NodeError (-28) "Loading block index…")) `shouldBe` Left (NodeError (-28) "Loading block index…")
 
 versionSpec :: Spec
 versionSpec = describe "the version of the node" $
@@ -103,3 +117,26 @@ versionSpec = describe "the version of the node" $
     -- Fields of the answer of the testnet4 node of Bitcoin Core 32.1.0
     versionOf (answerOf "{\"result\":{\"version\":320100,\"subversion\":\"/Satoshi:32.1.0/\",\"protocolversion\":70017,\"connections\":11},\"error\":null,\"id\":0}")
       `shouldBe` Right NodeVersion {number = 320100, agent = "/Satoshi:32.1.0/"}
+
+expirySpec :: Spec
+expirySpec = describe "the expiry of a release of Bitcoin Cash Node" $ do
+  it "is the second of software_expiration_time in the node's answer to getblockchaininfo" $
+    -- The upgrade_status of a mainnet node of Bitcoin Cash Node 29.2.0:
+    -- 1810382400 is 2027-05-15 at 12:00 UTC
+    expiryOf <$> answerOf "{\"result\":{\"chain\":\"main\",\"headers\":930000,\"upgrade_status\":{\"name\":\"May 2027 Upgrade (mainnet)\",\"mempool_activated\":false,\"mempool_activation_mtp\":1810382400,\"block_preactivation_height\":null,\"block_preactivation_hash\":null,\"block_postactivation_height\":null,\"block_postactivation_hash\":null,\"software_expiration_time\":1810382400}},\"error\":null,\"id\":0}"
+      `shouldBe` Right (Just 1810382400)
+  it "is none when the build of the node does not expire" $
+    expiryOf <$> answerOf "{\"result\":{\"chain\":\"main\",\"headers\":930000,\"upgrade_status\":{\"name\":\"May 2027 Upgrade (mainnet)\",\"software_expiration_time\":null}},\"error\":null,\"id\":0}"
+      `shouldBe` Right Nothing
+  it "is none for Bitcoin Core, whose answer has no upgrade_status" $
+    expiryOf <$> answerOf "{\"result\":{\"chain\":\"main\",\"headers\":930000,\"warnings\":[]},\"error\":null,\"id\":0}"
+      `shouldBe` Right Nothing
+  it "makes the node refuse every call with the error -100" $
+    expired (NodeError (-100) expiredMessage) `shouldBe` True
+  it "is not the error -28 of a node that is still loading" $
+    expired (NodeError (-28) "Loading block index...") `shouldBe` False
+
+-- | The message of Bitcoin Cash Node 29.2.0 for each call after its date
+-- of expiry (@src\/software_outdated.cpp@ of its sources).
+expiredMessage :: Text
+expiredMessage = "RPC is disabled. This version of Bitcoin Cash Node is old and may be out of consensus with the network. It is recommended that you upgrade. To proceed without upgrading, and re-enable the RPC interface, restart the node with the configuration option expire=0."

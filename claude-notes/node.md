@@ -18,6 +18,9 @@ and the node"; what the node sends in each case is in
   (`Follow/NodeSpec`), with no node; a whole mempool read on `loadMempool`.
 - The command line: `readLine` of the test module `CommandLine` reads it
   as the program does. `Options` has no `Show`: compare its fields.
+- Bitcoin Cash Node: its hints are tested on `test/data/bch-notify`
+  (`SequenceData.loadRecordedIn`, `Node/HintsSpec`); what a list of its
+  mempool changes on `compareWith` (`Follow/NodeSpec`), with no node.
 
 ## Measures of the mempool layer
 
@@ -42,8 +45,20 @@ and the node"; what the node sends in each case is in
   OUT` records the channel beside the program, counters included. With
   the topic `""` it records every topic of a Bitcoin Cash Node.
 - A Bitcoin Cash Node of your own needs `-expire=0`: past its upgrade date
-  a release refuses every call but `stop` (−100). What it publishes and
-  its mempool calls: `test/data/bch-notify/README.md`.
+  a release refuses every call but `stop` (−100). Its regtest mines 16 MB
+  at most (`-blockmaxsize=32000000`), and expires the mempool once a day
+  (`-mempoolexpirytaskperiod=0`: each second, with `setmocktime`). What
+  it publishes and its mempool calls: `test/data/bch-notify/README.md`.
+- The hints way on a regtest Bitcoin Cash Node: a scratch copy whose
+  `networks` of `Options` takes `bchRegTest`, run with `--net bchreg`
+  (`--net btcreg` refuses the node). The way and the release checked come
+  from the program of the network (`Client` in `Networks`).
+- Lost messages in a trial: `SIGSTOP` the indexer while a block of 250
+  transactions leaves and joins 150 times (22,000 messages lost none), then
+  send a transaction: a loss shows at the next message. Invalidating the
+  tip drops the wallet's mempool (lock time = height) with no message.
+- Regtest nodes of your own have no peer, so `/health` fails for that
+  alone: its `mempool.sync` (`synced`) says that the indexer follows.
 - The line of another node version, for real: a scratch copy with another
   `checked` release in `Haskoin.Indexer.Networks`, built with `stack
   build`, on a regtest node of your own. A stopped node deletes its cookie:

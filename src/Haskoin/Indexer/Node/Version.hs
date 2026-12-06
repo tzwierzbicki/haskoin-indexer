@@ -78,7 +78,7 @@ where
 import Data.List (find)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), Release (..), bitcoinCore, clients, factsOf)
+import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), Release (..), clients, factsOf)
 import Haskoin.Network.Data (Network (..))
 
 -- | What the node says of its version (@getnetworkinfo@).
@@ -143,14 +143,12 @@ versionWarning expected version
   where
     checked = describeRelease expected.checked
 
--- | The line to write when the node gives a version, given the last one
--- that it gave, if any: the warning of a version that is new and not
--- the checked release, and nothing for the version that it gave last.
---
--- It warns as for a node of Bitcoin Core: the follower of the node
--- ("Haskoin.Indexer.Follow.Node"), which calls it, does not give it the
--- network yet. It must before the indexer serves Bitcoin Cash.
-versionNews :: Maybe NodeVersion -> NodeVersion -> Maybe String
-versionNews before now
+-- | The line to write when the node gives a version, given the program of
+-- the network and the last version that the node gave, if any: the
+-- warning of a version that is new and not the checked release of that
+-- program ('versionWarning'), and nothing for the version that it gave
+-- last.
+versionNews :: Client -> Maybe NodeVersion -> NodeVersion -> Maybe String
+versionNews expected before now
   | before == Just now = Nothing
-  | otherwise = versionWarning bitcoinCore now
+  | otherwise = versionWarning expected now

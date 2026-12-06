@@ -775,7 +775,8 @@ Two routes depend on the node:
   `{"txid":"…","message":"A full node took the transaction."}` when the
   node takes it, 400 with `A node refused the transaction: REASON` and the
   node's reason when it refuses it, and 500 when the node cannot be
-  reached. A transaction that a block holds already gets 200 and its id,
+  reached or is still loading at its start. A transaction that a block
+  holds already gets 200 and its id,
   and does not go to the node.
 - `GET /health` makes the checks of haskoin-store, and answers 503 when
   one fails: the best block at most 3 blocks below the node's best
@@ -950,8 +951,8 @@ file. A transaction to publish is another case: `POST /transactions:
 cannot publish transaction TXID: The RPC of the node at URL cannot be
 reached: Connection refused.`
 
-The lines on the node are the warnings of `/health` too, while the
-trouble lasts. Each is written once when the trouble begins, and the
+The lines on the node are the warnings of `/health` too, without their
+last period, while the trouble lasts. Each is written once when the trouble begins, and the
 indexer mends it by itself: it connects again, reads the whole mempool,
 and writes the line `The indexer hears the node at ADDRESS, and reads its
 whole mempool.`

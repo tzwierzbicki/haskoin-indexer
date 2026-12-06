@@ -24,7 +24,7 @@ import Haskoin.Indexer.Follow.Fold (FoldStep (..), removeUnnamed, undoStoppedFol
 import Haskoin.Indexer.Follow.Join (JoinStep (..))
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Files.Txids (idPrefix)
-import Haskoin.Indexer.Layers (Layers (..), settledLayers)
+import Haskoin.Indexer.Layers (Layers (..), settledLayers, tipHoldsTx)
 import Haskoin.Indexer.Layers qualified as Layers (confirmed)
 import Haskoin.Indexer.Layers.Mempool (hasTx)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), doomed, doomedChild, fromChain, mempoolOf, spend)
@@ -61,6 +61,10 @@ spec = aroundAll withBuilds $ do
       -- Transaction 1 of block 121 is transaction 122 of the chain,
       -- transaction 1 of block 208 is 492, the coinbase of block 230 is 519
       found `shouldBe` Right [Right [122], Right [492], Right [519]]
+    it "says that the tip layer holds a transaction of its blocks, and none of the settled files or of no block" $ \builds -> do
+      -- Blocks 121 and 208 are settled, block 230 is in the tip layer
+      held <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> pure (map (tipHoldsTx layers.tip) (map fst inEachPart <> [txHash "00000000000000000000000000000000000000000000000000000000000000aa"]))))
+      held `shouldBe` Right [False, False, True, False]
     it "gives the ids of these transactions by their numbers, from the table of ids and from the tip layer" $ \builds -> do
       found <- onWholeChain builds (\_ follower -> withLayers follower (\layers -> runLookup (idsOf (Layers.confirmed layers) AddressFile [122, 492, 519])))
       found `shouldBe` Right (Right (map fst inEachPart))

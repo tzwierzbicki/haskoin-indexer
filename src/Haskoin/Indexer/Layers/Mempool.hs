@@ -70,6 +70,7 @@ module Haskoin.Indexer.Layers.Mempool
     emptyMempool,
     mempoolNetwork,
     mempoolSize,
+    memberIds,
     newestTime,
     Coin (..),
     Member (..),
@@ -163,6 +164,10 @@ mempoolNetwork mempool = mempool.network
 -- | The count of transactions of a mempool.
 mempoolSize :: Mempool -> Int
 mempoolSize mempool = Map.size mempool.members
+
+-- | The ids of the transactions of a mempool, in their order.
+memberIds :: Mempool -> [TxHash]
+memberIds mempool = Map.keys mempool.members
 
 -- | The second that the newest transaction came, if the mempool has one.
 newestTime :: Mempool -> Maybe Word64

@@ -1847,9 +1847,14 @@ The indexer talks to the node in three ways:
   start and every 10 s, for the program and the version of the node: the
   start refuses a node of the other chain (decision 2, edge case 24);
   `sendrawtransaction` for `POST /transactions`. The RPC gives the reason when the node refuses a
-  transaction, which a peer never learns. The indexer reads the node's
+  transaction, which a peer never learns. A node that is still loading
+  (error -28) did not look at the transaction: the indexer answers 500,
+  as for a node that cannot be reached, where haskoin-store reads every
+  error but "already" as a refusal and answers 400. The indexer reads the node's
   cookie file at each request, so the user sets no password, and a node
-  that starts again is reached with its new cookie.
+  that starts again is reached with its new cookie. A node of Bitcoin
+  Cash has no channel `sequence` and is followed another way: see
+  "Following a node of Bitcoin Cash" below.
 
 **What the node says.** A regtest node of Bitcoin Core 32.1 recorded the
 messages of each case (`test/data/sequence/README.md`): `C` when a block
@@ -2058,6 +2063,172 @@ the places of the outputs takes 24 ns a transaction of this shape, and
 bytes of live memory a transaction of this mempool: 3 words in the
 member, and an array of 16 bytes and the places. On the 1.7 kB that a
 transaction of mainnet costs ("Measured on mainnet"), that is 3%.
+
+### Following a node of Bitcoin Cash
+
+Bitcoin Cash Node has no channel `sequence`. It publishes `hashtx` and
+`hashblock`, each topic with a counter of its own (`Node.Hints`). A
+regtest node of Bitcoin Cash Node 29.2.0 recorded what it says
+(`test/data/bch-notify/README.md`): a `hashtx` when a transaction enters
+the mempool, for each transaction of a block that joins or leaves the
+chain, and for each transaction of the mempool again when a block
+leaves; a `hashblock` for the new best block only, and none when blocks
+only leave the chain. No message says that a transaction left the
+mempool without a block: in conflict with a block, expired, or evicted
+from a full mempool. So the indexer follows such a node in a second way
+(`Follow.Node`; the field `way` of the program in `Networks`): each
+message is a hint that the RPC checks, and a comparison with the list
+of the node's mempool finds what no message says. The way of Bitcoin
+Core does not change: no new call, no timer.
+
+- **A hint of a transaction that the indexer has costs nothing.** A
+  `hashtx` of a transaction of the mempool layer or of a block of the
+  tip layer makes no call, and a transaction of the mempool keeps the
+  second it came. The others are asked of the node, 500 at most in one
+  request of `getmempoolentry`, then one of `getrawtransaction` for
+  those that the node's mempool has. With no index of transactions,
+  Bitcoin Cash Node answers `getrawtransaction` of a confirmed
+  transaction by reading its whole block, under its main lock
+  (`GetTransaction` of its `validation.cpp`), and most ids that the
+  indexer does not know are those of a block that the node has just
+  connected. More than 500 unknown ids at once, as a block of
+  transactions that the indexer never saw gives, make a comparison
+  instead.
+- **The block first.** The node names each transaction of a block before
+  the block, on the same address, so the indexer needs both topics on
+  one address. A `hashblock` of a block that the layers do not have
+  makes the loop follow that block first, and the hints that came with
+  it are dropped: those of the block are known then, and the comparison
+  after the block covers the others. A reorganisation of several blocks
+  has one `hashblock`, of its last block, which the loop follows as any
+  best block that the RPC names, from the fork. A block that only leaves
+  the chain has no `hashblock`, but the node names its coinbase again: a
+  hint of a transaction of the tip layer makes the indexer ask the RPC
+  for the best block, and the loop follows it.
+- **Hints commute with blocks.** A hint asks the node for the state of a
+  transaction now, and adds it only if the node's mempool has it and the
+  layers do not. The loop makes both the hints and the follow of each
+  block, which takes the transactions of the block and those in conflict
+  with it out of the mempool. A transaction read just before the node
+  connects its block joins, and leaves with the block: nothing is counted
+  twice. A transaction of a block that left the chain at the node is not
+  asked while the tip layer holds the block: the comparison after the
+  loop follows the change adds it.
+- **The comparison.** The indexer lists the node's mempool
+  (`getrawmempool`) between two reads of its best block that agree, and
+  applies the list only when the layers end at that block: else the loop
+  follows that block first. The node changes its mempool and its best
+  block under one lock, so a list of the best block of the layers holds
+  no transaction of their chain. The ids of the list that the indexer
+  does not have are read as a whole mempool is read; the transactions of
+  the mempool layer that the list lacks leave, with every transaction
+  that spends their outputs. A comparison runs at each connection, from
+  an empty mempool at the first, and when the RPC answers again after a
+  failure: `/health` says that the indexer is not well until it ends. It
+  runs too after each change of the best block of the layers, every 30
+  seconds, and at once when a counter shows a lost message.
+- **The time of a transaction** is the node's (`getmempoolentry`), read
+  when the transaction joins, as with Bitcoin Core, and kept while the
+  transaction stays: a comparison after the node starts again keeps it
+  too, though the node may then give the transaction a later second
+  (seen on a regtest node). With Bitcoin Core the indexer reads the
+  whole mempool again at that connection, and takes the node's seconds.
+  haskoin-store times a transaction by its own clock when it hears of
+  it.
+
+What the indexer cannot know, and for how long. A transaction that left
+the node's mempool without a block stays in the mempool layer until the
+next comparison: 30 seconds at most. A lost message shows in the counter
+at the next message of its topic, which starts a whole comparison at
+once; a lost `hashblock` with no message after it waits for the next
+comparison.
+
+**Lost messages are normal operation.** The node keeps 1,000 messages at
+most for the indexer, the default of its ZeroMQ library, which Bitcoin
+Cash Node has no option for: on a busy day, each block of more
+transactions loses some. So a lost message does not make `/health`
+fail: the indexer is already up to 30 seconds behind the node on the
+transactions that leave its mempool with no message, and a gap adds
+less doubt than that, for the time of one comparison. The log says it
+once, at the first gap since the indexer connected to the node: that
+messages were lost, that the indexer compared its whole mempool, and
+that this is expected at each block of more than 1,000 transactions.
+`/health` fails while the first comparison of a connection runs, while
+the notifications are not heard, while the RPC fails, and when the node
+is past its date of expiry; a comparison after a gap that fails is a
+failure of the RPC.
+
+While the notifications are not heard, the indexer follows the node's
+files every 5 seconds and compares its mempool every 30 seconds. A node
+that does not publish both topics on one address is followed so, and the
+indexer says which lines of its `bitcoin.conf` to set: the address of
+the topic that it publishes, or port 28342 when it publishes neither,
+which no default of Bitcoin Core or of Bitcoin Cash Node uses.
+
+**A node past its date of expiry.** A release of Bitcoin Cash Node
+expires at the next upgrade of the network: on mainnet, 29.2.0 on
+2027-05-15 at 12:00 UTC (`software_expiration_time` of
+`getblockchaininfo`). From then it refuses every call of its RPC, with
+the error -100, until it is updated or started with `expire=0`. The
+indexer finds it at its next call, within 30 seconds, and then says so
+in its log and in `/health`, which fails: the
+mempool may lack transactions and miss blocks. It keeps its layers as
+they are and answers from them, follows neither the node's files nor
+its messages, and asks the node every 5 seconds until it answers, to
+compare its whole mempool then. Its log warns once a day from 30 days
+before the date, as the node's own log does. A node that is still
+loading (-28) is a node whose RPC does not answer yet, as with Bitcoin
+Core.
+
+Rejected:
+
+- **The whole mempool at each block**, as at a connection: the bytes of
+  every transaction for each block, where a list of ids costs 67 bytes a
+  transaction.
+- **`rawtx` instead of `hashtx`**: it saves one request for a new
+  transaction, but brings the bytes of every transaction of each block
+  again, and the second it came still needs `getmempoolentry`.
+- **`getrawtransaction` alone for each hint**: a whole block read from
+  the node's drive for each id of a block that the indexer does not have
+  yet.
+- **`hashds`**, the proofs of a double spend: they say that a conflict
+  was seen, not which transaction left.
+- **A comparison on a timer alone**: a block in conflict with the
+  mempool would leave the spent outputs of its conflicts in the mempool
+  layer until the next comparison. One after each block costs a list.
+- **Each topic on its own address**: two sockets give no order between
+  the messages of a block and its `hashblock`.
+
+Measured on 2026-12-06, with the indexer built for release on 4 cores.
+On the mainnet node of Bitcoin Cash, the list of a mempool of 206
+transactions was 13,835 bytes, read in 0.26 to 1.68 ms, and of 34
+transactions 2,311 bytes. On a regtest node of Bitcoin Cash Node 29.2.0
+with mempools of transactions of one input and one output, at a load of
+1.1 to 2.4:
+
+| Mempool | List | Read of the list (median of 10, 4 times) | Start, whole mempool read | Processor time of a comparison |
+|---------|------|------------------------------------------|---------------------------|--------------------------------|
+| 1,000 | 67,033 bytes | 0.24 to 0.38 ms | 0.6 s | 0.002 s |
+| 10,000 | 670,033 bytes | 1.49 to 1.90 ms | 0.6 s | 0.038 s |
+| 100,000 | 6,700,033 bytes | 26.9 to 28.1 ms | 3.8 s | 0.67 s |
+
+The processor time of a comparison is that of 300 seconds of the idle
+indexer, which compares 10 times, less that of an empty mempool (0.31
+s), divided by 10. At 100,000 transactions, 500 times the mempool of
+mainnet that day, the comparisons every 30 seconds take 2.2% of one
+core; at the size of mainnet, less than 1 ms each. A block of 10,000
+transactions of the mempool was followed 0.64 s after the node made it,
+and one of 10,000 that the indexer never saw 0.04 s after the node took
+it; of 100,000, 2.15 s and 0.33 s after, at a load of 3.9 to 5.0. Each
+of these blocks made the node drop messages, and the indexer compared
+its whole mempool: no call for each transaction. On regtest nodes of
+Bitcoin Cash Node, the indexer agreed with the node at the first check,
+0.02 to 0.1 s after a transaction came, a block, a reorganisation, a
+block that only left the chain, and a block of 600 transactions never
+seen; 0.33 s after
+messages were lost; 21.8 and 29.2 s after transactions were evicted or
+expired, with no message; and 2.4 s after the node started again. It
+found the node past its date of expiry 18.8 s after the date.
 
 ## The node that the indexer runs
 

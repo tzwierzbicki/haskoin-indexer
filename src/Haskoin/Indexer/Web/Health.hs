@@ -45,7 +45,9 @@
 --   says why and what to do. Without the messages, or while the mempool
 --   is read, the indexer lists fewer unconfirmed transactions than the
 --   node has, and haskoin-wallet would take one of its own that the
---   indexer does not list yet as one that the network forgot.
+--   indexer does not list yet as one that the network forgot. A warning
+--   is the sentence of the log without its last period, as haskoin-store
+--   writes its warnings: the text of the report puts one after each.
 --
 -- The report of the mempool says the same: one source, the node, while
 -- the indexer follows it; @syncing@ while its mempool is read, @synced@
@@ -66,6 +68,7 @@ where
 
 import Data.Text qualified as T
 import Data.Int (Int64)
+import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Follow.Node (NodeState (..), Stage (..), describeStage, pendingTxs)
@@ -129,11 +132,17 @@ healthOf limits network version now node tips =
                 _ -> MempoolUnknown
             },
       warnings =
-        [T.pack (describeStage node.stage) | not following]
-          <> ["The RPC of the node did not answer the last time that the indexer asked for its peers." | following, Nothing <- [node.facts]]
+        [warningOf (describeStage node.stage) | not following]
+          <> ["The RPC of the node did not answer the last time that the indexer asked for its peers" | following, Nothing <- [node.facts]]
     }
   where
     following = node.stage == Following
     blockTime = fromIntegral tips.blockTime
     ageOf :: Word64 -> Int64
     ageOf time = fromIntegral now - fromIntegral time
+
+-- | A warning of the report, from a sentence of the log: without its last
+-- period. A warning of haskoin-store has none, and the text of the report
+-- puts one after each ('Haskoin.Store.Data.healthText').
+warningOf :: String -> T.Text
+warningOf sentence = let text = T.pack sentence in fromMaybe text (T.stripSuffix "." text)
