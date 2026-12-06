@@ -989,6 +989,68 @@ static void check_address_key(void)
     }
 }
 
+/* The script field of an output with tokens: the byte ef, a category of
+ * 32 bytes, the rest of a token prefix, then a script that pays to a key
+ * hash. Gives its size. */
+static size_t token_field(uint8_t field[100], const uint8_t *rest, size_t rest_size)
+{
+    static const uint8_t key_hash[25] = {0x76, 0xa9, 20, [23] = 0x88, [24] = 0xac};
+    field[0] = 0xef;
+    memset(field + 1, 0x5a, HASH);
+    memcpy(field + 1 + HASH, rest, rest_size);
+    memcpy(field + 1 + HASH + rest_size, key_hash, sizeof key_hash);
+    return 1 + HASH + rest_size + sizeof key_hash;
+}
+
+/* The address key of script fields that start with a token prefix of each
+ * kind, whole and cut at every byte, each at the very end of its
+ * allocation: the kernel reads no byte past a field. Only a whole field
+ * on a network with tokens has a key, which is the key of the script
+ * after its prefix. */
+static void check_token_key(void)
+{
+    /* The rests of the prefixes of test/data/bch-regtest/README.md, after
+     * the byte ef and the category, each after its count: the last has
+     * an amount of 9 bytes */
+    static const uint8_t rests[][13] = {
+        {1, 0x22},
+        {3, 0x62, 0x01, 0xb0},
+        {5, 0x60, 0x03, 0xc0, 0xff, 0xee},
+        {4, 0x10, 0xfd, 0x58, 0x02},
+        {12, 0x71, 0x01, 0x01, 0xff, 0, 0, 0, 0, 1, 0, 0, 0},
+    };
+    for (size_t r = 0; r < sizeof rests / sizeof *rests; r++) {
+        uint8_t whole[100];
+        size_t size = token_field(whole, rests[r] + 1, rests[r][0]);
+        uint8_t plain[HASKOIN_INDEXER_SCAN_ADDRESS_KEY];
+        haskoin_indexer_scan_address_key(whole + size - 25, 25, 0, plain);
+        for (size_t cut = 0; cut <= size; cut++) {
+            uint8_t *field = exact(cut);
+            memcpy(field, whole, cut);
+            uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY];
+            int on_cash = haskoin_indexer_scan_address_key(
+                field, cut, HASKOIN_INDEXER_SCAN_SCRIPT32 | HASKOIN_INDEXER_SCAN_TOKENS, key);
+            int want = cut == size ? HASKOIN_INDEXER_SCAN_TOKEN_ADDRESS : HASKOIN_INDEXER_SCAN_NO_ADDRESS;
+            if (on_cash != want || (want != HASKOIN_INDEXER_SCAN_NO_ADDRESS && memcmp(key, plain, sizeof key) != 0))
+                fail("the address key of a script field with tokens", -1, r, cut);
+            if (haskoin_indexer_scan_address_key(field, cut, HASKOIN_INDEXER_SCAN_WITNESS, key) !=
+                HASKOIN_INDEXER_SCAN_NO_ADDRESS)
+                fail("an address key to a script that starts with ef on Bitcoin", -1, r, cut);
+            free(field);
+        }
+    }
+    /* A commitment whose length passes the end of the field by one byte */
+    uint8_t whole[100];
+    size_t size = token_field(whole, (const uint8_t[]){0x60, 28}, 2);
+    uint8_t *field = exact(size);
+    memcpy(field, whole, size);
+    uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY];
+    if (haskoin_indexer_scan_address_key(field, size, HASKOIN_INDEXER_SCAN_TOKENS, key) !=
+        HASKOIN_INDEXER_SCAN_NO_ADDRESS)
+        fail("an address key to a commitment longer than its field", -1, size, 0);
+    free(field);
+}
+
 int main(void)
 {
     size_t key_size, blocks = 0, txs = 0, with_undo = 0;
@@ -999,6 +1061,7 @@ int main(void)
     }
     check_unmask(key);
     check_address_key();
+    check_token_key();
 
     for (int file = 0; file < FILE_COUNT; file++) {
         char name[32];

@@ -2,7 +2,8 @@
  * A check of the totals of an index against Bitcoin Core, which shares no
  * code with the indexer: the unspent outputs that the index describes at
  * a height must be the set of unspent outputs that the node holds at that
- * height.
+ * height. It also checks an index of Bitcoin Cash against Bitcoin Cash
+ * Node: see "On Bitcoin Cash" below.
  *
  * A node with coinstatsindex=1 gives the totals of its set at a height:
  *
@@ -66,10 +67,35 @@
  *     program of version 0 (20 or 32 bytes) or 1 to 16 (2 to 40 bytes),
  *     each pushed by a direct push.
  *
- * Usage: totals_check BLOCKS INDEX [HEIGHT]
+ * On Bitcoin Cash, which the option --cash names:
  *
- *   BLOCKS  the blocks folder of the node: blk*.dat and xor.dat, read
- *           only. The undo files are not read.
+ *   - Bitcoin Cash Node writes the magic bytes of Bitcoin at the start of
+ *     each record of its block files (diskMagic of its chainparams.cpp,
+ *     v29.2.0): those of mainnet and of regtest are the ones of Bitcoin
+ *     Core, so the files do not tell the chain.
+ *   - Bitcoin Cash Node has no coinstatsindex: "bitcoin-cli
+ *     gettxoutsetinfo" gives the set at its best block only, so the index
+ *     must be built with that block as its best block, and only "txouts"
+ *     and "total_amount" compare. The node has no xor.dat.
+ *   - The script field of an output that holds tokens is a token prefix
+ *     (CashTokens), then the locking script. The prefix is read here as
+ *     haskoin-core reads it (Haskoin.Script.CashToken); Bitcoin Cash Node
+ *     reads it the same way (token::OutputData of src/primitives/token.h
+ *     of v29.2.0), and keeps a field whose prefix it cannot read whole as
+ *     its locking script (token::UnwrapScriptPubKey).
+ *   - What is unspendable is the locking script (CTxOut::scriptPubKey,
+ *     with the tokens apart): it starts with OP_RETURN, or is longer than
+ *     10,000 bytes.
+ *   - "Has an address" is the rule of haskoin-core on a network with
+ *     CashAddr: a key hash, a script hash of 20 bytes or of 32 bytes
+ *     (OP_HASH256 <32 bytes> OP_EQUAL), and no witness program; for an
+ *     output with tokens, the address of the locking script.
+ *
+ * Usage: totals_check [--cash] BLOCKS INDEX [HEIGHT]
+ *
+ *   --cash  the node is Bitcoin Cash Node: see "On Bitcoin Cash"
+ *   BLOCKS  the blocks folder of the node: blk*.dat and xor.dat, if the
+ *           node writes one, read only. The undo files are not read.
  *   INDEX   a folder of the index with its manifest
  *   HEIGHT  the height of the check, the height of the manifest when left
  *           out. The address file is summed only at that height, and only
@@ -304,6 +330,8 @@ static int file_count;
 static uint8_t xor_key[8];
 static uint8_t magic[4];
 static uint64_t halving_interval;
+/* whether the node is Bitcoin Cash Node (--cash): see the header */
+static int cash;
 
 static void block_path(int number, char *out, size_t size)
 {
@@ -335,7 +363,10 @@ static void unmask(uint8_t *bytes, size_t size, uint64_t offset)
 
 /* The key of xor.dat, the count of the block files, and the network from
  * the magic bytes of the first record: its subsidy halves every 150
- * blocks on regtest, every 210,000 elsewhere. */
+ * blocks on regtest, every 210,000 elsewhere, on Bitcoin as on Bitcoin
+ * Cash. Bitcoin Cash Node writes those of Bitcoin on mainnet and on
+ * regtest, and cd22a792 on its testnet4 (diskMagic of its
+ * chainparams.cpp, v29.2.0). */
 static const char *open_blocks_folder(void)
 {
     char path[4096];
@@ -372,13 +403,14 @@ static const char *open_blocks_folder(void)
         {{0x1c, 0x16, 0x3f, 0x28}, "testnet4", 210000},
         {{0x0a, 0x03, 0xcf, 0x40}, "signet", 210000},
         {{0xfa, 0xbf, 0xb5, 0xda}, "regtest", 150},
+        {{0xcd, 0x22, 0xa7, 0x92}, "testnet4 of Bitcoin Cash", 210000},
     };
     for (size_t i = 0; i < sizeof networks / sizeof networks[0]; i++)
         if (memcmp(magic, networks[i].magic, 4) == 0) {
             halving_interval = networks[i].halving;
             return networks[i].name;
         }
-    die("the magic bytes of no network of Bitcoin Core", path);
+    die("the magic bytes of no network of Bitcoin Core or of Bitcoin Cash Node", path);
     return NULL;
 }
 
@@ -592,6 +624,7 @@ struct sums {
     uint64_t unspent_value;
     uint64_t addressed; /* of those, the outputs with an address */
     uint64_t addressed_value;
+    uint64_t tokens; /* of those, the outputs that hold tokens */
 };
 
 struct block {
@@ -626,7 +659,7 @@ struct seen {
 };
 
 /* Whether a script has an address for haskoin-core on a network with
- * SegWit: see the header. */
+ * SegWit, or on Bitcoin Cash: see the header. */
 static int has_address(const uint8_t *s, uint64_t n)
 {
     /* OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG */
@@ -635,10 +668,58 @@ static int has_address(const uint8_t *s, uint64_t n)
     /* OP_HASH160 <20 bytes> OP_EQUAL */
     if (n == 23 && s[0] == 0xa9 && s[1] == 20 && s[22] == 0x87)
         return 1;
+    /* OP_HASH256 <32 bytes> OP_EQUAL, on Bitcoin Cash */
+    if (cash)
+        return n == 35 && s[0] == 0xaa && s[1] == 32 && s[34] == 0x87;
     /* OP_0 <20 or 32 bytes>, or OP_1 to OP_16 <2 to 40 bytes> */
     if (n >= 4 && n <= 42 && s[1] == n - 2)
         return (s[0] == 0x00 && (n == 22 || n == 34)) || (s[0] >= 0x51 && s[0] <= 0x60);
     return 0;
+}
+
+/* A compact size of a token prefix at "*at", in its shortest form, of
+ * any size: 0 when it is not, else 1, with "*at" past it. */
+static int token_number(const uint8_t *s, uint64_t n, uint64_t *at, uint64_t *number)
+{
+    if (*at >= n)
+        return 0;
+    uint8_t first = s[(*at)++];
+    uint64_t width = first == 0xfd ? 2 : first == 0xfe ? 4 : first == 0xff ? 8 : 0;
+    *number = first;
+    if (width == 0)
+        return 1;
+    if (n - *at < width)
+        return 0;
+    *number = 0;
+    for (uint64_t i = 0; i < width; i++)
+        *number |= (uint64_t)s[*at + i] << (8 * i);
+    *at += width;
+    return *number >= (width == 2 ? 0xfd : width == 4 ? 0x10000 : 0x100000000);
+}
+
+/* The size of the token prefix of a script field of Bitcoin Cash, or 0
+ * for a field with none that can be read whole: the byte ef, the
+ * category of 32 bytes, the flags, then a commitment and an amount when
+ * the flags say so. Flags: 0x80 reserved, 0x40 a commitment, 0x20 an NFT,
+ * 0x10 an amount, and the capability of the NFT below, at most 2; a
+ * commitment and a capability only with an NFT. */
+static uint64_t token_prefix(const uint8_t *s, uint64_t n)
+{
+    uint64_t at = 34, number;
+    if (n < at || s[0] != 0xef)
+        return 0;
+    uint8_t flags = s[33];
+    int nft = (flags & 0x20) != 0;
+    if ((flags & 0x80) || !(nft || (flags & 0x10)) || (flags & 0x0f) > 2 || (!nft && (flags & 0x4f)))
+        return 0;
+    if (flags & 0x40) {
+        if (!token_number(s, n, &at, &number) || number == 0 || number > n - at)
+            return 0;
+        at += number;
+    }
+    if ((flags & 0x10) && (!token_number(s, n, &at, &number) || number == 0 || number >> 63))
+        return 0;
+    return at;
 }
 
 static void count_output(struct block *b, int coinbase, uint32_t first, uint32_t tx, uint64_t number, uint64_t value,
@@ -653,6 +734,10 @@ static void count_output(struct block *b, int coinbase, uint32_t first, uint32_t
         seen->unsettled++;
         spender = NO_SPENDER;
     }
+    /* The locking script of an output with tokens is after its prefix */
+    uint64_t prefix = cash ? token_prefix(script, size) : 0;
+    script += prefix;
+    size -= prefix;
     int unspendable = (size > 0 && script[0] == 0x6a) || size > 10000;
     struct sums *s = coinbase ? &b->coinbase : &b->others;
     b->output_value += value;
@@ -680,6 +765,7 @@ static void count_output(struct block *b, int coinbase, uint32_t first, uint32_t
         return;
     s->unspent++;
     s->unspent_value += value;
+    s->tokens += prefix > 0;
     if (has_address(script, size)) {
         s->addressed++;
         s->addressed_value += value;
@@ -991,7 +1077,7 @@ static uint8_t *replaced_coinbases(void)
 struct totals {
     uint64_t txouts, amount, genesis, bip30, scripts, subsidies;
     int64_t unclaimed;
-    uint64_t addressed, addressed_value, unspendables;
+    uint64_t addressed, addressed_value, unspendables, tokens;
     /* the block at HEIGHT alone */
     int64_t tip_unclaimed;
     uint64_t tip_genesis, tip_bip30, tip_scripts;
@@ -1005,6 +1091,7 @@ static void add_sums(struct totals *t, const struct sums *s)
     t->unspendables += s->unspendables;
     t->addressed += s->addressed;
     t->addressed_value += s->addressed_value;
+    t->tokens += s->tokens;
 }
 
 static struct totals total(const uint8_t *replaced)
@@ -1123,8 +1210,13 @@ static struct address_sums sum_address_file(const char *index, const struct mani
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--cash") == 0) {
+        cash = 1;
+        argc--;
+        argv++;
+    }
     if (argc < 3 || argc > 4) {
-        fprintf(stderr, "usage: totals_check BLOCKS INDEX [HEIGHT]\n");
+        fprintf(stderr, "usage: totals_check [--cash] BLOCKS INDEX [HEIGHT]\n");
         return 2;
     }
     blocks_folder = argv[1];
@@ -1148,7 +1240,7 @@ int main(int argc, char **argv)
     uint64_t twice = 0;
     for (size_t h = 0; h <= m.height; h++)
         twice += headers[chain[h]].places > 1;
-    printf("network: %s, a subsidy that halves every %" PRIu64 " blocks\n", network, halving_interval);
+    printf("network: %s%s, a subsidy that halves every %" PRIu64 " blocks\n", network, cash ? ", Bitcoin Cash Node" : "", halving_interval);
     printf("map: %d block files, %zu records, the chain of the manifest has %" PRIu64
            " blocks, %" PRIu64 " of them in more than one record, in %.1f s\n",
            file_count, header_count, m.height + 1, twice, seconds() - start);
@@ -1189,6 +1281,8 @@ int main(int argc, char **argv)
            btc((int64_t)t.addressed_value, a));
     printf("set: %" PRIu64 " unspent outputs with no address, %s BTC\n", t.txouts - t.addressed,
            btc((int64_t)(t.amount - t.addressed_value), a));
+    if (cash)
+        printf("set: %" PRIu64 " unspent outputs that hold tokens\n", t.tokens);
     uint64_t unspendable = t.genesis + t.bip30 + t.scripts + (uint64_t)t.unclaimed;
     printf("set: the subsidies of all the blocks, %s BTC, less the amount and the unspendable amount: %s\n",
            btc((int64_t)t.subsidies, a), btc((int64_t)(t.subsidies - t.amount - unspendable), b));

@@ -115,6 +115,7 @@ import Haskoin.Indexer.Files.Address.Build (fundingSize, historySize, unspentMar
 import Haskoin.Indexer.Files.Address.Record (directoryEntrySize, historyBlockCount, historyBlockLength, maxStartSize, outputSize)
 import Haskoin.Indexer.Files.Vlq (pokeVlq, vlqSize)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
+import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | The sorted records of a bucket, in memory that the collector does
@@ -340,7 +341,7 @@ sumFundings fundings from to sums = go from 0 0 0 0 True
           -- as the two do
           !place <- fromBig64 <$> peekByteOff fundings (fundingSize * rank + addressKeySize)
           !marked <- fromBig64 <$> peekByteOff fundings (fundingSize * rank + amountAt)
-          let amount = marked .&. (unspentMark - 1)
+          let amount = withoutMark (marked .&. (unspentMark - 1))
               rises = rising && (rank == from || place > before)
           if marked >= unspentMark
             then go (rank + 1) (paid + amount) (held + amount) (outputs + 1) place rises

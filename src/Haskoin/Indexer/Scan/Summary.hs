@@ -53,7 +53,8 @@
 --   bytes;
 -- * a spent output with an address: its address key, the number of its
 --   transaction, its position in its block, its amount and the number of
---   its spender, 32 bytes.
+--   its spender, 32 bytes. Its amount has the mark of the tokens that its
+--   funding record has ("Haskoin.Indexer.Scan.Tokens").
 --
 -- The places of the transactions, their whole ids and the groups of undo
 -- entries are kept as the first build writes them to their flat files: a
@@ -103,11 +104,12 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry, blockEntry)
 import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Files.Txids (encodeTxid)
 import Haskoin.Indexer.Kernel.Scan (BlockPlace (..), ScanError (..))
-import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, BlockJob (..), UndoPlace (..), addressKey, scanBlockRecords)
+import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, BlockJob (..), UndoPlace (..), outputKey, scanBlockRecords)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.UndoFiles (StoredOutput (..), StoredScript (..), checksumSize, decodeStored, restoreScript)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), HistoryRecord (..), SpendRecord (..), TxPlace (..), UndoGroup, WholeId)
+import Haskoin.Indexer.Scan.Tokens (marked)
 import Text.Printf (printf)
 
 -- | A block of the chain, as its summary needs it beside its bytes: its
@@ -147,7 +149,10 @@ data Scanned = Scanned
 -- | What the undo data says of an output that an input spends, beside
 -- what its spend record holds.
 data SpentOutput = SpentOutput
-  { amount :: !Word64,
+  { -- | its amount, in satoshis, with the mark of
+    -- 'Haskoin.Indexer.Scan.Tokens.tokenMark' when it holds tokens and
+    -- has an address: the amount of its funding record
+    amount :: !Word64,
     -- | its address key, or 'Nothing' for a script that has no address
     key :: !(Maybe AddressKey)
   }
@@ -182,12 +187,14 @@ scanSummary kinds groupSize at bytes undo = do
           merkleRoot = at.header.merkle
         }
     refused failure = printf "the scan refuses the block: %s at byte %d" (show failure.refusal) failure.offset
+    spentOutput output = case keyOf output.script of
+      Just (key, tokens) -> SpentOutput {amount = marked tokens output.amount, key = Just key}
+      Nothing -> SpentOutput {amount = output.amount, key = Nothing}
     -- A script in the form of a public key has no address, and is not
     -- built again: that costs a square root on the curve
-    spentOutput output = SpentOutput {amount = output.amount, key = keyOf output.script}
     keyOf = \case
       PublicKeyForm _ _ -> Nothing
-      script -> either (const Nothing) (addressKey kinds) (restoreScript script)
+      script -> either (const Nothing) (outputKey kinds) (restoreScript script)
 
 -- | The bytes of a transaction of the block, by its position, and the
 -- count of its outputs: from its place to the place of the next one.
@@ -302,6 +309,7 @@ data Spent = Spent
     tx :: !Word32,
     -- | its position among the outputs of its block
     position :: !Word32,
+    -- | its amount, with the mark of the tokens, as in its funding record
     amount :: !Word64,
     -- | the number of the transaction that spends it
     spender :: !Word32

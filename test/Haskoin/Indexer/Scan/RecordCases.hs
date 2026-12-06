@@ -19,7 +19,9 @@ module Haskoin.Indexer.Scan.RecordCases
     RecordScanner,
     recordGroupSize,
     recordsAgainstTheNode,
+    tokensAgainstTheNode,
     loadAsked,
+    loadAskedFrom,
     askedAt,
     referenceRecords,
     kernelRecords,
@@ -305,6 +307,67 @@ numbered asked node = zip [fromIntegral asked.firstNumber ..] node.transactions
 idPrefix :: Text -> IdPrefix
 idPrefix = IdPrefix . toShort . BS.take 8 . BS.reverse . hex
 
+-- | The cases of the tokens of the Bitcoin Cash regtest data, for one
+-- scanner on its network. @test\/data\/bch-regtest\/README.md@ says
+-- where each case is. The node gives the kind of each locking script,
+-- after the token prefix of the field when it holds tokens: a key hash
+-- and a script hash of 20 or 32 bytes have an address, and no other kind.
+tokensAgainstTheNode :: RecordScanner -> Spec
+tokensAgainstTheNode scan = do
+  describe "on each of the 134 blocks of the Bitcoin Cash regtest node that are, or were, in the chain" $ do
+    it "gives a funding record to each output whose locking script pays to a key hash or to a script hash, with tokens or without, and to no other, with the key of the locking script, and with the mark of bit 62 in the amount of an output that holds tokens" $
+      everyCashBlock scan $ \node asked scanned ->
+        VS.toList scanned.fundings
+          `shouldBe` [ FundingRecord (keyOf output.script) number position (maybe output.amount (const (output.amount + tokenMark)) output.tokenPrefix)
+                     | (position, (number, output)) <- zip [0 ..] [(number, output) | (number, tx) <- numbered asked node, output <- tx.outputs],
+                       hasAddress output.kind
+                     ]
+    it "gives a history record with the key of the locking script to each input that spends an output whose locking script pays to a key hash or to a script hash, with tokens or without, and to no other" $ do
+      outputs <- loadOutputsFrom cashRegtest
+      everyCashBlock scan $ \node asked scanned ->
+        VS.toList scanned.histories
+          `shouldBe` [ HistoryRecord (keyOf spent.script) number
+                     | (number, tx) <- numbered asked node,
+                       NodeInput {txid = Just txid, vout = Just vout} <- tx.inputs,
+                       let spent = outputs Map.! (txid, vout),
+                       hasAddress spent.kind
+                     ]
+  describe "on the cases of the tokens" $ do
+    it "gives tx 1 of block 111, transaction 112, a marked funding record for its output of 1 token on a key hash, one for its change, and none for the fields ef00 and ef, nor for the forms of witness programs" $ do
+      -- Block 111 has 111 blocks of one transaction below it. Its
+      -- coinbase has one output, so output N of tx 1 is at position N + 1.
+      -- Output 2 holds 1,000 satoshis and the token, output 7 is the
+      -- change, and both pay to the key hash 78b86310...40bfee10.
+      Just scanned <- scan . snd . (!! 111) <$> loadAskedFrom cashRegtest
+      [funding | funding <- VS.toList scanned.fundings, funding.tx == 112]
+        `shouldBe` [ -- 1,000 + 2^62 = 1,000 + 4,611,686,018,427,387,904
+                     FundingRecord "3d66ea2c9b71fd4d3261e519" 112 3 4611686018427388904,
+                     FundingRecord "3d66ea2c9b71fd4d3261e519" 112 8 14999984000
+                   ]
+    it "gives block 118 the history records of the locking scripts of the outputs of tokens that it spends, on key hashes, on a script hash and on P2SH32 scripts, and none for the one on OP_TRUE" $ do
+      -- Transactions 134 to 139. Every input of the block spends an
+      -- output of tokens but input 1 of tx 1, transaction 134, which
+      -- spends 199.9999 coins on the key hash 78b86310.... Tx 1 and input
+      -- 1 of tx 6 spend the P2SH32 script aa20 2e279821...; the other key
+      -- hash is ca8060...; tx 3 spends the script hash 3471010f..., and
+      -- tx 5, transaction 138, the token output on OP_TRUE.
+      Just scanned <- scan . snd . (!! 118) <$> loadAskedFrom cashRegtest
+      VS.toList scanned.histories
+        `shouldBe` [ HistoryRecord "d909e191c98289c31abffe9e" 134,
+                     HistoryRecord "3d66ea2c9b71fd4d3261e519" 134,
+                     HistoryRecord "68e77f5f0b3aefde76765c92" 135,
+                     HistoryRecord "669266d265776f1553da8f72" 136,
+                     HistoryRecord "3d66ea2c9b71fd4d3261e519" 137,
+                     HistoryRecord "68e77f5f0b3aefde76765c92" 137,
+                     HistoryRecord "3d66ea2c9b71fd4d3261e519" 139,
+                     HistoryRecord "d909e191c98289c31abffe9e" 139
+                   ]
+  where
+    hasAddress kind = kind `elem` ["pubkeyhash", "scripthash"]
+    -- The mark of an output with tokens in the amount of its funding
+    -- record: bit 62, 2^62
+    tokenMark = 4611686018427387904
+
 -- | The address key of a script from its hex: the first 12 bytes of its
 -- SHA-256 by crypton, which shows a digest as its hex.
 keyOf :: Text -> AddressKey
@@ -313,8 +376,12 @@ keyOf script = fromString (take 24 (show (hashWith SHA256 (hex script))))
 -- | Every output of the blocks of @chain.json@ and of @stale.json@, by
 -- the id of its transaction and its index.
 loadOutputs :: IO (Map (Text, Int) NodeOutput)
-loadOutputs = do
-  described <- loadChainAndStale
+loadOutputs = loadOutputsFrom bitcoinRegtest
+
+-- | 'loadOutputs' of the data of a node.
+loadOutputsFrom :: Fixture -> IO (Map (Text, Int) NodeOutput)
+loadOutputsFrom fixture = do
+  described <- loadChainAndStaleFrom fixture
   pure (Map.fromList [((tx.txid, index), output) | node <- described, tx <- node.transactions, (index, output) <- zip [0 ..] tx.outputs])
 
 -- | What a scan is asked for each block of the main chain, and for each
@@ -324,11 +391,15 @@ loadOutputs = do
 -- The number of the first transaction of a block is the count of the
 -- transactions of the main chain below its height.
 loadAsked :: IO [(NodeBlock, Asked)]
-loadAsked = do
-  chain <- loadChain
-  stale <- loadStale
-  blocks <- loadBlocks
-  undo <- loadUndoRecords
+loadAsked = loadAskedFrom bitcoinRegtest
+
+-- | 'loadAsked' of the data of a node.
+loadAskedFrom :: Fixture -> IO [(NodeBlock, Asked)]
+loadAskedFrom fixture = do
+  chain <- loadChainFrom fixture
+  stale <- loadStaleFrom fixture
+  blocks <- loadBlocksFrom fixture
+  undo <- loadUndoRecordsFrom fixture
   let firstTxs = scanl (+) 0 (map (.txCount) chain)
       asked node =
         Asked
@@ -352,9 +423,18 @@ askedAt height = do
 -- | Runs a check on each block of 'loadAsked': what the node says of the
 -- block, what the scan is asked, and its records.
 everyBlock :: RecordScanner -> (NodeBlock -> Asked -> BlockRecords -> Expectation) -> Expectation
-everyBlock scan check = do
-  asked <- loadAsked
-  length asked `shouldBe` 247
+everyBlock = everyBlockOf bitcoinRegtest 247
+
+-- | 'everyBlock' on the Bitcoin Cash regtest data: the 131 blocks of its
+-- chain and the 3 stale blocks that the node connected.
+everyCashBlock :: RecordScanner -> (NodeBlock -> Asked -> BlockRecords -> Expectation) -> Expectation
+everyCashBlock = everyBlockOf cashRegtest 134
+
+-- | 'everyBlock' on the data of a node, which has so many blocks to scan.
+everyBlockOf :: Fixture -> Int -> RecordScanner -> (NodeBlock -> Asked -> BlockRecords -> Expectation) -> Expectation
+everyBlockOf fixture count scan check = do
+  asked <- loadAskedFrom fixture
+  length asked `shouldBe` count
   forM_ asked $ \(node, one) ->
     case scan one of
       Just scanned -> check node one scanned

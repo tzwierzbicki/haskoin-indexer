@@ -55,6 +55,7 @@ import Data.Word (Word32)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), decodeRecord, encodeRecord, recordSizeAt)
 import Haskoin.Indexer.Files.Sorted (Edit (..), editPart)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
+import Haskoin.Indexer.Scan.Tokens (withoutMark)
 
 -- | What the blocks of a fold change for one address.
 data Changes = Changes
@@ -96,7 +97,7 @@ changedData :: Word32 -> Maybe AddressData -> Changes -> AddressData
 changedData first before changes =
   AddressData
     { key = changes.key,
-      received = maybe 0 (\old -> old.received) before + sum [output.amount | output <- changes.funded],
+      received = maybe 0 (\old -> old.received) before + sum [withoutMark output.amount | output <- changes.funded],
       history = VU.fromList (Set.toDescList (Set.fromList (map (\output -> output.tx) changes.funded <> map snd changes.spent))) <> maybe VU.empty (\old -> old.history) before,
       unspent = VU.fromList (newestFirst [output | output <- changes.funded, Set.notMember (point output) gone] <> [output | output <- unspentBefore, Set.notMember (point output) gone]),
       spent = VU.fromList (newestFirst (maybe [] (\old -> VU.toList old.spent) before <> [output | output <- spentBefore, Set.notMember (point output) unspentPoints]))

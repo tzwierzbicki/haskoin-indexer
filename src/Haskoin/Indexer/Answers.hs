@@ -109,6 +109,7 @@ import Haskoin.Indexer.Layers.Mempool qualified as Mempool
 import Haskoin.Indexer.Layers.Tip (Below (..), Tip, tipBelow, tipFundings, tipSpent)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, scriptKey)
 import Haskoin.Indexer.Scan.Summary (Spent (..))
+import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Addresses
 import Haskoin.Indexer.Settled.Blocks (TxList (..), blockData, blockTxs)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
@@ -213,8 +214,8 @@ balances layers = runLookup . inParallel layers.settled (\address -> withMempool
         Just key -> do
           records <- findRecords layers.settled key
           (,tipAddress layers.tip key) <$> orDefect AddressFile (settledTotals records)
-      let gained = sum [output.amount | output <- atTip.funded]
-          lost = sum [spent.amount | spent <- atTip.spent]
+      let gained = sum [withoutMark output.amount | output <- atTip.funded]
+          lost = sum [withoutMark spent.amount | spent <- atTip.spent]
           made = fromIntegral (length atTip.funded)
           gone = fromIntegral (length atTip.spent)
           txs = Set.size (Set.fromList (map (\output -> output.tx) atTip.funded <> map (\spent -> spent.spender) atTip.spent))

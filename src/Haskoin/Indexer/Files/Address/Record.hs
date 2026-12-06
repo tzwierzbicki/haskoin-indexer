@@ -61,6 +61,10 @@
 -- An __unspent output__ is 16 bytes: the number of its transaction (4),
 -- its position among the outputs of its block (4), and its amount (8).
 -- These are the last 16 bytes of the funding record of the first build.
+-- On Bitcoin Cash, the amount of an output that holds tokens has bit 62
+-- set, the mark of "Haskoin.Indexer.Scan.Tokens"; every sum of the
+-- record, the balance and the total received among them, is in satoshis,
+-- without the mark.
 -- The position gives the output number, for the file of spenders, with
 -- the table of blocks alone, and the index of the output in its
 -- transaction with the record of the transaction
@@ -165,6 +169,7 @@ module Haskoin.Indexer.Files.Address.Record
     outputSize,
     decodeOutputs,
     outputAt,
+    sumOf,
 
     -- * The history
     historyBlockLength,
@@ -206,6 +211,7 @@ import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
 import Foreign.Storable (pokeByteOff)
 import Haskoin.Indexer.Files.Vlq (pokeVlq, vlqAt, vlqSize)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
+import Haskoin.Indexer.Scan.Tokens (withoutMark)
 
 -- $unboxed
 -- An t'Output' can be an element of a vector of "Data.Vector.Unboxed":
@@ -373,9 +379,10 @@ pairwise ordered list = go 1
 before :: Output -> Output -> Bool
 before a b = a.tx > b.tx || (a.tx == b.tx && a.position < b.position)
 
--- | The sum of the amounts of outputs.
+-- | The sum of the amounts of outputs, in satoshis: without the mark of
+-- the outputs that hold tokens ("Haskoin.Indexer.Scan.Tokens").
 sumOf :: VU.Vector Output -> Word64
-sumOf = VU.foldl' (\total output -> total + output.amount) 0
+sumOf = VU.foldl' (\total output -> total + withoutMark output.amount) 0
 
 -- | A base record whose lists are each in two parts: the newest entries
 -- as values, and the older entries as the bytes of a record, which are

@@ -53,9 +53,11 @@
 -- and the networks do not have the same kinds of address: an
 -- t'AddressKinds' says which. The kernel must answer as haskoin-core does:
 -- 'Haskoin.Indexer.Scan.AddressKey.addressKey' is the definition, and a
--- test compares the two on scripts of every kind. One case is not
--- written: on Bitcoin Cash, the script field of an output that holds
--- tokens starts with a token prefix, and the kernel gives it no address.
+-- test compares the two on scripts of every kind. On Bitcoin Cash, the
+-- script field of an output that holds tokens starts with a token
+-- prefix: the kernel reads the prefix, gives the field the key of the
+-- script after it, and marks the amount of its funding record
+-- ("Haskoin.Indexer.Scan.Tokens").
 --
 -- == The foreign calls
 --
@@ -70,6 +72,7 @@ module Haskoin.Indexer.Kernel.ScanRecords
     AddressKinds,
     addressKinds,
     addressKey,
+    outputKey,
 
     -- * The blocks to scan
     BlockJob (..),
@@ -108,6 +111,7 @@ import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Indexer.Kernel.Scan (BlockPlace (..), KernelBlock (..), KernelPlace (..), Refusal (..), ScanError (..), kernelPlace, scanError)
+import Haskoin.Indexer.Networks (hasTokens)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.BuildRecord
 import Haskoin.Indexer.Scan.Record (pokeHash)
@@ -122,27 +126,35 @@ newtype AddressKinds = AddressKinds Word32
 
 -- | The kinds of address of a network, as haskoin-core decides them: a
 -- witness program has an address on a network with a Bech32 prefix, and
--- a script hash of 256 bits on a network with a CashAddr prefix.
+-- a script hash of 256 bits and a script field with tokens on a network
+-- with a CashAddr prefix ('hasTokens').
 addressKinds :: Network -> AddressKinds
-addressKinds network = AddressKinds (kind 1 network.bech32Prefix .|. kind 2 network.cashAddrPrefix)
+addressKinds network = AddressKinds (kind 1 (isJust network.bech32Prefix) .|. kind 2 (isJust network.cashAddrPrefix) .|. kind 4 (hasTokens network))
   where
-    kind bit prefix = if isJust prefix then bit else 0
+    kind bit on = if on then bit else 0
 
 -- | The address key of an output script, as the kernel computes it for
 -- each output that it scans: the first 12 bytes of the SHA-256 of the
--- script, or 'Nothing' for a script that has no address.
+-- script of its address, or 'Nothing' for a script that has no address.
 --
 -- It is here for the tests, which compare it with
 -- 'Haskoin.Indexer.Scan.AddressKey.addressKey', and for a caller that
 -- has many scripts. One call of the kernel for one script is not what a
 -- kernel is for.
 addressKey :: AddressKinds -> ByteString -> Maybe AddressKey
-addressKey (AddressKinds kinds) script = unsafePerformIO $
+addressKey kinds = fmap fst . outputKey kinds
+
+-- | The address key of an output script, as 'addressKey' gives it, and
+-- whether the script holds tokens: its key is then the key of the script
+-- after the token prefix, and the record of the output carries the mark
+-- of "Haskoin.Indexer.Scan.Tokens".
+outputKey :: AddressKinds -> ByteString -> Maybe (AddressKey, Bool)
+outputKey (AddressKinds kinds) script = unsafePerformIO $
   unsafeUseAsCStringLen script $ \(bytes, size) ->
     allocaBytes addressKeySize $ \key -> do
       found <- c_addressKey (castPtr bytes) (fromIntegral size) kinds key
       if found /= 0
-        then Just . AddressKey <$> SBS.packCStringLen (castPtr key, addressKeySize)
+        then Just . (,found == 2) . AddressKey <$> SBS.packCStringLen (castPtr key, addressKeySize)
         else pure Nothing
 
 -- | A block to scan with its undo record. All of it comes from the map of
@@ -511,6 +523,6 @@ foreign import ccall unsafe "haskoin_indexer_scan_room"
   c_room :: Word32 -> Ptr CSize -> IO ()
 
 -- | @haskoin_indexer_scan_address_key@: writes the address key of a
--- script and gives 1, or gives 0.
+-- script and gives 1, or 2 when the script holds tokens, or gives 0.
 foreign import ccall unsafe "haskoin_indexer_scan_address_key"
   c_addressKey :: Ptr Word8 -> CSize -> Word32 -> Ptr Word8 -> IO CInt

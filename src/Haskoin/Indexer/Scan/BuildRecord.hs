@@ -256,7 +256,9 @@ data FundingRecord = FundingRecord
     -- the output is this position less the one of the first output of its
     -- transaction, which its t'TxPlace' holds.
     position :: !Word32,
-    -- | the amount, in satoshis
+    -- | the amount, in satoshis, with the mark of
+    -- 'Haskoin.Indexer.Scan.Tokens.tokenMark' when the output holds
+    -- tokens
     amount :: !Word64
   }
   deriving (Eq, Show)

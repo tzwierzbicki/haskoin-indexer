@@ -295,13 +295,92 @@ static void key_of(const uint8_t *script, size_t size, uint8_t key[ADDRESS_KEY])
     memcpy(key, digest, ADDRESS_KEY);
 }
 
+/* The byte that starts the token prefix of a script field. */
+#define TOKEN_PREFIX 0xef
+
+/* The flags of a token prefix: a reserved bit, a commitment, a
+ * non-fungible token, a fungible amount, and the capability of the
+ * non-fungible token in the low four bits. */
+#define TOKEN_RESERVED 0x80
+#define TOKEN_COMMITMENT 0x40
+#define TOKEN_NFT 0x20
+#define TOKEN_AMOUNT 0x10
+#define TOKEN_CAPABILITY 0x0f
+
+/* The most fungible tokens that an output can hold: 2^63 - 1. */
+#define TOKEN_MOST 0x7fffffffffffffffu
+
+/*
+ * A compact size at "*at" of a token prefix, in its shortest form, as
+ * VarInt of haskoin-core reads it: no bound but 64 bits. Gives 0 when the
+ * bytes are cut short or the number is not in its shortest form, else
+ * moves "*at" past it and gives 1.
+ */
+static int token_size(const uint8_t *field, size_t size, size_t *at, uint64_t *number)
+{
+    if (*at >= size)
+        return 0;
+    uint8_t first = field[(*at)++];
+    unsigned width = first == 0xfd ? 2 : first == 0xfe ? 4 : first == 0xff ? 8 : 0;
+    if (width == 0) {
+        *number = first;
+        return 1;
+    }
+    if (size - *at < width)
+        return 0;
+    *number = little_endian(field + *at, width);
+    *at += width;
+    return *number >= (width == 2 ? 0xfd : width == 4 ? 0x10000 : 0x100000000);
+}
+
+/*
+ * The bytes of the token prefix at the start of a script field that
+ * starts with TOKEN_PREFIX, or 0 when it is not a valid prefix: the
+ * header says what is valid. The checks are those of haskoin-core, whose
+ * order does not change which fields pass.
+ */
+static size_t token_prefix_size(const uint8_t *field, size_t size)
+{
+    /* the byte ef, the category and the flags */
+    size_t at = 1 + HASH + 1;
+    if (size < at)
+        return 0;
+    uint8_t flags = field[HASH + 1];
+    unsigned capability = flags & TOKEN_CAPABILITY;
+    int nft = (flags & TOKEN_NFT) != 0;
+    if ((flags & TOKEN_RESERVED) || !(nft || (flags & TOKEN_AMOUNT)) || capability > 2 ||
+        (!nft && (capability != 0 || (flags & TOKEN_COMMITMENT))))
+        return 0;
+    uint64_t number;
+    if (flags & TOKEN_COMMITMENT) {
+        if (!token_size(field, size, &at, &number) || number == 0 || number > size - at)
+            return 0;
+        at += number;
+    }
+    if (flags & TOKEN_AMOUNT) {
+        if (!token_size(field, size, &at, &number) || number == 0 || number > TOKEN_MOST)
+            return 0;
+    }
+    return at;
+}
+
 int haskoin_indexer_scan_address_key(const uint8_t *script, size_t size,
                                      uint32_t kinds, uint8_t key[ADDRESS_KEY])
 {
-    if (!has_address(script, size, kinds))
-        return 0;
-    key_of(script, size, key);
-    return 1;
+    if (has_address(script, size, kinds)) {
+        key_of(script, size, key);
+        return HASKOIN_INDEXER_SCAN_PLAIN_ADDRESS;
+    }
+    /* Only a script with no address of its own pays for this test: no
+     * script that starts with ef has one */
+    if ((kinds & HASKOIN_INDEXER_SCAN_TOKENS) && size > 0 && script[0] == TOKEN_PREFIX) {
+        size_t prefix = token_prefix_size(script, size);
+        if (prefix > 0 && has_address(script + prefix, size - prefix, kinds)) {
+            key_of(script + prefix, size - prefix, key);
+            return HASKOIN_INDEXER_SCAN_TOKEN_ADDRESS;
+        }
+    }
+    return HASKOIN_INDEXER_SCAN_NO_ADDRESS;
 }
 
 /* ---- The undo data ---- */
@@ -401,7 +480,8 @@ static int read_spent_script(struct cursor *c, uint32_t kinds,
     default:
         bytes = take(c, form - 6);
         return bytes != NULL &&
-               haskoin_indexer_scan_address_key(bytes, form - 6, kinds, key);
+               haskoin_indexer_scan_address_key(bytes, form - 6, kinds, key) !=
+                   HASKOIN_INDEXER_SCAN_NO_ADDRESS;
     }
 }
 
@@ -504,17 +584,20 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint, uint32_t inpu
 }
 
 /* Writes the funding record of output "index" of the transaction at the
- * cursor, when its script has an address. The position of the output in
- * its block fits in 32 bits, as the count of the outputs of a block
- * does. */
+ * cursor, when its script has an address, with the mark of the tokens in
+ * its amount when it holds tokens. The position of the output in its
+ * block fits in 32 bits, as the count of the outputs of a block does. */
 static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
                          uint64_t amount, const uint8_t *script, uint32_t size)
 {
     struct haskoin_indexer_scan_records *out = e->out;
     uint8_t key[ADDRESS_KEY];
-    if (!haskoin_indexer_scan_address_key(script, size, e->kinds, key) ||
+    int found = haskoin_indexer_scan_address_key(script, size, e->kinds, key);
+    if (found == HASKOIN_INDEXER_SCAN_NO_ADDRESS ||
         !has_room(c, out->count.fundings, out->capacity.fundings))
         return;
+    if (found == HASKOIN_INDEXER_SCAN_TOKEN_ADDRESS)
+        amount |= HASKOIN_INDEXER_SCAN_TOKEN_MARK;
     struct haskoin_indexer_scan_funding *funding =
         &out->fundings[out->count.fundings++];
     memcpy(funding->key, key, ADDRESS_KEY);

@@ -76,6 +76,10 @@ spec = do
   describe "joinRecords" $ do
     it "joins the record of the base and the record of the recent file into the 46 bytes of one base record" $
       joinRecords twoUnspentBytes recentSpendBytes `shouldBe` Right joinedBytes
+    it "takes out of the base an output of tokens that the recent record spends, and its amount without the mark out of the balance" $
+      -- What remains is the record of the base and recent records
+      -- without tokens: 75,000 - 5,000 = 70,000
+      joinRecords withTokensBytes recentTokenSpendBytes `shouldBe` Right joinedBytes
     it "puts the unspent outputs of the recent record first" $
       fmap (\address -> address.unspent) (joinedWith (recentWith [2000] [Output 2000 1 300] []))
         `shouldBe` Right (VU.fromList [Output 2000 1 300, Output 1000 3 70000, Output 900 0 5000])

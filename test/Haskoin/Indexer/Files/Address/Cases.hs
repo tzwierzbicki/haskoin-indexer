@@ -25,6 +25,14 @@ module Haskoin.Indexer.Files.Address.Cases
     joined,
     joinedBytes,
 
+    -- * The same address, when the output of transaction 900 holds tokens
+    withTokens,
+    withTokensBytes,
+    recentTokenSpend,
+    recentTokenSpendBytes,
+    tokenFundings,
+    tokenFundingsMarked,
+
     -- * Histories of more than one block
     countdown,
     oneBlockBytes,
@@ -198,6 +206,89 @@ joinedBytes =
       -- the history: 2,000, then 1,000 = 7 × 128 + 104 less, 100 less and
       -- 895 less
       "000007d0" <> "8768" <> "64" <> "867f"
+    ]
+
+-- | 'twoUnspent' on Bitcoin Cash, when the output of transaction 900
+-- holds tokens: its amount has the mark of the tokens, bit 62, and the
+-- sums of the record do not. 5,000 + 2^62 = 5,000 +
+-- 4,611,686,018,427,387,904.
+withTokens :: AddressData
+withTokens =
+  AddressData
+    { key = "0102030405060708090a0b0c",
+      received = 100000,
+      history = VU.fromList [1000, 900, 5],
+      unspent = VU.fromList [Output 1000 3 70000, Output 900 0 4611686018427392904],
+      spent = VU.empty
+    }
+
+-- | The 60 bytes of 'withTokens' in a base file: those of
+-- 'twoUnspentBytes', with the first byte of the amount of the output of
+-- transaction 900 40.
+withTokensBytes :: ByteString
+withTokensBytes =
+  foldMap
+    hex
+    [ "0102030405060708090a0b0c",
+      "2f",
+      "03" <> "02",
+      -- 100,000 received, and the balance, 75,000
+      "868d20",
+      "84c978",
+      "000003e8" <> "00000003" <> "0000000000011170",
+      -- 5,000 = 0x1388, and the mark: 0x4000000000001388
+      "00000384" <> "00000000" <> "4000000000001388",
+      "000003e8" <> "64" <> "867f"
+    ]
+
+-- | 'recentSpend' when the output that it spends holds tokens.
+recentTokenSpend :: AddressData
+recentTokenSpend =
+  AddressData
+    { key = "0102030405060708090a0b0c",
+      received = 0,
+      history = VU.fromList [2000],
+      unspent = VU.empty,
+      spent = VU.fromList [Output 900 0 4611686018427392904]
+    }
+
+-- | The 39 bytes of 'recentTokenSpend' in a recent file: those of
+-- 'recentSpendBytes', with the mark in the amount of the output, and not
+-- in the sum.
+recentTokenSpendBytes :: ByteString
+recentTokenSpendBytes =
+  foldMap
+    hex
+    [ "0102030405060708090a0b0c",
+      "1a",
+      "01" <> "00" <> "00",
+      -- 1 output of the base is spent: 5,000 = 39 × 128 + 8
+      "01" <> "a708",
+      "00000384" <> "00000000" <> "4000000000001388",
+      "000007d0"
+    ]
+
+-- | The funding records of 'withTokens': 'threeFundings' with the mark of
+-- the tokens on the output of transaction 900.
+tokenFundings :: ByteString
+tokenFundings =
+  foldMap
+    hex
+    [ "0102030405060708090a0b0c" <> "00000005" <> "00000009" <> "00000000000061a8",
+      "0102030405060708090a0b0c" <> "00000384" <> "00000000" <> "4000000000001388",
+      "0102030405060708090a0b0c" <> "000003e8" <> "00000003" <> "0000000000011170"
+    ]
+
+-- | 'tokenFundings' with the marks of the unspent outputs of
+-- 'threeFundingsMarked': the output of transaction 900 has both marks,
+-- 80 + 40 = c0.
+tokenFundingsMarked :: ByteString
+tokenFundingsMarked =
+  foldMap
+    hex
+    [ "0102030405060708090a0b0c" <> "00000005" <> "00000009" <> "00000000000061a8",
+      "0102030405060708090a0b0c" <> "00000384" <> "00000000" <> "c000000000001388",
+      "0102030405060708090a0b0c" <> "000003e8" <> "00000003" <> "8000000000011170"
     ]
 
 -- | An address that received 1 satoshi, with this many transactions: the

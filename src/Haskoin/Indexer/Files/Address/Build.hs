@@ -83,7 +83,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
-import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), encodeRecord)
+import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), encodeRecord, sumOf)
 import Haskoin.Indexer.Files.Sorted (Stream, sortedStream)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 
@@ -137,7 +137,7 @@ addressData isUnspent fundings histories = do
   pure
     AddressData
       { key = AddressKey (toShort key),
-        received = VU.foldl' (\total output -> total + output.amount) 0 funded,
+        received = sumOf funded,
         history = VU.fromList (falling (reverse' (VU.map (\output -> output.tx) funded)) (reverse' spending)),
         unspent = newestFirst (VU.filter (\output -> isUnspent output.tx output.position) funded),
         spent = VU.empty

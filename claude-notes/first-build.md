@@ -73,8 +73,9 @@ build". The formats of the settled files have their own note.
 - `bench/check/addresses_check.c` checks an address file against the files
   of steps 2 and 3 with no code of the indexer: its header says how.
 - `bench/check/totals_check.c` checks the unspent outputs of an index
-  against `gettxoutsetinfo none HEIGHT` of the node, by the rules of
-  `index/coinstatsindex.cpp` (`CustomAppend`) of Bitcoin Core 32.1.
+  against `gettxoutsetinfo none HEIGHT`, by `CustomAppend` of Bitcoin Core
+  32.1. Bitcoin Cash: `--cash`, and with no `coinstatsindex` on the node,
+  a build at `--best` of its best block, the only height it gives.
 
 ## Traps
 

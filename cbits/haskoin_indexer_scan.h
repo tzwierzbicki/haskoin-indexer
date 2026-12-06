@@ -364,20 +364,64 @@ enum haskoin_indexer_scan_address_kinds {
     /* A script hash of 256 bits, on Bitcoin Cash: OP_HASH256, 32 bytes,
      * OP_EQUAL. */
     HASKOIN_INDEXER_SCAN_SCRIPT32 = 2,
+    /* The script field of an output that holds tokens, on Bitcoin Cash: a
+     * token prefix, then a script of another kind, whose address it has.
+     * See haskoin_indexer_scan_address_key. */
+    HASKOIN_INDEXER_SCAN_TOKENS = 4,
 };
 
 /*
- * The address key of an output script: the first 12 bytes of its SHA-256,
- * when the script has an address on a network with these kinds. Writes
- * the key and gives 1, or gives 0 and writes nothing.
+ * What haskoin_indexer_scan_address_key found: no address, an address, or
+ * the address of the script after a token prefix.
+ */
+enum haskoin_indexer_scan_address_found {
+    HASKOIN_INDEXER_SCAN_NO_ADDRESS = 0,
+    HASKOIN_INDEXER_SCAN_PLAIN_ADDRESS = 1,
+    HASKOIN_INDEXER_SCAN_TOKEN_ADDRESS = 2,
+};
+
+/*
+ * The mark of an output that holds tokens, in the amount of its funding
+ * record: bit 62. No amount of a chain has it, as all the coins of
+ * Bitcoin and of Bitcoin Cash are below 2^51 satoshis, and it is not bit
+ * 63, which step 4 of the first build sets on the records of the unspent
+ * outputs (haskoin_indexer_mark.h). The address file keeps it in the
+ * amount of each unspent output, so that an answer knows, with no read,
+ * which outputs it must read the whole script field of
+ * (Haskoin.Indexer.Scan.Tokens).
+ */
+#define HASKOIN_INDEXER_SCAN_TOKEN_MARK 0x4000000000000000u
+
+/*
+ * The address key of the script field of an output: the first 12 bytes
+ * of the SHA-256 of the script of its address, when it has an address on
+ * a network with these kinds. Writes the key and gives
+ * HASKOIN_INDEXER_SCAN_PLAIN_ADDRESS or HASKOIN_INDEXER_SCAN_TOKEN_ADDRESS, or gives
+ * HASKOIN_INDEXER_SCAN_NO_ADDRESS and writes nothing.
  *
- * "Has an address" is what haskoin-core answers (scriptToAddressBS): the
- * script is one of the kinds above, byte for byte, with its hash or
- * program pushed by a direct push. A script that pays to a bare public
- * key has none, nor has a multisig or a data output. One case of
- * haskoin-core is not here: on Bitcoin Cash, an output that holds tokens
- * starts with a token prefix (the byte ef), and its address is the one of
- * the script after the prefix. Such a script has no key here.
+ * "Has an address" is what haskoin-core 3.0.0 answers
+ * (scriptToAddressBS): the script is one of the kinds above, byte for
+ * byte, with its hash or program pushed by a direct push. A script that
+ * pays to a bare public key has none, nor has a multisig or a data
+ * output.
+ *
+ * On a network with HASKOIN_INDEXER_SCAN_TOKENS, the script field of an
+ * output that holds tokens starts with a token prefix (CashTokens): the
+ * byte ef, a category of 32 bytes, a byte of flags, then a commitment and
+ * an amount when the flags say so. Its address is the one of the script
+ * after the prefix, and its key the key of that script: an output with
+ * tokens and one without are in the record of the same address, as in
+ * haskoin-core and haskoin-store. The prefix is read as haskoin-core reads
+ * it (the Serial instance of TokenData of Haskoin.Script.CashToken): the
+ * reserved flag 0x80 clear, a fungible amount or a non-fungible token, a
+ * capability of 0 to 2 and a commitment only with a non-fungible token,
+ * a commitment of 1 byte or more that the field holds, an amount of 1 to
+ * 2^63 - 1, and each length and amount a compact size in its shortest
+ * form, of any size. A field that starts with ef and has no valid prefix
+ * has no address, as before the upgrade of May 2023, when consensus let
+ * such fields into the chain; so has the script after a prefix when it
+ * starts with ef again. On another network, ef is an opcode like any
+ * other, and a script that starts with it has no address.
  *
  * "script" may be NULL when "size" is 0.
  */
@@ -493,7 +537,8 @@ struct haskoin_indexer_scan_funding {
      * its transaction. With the number of the first output of the block,
      * it is the number of the output in the chain. */
     uint8_t position[HASKOIN_INDEXER_SCAN_NUMBER];
-    /* the amount in satoshis, a number of 64 bits */
+    /* the amount in satoshis, a number of 64 bits, with
+     * HASKOIN_INDEXER_SCAN_TOKEN_MARK when the output holds tokens */
     uint8_t amount[8];
 };
 

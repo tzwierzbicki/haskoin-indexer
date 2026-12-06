@@ -33,6 +33,8 @@ spec = do
     it "lists the outputs that pass the test as unspent, newest first, and sums every output as received" $
       -- The output of transaction 5 is spent, and the two others are not
       addressRecord (\tx _ -> tx /= 5) threeFundings oneHistory `shouldBe` Right twoUnspentBytes
+    it "keeps the mark of the tokens in the amount of an unspent output, and sums the amounts without it" $
+      addressRecord (\tx _ -> tx /= 5) tokenFundings oneHistory `shouldBe` Right withTokensBytes
     it "asks the test with the transaction number and the position of each output" $
       -- Only output 3 of the block of transaction 1,000 is unspent
       fmap (\address -> address.unspent) (addressData (\tx position -> (tx, position) == (1000, 3)) threeFundings oneHistory)

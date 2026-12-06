@@ -44,7 +44,8 @@
 -- "Haskoin.Indexer.Kernel.ScanRecords": the records of step 2 of the
 -- first build, from a block and its undo record. It decodes the undo
 -- data with "Haskoin.Indexer.Node.UndoFiles", asks haskoin-core whether a
--- script has an address ("Haskoin.Indexer.Scan.AddressKey"), and sums the
+-- script has an address ("Haskoin.Indexer.Scan.AddressKey") and whether
+-- it holds tokens ("Haskoin.Indexer.Scan.Tokens"), and sums the
 -- amounts in whole numbers of any size. Besides what makes bytes a
 -- block, it demands what the kernel demands of the undo record:
 --
@@ -97,6 +98,7 @@ import Haskoin.Indexer.Node.UndoFiles (StoredOutput (..), StoredScript (..), che
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Indexer.Scan.BuildRecord
 import Haskoin.Indexer.Scan.Record
+import Haskoin.Indexer.Scan.Tokens (marked, scriptHoldsTokens)
 import Haskoin.Network.Common (VarInt (..), maxListSize)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
@@ -236,7 +238,7 @@ scanRecords network groupSize expected height firstTx previous root bytes undoRe
       -- The position of an output is its rank among the outputs of the
       -- block
       fundings =
-        [ FundingRecord key number position output.value
+        [ FundingRecord key number position (marked (scriptHoldsTokens network output.script) output.value)
         | (position, (number, output)) <- zip [0 ..] [(number, output) | (number, tx) <- zip numbers block.txs, output <- tx.outputs],
           Just key <- [addressKey network output.script]
         ]

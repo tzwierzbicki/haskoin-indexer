@@ -25,6 +25,10 @@ spec = do
       encodeRecord Base twoUnspent `shouldBe` Right twoUnspentBytes
     it "writes in a recent file the count, the sum and the list of the outputs of the base that are spent" $
       encodeRecord Recent recentSpend `shouldBe` Right recentSpendBytes
+    it "keeps the mark of the tokens in the amount of an unspent output, and sums the amounts without it" $
+      encodeRecord Base withTokens `shouldBe` Right withTokensBytes
+    it "keeps the mark of the tokens in the amount of a spent output of a recent record, and sums the amounts without it" $
+      encodeRecord Recent recentTokenSpend `shouldBe` Right recentTokenSpendBytes
     it "writes in a recent file a count of 0, and no sum, for a record that spends nothing of the base" $
       -- The record of 23 bytes, with one more byte 00 after the amount
       -- received: 11 bytes follow the size

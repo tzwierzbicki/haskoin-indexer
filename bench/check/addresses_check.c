@@ -12,7 +12,10 @@
  *                                no input spends output number N
  *   BUILD/scan/fundings/B.dat    28 bytes: key 12, transaction 4, position
  *                                in the block 4, amount 8, most
- *                                significant byte first
+ *                                significant byte first; on Bitcoin Cash
+ *                                bit 62 of the amount marks an output
+ *                                that holds tokens, and stays in the
+ *                                unspent outputs of the address file
  *   BUILD/scan/histories/B.dat   16 bytes: key 12, transaction 4
  *   INDEX/addresses              the records of Files/Address/Record.hs
  *   INDEX/addresses.keys         18 bytes for each block of 4,096 bytes:
@@ -24,8 +27,9 @@
  *      whole, the table of first keys is the one that the rule of the
  *      blocks gives, and the sums of the starts of the records.
  *   2. A plain pass over the funding records of each bucket file, in the
- *      order of the file: the sum of the amounts, and with the bits the
- *      count and the sum of the outputs that are unspent.
+ *      order of the file: the sum of the amounts, the count of the
+ *      outputs with tokens, and with the bits the count and the sum of
+ *      the outputs that are unspent.
  *   3. Each bucket sorted here, and every record of the address file
  *      compared with what the records of its bucket give: its counts, its
  *      sums, its unspent outputs and its whole history.
@@ -424,8 +428,12 @@ static struct totals pass_file(void)
 
 /* ---- passes 2 and 3: the buckets ---- */
 
+/* The mark of an output that holds tokens in the amount of its funding
+ * record: bit 62. Every sum is without it. */
+#define TOKEN_MARK (UINT64_C(1) << 62)
+
 struct plain {
-    uint64_t fundings, histories, amounts, unspent, balance;
+    uint64_t fundings, histories, amounts, unspent, balance, tokens;
     uint64_t replaced_records, replaced_unspent, replaced_amounts;
     uint64_t addresses, txs, records_unspent, records_received, records_balance;
 };
@@ -469,7 +477,7 @@ static void check_bucket(const char *build, size_t bucket, struct plain *p)
     /* Pass 2: plain, in the order of the file */
     for (size_t i = 0; i < nf; i++) {
         const uint8_t *r = fundings + 28 * i;
-        uint64_t amount = be64(r + 20);
+        uint64_t marked = be64(r + 20), amount = marked & ~TOKEN_MARK;
         uint64_t output = output_number(be32(r + 12), be32(r + 16));
         if (bucket_of(r) != bucket)
             FAIL("a funding record of bucket %zu has a key of another bucket", bucket);
@@ -477,9 +485,10 @@ static void check_bucket(const char *build, size_t bucket, struct plain *p)
             FAIL("funding record %zu of bucket %zu names no output of the chain", i, bucket);
             continue;
         }
-        if (amount >> 63)
-            FAIL("funding record %zu of bucket %zu has an amount of 2^63 or more", i, bucket);
+        if (amount >> 51)
+            FAIL("funding record %zu of bucket %zu has an amount of 2^51 or more besides the mark of the tokens", i, bucket);
         p->amounts += amount;
+        p->tokens += (marked & TOKEN_MARK) != 0;
         int unspent = bit_of(output);
         p->unspent += (uint64_t)unspent;
         p->balance += unspent ? amount : 0;
@@ -546,7 +555,7 @@ static void check_bucket(const char *build, size_t bucket, struct plain *p)
             const uint8_t *f = fundings + 28 * fj;
             if (fj > fi && memcmp(f + 12, f - 28 + 12, 8) == 0)
                 FAIL("bucket %zu: two funding records of one output of key %s", bucket, name);
-            uint64_t amount = be64(f + 20);
+            uint64_t amount = be64(f + 20) & ~TOKEN_MARK;
             uint64_t output = output_number(be32(f + 12), be32(f + 16));
             received += amount;
             if (output == UINT64_MAX || !bit_of(output) || is_replaced(output))
@@ -696,6 +705,7 @@ int main(int argc, char **argv)
     }
     printf("buckets: %" PRIu64 " funding records, %" PRIu64 " history records, largest bucket %" PRIu64 " bytes\n", total.fundings, total.histories, largest_bucket);
     printf("plain pass: %" PRIu64 " satoshis, the sum of the amounts of the funding records\n", total.amounts);
+    printf("plain pass: %" PRIu64 " funding records of outputs that hold tokens\n", total.tokens);
     printf("plain pass: %" PRIu64 " funding records whose bit is set, %" PRIu64 " satoshis\n", total.unspent, total.balance);
     printf("plain pass: %" PRIu64 " funding records of replaced outputs, %" PRIu64 " with their bit set, %" PRIu64 " satoshis\n", total.replaced_records, total.replaced_unspent, total.replaced_amounts);
     printf("plain pass, less the replaced outputs: %" PRIu64 " unspent outputs, %" PRIu64 " satoshis\n", total.unspent - total.replaced_unspent, total.balance - total.replaced_amounts);

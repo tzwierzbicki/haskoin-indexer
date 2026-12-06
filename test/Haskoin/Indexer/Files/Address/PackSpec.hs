@@ -36,6 +36,9 @@ spec = do
       -- 3 funding records and 1 history record, 3 transactions, 2
       -- unspent outputs, 100,000 received, 5,000 + 70,000 = 75,000 held
       packedRecords threeFundingsMarked oneHistory `shouldBe` Right (twoUnspentBytes, Packed 3 1 60 1 3 2 100000 75000)
+    it "takes the mark of an unspent output away and keeps the mark of the tokens, and sums the amounts without either" $
+      -- 100,000 received, 5,000 + 70,000 = 75,000 held
+      packedRecords tokenFundingsMarked oneHistory `shouldBe` Right (withTokensBytes, Packed 3 1 60 1 3 2 100000 75000)
     it "writes the records of two addresses one after the other" $
       -- 60 + 23 = 83 bytes, 3 + 2 transactions
       packedRecords (threeFundingsMarked <> spentOnceFunding) (oneHistory <> spentOnceHistory)

@@ -177,6 +177,7 @@ library
       Haskoin.Indexer.Scan.Record
       Haskoin.Indexer.Scan.Reference
       Haskoin.Indexer.Scan.Summary
+      Haskoin.Indexer.Scan.Tokens
       Haskoin.Indexer.Scan.Totals
       Haskoin.Indexer.Settled.Addresses
       Haskoin.Indexer.Settled.Blocks
@@ -393,6 +394,7 @@ test-suite spec
       Haskoin.Indexer.Scan.PlanSpec
       Haskoin.Indexer.Scan.RecordCases
       Haskoin.Indexer.Scan.ReferenceSpec
+      Haskoin.Indexer.Scan.SummarySpec
       Haskoin.Indexer.Scan.TotalsSpec
       Haskoin.Indexer.SequenceData
       Haskoin.Indexer.Settled.AddressesSpec

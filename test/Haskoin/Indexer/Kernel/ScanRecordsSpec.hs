@@ -14,6 +14,7 @@ import Data.Bits (shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Either (isLeft, isRight)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -36,8 +37,9 @@ import Haskoin.Indexer.Scan.KeyCases
 import Haskoin.Indexer.Scan.Plan (FileBlocks (..), fileJobs, firstTxNumbers)
 import Haskoin.Indexer.Scan.RecordCases
 import Haskoin.Network.Common (VarInt (..))
-import Haskoin.Network.Constants (bch, btc, btcRegTest)
+import Haskoin.Network.Constants (bch, bchRegTest, btc, btcRegTest)
 import Haskoin.Transaction.Common (Tx (..), TxOut (..), txHash)
+import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Util (eitherToMaybe)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTx)
@@ -49,6 +51,7 @@ spec :: Spec
 spec = do
   describe "scanBlockRecords" $ do
     recordsAgainstTheNode (eitherToMaybe . kernelRecords btcRegTest)
+    tokensAgainstTheNode (eitherToMaybe . kernelRecords bchRegTest)
 
     describe "on a block of two transactions and its undo record, written out byte by byte" $ do
       it "gives the records of a transaction that spends 50 coins of a key hash and pays 30 coins to a script hash" $
@@ -178,6 +181,10 @@ spec = do
         prop "gives generated blocks whose undo records have any height and any amount the answer of the reference: a refusal, or the same records" $
           forAll (madeBlock False) $ \made ->
             eitherToMaybe (kernelRecords btc made.asked) === eitherToMaybe (referenceRecords btc made.asked)
+        prop "gives generated blocks of Bitcoin Cash, whose outputs and undo records have script fields with token prefixes, the records of the reference, and refuses none" $
+          forAll (madeBlockWith (Just anyField) True) $ \made ->
+            let scanned = kernelRecords bch made.asked
+             in (eitherToMaybe scanned === eitherToMaybe (referenceRecords bch made.asked)) .&&. property (isRight scanned)
 
     describe "on damaged undo records, each with the checksum of its damaged bytes" $ do
       it "refuses the undo data of blocks 121, 127 and 204 cut at any byte, as the reference does" $ do
@@ -280,11 +287,18 @@ spec = do
         forAll anyScript $ \script ->
           counterexample (show (BS.unpack script)) $
             addressKey (addressKinds btc) script === AddressKey.addressKey btc script
-      prop "answers as haskoin-core on Bitcoin Cash, on scripts that do not start with the token prefix ef" $
-        forAll anyScript $ \script ->
-          counterexample (show (BS.unpack script)) $
-            BS.take 1 script == BS.singleton 0xef
-              || addressKey (addressKinds bch) script == AddressKey.addressKey bch script
+      prop "answers as haskoin-core on Bitcoin Cash, on scripts of every kind and on script fields that start with a token prefix, valid, one step away from valid, or cut" $
+        forAll anyField $ \field ->
+          counterexample (show (BS.unpack field)) $
+            addressKey (addressKinds bch) field === AddressKey.addressKey bch field
+      prop "answers as haskoin-core on Bitcoin, on script fields that start with a token prefix, which are scripts like any other there" $
+        forAll anyField $ \field ->
+          counterexample (show (BS.unpack field)) $
+            addressKey (addressKinds btc) field === AddressKey.addressKey btc field
+      prop "says that a script field of Bitcoin Cash with a key holds tokens exactly when haskoin-core splits tokens off its front" $
+        forAll anyField $ \field ->
+          counterexample (show (BS.unpack field)) $
+            fmap snd (outputKey (addressKinds bch) field) === (either (const False) (isJust . fst) (splitTokenData field) <$ AddressKey.addressKey bch field)
 
 -- | The bytes of an array of records, as the kernel wrote them.
 bytesOf :: (VS.Storable a) => VS.Vector a -> ByteString
@@ -566,14 +580,20 @@ data Made = Made
 -- at least what it pays. Else the heights start at 0 and pass the height
 -- of the block, and the amounts are any.
 madeBlock :: Bool -> Gen Made
-madeBlock fair = do
+madeBlock = madeBlockWith Nothing
+
+-- | A block as 'madeBlock' makes it, whose outputs and spent outputs get
+-- their script fields from a generator, when one is given: about half of
+-- the outputs, and the spent outputs that the undo data stores whole.
+madeBlockWith :: Maybe (Gen ByteString) -> Bool -> Gen Made
+madeBlockWith fields fair = do
   count <- choose (1, 10)
-  txs <- vectorOf count (arbitraryTx btc)
+  txs <- vectorOf count (arbitraryTx btc >>= maybe pure withFields fields)
   blockHeight <- choose (1, 1000000)
   firstNumber <- choose (0, 4000000000)
   parentHash <- arbitraryBlockHash
   spent <- forM (drop 1 txs) $ \tx -> do
-    outputs <- vectorOf (length tx.inputs) (storedOutput fair blockHeight)
+    outputs <- vectorOf (length tx.inputs) (storedOutput (fromMaybe anyScript fields) fair blockHeight)
     pure (if fair then paying tx outputs else outputs)
   -- Two equal transactions make a tree that is refused: another case
   headerRoot <- either (const discard) pure (buildMerkleRoot (map txHash txs))
@@ -595,11 +615,14 @@ madeBlock fair = do
     paying tx = \case
       first : rest -> StoredOutput first.height first.coinbase (first.amount + sum [output.value | output <- tx.outputs]) first.script : rest
       [] -> []
+    withFields field tx = do
+      outputs <- forM tx.outputs $ \output -> oneof [pure output, TxOut output.value <$> field]
+      pure Tx {version = tx.version, inputs = tx.inputs, outputs, witness = tx.witness, locktime = tx.locktime}
 
 -- | A spent output of the undo data of a block of this height, with a
--- script in any of its stored forms.
-storedOutput :: Bool -> BlockHeight -> Gen StoredOutput
-storedOutput fair height = do
+-- script in any of its stored forms, and a whole one from a generator.
+storedOutput :: Gen ByteString -> Bool -> BlockHeight -> Gen StoredOutput
+storedOutput whole fair height = do
   made <- if fair then choose (1, height) else frequency [(8, choose (1, height)), (1, pure 0), (1, choose (height + 1, height + 10))]
   coinbase <- arbitrary
   -- 21 million coins at most, as an amount of the chain
@@ -609,7 +632,7 @@ storedOutput fair height = do
       [ KeyHashForm <$> bytes 20,
         ScriptHashForm <$> bytes 20,
         PublicKeyForm <$> elements [2, 3, 4, 5] <*> bytes 32,
-        WholeScript <$> anyScript
+        WholeScript <$> whole
       ]
   pure StoredOutput {height = made, coinbase, amount, script}
 
@@ -675,6 +698,40 @@ anyScript =
       -- A first byte that starts a kind of script, then random bytes
       (1, BS.cons <$> elements [0x00, 0x51, 0x60, 0x76, 0xa9, 0xaa, 0xef] <*> (elements [1, 3, 21, 22, 24, 33, 34] >>= bytes))
     ]
+
+-- | A script field of Bitcoin Cash: a script of 'anyScript', or a token
+-- prefix of any kind before a script, as it is, one step away, or cut at
+-- any byte.
+anyField :: Gen ByteString
+anyField =
+  frequency
+    [ (1, anyScript),
+      (2, withTokens),
+      (2, withTokens >>= nearly),
+      (1, withTokens >>= \field -> (`BS.take` field) <$> chooseInt (0, BS.length field))
+    ]
+  where
+    withTokens = (<>) <$> tokenPrefix <*> frequency [(4, withAddress), (1, anyScript)]
+
+-- | A valid token prefix of Bitcoin Cash: the byte ef, a category, the
+-- flags, a commitment of 1 to 40 bytes or of 253 to 300 bytes when it has
+-- one, and an amount of each size of compact size up to 2^63 - 1 when it
+-- has one. The prefix has an NFT, an amount or both.
+tokenPrefix :: Gen ByteString
+tokenPrefix = do
+  category <- bytes 32
+  nft <- arbitrary
+  capability <- if nft then choose (0, 2) else pure 0
+  commitment <- if nft then oneof [pure BS.empty, chooseInt (1, 40) >>= bytes, chooseInt (253, 300) >>= bytes] else pure BS.empty
+  amount <- oneof ([pure 0 | nft] <> [choose (1, 252), choose (253, 0xffff), choose (0x10000, 0xffffffff), choose (0x100000000, 0x7fffffffffffffff)])
+  let flags = (if BS.null commitment then 0 else 0x40) .|. (if nft then 0x20 else 0) .|. (if amount > 0 then 0x10 else 0) .|. capability :: Word8
+      compact = encode . VarInt
+  pure $
+    BS.singleton 0xef
+      <> category
+      <> BS.singleton flags
+      <> (if BS.null commitment then BS.empty else compact (fromIntegral (BS.length commitment)) <> commitment)
+      <> (if amount > 0 then compact amount else BS.empty)
 
 -- | A script that has an address on Bitcoin or on Bitcoin Cash: a key
 -- hash, a script hash of 20 or of 32 bytes, or a witness program of

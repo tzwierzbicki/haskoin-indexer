@@ -206,6 +206,16 @@ position less the position of the first output of the transaction, which
 `txs.dat` holds. A listing reads `txs.dat` for each output anyway, to find
 the transaction.
 
+On Bitcoin Cash, the amount of an unspent output that holds tokens has
+bit 62 set, the mark of the tokens. No amount reaches bit 51 (21 million
+coins are less than 2^51 satoshis), so the mark leaves the amount whole,
+and the record keeps its size and its format, version 1. Every sum of the
+record (received, balance, the sum of the spent outputs of the base) and
+every answer leaves the mark out. The mark tells a listing which outputs
+need their whole script field, token prefix and locking script, which
+only the node's block holds (edge case 11). A Bitcoin index has no mark:
+its files keep their bytes.
+
 **Base and recent.** Each sorted file exists twice: a large base, and a small
 recent file that holds what changed since the base was written. A record of
 the recent address file adds history and unspent outputs, and lists the
@@ -384,9 +394,11 @@ a value for it, and computes its id. It writes:
   range of height;
 - for each output with an address, a funding record of 28 bytes: address
   key, transaction number, position of the output among the outputs of its
-  block, amount. For each input that spends an output with an address, a
-  history record of 16 bytes: address key and transaction number. Both go
-  to bucket files by the first bits of the address key;
+  block, amount. On Bitcoin Cash, the amount of an output that holds
+  tokens has bit 62 set (edge case 11). For each input that spends an
+  output with an address, a history record of 16 bytes: address key and
+  transaction number. Both go to bucket files by the first bits of the
+  address key;
 - the totals of each block, for `blocks.dat`, in a temporary flat file by
   height;
 - for each group of 16 undo entries of a block, where it starts and the
@@ -4888,14 +4900,25 @@ afterwards.
     an uncompressed public key they keep x and the parity of y only, so the
     full script needs a square root modulo the prime of the curve. The full
     script is computed again when a transaction is served.
-11. On Bitcoin Cash, a script can start with token data. The address key
-    must come from the script after the token data, as haskoin-core does.
-    The scanner kernel does not do this yet: it gives such an output no
-    key. This is to be written before the indexer serves Bitcoin Cash,
-    because an index without these outputs must be built again. The
-    unspent outputs of an address give the script of the address
-    (`unspentsOf` of `Haskoin.Indexer.Settled.Addresses`), which has no
-    token data: on Bitcoin Cash they will need the script of each output.
+11. On Bitcoin Cash, the script field of an output can start with a
+    token prefix: the byte 0xef, a category of 32 bytes, a byte of flags,
+    then a commitment, an amount of tokens, or both. The address key comes
+    from the locking script after a valid prefix, as haskoin-core 3.0.0
+    (`scriptToAddressBS`) and Bitcoin Cash Node do: an output with tokens
+    has the address of its locking script. A field whose prefix is not
+    valid, such as `ef00` or a commitment longer than the field, is a
+    script like any other, with no address. The scanner kernel in C
+    parses the prefix by the rules of haskoin-core (the header of
+    `cbits/haskoin_indexer_scan.h`), only on the networks of Bitcoin Cash
+    (`Haskoin.Indexer.Networks.hasTokens`): on Bitcoin the same bytes are
+    a script with no address. The tests compare the kernel with
+    haskoin-core on generated fields, valid and not, and on every block
+    of the regtest node of Bitcoin Cash Node, before and after the
+    activation of tokens. The scanner sets bit 62 of the amount of the
+    funding record of such an output, and of the spent output in the
+    summary of a block of the tip layer ("The settled files").
+    The unspent outputs of an address still give the script of the
+    address, without the token prefix of the field.
 12. A pruned node is refused at the start. A node that was reindexed has
     its blocks at other places, with the same hashes. The first build sees
     it by the digest of the places in the marker of step 2 ("The build as
@@ -5052,7 +5075,9 @@ afterwards.
    of a mainnet node (decision 3, edge case 24). The first build, the tip
    layer, its folds and the join take blocks in the order of the ids, as
    the tests on the blocks of that regtest node show (edge case 8). The
-   scanner, the answers, the mempool and `--net bch` are not written.
+   scanner gives an output with tokens the address of its locking script
+   (edge case 11). The answers, the mempool and `--net bch` are not
+   written.
 7. **The node that the indexer runs**: by default the indexer finds or
    downloads `bitcoind`, starts it, waits for the chain, watches it and
    stops it. It is written, and tried on regtest and on testnet4 ("The
@@ -5438,8 +5463,8 @@ seconds in less than two hours.
    decoded: 1,031,323,344 spent outputs, none refused, 11,546,207 of them
    with a token. The scan with the kernels read the 218 GB of blocks and
    the 30 GB of undo data in 43 s, 5.0 GB/s, with no failed block. The
-   scanner gives no address to an output with a token: the scanner, the
-   answers and `--net bch` are not written. It has no `sequence` channel,
+   scanner gives an output with a token the address of its locking script
+   (edge case 11); `--net bch` is not written. It has no `sequence` channel,
    so its mempool would be read by RPC at intervals.
 4. **Answers that differ from haskoin-store.** Step 3 found these, in
    `Haskoin.Indexer.Answers`:

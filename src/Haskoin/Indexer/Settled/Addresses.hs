@@ -51,7 +51,9 @@
 --
 -- On Bitcoin Cash, the script of an output that holds tokens starts with
 -- token data, which the address does not give (@architecture.md@, edge
--- case 11): the unspent outputs of that network will need it.
+-- case 11): the unspent outputs of that network will need it. The amount
+-- of its record has the mark of "Haskoin.Indexer.Scan.Tokens", which the
+-- value of the output leaves out.
 module Haskoin.Indexer.Settled.Addresses
   ( Records (..),
     findRecords,
@@ -84,6 +86,7 @@ import Haskoin.Indexer.Files.Txs (outputIndex)
 import Haskoin.Indexer.Node.BlockFiles (File)
 import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..))
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
+import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (inChain, nearRuns, placesOf)
@@ -335,5 +338,5 @@ unspentsOf confirmed script outputs = concat <$> inParallel confirmed.index ofRu
     answer (block, txid, place, end) group = forM (NE.toList group) $ \output -> case outputIndex place output.position of
       Just index
         | output.position < end ->
-            pure $! Unspent {block, outpoint = OutPoint {hash = txid, index}, value = output.amount, script, address}
+            pure $! Unspent {block, outpoint = OutPoint {hash = txid, index}, value = withoutMark output.amount, script, address}
       _ -> defect AddressFile (printf "it gives output %d of the block to transaction %d, which does not have it" output.position output.tx)

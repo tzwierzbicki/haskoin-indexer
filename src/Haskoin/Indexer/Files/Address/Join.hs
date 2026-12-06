@@ -67,7 +67,7 @@ import Data.Ord (Down (..))
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
 import Haskoin.Indexer.Files.Address.Lookup (Page (..))
-import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), Parts (..), Start (..), decodeRecord, encodeParts, outputAt, outputSize, recentAsBase, recordSizeAt, splitBase)
+import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Output (..), Parts (..), Start (..), decodeRecord, encodeParts, outputAt, outputSize, recentAsBase, recordSizeAt, splitBase, sumOf)
 import Haskoin.Indexer.Files.Sorted (Edit (..), editPart)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 
@@ -205,7 +205,7 @@ joinRecords base recent = do
   unless (VU.null new.history || VU.null old.newHistory || VU.last new.history > VU.head old.newHistory) $
     Left "the history of a recent address record is not above the history of its base record"
   kept <- withoutSpent new.spent (BS.concat old.oldOutputs)
-  let spentAmount = VU.foldl' (\total output -> total + output.amount) 0 new.spent
+  let spentAmount = sumOf new.spent
   when (spentAmount > old.oldBalance) (Left "a recent address record spends more than its base record has")
   encodeParts
     Parts

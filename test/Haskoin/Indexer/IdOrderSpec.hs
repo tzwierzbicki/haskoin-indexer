@@ -14,10 +14,9 @@
 -- The same questions about these blocks are asked of the first build,
 -- of a follower whose tip layer holds them, and of a follower that
 -- folded them into its settled files. Each answer is compared with the
--- node's description of its chain, @chain.json@. The addresses of
--- outputs with tokens are left out: the scanner gives them no address
--- key yet, so the expectations about addresses look at blocks 117 and
--- 119, which have none. The follower is also compared with the first
+-- node's description of its chain, @chain.json@, where block 118 also
+-- pays and spends outputs with tokens: 10 outputs and 8 inputs. The
+-- follower is also compared with the first
 -- build, question by question and file by file, as
 -- "Haskoin.Indexer.FollowSpec" does on the chain of Bitcoin Core.
 module Haskoin.Indexer.IdOrderSpec (spec) where
@@ -97,28 +96,28 @@ laterSpends = do
     let txs = laterTxs asked.chain
     found <- transactions asked.layers [txHash tx.txid | tx <- txs]
     map (map (fmap snd . spentOutput) . (.inputs)) <$> found `shouldBe` Right [[(.amount) <$> input.prevout | input <- tx.inputs] | tx <- txs]
-  it "gives each input of blocks 117 to 119 that spends an output with no tokens the address of that output" $ \asked -> do
+  it "gives each input of blocks 117 to 119 the address of the output that it spends, with tokens or not" $ \asked -> do
     let txs = laterTxs asked.chain
         paid = Map.fromList [((tx.txid, vout), cashAddress <$> addressOfOutput output) | block <- asked.chain, tx <- block.transactions, (vout, output) <- zip [0 ..] tx.outputs]
-        given found = [[Just address | (StoreInput {address}, NodeInput {prevout = Just NodePrevout {tokenPrefix = Nothing}}) <- zip tx.inputs node.inputs] | (tx, node) <- zip found txs]
+        given found = [[Just address | StoreInput {address} <- tx.inputs] | tx <- found]
     found <- transactions asked.layers [txHash tx.txid | tx <- txs]
-    given <$> found `shouldBe` Right [[Map.lookup (spent, vout) paid | NodeInput {txid = Just spent, vout = Just vout, prevout = Just NodePrevout {tokenPrefix = Nothing}} <- tx.inputs] | tx <- txs]
-  it "lists, in the history of each address, the transactions of blocks 117 and 119 that pay it or spend from it, newest first" $ \asked -> do
+    given <$> found `shouldBe` Right [[Map.lookup (spent, vout) paid | NodeInput {txid = Just spent, vout = Just vout} <- tx.inputs] | tx <- txs]
+  it "lists, in the history of each address, the transactions of blocks 117 to 119 that pay it or spend from it, newest first" $ \asked -> do
     let addresses = nodeAddresses asked.chain
         ids = Map.fromList (zip [0 ..] [txHash tx.txid | block <- asked.chain, tx <- block.transactions])
-        numbers = Set.fromList (numbersAt [117, 119] asked.chain)
+        numbers = Set.fromList (numbersAt [117, 118, 119] asked.chain)
     found <- mapM (\node -> addressTxs asked.layers (addressAs cashRegtest.network node) everything) addresses
-    map (fmap (\refs -> [ref.txid | ref@TxRef {block = BlockRef {height}} <- refs, height `elem` [117, 119]])) found
+    map (fmap (\refs -> [ref.txid | ref@TxRef {block = BlockRef {height}} <- refs, height `elem` [117, 118, 119]])) found
       `shouldBe` [Right [ids Map.! number | number <- node.history, Set.member number numbers] | node <- addresses]
-  it "gives the addresses the outputs of blocks 117 and 119 that no input spends" $ \asked -> do
+  it "gives the addresses the outputs of blocks 117 to 119 that no input spends" $ \asked -> do
     let spent = Set.fromList [(txid, vout) | block <- asked.chain, tx <- block.transactions, NodeInput {txid = Just txid, vout = Just vout} <- tx.inputs]
         addresses = map (addressAs cashRegtest.network) (nodeAddresses asked.chain)
     found <- unspents asked.layers addresses everything
-    fmap (inOrder . map unspentOf . filter (\output -> inBlocks [117, 119] output.block)) found
+    fmap (inOrder . map unspentOf . filter (\output -> inBlocks [117, 118, 119] output.block)) found
       `shouldBe` Right
         ( inOrder
             [ (Just (cashAddress name), txHash tx.txid, fromIntegral vout, output.amount)
-            | block <- atHeights [117, 119] asked.chain,
+            | block <- atHeights [117, 118, 119] asked.chain,
               tx <- block.transactions,
               (vout, output) <- zip [0 :: Int ..] tx.outputs,
               Just name <- [addressOfOutput output],

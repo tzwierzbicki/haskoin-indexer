@@ -58,6 +58,12 @@ kernel does and what it refuses.
   failed" or something else. The `Node` class of `generate.py` starts one.
 - The generators of haskoin-core make 1 to 5 inputs and outputs: counts of
   3 and 5 bytes are built by hand in `Kernel/ScanSpec.hs`.
+- Token prefix of Bitcoin Cash: `token_prefix_size` in the C, only under
+  the kind `HASKOIN_INDEXER_SCAN_TOKENS`. Check a change against
+  haskoin-core: `KeyCases.tokenExamples` (literals), the `anyField`
+  properties of `ScanRecordsSpec`, `RecordCases.tokensAgainstTheNode`.
+- A name of the C header is a macro or an enum: `HASKOIN_INDEXER_SCAN_KEY`
+  is the size of a key, so a new enum name must not reuse it.
 
 ## Measuring
 

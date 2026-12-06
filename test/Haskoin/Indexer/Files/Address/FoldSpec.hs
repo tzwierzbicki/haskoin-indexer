@@ -83,6 +83,22 @@ spec = describe "foldPart" $ do
                   spent = VU.empty
                 }
             ]
+  it "keeps the mark of the tokens in the amounts of the outputs that the fold pays and spends, and adds what it pays without the mark to what the address received" $
+    -- The address has no recent record. Transaction 3000 pays it 4,000
+    -- satoshis and tokens, and transaction 3001 spends its output of
+    -- transaction 900 in the base, 5,000 satoshis and tokens. 4,000 + 2^62
+    -- = 4,611,686,018,427,391,904, and 5,000 + 2^62 =
+    -- 4,611,686,018,427,392,904
+    folded [Changes {key = "0102030405060708090a0b0c", funded = [Output 3000 1 4611686018427391904], spent = [(Output 900 0 4611686018427392904, 3001)]}] []
+      `shouldBe` Right
+        [ AddressData
+            { key = "0102030405060708090a0b0c",
+              received = 4000,
+              history = VU.fromList [3001, 3000],
+              unspent = VU.fromList [Output 3000 1 4611686018427391904],
+              spent = VU.fromList [Output 900 0 4611686018427392904]
+            }
+        ]
   it "puts the record of a new address among the records before in the order of the keys" $
     -- 0001... comes before 0102..., and ffee... after it
     fmap (map (\address -> address.key)) (folded [paid "000102030405060708090a0b", paid "ffeeddccbbaa998877665544"] [recentSpendBytes])

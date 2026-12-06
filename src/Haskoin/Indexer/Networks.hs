@@ -54,6 +54,7 @@ module Haskoin.Indexer.Networks
     factsOf,
     knownNetworks,
     networkNamed,
+    hasTokens,
 
     -- * The programs that serve them
     Client (..),
@@ -75,6 +76,7 @@ module Haskoin.Indexer.Networks
 where
 
 import Data.List (find)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
@@ -348,6 +350,18 @@ knownNetworks = map (.network) allFacts
 -- | A network that the indexer knows, by its name.
 networkNamed :: String -> Maybe Network
 networkNamed name = (.network) <$> find (\facts -> facts.network.name == name) allFacts
+
+-- | Whether an output of a network can hold tokens (CashTokens), at the
+-- front of its script field: on the networks of Bitcoin Cash, since the
+-- upgrade of May 2023. On Bitcoin the byte that starts the token data is
+-- an opcode like any other ("Haskoin.Indexer.Scan.Tokens").
+--
+-- haskoin-core and haskoin-store-data tell these networks by their
+-- CashAddr prefix (@scriptToAddressBS@, @tokenPairs@), and the index must
+-- give the addresses and the JSON that they give, so this is the same
+-- test, and not a field of t'NetworkFacts' that could say otherwise.
+hasTokens :: Network -> Bool
+hasTokens network = isJust network.cashAddrPrefix
 
 -- | The facts of a network that the indexer knows. A network of
 -- haskoin-core that is not one of 'knownNetworks', such as a testnet3,

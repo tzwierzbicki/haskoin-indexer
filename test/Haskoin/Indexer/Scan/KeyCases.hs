@@ -7,7 +7,7 @@
 -- is the definition, and the kernel in C each run these cases.
 --
 -- Every key is the start of a SHA-256 from Python's hashlib, and the
--- regtest node says which of its outputs have an address.
+-- regtest nodes say which of their outputs have an address.
 module Haskoin.Indexer.Scan.KeyCases
   ( keysOfExamples,
   )
@@ -15,13 +15,13 @@ where
 
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
-import Haskoin.Network.Constants (bch, btc, btcRegTest)
+import Haskoin.Network.Constants (bch, bchRegTest, btc, btcRegTest)
 import Haskoin.Network.Data (Network)
 import Test.Hspec
 
@@ -48,6 +48,70 @@ keysOfExamples keyOn = do
         isJust (keyOn btcRegTest (hex output.script)) /= isJust output.address
       ]
       `shouldBe` []
+  forM_ tokenExamples $ \(what, field, key) ->
+    it ("gives " <> what <> " on Bitcoin Cash") $
+      keyOn bch (hex field) `shouldBe` key
+  it "gives no key on Bitcoin to a script field that starts with a valid token prefix, which is a script of no address there" $
+    keyOn btc (hex (withTokens "1001" <> keyHash)) `shouldBe` Nothing
+  it "gives a key on Bitcoin Cash regtest to each output of the node that pays to a key hash or to a script hash, with tokens or without, and to no other" $ do
+    described <- loadChainAndStaleFrom cashRegtest
+    [ field
+      | node <- described,
+        tx <- node.transactions,
+        output <- tx.outputs,
+        let field = fromMaybe "" output.tokenPrefix <> output.script,
+        isJust (keyOn bchRegTest (hex field)) /= (output.kind `elem` ["pubkeyhash", "scripthash"])
+      ]
+      `shouldBe` []
+  it "gives each output of the Bitcoin Cash regtest node that holds tokens the key of its locking script alone" $ do
+    described <- loadChainAndStaleFrom cashRegtest
+    [ prefix <> output.script
+      | node <- described,
+        tx <- node.transactions,
+        output <- tx.outputs,
+        Just prefix <- [output.tokenPrefix],
+        keyOn bchRegTest (hex (prefix <> output.script)) /= keyOn bchRegTest (hex output.script)
+      ]
+      `shouldBe` []
+
+-- | Script fields of Bitcoin Cash that start with the byte of a token
+-- prefix, with the address key that each must have: the key of the script
+-- after a valid prefix, and none after a prefix that haskoin-core
+-- refuses. The keys are those of 'keyExamples' and 'scriptHash32'.
+tokenExamples :: [(String, Text, Maybe AddressKey)]
+tokenExamples =
+  [ ("the key of the key hash script to a field of 1 fungible token before it", withTokens "1001" <> keyHash, Just "0ea5aa996d9cffea9ddd4202"),
+    ("the key of the script hash script to a field of an NFT with a commitment before it", withTokens "6003c0ffee" <> "a914" <> T.replicate 40 "a" <> "87", Just "e14c56d77eab7b13407e51a4"),
+    ("the key of the script hash of 32 bytes to a field of a minting NFT before it", withTokens "22" <> "aa20" <> T.replicate 64 "a" <> "87", Just "1f9fab8405403efffe62697f"),
+    ("the key of the key hash script to a field of 2^63 - 1 fungible tokens, the most", withTokens ("10ff" <> "ffffffffffffff7f") <> keyHash, Just "0ea5aa996d9cffea9ddd4202"),
+    ("the key of the key hash script to a field of a mutable NFT with a commitment and 600 fungible tokens", withTokens "7101aafd5802" <> keyHash, Just "0ea5aa996d9cffea9ddd4202"),
+    ("no key to a field of 2^63 fungible tokens", withTokens ("10ff" <> "0000000000000080") <> keyHash, Nothing),
+    ("no key to a field of 0 fungible tokens", withTokens "1000" <> keyHash, Nothing),
+    ("no key to a field whose amount of 1 token takes 3 bytes, a longer form than it needs", withTokens "10fd0100" <> keyHash, Nothing),
+    ("no key to a field that ends inside its amount", withTokens "10fd01", Nothing),
+    ("no key to a field whose flags set the reserved bit", withTokens "9001" <> keyHash, Nothing),
+    ("no key to a field whose flags give neither an NFT nor an amount", withTokens "00" <> keyHash, Nothing),
+    ("no key to a field whose NFT has a capability of 3", withTokens "23" <> keyHash, Nothing),
+    ("no key to a field with a capability and no NFT", withTokens "1101" <> keyHash, Nothing),
+    ("no key to a field with a commitment and no NFT", withTokens "5001aa01" <> keyHash, Nothing),
+    ("no key to a field with a commitment of 0 bytes", withTokens "6000" <> keyHash, Nothing),
+    ("no key to a field whose commitment of 64 bytes is longer than the rest of the field", withTokens "6040" <> keyHash, Nothing),
+    ("no key to a field cut inside its category", "ef" <> T.replicate 40 "b", Nothing),
+    ("no key to the byte of a token prefix alone", "ef", Nothing),
+    ("no key to a field whose script after a valid prefix holds data after OP_RETURN", withTokens "1001" <> "6a0f6861736b6f696e2d696e6465786572", Nothing),
+    ("no key to a field whose script after a valid prefix pays to a public key", withTokens "1001" <> "2102b965f915a4ff8b476f86c0290299574ce67483380bf9254bbfa88364773ed313ac", Nothing),
+    ("no key to a field of two valid token prefixes before a key hash script", withTokens "1001" <> withTokens "1001" <> keyHash, Nothing),
+    ("no key to a field whose script after a valid prefix is a witness program", withTokens "1001" <> "0014" <> T.replicate 40 "a", Nothing)
+  ]
+
+-- | A token prefix, as hex: the byte ef, a category of 32 bytes, then
+-- the rest, from the byte of the flags.
+withTokens :: Text -> Text
+withTokens rest = "ef" <> T.replicate 64 "b" <> rest
+
+-- | A script that pays to a key hash.
+keyHash :: Text
+keyHash = "76a914" <> T.replicate 40 "a" <> "88ac"
 
 -- | Scripts with the address key that each must have on Bitcoin.
 -- The keys are from Python's hashlib.
