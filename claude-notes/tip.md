@@ -30,10 +30,10 @@ the chain"; each module header says why it is built as it is.
 - A wait on an `MVar` lets an asynchronous exception in even under a
   mask: it cannot show that a stop waits. To stand for work that cannot
   be stopped, spin on an `IORef` with `yield` (`FollowSpec.stoppedStart`).
-- No spend of the regtest chain reaches a block of the recent file of
-  ids: a wrong choice of file passes the follower runs. `FollowSpec`
-  (`inEachPart`) asks a transaction of each part by its height.
-- The whole spec takes about 20 s; `haskell-dev test Follow`.
+- The regtest chain of Bitcoin Core has no spend of a block of the recent
+  file of ids, nor of a later transaction of its own block: a wrong rule
+  passes its follower runs. `FollowSpec.inEachPart` asks a transaction of
+  each part; `IdOrderSpec` follows blocks 117 to 119 of Bitcoin Cash Node.
 - A restart: `RememberedSpec.twoStarts`; `onStart` tells the files walked
   and the summaries read. Files that a test copied are younger than the
   trust window: with the default `trustAfter`, nothing is remembered.
@@ -60,12 +60,12 @@ the chain"; each module header says why it is built as it is.
   `follow A --best HASH --compare B` on two indexes at other heights
   still compares the answers with the tip layer.
 - A part of the follower alone (the walk, `chainAbove`, `summarise`): a
-  throwaway program, as the working notes say for a timing.
+  throwaway program, as the working notes say for a timing. Or `follow
+  --network btctest4 --start --keep 20000` on testnet4 settled 10,000
+  below: a start of 37 s, 107,000 transactions; delete `follower` first.
 - A fold of 144 blocks on 1.5 GB of recent files: a copy of index D
   (join section below) made as above, then `follow ... --best
   HASH(978,285) --keep 57`. The copy of its flat files takes 76 GB.
-- `fold step X done at` counts from the start of the follower, which
-  walks and summarises the blocks before it folds: compare the gaps.
 - To time the spenders in place (`Appended` to `SpentInPlace`): after
   the `cp` of `spenders.dat`, `sync` and drop the pages of the copy
   (`posix_fadvise` `DONTNEED` on each file). A fresh copy is in the
@@ -74,8 +74,8 @@ the chain"; each module header says why it is built as it is.
   `changesOf` 0.5 s, reads 0.7, `foldPart` of 16 parts 2.5, writes 0.4.
   `foldPart` decodes and encodes whole each of the 757,000 changed records.
 - `follow` folds only when the tip layer holds `--keep` + `--fold`
-  blocks: with fewer above the settled ones, lower `--keep`, or the run
-  ends without a fold and prints no `fold step`.
+  blocks, or prints no `fold step`. `fold step X done at` counts from the
+  start of the follower, which summarises first: compare the gaps.
 
 ## The join of base and recent
 

@@ -33,11 +33,11 @@
 -- the layers ("Haskoin.Indexer.Scan.Summary"). The kernel scans them, on
 -- all the cores, and then each spend record is found: in the settled
 -- files or the tip layer, through 'confirmed', or in a block of the same
--- call, which a block can spend from, its own block included (edge case
--- 8 of @architecture.md@). Blocks that are summarised together are
--- summarised from one value of the layers, so a start that summarises
--- 100 blocks sorts the records of the tip layer a few times and not 100
--- times.
+-- call, which a block can spend from, its own block included, before or
+-- after the spender (edge case 8 of @architecture.md@). Blocks that are
+-- summarised together are summarised from one value of the layers, so a
+-- start that summarises 100 blocks sorts the records of the tip layer a
+-- few times and not 100 times.
 --
 -- 'coinsOf' finds the outputs that unconfirmed transactions spend, for the
 -- mempool layer: in the transactions themselves, which may spend each
@@ -265,13 +265,18 @@ foundSpends chain batch scanned = do
       unless (fromIntegral spend.output < located.outputs) $ beyond spend
       let position = located.firstOutput + spend.output
       pure Found {tx = located.number, position, output = located.block.firstOutput + fromIntegral position}
-    -- A block of the batch: its own transactions before the spender, or
-    -- all those of a block below
+    -- A block of the batch: any of its transactions but the spender.
+    -- One rule for every network: a block of Bitcoin Cash, in the order
+    -- of the ids, may spend an output of a transaction after the spender.
+    -- On Bitcoin, where a block spends only outputs of transactions
+    -- before the spender, a later transaction with the same 8 bytes of id
+    -- is told apart by the whole ids below. A transaction never spends
+    -- its own outputs: its id is a hash of its inputs.
     inBatch block ranks spend = do
       let candidates =
             [ rank
             | rank <- Map.findWithDefault [] spend.txid ranks,
-              block.at.firstTx + fromIntegral rank < spend.spender
+              block.at.firstTx + fromIntegral rank /= spend.spender
             ]
       rank <- case candidates of
         [one] -> pure one

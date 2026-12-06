@@ -342,6 +342,7 @@ test-suite spec
       Haskoin.Indexer.Follow.RememberedSpec
       Haskoin.Indexer.FollowSpec
       Haskoin.Indexer.Hex
+      Haskoin.Indexer.IdOrderSpec
       Haskoin.Indexer.Kernel.Crc32cSpec
       Haskoin.Indexer.Kernel.IdsSpec
       Haskoin.Indexer.Kernel.MarkSpec

@@ -3,18 +3,22 @@
 
 -- | Every question that the wallet asks, on the regtest chain, with its
 -- answer: for a spec that compares two indexes of one chain, made two
--- ways, question by question.
+-- ways, question by question. 'everyAnswerOf' asks them on the chain of
+-- another fixture.
 module Haskoin.Indexer.RegtestAnswers
   ( everyAnswer,
+    Starts (..),
+    everyAnswerOf,
     differences,
   )
 where
 
+import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Layers (Layers)
-import Haskoin.Indexer.RegtestAddresses (addressOf, nodeAddresses)
-import Haskoin.Indexer.RegtestData (NodeBlock (..), NodeTx (..), loadChain, loadStale)
+import Haskoin.Indexer.RegtestAddresses (addressAs, nodeAddresses)
+import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeTx (..), bitcoinRegtest, loadChainFrom, loadStaleFrom)
 
 -- | The answers of the layers to every question about the blocks and the
 -- transactions of the chain and of the stale blocks, and about the
@@ -24,20 +28,34 @@ import Haskoin.Indexer.RegtestData (NodeBlock (..), NodeTx (..), loadChain, load
 -- with several limits and starts. Each answer comes with its question,
 -- shown, so that a failed comparison names it.
 everyAnswer :: Layers -> IO [(String, String)]
-everyAnswer layers = do
-  chain <- loadChain
-  stale <- loadStale
+everyAnswer = everyAnswerOf bitcoinRegtest Starts {heights = [150, 205, 211, 224, 230, 240, 1000], txsOf = [204, 205, 206]}
+
+-- | Where the lists of an address start, beside their newest entry: at
+-- the last transaction of blocks, and at each transaction of others.
+-- They are the blocks of the reorganisations and of the folds of the
+-- specs, and blocks with transactions of an address of each kind.
+data Starts = Starts
+  { heights :: [BlockHeight],
+    -- | the heights of the blocks whose transactions are starts
+    txsOf :: [Int]
+  }
+
+-- | 'everyAnswer' on the chain of a fixture, with these starts. The
+-- blocks are asked at each height of the chain and at 10 heights above
+-- it.
+everyAnswerOf :: Fixture -> Starts -> Layers -> IO [(String, String)]
+everyAnswerOf fixture at layers = do
+  chain <- loadChainFrom fixture
+  stale <- loadStaleFrom fixture
   let blocks = chain <> stale
       txids = [txHash tx.txid | block <- blocks, tx <- block.transactions]
-      addresses = map addressOf (nodeAddresses chain)
-      -- Starts at the blocks of the reorganisations and of the folds of
-      -- the specs, and at a transaction of an address of each kind
-      starts = Nothing : map (Just . AtBlock) [150, 205, 211, 224, 230, 240, 1000] <> [Just (AtTx (txHash tx.txid)) | block <- take 3 (drop 204 chain), tx <- block.transactions]
+      addresses = map (addressAs fixture.network) (nodeAddresses chain)
+      starts = Nothing : map (Just . AtBlock) at.heights <> [Just (AtTx (txHash tx.txid)) | height <- at.txsOf, tx <- (chain !! height).transactions]
       limits = [Limits {limit, offset, start} | (limit, offset) <- [(0, 0), (2, 1)], start <- starts]
   sequence $
     [ask ("best block " <> show list) (bestBlock layers list) | list <- [CoinbaseOnly, EveryTx]]
       <> [ask "latest blocks" (latestBlocks layers EveryTx)]
-      <> [ask ("blocks at " <> show height) (blocksAtHeights layers EveryTx [height]) | height <- [0 .. 250]]
+      <> [ask ("blocks at " <> show height) (blocksAtHeights layers EveryTx [height]) | height <- [0 .. fromIntegral (length chain) + 9]]
       <> [ask ("transactions of " <> show block.hash) (blockTransactions layers (blockHash block.hash)) | block <- blocks]
       <> [ask ("transaction " <> show txid) (transactions layers [txid]) | txid <- txids]
       <> [ask ("raw transaction " <> show txid) (rawTransactions layers [txid]) | txid <- txids]

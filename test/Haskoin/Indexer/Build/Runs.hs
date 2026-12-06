@@ -2,7 +2,8 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 
 -- | The steps of the first build on a folder of the regtest network,
--- into the temporary folder of a test: for the specs of the steps. A
+-- into the temporary folder of a test: for the specs of the steps. The
+-- functions whose name ends in @As@ take the network of the folder. A
 -- spec of a later step runs the steps before it through here, and does
 -- not have its own copy of a run.
 --
@@ -44,7 +45,9 @@ module Haskoin.Indexer.Build.Runs
     -- * The whole build
     buildSettings,
     wholeBuild,
+    wholeBuildAs,
     builtIndex,
+    builtIndexAs,
     holding,
     grownAt,
     stoppedAt,
@@ -89,6 +92,7 @@ import Haskoin.Indexer.Node.ChainMap (Pairing (..), bestChain)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestReads
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Network)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 
@@ -173,8 +177,13 @@ buildSettings out = (FirstBuild.settingsFor (foldersIn out)) {FirstBuild.process
 -- | A whole build on a folder of the regtest network: what it gives, and
 -- what it told, in its order.
 wholeBuild :: FirstBuild.Settings -> FilePath -> IO (Either FirstBuild.BuildFailure Manifest, [FirstBuild.Event])
-wholeBuild settings path = do
-  node <- openBlocksFolder btcRegTest path
+wholeBuild = wholeBuildAs btcRegTest
+
+-- | A whole build on a folder of a node of a network: what it gives, and
+-- what it told, in its order.
+wholeBuildAs :: Network -> FirstBuild.Settings -> FilePath -> IO (Either FirstBuild.BuildFailure Manifest, [FirstBuild.Event])
+wholeBuildAs network settings path = do
+  node <- openBlocksFolder network path
   told <- newIORef []
   result <- FirstBuild.firstBuild settings node (\event -> modifyIORef' told (event :))
   (result,) . reverse <$> readIORef told
@@ -183,9 +192,13 @@ wholeBuild settings path = do
 -- changed settings: the action gets the folder and what the build told.
 -- The index is in its folder @index@.
 builtIndex :: (FirstBuild.Settings -> FirstBuild.Settings) -> FilePath -> (FilePath -> [FirstBuild.Event] -> IO a) -> IO a
-builtIndex change path action =
+builtIndex = builtIndexAs btcRegTest
+
+-- | 'builtIndex' on a folder of a node of a network.
+builtIndexAs :: Network -> (FirstBuild.Settings -> FirstBuild.Settings) -> FilePath -> (FilePath -> [FirstBuild.Event] -> IO a) -> IO a
+builtIndexAs network change path action =
   withFolderOf [] $ \out -> do
-    (result, events) <- wholeBuild (change (buildSettings out)) path
+    (result, events) <- wholeBuildAs network (change (buildSettings out)) path
     either (fail . FirstBuild.describeBuildFailure) (const (action out events)) result
 
 -- | Runs an action while the process holds this count of bytes more

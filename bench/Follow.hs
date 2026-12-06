@@ -5,9 +5,11 @@
 -- a node's blocks folder and an index: a tool of the developers. It
 -- prints one fact a line, as @name: value@.
 --
--- > follow BLOCKS INDEX [--best HASH] [--then HASH]... [--start] [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]
+-- > follow BLOCKS INDEX [--network NAME] [--best HASH] [--then HASH]... [--start] [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]
 --
--- It opens the index alone, then walks the node's files alone, then
+-- The node is one of mainnet, or of the network that @--network@ names by
+-- its name in haskoin-core, such as @btctest4@. It opens the index alone,
+-- then walks the node's files alone, then
 -- starts the follower, which repairs a fold that stopped, walks the
 -- files, summarises the blocks above the last settled block, and folds
 -- when the tip layer is long enough: the time of each, the time of each
@@ -74,9 +76,11 @@ import Haskoin.Indexer.Follow.Join (JoinStep)
 import Haskoin.Indexer.Follow.Watch (describeWatchFailure, startWatch)
 import Haskoin.Indexer.Layers (Layers (..), settledLayers)
 import Haskoin.Indexer.Layers.Tip (Below (..), tipBelow, tipBlocks)
+import Haskoin.Indexer.Networks (networkNamed)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Constants (btc)
+import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (BlockData (..), StoreInput (..), StoreOutput (..), Transaction (..))
 import Haskoin.Transaction.Common (OutPoint (..))
 import Measure (line, seconds, statusBytes, timed)
@@ -90,7 +94,7 @@ import Text.Printf (printf)
 main :: IO ()
 main = do
   run <- maybe (die usage) pure . options =<< getArgs
-  node <- openBlocksFolder btc run.blocks
+  node <- openBlocksFolder run.net run.blocks
   cores <- getNumCapabilities
   line "cores" cores
   let index = settingsFor run.folder
@@ -167,7 +171,7 @@ main = do
     line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
   either (die . describeFollowFailure) pure result
   where
-    usage = "follow BLOCKS INDEX [--best HASH] [--then HASH]... [--start] [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]"
+    usage = "follow BLOCKS INDEX [--network NAME] [--best HASH] [--then HASH]... [--start] [--beside] [--keep N] [--fold N] [--hash-at HEIGHT] [--join [--parts BYTES]] [--compare OTHER]"
     orOpenFailure action = action >>= either (die . describeOpenFailure) pure
 
 -- | The calls of @--then@ with the fold beside them: see the head of the
@@ -309,6 +313,8 @@ orDie action = action >>= either (die . describeFailure) pure
 data Run = Run
   { blocks :: FilePath,
     folder :: FilePath,
+    -- | the network of the node
+    net :: Network,
     best :: Maybe BlockHash,
     thens :: [BlockHash],
     tipKeep :: Int,
@@ -323,10 +329,11 @@ data Run = Run
 
 -- | The run of a command line.
 options :: [String] -> Maybe Run
-options (blocks : folder : rest) = go Run {blocks, folder, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing, beside = False, startOnly = False, join = False, parts = Nothing} rest
+options (blocks : folder : rest) = go Run {blocks, folder, net = btc, best = Nothing, thens = [], tipKeep = 100, tipFold = 144, hashAt = Nothing, compare = Nothing, beside = False, startOnly = False, join = False, parts = Nothing} rest
   where
     go run = \case
       [] -> Just run {thens = reverse run.thens}
+      "--network" : name : more -> networkNamed name >>= \net -> go run {net} more
       "--best" : hash : more -> hashOf hash >>= \found -> go run {best = Just found} more
       "--then" : hash : more -> hashOf hash >>= \found -> go run {thens = found : run.thens} more
       "--keep" : n : more -> go run {tipKeep = read n} more

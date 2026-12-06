@@ -388,6 +388,11 @@ data NodeOutput = NodeOutput
     kind :: Text,
     -- | of Bitcoin only: Bitcoin Cash Node gives a list
     address :: Maybe Text,
+    -- | Of Bitcoin Cash only: the addresses that the node lists, as
+    -- @addresses@ in the JSON. It lists the address of the key of a pay
+    -- to public key script, and of each key of a bare multisig script,
+    -- which haskoin-core does not give such scripts.
+    addresses :: Maybe [Text],
     -- | of Bitcoin Cash only, as in t'NodePrevout'
     tokenPrefix :: Maybe Text
   }

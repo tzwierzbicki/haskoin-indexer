@@ -434,7 +434,11 @@ For each record, it finds the transaction with that start of id in the
 block of that height, computes the place of the output, and writes the
 number of the spender and the index of its input there. It builds its
 part of `spenders.dat` in memory and writes it in one piece. The index
-and this join are a kernel in C.
+and this join are a kernel in C. The index holds every transaction of
+the range, whatever its place in its block, so the order of a block
+needs no rule: a block of Bitcoin Cash, whose transactions are in the
+order of their ids since November 2018, can spend an output of a
+transaction that comes after the spender (edge case 8).
 
 The step also sets one bit for each unspent output. The bits are in memory
 during the step (0.5 GB for mainnet), and the step saves them to a temporary
@@ -1248,15 +1252,16 @@ case (edge case 4), and the follower does not.
 **A new block.** The follower reads the block and its undo records,
 computes the summary of the block and adds it to the tip layer. Each input
 of the block needs the number of the transaction it spends: in the tip
-layer, in the `txids` files, or in a block of the same call. The undo data
-gives the height of the block of that transaction, so the follower looks
-in the one place that holds the block (`Settled.Confirmed.txidsAt`): the
-tip layer in memory, or one file of ids. The base file of ids has one
-record for each of the first transactions of the chain, so its size gives
-the number of the first transaction of the recent file. Blocks are
-summarised in batches of 16, on all the cores, from one value of the
-layers, so that a start does not sort the arrays of the tip layer once for
-each block. On mainnet, a call with one new block takes 0.16 to 0.18 s,
+layer, in the `txids` files, or in a block of the same call, its own block
+included, where the transaction may come after the spender on Bitcoin
+Cash (edge case 8). The undo data gives the height of the block of that
+transaction, so the follower looks in the one place that holds the block
+(`Settled.Confirmed.txidsAt`): the tip layer in memory, or one file of
+ids. The base file of ids has one record for each of the first
+transactions of the chain, so its size gives the number of the first
+transaction of the recent file. Blocks are summarised in batches of 16,
+on all the cores, from one value of the layers, so that a start does not
+sort the arrays of the tip layer once for each block. On mainnet, a call with one new block takes 0.16 to 0.18 s,
 and a call with no new block 0.02 to 0.04 s.
 
 **A reorganisation.** The follower drops from the tip layer the blocks
@@ -4379,6 +4384,16 @@ shows that it limits the build.
   the next start leaves only the files of the manifest and the folder
   `follower`. A question that took the layers before the join answers
   from the files before.
+- **Spends of a later transaction in the same block** (`IdOrderSpec`): on
+  the regtest chain of Bitcoin Cash Node, the first build, a follower
+  whose tip layer holds blocks 117 to 130 and a follower that folded
+  blocks 117 to 128 give each output of blocks 117 to 119 the spender
+  that the node gives, each input its amount and its address, and each
+  address its transactions and unspent outputs of blocks 117 and 119.
+  Both followers, and a join after the fold, answer every question as
+  the first build, and the fold and the join write its files. The
+  regtest chain of Bitcoin Core cannot show this: no transaction there
+  spends one after it (edge case 8).
 - **Restart against start** (`Follow.RememberedSpec`): on the regtest
   chain, a restart that takes the walk and the summaries of the start
   before walks no file and summarises no block, and answers every
@@ -4432,7 +4447,12 @@ shows that it limits the build.
   case 6). `bench/check/totals_check.c` shares no code with the indexer.
   It maps the chain from the node's block files, parses every block,
   checks its merkle root, and sums the outputs that `spenders.dat` leaves
-  unspent. On mainnet at height 978,084, its numbers are those of
+  unspent. It fails on a spender that no chain allows: before the block
+  of its output, or the transaction of the output itself. It counts apart
+  the spenders before their output in its block, which only a block of
+  Bitcoin Cash has (edge case 8): the files of both chains have the same
+  magic bytes on mainnet and on regtest, so it cannot tell which rule
+  holds. On mainnet at height 978,084, its numbers are those of
   `gettxoutsetinfo none 978084` of the node, with `coinstatsindex`, to
   the satoshi:
 
@@ -4674,8 +4694,22 @@ afterwards.
    them apart. When it does not, because both are in one block, the step
    reads that block and the block of the spender in the node's files and
    compares the full ids with the one that the input of the record names. Mainnet has no such pair up to height 978,169.
-8. An input can spend an output of its own block. The undo data covers the
-   first build. At the tip, the lookup also searches the block in progress.
+8. An input can spend an output of its own block: of a transaction before
+   it, and on Bitcoin Cash also of one after it. Since November 2018
+   (height 556,767) a block of Bitcoin Cash has its transactions after the
+   coinbase in the order of their ids, and the node adds all the outputs
+   of a block before it spends any. The undo data covers the first build,
+   whose step 3 looks at every transaction of the block. At the tip, the
+   lookup also searches the blocks in progress, each of their
+   transactions but the spender: a transaction cannot spend its own
+   outputs, since its id is a hash of its inputs. One rule serves both
+   chains. On Bitcoin, a transaction after the spender is found only when
+   it shares the first 8 bytes of its id with the one that is spent, and
+   the whole ids tell them apart (edge case 7). The regtest chain of
+   Bitcoin Cash Node has 281 such spends, in blocks 117 to 119: the first
+   build, the tip layer, a fold and a join of these blocks give the
+   answers that the node's description of the chain gives
+   (`IdOrderSpec`).
 9. An address that appears several times in one transaction has that
    transaction once in its history, and each output in its unspent outputs.
 10. The undo files store the three oldest kinds of script in a short form:
@@ -4844,8 +4878,10 @@ afterwards.
    (`Haskoin.Indexer.Networks`), the readers of the files of Bitcoin Cash
    Node and the refusal of a node of the other chain are written, and
    tested on the files of a regtest node of Bitcoin Cash Node 29.2.0 and
-   of a mainnet node (decision 3, edge case 24). The scanner, the
-   answers, the mempool and `--net bch` are not written.
+   of a mainnet node (decision 3, edge case 24). The first build, the tip
+   layer, its folds and the join take blocks in the order of the ids, as
+   the tests on the blocks of that regtest node show (edge case 8). The
+   scanner, the answers, the mempool and `--net bch` are not written.
 7. **The node that the indexer runs**: by default the indexer finds or
    downloads `bitcoind`, starts it, waits for the chain, watches it and
    stops it. It is written, and tried on regtest and on testnet4 ("The

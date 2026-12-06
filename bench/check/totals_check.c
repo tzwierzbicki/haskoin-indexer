@@ -84,6 +84,16 @@
  * spenders.dat and the address file: the system counts their pages in
  * its resident memory, and takes them back when it needs the room.
  *
+ * A spender comes after the block of its output, or in that block, but
+ * is never the transaction of the output. In a block of Bitcoin it comes
+ * after the transaction of the output. A block of Bitcoin Cash since
+ * November 2018 has its transactions in the order of their ids, and may
+ * spend an output of a transaction after the spender. The files of both
+ * chains have the same magic bytes on mainnet and on regtest, so this
+ * program cannot tell which rule holds: it fails on a spender that no
+ * chain allows, and prints the count of the spenders before their output
+ * in its block, which must be 0 on Bitcoin.
+ *
  * A change of one record of spenders.dat shows: an output with no
  * spender where it has one changes the totals, and the block that spends
  * it has one input more than its spent outputs, fees that are not those
@@ -610,7 +620,8 @@ struct seen {
     uint64_t spent_later;       /* of those, outputs with a spender after HEIGHT */
     uint64_t unsettled;         /* numbers at or above the count of the manifest, read as none */
     uint64_t spent_unspendable; /* an output that nothing can spend, with a spender */
-    uint64_t spent_early;       /* a spender that is not after the transaction of its output */
+    uint64_t spent_early;       /* a spender before the block of its output, or the transaction of the output */
+    uint64_t spent_ahead;       /* a spender before its output in the block of its output: see the header */
     uint64_t outside;           /* an output number past the outputs of the manifest */
 };
 
@@ -630,7 +641,7 @@ static int has_address(const uint8_t *s, uint64_t n)
     return 0;
 }
 
-static void count_output(struct block *b, int coinbase, uint32_t tx, uint64_t number, uint64_t value,
+static void count_output(struct block *b, int coinbase, uint32_t first, uint32_t tx, uint64_t number, uint64_t value,
                          const uint8_t *script, uint64_t size, struct seen *seen)
 {
     uint32_t spender = NO_SPENDER;
@@ -654,8 +665,10 @@ static void count_output(struct block *b, int coinbase, uint32_t tx, uint64_t nu
     if (spender < limit_tx) {
         if (unspendable)
             seen->spent_unspendable++;
-        if (spender <= tx)
+        if (spender < first || spender == tx)
             seen->spent_early++;
+        else if (spender < tx)
+            seen->spent_ahead++;
         struct block *by = &blocks[block_of(spender)];
         __atomic_add_fetch(&by->spent_value, value, __ATOMIC_RELAXED);
         __atomic_add_fetch(&by->spent_count, 1, __ATOMIC_RELAXED);
@@ -781,7 +794,7 @@ static void parse_block(size_t h, const uint8_t *bytes, uint32_t size, struct sc
             uint64_t script_size = compact(&c);
             const uint8_t *script = take(&c, script_size);
             if (script != NULL)
-                count_output(b, i == 0, (uint32_t)(first_tx[h] + i), first_output[h] + position++,
+                count_output(b, i == 0, first_tx[h], (uint32_t)(first_tx[h] + i), first_output[h] + position++,
                              le64(value), script, script_size, &s->seen);
         }
         const uint8_t *body_end = c.at;
@@ -1163,8 +1176,12 @@ int main(int argc, char **argv)
            " of them with a spender after it, %" PRIu64 " with a number of a fold that did not complete\n",
            seen.no_spender, seen.spent_later, seen.unsettled);
     printf("spenders.dat: %" PRIu64 " unspendable outputs with a spender, %" PRIu64
-           " spenders not after their output, %" PRIu64 " outputs past the count of the manifest\n",
+           " spenders before the block of their output or in the transaction of the output, %" PRIu64
+           " outputs past the count of the manifest\n",
            seen.spent_unspendable, seen.spent_early, seen.outside);
+    printf("spenders.dat: %" PRIu64 " spenders before their output in its block, which only a block"
+           " in the order of the ids has (Bitcoin Cash)\n",
+           seen.spent_ahead);
     if (seen.spent_unspendable || seen.spent_early || seen.outside)
         FAIL("spenders.dat names spenders that cannot be");
     printf("set: %" PRIu64 " unspendable outputs, which the node does not store\n", t.unspendables);

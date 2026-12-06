@@ -76,8 +76,8 @@ and the node"; what the node sends in each case is in
   `--port 3001`: it folds at its second new block. A first build with
   `--best` at the settled height gives the flat files to `cmp`.
 - `bench/check/node_check.py URL --chain testnet4 HEIGHT...` checks the
-  running program against the RPC; `answers_check.py` and the bench
-  `answers` take `--network btctest4` after INDEX.
+  running program against the RPC; `answers_check.py` and the benches
+  `answers` and `follow` take `--network btctest4` after INDEX.
 - `scantxoutset` names an output by a descriptor it infers, such as
   `rawtr(KEY)`: find its address by its script (`validateaddress`).
 - `POST /transactions` with curl needs `-H 'Content-Type: text/plain'`:

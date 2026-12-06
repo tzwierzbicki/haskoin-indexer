@@ -1,5 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | The addresses of the regtest chain, as the node's description of
 -- its blocks gives them: for the tests of the address file.
@@ -10,19 +11,28 @@
 -- spent when an input names it, and the node says which scripts have an
 -- address. The key of a script is the one of
 -- 'Haskoin.Indexer.Scan.RecordCases.keyOf'.
+--
+-- The blocks of Bitcoin Cash Node give a list of addresses, where those
+-- of Bitcoin Core give one ('addressOfOutput'), and the names of their
+-- addresses are of their network ('addressAs').
 module Haskoin.Indexer.RegtestAddresses
   ( NodeAddress (..),
     nodeAddresses,
+    addressOfOutput,
     addressOf,
+    addressAs,
     named,
+    namedAs,
   )
 where
 
+import Control.Applicative ((<|>))
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
+import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address, textToAddr)
@@ -30,6 +40,7 @@ import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Scan.RecordCases (keyOf)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Network (..))
 
 -- | What blocks of the node say of an address.
 data NodeAddress = NodeAddress
@@ -73,7 +84,7 @@ nodeAddresses nodes =
       [ (keyOf output.script, name, (number, fromIntegral (firstPosition + index), output.amount, (tx.txid, index)))
       | ((number, tx), firstPosition) <- zip txs firstPositions,
         (index, output) <- zip [0 :: Int ..] tx.outputs,
-        Just name <- [output.address]
+        Just name <- [addressOfOutput output]
       ]
     funded = Map.fromListWith (\(name, new) (_, old) -> (name, old <> new)) [(key, (show name, [paid])) | (key, name, paid) <- outputs]
     keyOfOutput = Map.fromList [(outpoint, key) | (key, _, (_, _, _, outpoint)) <- outputs]
@@ -81,10 +92,31 @@ nodeAddresses nodes =
     spent = Set.fromList (map snd inputs)
     spenders = Map.fromListWith (<>) [(key, [number]) | (number, outpoint) <- inputs, Just key <- [Map.lookup outpoint keyOfOutput]]
 
--- | An address of the chain, from the name that the node gives it.
+-- | The address of an output, as haskoin-core gives one: the one that
+-- Bitcoin Core names, or the one of a pay to public key hash or pay to
+-- script hash script that Bitcoin Cash Node lists. The node also lists
+-- addresses for the keys of other scripts, which have none.
+addressOfOutput :: NodeOutput -> Maybe Text
+addressOfOutput output = output.address <|> listed
+  where
+    listed = case (output.kind, output.addresses) of
+      (kind, Just [one]) | kind `elem` ["pubkeyhash", "scripthash"] -> Just one
+      _ -> Nothing
+
+-- | An address of the regtest chain of Bitcoin Core, from the name that
+-- the node gives it.
 addressOf :: NodeAddress -> Address
-addressOf node = named (read node.name)
+addressOf = addressAs btcRegTest
+
+-- | An address of the chain of a network, from the name that the node
+-- gives it.
+addressAs :: Network -> NodeAddress -> Address
+addressAs network node = namedAs network (read node.name)
 
 -- | An address of regtest from its name.
 named :: String -> Address
-named name = fromMaybe (error ("not an address of regtest: " <> name)) (textToAddr btcRegTest (T.pack name))
+named = namedAs btcRegTest
+
+-- | An address of a network from its name.
+namedAs :: Network -> String -> Address
+namedAs network name = fromMaybe (error ("not an address of " <> network.name <> ": " <> name)) (textToAddr network (T.pack name))
