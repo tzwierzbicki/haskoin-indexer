@@ -1,34 +1,40 @@
 # The time of each route of the indexer against the same route of a real
-# haskoin-store: the same requests to each server, one at a time, with
-# the median and the 95th percentile of each server, the size and the
-# status of the answers, and whether all gave the same bytes.
+# haskoin-store, or of any servers of hw's routes against each other: the
+# same requests to each server, one at a time, with the median and the
+# 95th percentile of each server, the size and the status of the answers,
+# and whether all gave the same bytes.
 #
-#   python3 -I bench/check/store_timing.py OUT --store URL --indexer URL
+#   python3 -I bench/check/store_timing.py OUT --server NAME URL
 #       [--server NAME URL...] --rpc URL [--cookie FILE] [--inputs FILE]
-#       [--address ADDRESS...] [--repeat N] [--clients N] [--publish WALLET]
-#       [--pid NAME=PID...] [--max-load LOAD] [--only WORD...] [--label TEXT]
-#       [--gzip] [--source ADDRESS] [--cold DIR...] [--depth N]
+#       [--inputs-from NAME] [--address ADDRESS...] [--repeat N]
+#       [--clients N] [--publish WALLET] [--pid NAME=PID[,PID...]...]
+#       [--max-load LOAD] [--only WORD...] [--label TEXT] [--gzip]
+#       [--source ADDRESS] [--cold DIR...] [--depth N]
 #
-# OUT is a folder for the results. --store and --indexer are two servers,
-# such as http://127.0.0.1:3000, which follow the same node; each --server
-# adds one more, under a name of its own, such as another build of the
-# indexer (--server before http://127.0.0.1:3001). The files name each
-# server by its name: store, indexer, or the name given. The indexer of
-# --indexer gives the inputs. --rpc is the RPC of that node,
-# http://[USER:PASSWORD@]HOST:PORT; without a user, --cookie names its
-# cookie file.
+# OUT is a folder for the results. Each --server names a server and its
+# URL, such as --server store http://127.0.0.1:3000; all follow the same
+# node. The first is the reference: the time of each other server is
+# given as a ratio to its time, and its bytes are compared with the
+# reference's. --store URL and --indexer URL are short forms of --server
+# store URL and --server indexer URL, which then come first, in that
+# order (the form of the first comparisons). The files name each server
+# by its name. The inputs are asked of the server of --inputs-from: by
+# default the one of --indexer, or else the first. --rpc is the RPC of
+# the node, http://[USER:PASSWORD@]HOST:PORT; without a user, --cookie
+# names its cookie file.
 #
 # Why this script: store_compare.py checks that both servers give the same
 # bytes; this one measures how long each takes, on a chain with real data
 # or on the chain of store_compare.py. bench/http_load.py times the
 # indexer alone, on the questions of a wallet.
 #
-# The inputs come from the node, and the indexer's balances, unless
-# --inputs gives the file inputs.json of an earlier run, to ask the same
-# again (in another setting of cores, say). The blocks and transactions
-# are taken from the blocks N or more below the best block (--depth, 100
-# by default: those that the indexer holds in its files; 0 for the chain
-# of store_compare.py, whose deeper blocks are empty):
+# The inputs come from the node, and the balances of the server of
+# --inputs-from, unless --inputs gives the file inputs.json of an earlier
+# run, to ask the same again (in another setting of cores, say). The
+# blocks and transactions are taken from the blocks N or more below the
+# best block (--depth, 100 by default: those that the indexer holds in
+# its files; 0 for the chain of store_compare.py, whose deeper blocks are
+# empty):
 #
 # - blocks: the newest with the coinbase alone, the one with the most
 #   transactions, and one in between, whose count of transactions is the
@@ -36,22 +42,23 @@
 # - transactions: 100 at random among all, and the one with the most
 #   inputs and outputs among those of 100 random blocks;
 # - addresses: those of the outputs of these 100 blocks, which the
-#   indexer gives 1,000 transactions or fewer: one with 1 transaction,
-#   the one nearest to 1,000, and 100 at random; 100 more that were never
-#   used, made at random in Bech32 with the prefix of the network; and the
-#   busy addresses of --address, or else the one with the most
-#   transactions among those of the blocks.
+#   server of --inputs-from gives 1,000 transactions or fewer: one with
+#   1 transaction, the one nearest to 1,000, and 100 at random; 100 more
+#   that were never used, made at random in Bech32 with the prefix of the
+#   network; and the busy addresses of --address, or else the one with
+#   the most transactions among those of the blocks.
 #
 # Each case is a route and an input, such as the transactions of the
 # block with the most. For each case, the script waits until all the
 # servers have the same best block, and until the load average of the
-# machine is below --max-load (6 by default: another program runs), then
-# asks each server the request 3 times, and keeps the first answer of
+# machine is below --max-load (6 by default: another program runs), and
+# says each minute what it waits for (15 minutes at most), then asks
+# each server the request 3 times, and keeps the first answer of
 # each to compare their bytes. It then times the request N times on each
 # server (--repeat, 40 by default; 20 for an answer over 1 MB, 10 over
 # 10 MB), in two series on each server, the servers in turn and then
-# back: A B B A with two servers, A B C C B A with three. A is the store
-# in the first case, the next server in the next case, and so on in
+# back: A B B A with two servers, A B C C B A with three. A is the first
+# server in the first case, the next server in the next case, and so on in
 # turn. Each series is one curl on one connection, whose first request is
 # not counted, so that no counted request opens a connection; a time is
 # the one that curl gives for a request, from its start to the end of the
@@ -81,14 +88,13 @@
 # regtest node, whose wallet has coins. Each transaction spends a
 # confirmed coin of 0.001 or more, 3 + 2 × (N/2 + 1) for each server in a
 # case (90 for two servers and the default N), which the script checks
-# before the first case. --pid names a process of a server
-# whose resident memory is recorded at the start and at the end, such as
-# --pid indexer=1234 store=5678 valkey=9012; the processor time that the
-# processes of a server spend in its timed series is then given per
-# request (a process named as a server is that server's; one of another
-# name, such as valkey, is the store's): it says how much work a request
-# is, which the time of one request at a time hides when a server answers
-# it on several cores.
+# before the first case. --pid names the processes of a server, whose
+# resident memory is recorded at the start and at the end, such as
+# --pid indexer=1234 store=5678,9012 (haskoin-store and its Valkey); the
+# processor time that the processes of a server spend in its timed
+# series is then given per request: it says how much work a request is,
+# which the time of one request at a time hides when a server answers it
+# on several cores.
 # --only keeps the cases whose route or input holds one of the words.
 # --label names the setting in the files.
 #
@@ -109,7 +115,7 @@ import base64, bisect, csv, http.client, itertools, json, math, os, random, stat
 
 args = sys.argv[1:]
 if not args or args[0].startswith("-"):
-    sys.exit("usage: store_timing.py OUT --store URL --indexer URL --rpc URL [...]: see the head of the script")
+    sys.exit("usage: store_timing.py OUT --server NAME URL... --rpc URL [...]: see the head of the script")
 OUT = os.path.abspath(args[0])
 
 
@@ -127,18 +133,22 @@ def values(name):
     return found
 
 
-STORE, INDEXER = (option("--store") or sys.exit("give --store URL")).rstrip("/"), (option("--indexer") or sys.exit("give --indexer URL")).rstrip("/")
-# The URL of each server by its name, in their order: the store, the
-# indexer, then those of --server
-SERVERS = {"store": STORE, "indexer": INDEXER}
+# The URL of each server by its name, in their order: those of --store
+# and --indexer, then those of --server
+SERVERS = {name: option("--" + name).rstrip("/") for name in ("store", "indexer") if option("--" + name)}
 for i, arg in enumerate(args):
     if arg == "--server":
         name, url = (args[i + 1:i + 3] + [None, None])[:2]
         if not url or url.startswith("--") or name in SERVERS:
             sys.exit(f"--server takes a new name and a URL: {args[i + 1:i + 3]}")
         SERVERS[name] = url.rstrip("/")
-# The servers that the store is compared with
-OTHERS = list(SERVERS)[1:]
+if not SERVERS:
+    sys.exit("give --server NAME URL")
+# The reference, and the servers that it is compared with
+REFERENCE, *OTHERS = SERVERS
+# The server whose answers give the inputs
+INPUTS_FROM = option("--inputs-from", "indexer" if option("--indexer") else REFERENCE)
+INPUTS = SERVERS.get(INPUTS_FROM) or sys.exit(f"--inputs-from {INPUTS_FROM}: no --server has that name")
 RPC = urllib.parse.urlsplit(option("--rpc") or sys.exit("give --rpc URL"))
 COOKIE = option("--cookie")
 REPEAT = int(option("--repeat", "40"))
@@ -147,7 +157,11 @@ WALLET = option("--publish")
 MAX_LOAD = float(option("--max-load", "6"))
 ONLY = values("--only")
 LABEL = option("--label", "")
-PIDS = dict(v.split("=", 1) for v in values("--pid"))
+# The processes of each server, by its name
+PIDS = {name: pids.split(",") for name, pids in (v.split("=", 1) for v in values("--pid"))}
+for name in PIDS:
+    if name not in SERVERS:
+        sys.exit(f"--pid {name}=...: no server has that name; give all the processes of a server together, such as --pid store=5678,9012")
 GZIP = "--gzip" in args
 SOURCE = option("--source")
 COLD = values("--cold")
@@ -209,7 +223,7 @@ def bech32_address(prefix, program):
 def balances(addresses):
     found = []
     for i in range(0, len(addresses), 100):
-        status, body = fetch(INDEXER, "/address/balances?addresses=" + ",".join(addresses[i:i + 100]))
+        status, body = fetch(INPUTS, "/address/balances?addresses=" + ",".join(addresses[i:i + 100]))
         found += json.loads(body) if status == 200 else []
     return found
 
@@ -321,11 +335,11 @@ def cases(inputs):
             f"/address/{address}/transactions?limit=100&height={inputs['settled'] // 2}")
         add("GET /address/ADDRESS/transactions", f"{what}: limit=0, 200,000", f"/address/{address}/transactions?limit=0")
         # the other two forms of a start: a transaction id, and a time
-        back = json.loads(fetch(INDEXER, f"/address/{address}/transactions?limit=1&offset=50000")[1])
+        back = json.loads(fetch(INPUTS, f"/address/{address}/transactions?limit=1&offset=50000")[1])
         if back:
             add("GET /address/ADDRESS/transactions", f"{what}: 100 from the transaction 50,000 back",
                 f"/address/{address}/transactions?limit=100&height={back[0]['txid']}")
-        middle_time = json.loads(fetch(INDEXER, f"/block/heights?notx=true&heights={inputs['settled'] // 2}")[1])[0]["time"]
+        middle_time = json.loads(fetch(INPUTS, f"/block/heights?notx=true&heights={inputs['settled'] // 2}")[1])[0]["time"]
         add("GET /address/ADDRESS/transactions", f"{what}: 100 from the time of block {inputs['settled'] // 2}",
             f"/address/{address}/transactions?limit=100&height={middle_time}")
         add("GET /address/unspent", f"{what}: newest 100", f"/address/unspent?addresses={address}")
@@ -333,7 +347,7 @@ def cases(inputs):
             f"/address/unspent?addresses={address}&limit=100&height={inputs['settled'] // 2}")
         add("GET /address/unspent", f"{what}: 100 after 50,000", f"/address/unspent?addresses={address}&limit=100&offset=50000")
         add("GET /address/unspent", f"{what}: limit=0, 200,000", f"/address/unspent?addresses={address}&limit=0")
-    in_block = json.loads(fetch(INDEXER, f"/transactions/raw?txids={txids[0]}")[1])[0]
+    in_block = json.loads(fetch(INPUTS, f"/transactions/raw?txids={txids[0]}")[1])[0]
     add("POST /transactions", "a transaction that a block holds", "/transactions", raw=in_block)
     if WALLET:
         add("POST /transactions", NEW, "/transactions", raw="")
@@ -428,13 +442,18 @@ def curl(server, requests, keep=None, parallel=0):
 
 def wait_until_ready():
     """Waits until all the servers have the same best block, and the load
-    of the machine is below --max-load; gives the tips and the load."""
-    for _ in range(180):
-        now = tips()
-        if agree(now) and os.getloadavg()[0] < MAX_LOAD:
-            break
+    of the machine is below --max-load, 15 minutes at most, and says each
+    minute what it waits for; gives the tips and the load."""
+    for attempt in range(180):
+        now, load = tips(), os.getloadavg()[0]
+        if agree(now) and load < MAX_LOAD:
+            return now, load
+        if attempt % 12 == 0:
+            print("  waiting: " + (f"the servers are at other best blocks: {now}" if not agree(now) else
+                                   f"the load average {load:.2f} is over --max-load {MAX_LOAD:g}, which a larger --max-load lifts"), flush=True)
         time.sleep(5)
-    return now, os.getloadavg()[0]
+    print("  still not ready after 15 minutes: going on", flush=True)
+    return tips(), os.getloadavg()[0]
 
 
 def percentile(times, p):
@@ -519,17 +538,11 @@ def run_cold(number, targets):
     return kept, {name: [] for name in SERVERS}, timed, before, tips(), None
 
 
-def owner(process):
-    """The server of a process of --pid: the one of its name, or else the
-    store, whose Valkey runs beside it."""
-    return process if process in SERVERS else "store"
-
-
 def processor_seconds(server):
     """The processor time of the processes of a server (--pid), by its
     name, so far: the user and system time of /proc/PID/stat."""
     ticks = os.sysconf("SC_CLK_TCK")
-    pids = [pid for process, pid in PIDS.items() if owner(process) == server]
+    pids = PIDS.get(server, [])
     return sum(sum(int(field) for field in open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[11:13]) for pid in pids) / ticks
 
 
@@ -541,10 +554,10 @@ def summarise(number, case, kept, warm, timed, before, after, cpu):
         statuses = sorted({s for _, _, s, _, _ in timed[name]} | {s for s, _, _ in warm[name]})
         row |= {f"{name} median ms": round(statistics.median(times) * 1000, 3), f"{name} p95 ms": round(percentile(times, 95) * 1000, 3),
                 f"{name} bytes": len(kept[name]), f"{name} status": "/".join(map(str, statuses)), f"{name} n": len(times),
-                f"{name} cpu ms/request": round(cpu[name] * 1000, 3) if cpu and PIDS else ""}
-    # the time of the store over that of each other server
+                f"{name} cpu ms/request": round(cpu[name] * 1000, 3) if cpu and name in PIDS else ""}
+    # the time of the reference over that of each other server
     for name in OTHERS:
-        row[f"ratio store/{name}"] = round(row["store median ms"] / row[f"{name} median ms"], 2) if row[f"{name} median ms"] else ""
+        row[f"ratio {REFERENCE}/{name}"] = round(row[f"{REFERENCE} median ms"] / row[f"{name} median ms"], 2) if row[f"{name} median ms"] else ""
     # new transactions have new ids, and gzip changes the bytes
     row["same bytes"] = len(set(kept.values())) == 1 if what != NEW and not GZIP else ""
     row["tip before"] = " ".join(str(before[name][0]) for name in SERVERS)
@@ -567,7 +580,7 @@ def append_csv(name, rows):
 
 def memory(moment):
     rows = []
-    for name, pid in PIDS.items():
+    for name, pid in ((name, pid) for name, pids in PIDS.items() for pid in pids):
         fields = {}
         for line in open(f"/proc/{pid}/status"):
             key, _, value = line.partition(":")
@@ -666,17 +679,17 @@ def report(number, case, result, differences):
                                for name in SERVERS for half, load, status, size, seconds in timed[name]])
     each = lambda key: " / ".join(f"{row[name + ' ' + key]:,}" if key == "bytes" else str(row[name + " " + key]) for name in SERVERS)
     times = " / ".join(f"{row[name + ' median ms']} ({row[name + ' p95 ms']})" for name in SERVERS)
-    ratios = " ".join(f"x{row['ratio store/' + name]}" for name in OTHERS)
+    ratios = " ".join(f"x{row[f'ratio {REFERENCE}/{name}']}" for name in OTHERS)
     print(f"{case[0]} | {case[1]} | {' / '.join(SERVERS)}: {times} ms | {ratios} | {each('bytes')} B | {each('status')} | "
           f"same bytes {row['same bytes']} | tip {row['tip after']} | cpu {each('cpu ms/request')} ms", flush=True)
     if row["same bytes"] is False:
-        # each server whose bytes differ from those of the store
+        # each server whose bytes differ from those of the reference
         for name in OTHERS:
-            if kept[name] != kept["store"]:
-                offset, store, other = first_difference(kept["store"], kept[name])
+            if kept[name] != kept[REFERENCE]:
+                offset, reference, other = first_difference(kept[REFERENCE], kept[name])
                 differences.write(f"## {LABEL} {case[0]} | {case[1]}\n{case[2]} {case[3][:300]}\n"
-                                  f"  store {row['store status']} {len(kept['store']):,} B, {name} {row[f'{name} status']} {len(kept[name]):,} B, "
-                                  f"first difference at byte {offset:,}\n  store: {store!r}\n  {name}: {other!r}\n\n")
+                                  f"  {REFERENCE} {row[f'{REFERENCE} status']} {len(kept[REFERENCE]):,} B, {name} {row[f'{name} status']} {len(kept[name]):,} B, "
+                                  f"first difference at byte {offset:,}\n  {REFERENCE}: {reference!r}\n  {name}: {other!r}\n\n")
 
 
 def main():

@@ -2990,6 +2990,18 @@ had all the cores and 40 GB, and the indexer `--cores 24`. The load
 average was 0.9 to 3.9 on 4 cores and 2.5 to 7.1 on 24, where the
 servers raise it themselves.
 
+The whole comparison, this timing and the measures under load below,
+is one command: `bench/check/store_suite.py` runs every step of it in
+order, for one setting of cores and memory, on servers that the user
+starts (any servers of `hw`'s routes, by any names): the routes one at a
+time, each kind of request under load, a fixed rate, the overload, a
+soak, the limits of the load client, and the tables and charts of
+`load_report.py`. It starts a server that the overload killed again,
+and resumes where it stopped. Its head is the place to start: what must
+run before it, each step and why. `--dry-run` prints every command, and
+`--quick` tries a setup in minutes. The reports stay outside the
+repository.
+
 Each request goes to the two servers in turn, in four series A B B A, one
 request at a time on one connection: 40 times, 20 for an answer over
 1 MB and 10 over 10 MB. Three requests before each case warm the caches. A cell gives the

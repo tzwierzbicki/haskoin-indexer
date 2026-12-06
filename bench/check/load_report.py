@@ -1,36 +1,49 @@
 # The tables and the charts of a load benchmark against haskoin-store:
 # every run and summary tables as CSV, and charts as SVG, from the
 # results of store_load.py (runs.csv) and store_timing.py (summary.csv),
-# for a report that is kept outside the repository.
+# for a report that is kept outside the repository. store_suite.py runs
+# it as its last step.
 #
 #   python3 -I bench/check/load_report.py OUT --runs DIR...
-#       [--timing LABEL=DIR...] [--soak DIR] [--ctx LOG...] [--strace DIR]
-#       [--floor DIR] [--servers NAME=TEXT...]
+#       [--setting LABEL=TEXT...] [--limit LABEL=MIB...]
+#       [--timing LABEL=DIR...] [--soak LABEL...] [--ctx LOG...]
+#       [--strace DIR] [--floor DIR...] [--servers NAME=TEXT...]
 #
 # OUT receives the CSV tables and the SVG charts. --runs names the folders
 # of store_load.py run (their runs.csv are read together, told apart by
-# their labels). --servers names the servers of the runs, in the order of
-# the legends, each with the text of its legend: by default
-# indexer=haskoin-indexer store=haskoin-store; the runs of a server that
-# it leaves out are not drawn. --timing names the folders of store_timing.py, each with
-# the label of its setting, such as small=DIR. --soak names the folder of
-# the runs whose memory each second is drawn (the longest run of each
-# server with the label "soak"). --ctx names the logs of the context
-# switches of the servers, each second (CSV: time, then for each server
-# NAME its "NAME voluntary" and "NAME involuntary" counts), from which
-# each run gets its switches per request. --strace names a folder of
-# counts of strace -f -c of the indexer: NAME.txt and the tool's
-# NAME.json for each workload, and baseline.txt for a start with no
-# request. --floor names a folder of results of store_load run against
-# store_load serve (closed-N.json, open-RATE.json): the limits of the
-# client itself, which a server must stay below for its measures to hold.
+# their labels). A file or folder that an option names and that does not
+# exist yet is left out, with a line that says so. --setting names the labels whose series are drawn, each
+# with the text that the charts give for it, such as small="testnet4,
+# 4 cores and 8 GiB each": for each, the answers a second and the latency
+# of each workload against the clients, the processor time of a request,
+# the capacities, the open loop, the light requests beside heavy pages,
+# the memory under heavy pages and the context switches, when its runs
+# hold them. By default, every label with closed-loop runs, with the
+# label as its text. --limit gives the memory limit of the servers of a
+# setting in MiB, drawn as a rule in its chart of the memory under heavy
+# pages. --servers names the servers, in the order of the legends, each
+# with the text of its legend, such as store=haskoin-store; by default
+# the servers of the runs, by their names. The charts draw the first
+# four, one for each colour of the palette: the tables hold all.
+# --timing names the folders of store_timing.py, each with a label, such
+# as small-warm=DIR: a table and a chart of each. --soak names the labels
+# of the long runs at a fixed rate, whose memory and latency each second
+# are drawn (the longest run of each server). --ctx names the logs of the
+# context switches of the servers each second (CSV: time, then for each
+# server NAME its "NAME voluntary" and "NAME involuntary" counts, as
+# store_suite.py writes them), from which each run gets its switches per
+# request. --strace names a folder of counts of strace -f -c of the
+# indexer: NAME.txt and the tool's NAME.json for each workload, and
+# baseline.txt for a start with no request. --floor names folders of
+# results of store_load run against store_load serve (closed-N.json,
+# open-RATE.json): the limits of the client itself, which a server must
+# stay below for its measures to hold.
 #
 # Why this script: no plotting library is installed on the machines of
 # the measures; the charts are plain SVG, which GitHub shows, with the
 # colours of the light and the dark theme (prefers-color-scheme). Each
-# server takes the slot of the palette of its place in --servers: by
-# default the indexer is blue and haskoin-store orange in every chart.
-import csv, json, math, os, statistics, sys
+# server takes the slot of the palette of its place in --servers.
+import csv, json, math, os, re, statistics, sys
 
 ARGS = sys.argv[1:]
 
@@ -44,6 +57,25 @@ def values(name):
                     break
                 found.append(value)
     return found
+
+
+def pairs(name):
+    """The NAME=VALUE values of an option, by their names, in their order."""
+    return dict(value.split("=", 1) for value in values(name))
+
+
+def present(path):
+    """Whether a file or a folder that an option names exists: one that a
+    step has not made yet is left out, with a line that says so."""
+    if os.path.exists(path):
+        return True
+    print(f"no {path}: left out")
+    return False
+
+
+def file_name(label):
+    """A label in the name of a file: "small gzip" gives small-gzip."""
+    return re.sub(r"[^A-Za-z0-9.]+", "-", label).strip("-")
 
 
 # ---------------------------------------------------------------- the charts
@@ -73,9 +105,11 @@ polyline.line,line.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-li
 .s3{stroke:#00a888;fill:#00a888}.s4{stroke:#d28e05;fill:#d28e05}
 .dot{stroke:#191919}}
 </style>"""
-# The text of each server in the legends, in their order
-NAMES = dict(spec.split("=", 1) for spec in values("--servers")) or {"indexer": "haskoin-indexer", "store": "haskoin-store"}
-SERVERS = list(NAMES)
+# The text of each server in the legends, and the servers that the charts
+# draw, in their order: main sets them
+NAMES, SERVERS = {}, []
+# The slots of the palette: the charts draw this many servers at most
+SLOTS = 4
 
 
 def slot(name):
@@ -250,9 +284,12 @@ def write(path, text):
 # ---------------------------------------------------------------- the tables
 
 
-def read_runs():
+def read_runs(folders):
+    """The runs of the folders of store_load.py run, with the measures that
+    the report derives: the share of refused requests, the answers of
+    status 200 a second, the processor time of a request."""
     rows = []
-    for folder in values("--runs"):
+    for folder in folders:
         for r in csv.DictReader(open(os.path.join(folder, "runs.csv"))):
             # The columns of runs.csv are those of its first run; the raw
             # result of each run holds all of its measures
@@ -340,130 +377,147 @@ def series(rows, key, value, refused=False):
     return {s: [(r[key], r[value]) for r in by(rows, server=s) if isinstance(r[value], float) and (refused or r["refused %"] < 1)] for s in SERVERS}
 
 
+def timed_servers(rows):
+    """The servers of the rows of a summary of store_timing.py, in their
+    order."""
+    return [key.removesuffix(" median ms") for key in (rows[0] if rows else {}) if key.endswith(" median ms")]
+
+
 def timing_table(label, folder):
     """The cases of a folder of store_timing.py, with the columns of each
-    server of --servers that it timed."""
+    server that it timed, and the ratios of its reference to the others."""
     rows = list(csv.DictReader(open(os.path.join(folder, "summary.csv"))))
-    timed = [s for s in SERVERS if rows and f"{s} median ms" in rows[0]]
-    each = lambda r, key: {f"{s} {key}": r.get(f"{s} {key}", "") for s in timed}
+    each = lambda r, key: {f"{s} {key}": r.get(f"{s} {key}", "") for s in timed_servers(rows)}
     return [{"setting": label, "route": r["route"], "input": r["input"]} | each(r, "median ms") | each(r, "p95 ms")
-            | {k: v for k, v in r.items() if k.startswith("ratio store/") and k.split("/", 1)[1] in timed}
+            | {k: v for k, v in r.items() if k.startswith("ratio ")}
             | each(r, "bytes") | {"same bytes": r["same bytes"]} | each(r, "cpu ms/request") for r in rows]
 
 
 def case_label(row, busy):
     """The label of a case of store_timing.py, with the busy addresses
-    named by their rank: "busiest" and "second busiest"."""
+    named by their rank, the order of --address: "busiest", "second
+    busiest", then "busy address 3" and on."""
     route, what = row["route"].split(" ", 1)[1], row["input"]
     if "…" in what and "): " in what:
         address, rest = what.split(" (", 1)[0], what.split("): ", 1)[1]
         if address not in busy:
             busy.append(address)
-        what = f"{['busiest', 'second busiest'][busy.index(address)]} address, {rest}"
+        rank = busy.index(address)
+        name = ["busiest address", "second busiest address"][rank] if rank < 2 else f"busy address {rank + 1}"
+        what = f"{name}, {rest}"
     return f"{route}: {what}"
 
 
 def main():
+    global NAMES, SERVERS
     out = ARGS[0] if ARGS and not ARGS[0].startswith("--") else sys.exit("usage: load_report.py OUT --runs DIR... [--timing LABEL=DIR...]")
     os.makedirs(out, exist_ok=True)
-    timing = {}
-    for spec in values("--timing"):
-        label, folder = spec.split("=", 1)
-        timing[label] = timing_table(label, folder)
-        write_csv(os.path.join(out, f"one-at-a-time-{label}.csv"), timing[label])
-    if "small" in timing:
+    folders = [folder for folder in values("--runs") if present(os.path.join(folder, "runs.csv"))]
+    runs = read_runs(folders)
+    timing = {label: timing_table(label, folder) for label, folder in pairs("--timing").items() if present(os.path.join(folder, "summary.csv"))}
+    found = [r["server"] for r in runs] + [s for rows in timing.values() for s in timed_servers(rows)]
+    NAMES = pairs("--servers") or {name: name for name in dict.fromkeys(found)}
+    SERVERS = list(NAMES)[:SLOTS]
+    if len(NAMES) > SLOTS:
+        print(f"the charts draw {', '.join(SERVERS)}: one server for each colour of the palette; the tables hold all")
+    for label, rows in timing.items():
+        write_csv(os.path.join(out, f"one-at-a-time-{file_name(label)}.csv"), rows)
         busy = []
-        rows = [(case_label(r, busy), {s: float(r[f"{s} median ms"]) for s in SERVERS if r.get(f"{s} median ms")})
-                for r in timing["small"] if r["route"] != "POST /transactions" or "new" not in r["input"]]
-        dot_rows(os.path.join(out, "one-at-a-time.svg"), "Every route, one request at a time",
-                 "Median time of a request, testnet4, each server on 4 cores and 8 GB, warm caches", rows, "milliseconds (log scale)",
-                 width=980, label_width=550)
-    runs = read_runs()
+        dots = [(case_label(r, busy), {s: float(r[f"{s} median ms"]) for s in SERVERS if r.get(f"{s} median ms")})
+                for r in rows if r["route"] != "POST /transactions" or "new" not in r["input"]]
+        dot_rows(os.path.join(out, f"one-at-a-time-{file_name(label)}.svg"), "Every route, one request at a time",
+                 f"Median time of a request: {label}", dots, "milliseconds (log scale)", width=980, label_width=550)
     if not runs:
         return
     # every run with all its measures, which the summary takes medians of
     write_csv(os.path.join(out, "runs.csv"), sorted(runs, key=lambda r: r["started"]))
     table = summary(runs)
     write_csv(os.path.join(out, "load-summary.csv"), table)
-    closed = [r for r in table if r["mode"] == "closed" and r["label"] in ("small", "large", "small gzip")]
-    settings = {"small": "4 cores and 8 GB each", "large": "8 cores and 16 GB each", "small gzip": "4 cores and 8 GB each, gzip asked"}
-    for label in sorted({r["label"] for r in closed}):
-        for workload in sorted({r["workload"] for r in by(closed, label=label)}):
-            rows = by(closed, label=label, workload=workload)
-            name = f"{label.replace(' ', '-')}-{workload}"
-            title = WORKLOAD_NAMES.get(workload, workload)
-            title = title[0].upper() + title[1:]
-            line_panels(os.path.join(out, f"throughput-{name}.svg"), f"{title}: answers a second against clients",
-                        f"Closed loop, testnet4, {settings[label]}; median of the runs", [("", series(rows, "clients", "ok requests/s"))],
-                        "clients at once (log scale)", "answers a second")
-            line_panels(os.path.join(out, f"latency-{name}.svg"), f"{title}: latency against clients",
-                        f"Closed loop, testnet4, {settings[label]}: median (left) and 99th percentile (right)",
-                        [("median", series(rows, "clients", "p50 ms")), ("99th percentile", series(rows, "clients", "p99 ms"))],
-                        "clients at once (log scale)", "milliseconds (log scale)", y_log=True)
-    # the headline: sync in both settings, side by side
-    sync = [(settings[label].split(" each")[0], series(by(closed, label=label, workload="sync"), "clients", "ok requests/s"))
-            for label in ("small", "large") if by(closed, label=label, workload="sync")]
-    if sync:
+    settings = pairs("--setting") or {label: label for label in dict.fromkeys(r["label"] for r in table if r["mode"] == "closed")}
+    limits = pairs("--limit")
+    for label, text in settings.items():
+        setting_charts(out, table, label, text, limits.get(label))
+    # the sync in each setting, side by side
+    sync = [(text, series(by(table, label=label, mode="closed", workload="sync"), "clients", "ok requests/s"))
+            for label, text in settings.items() if by(table, label=label, mode="closed", workload="sync")]
+    if len(sync) > 1:
         line_panels(os.path.join(out, "throughput-sync.svg"), "The sync of a wallet: answers a second against clients",
-                    "Closed loop, testnet4, the requests of 250 full syncs of hw; median of the runs", sync,
+                    "Closed loop, the requests of 250 full syncs of hw, in each setting; median of the runs", sync,
                     "clients at once (log scale)", "answers a second")
+    logs = [path for path in values("--ctx") if present(path)]
+    if logs:
+        found = switches(runs, logs)
+        write_csv(os.path.join(out, "context-switches.csv"), found)
+        for label, text in settings.items():
+            # 8 clients: past the knee of the indexer, and below the
+            # refusals of haskoin-store, whose 429 answers cost almost nothing
+            at8 = [r for r in found if r["label"] == label and r["mode"] == "closed" and r["point"] == 8.0]
+            rows = [(WORKLOAD_NAMES[w], {r["server"]: r["voluntary per request"] + r["involuntary per request"] for r in at8 if r["workload"] == w})
+                    for w in WORKLOADS if any(r["workload"] == w for r in at8)]
+            if rows:
+                dot_rows(os.path.join(out, f"context-switches-{file_name(label)}.svg"), "Context switches of the server's threads, per request",
+                         f"Closed loop, 8 clients, {text}", rows, "context switches a request (log scale)", width=760, label_width=210)
+    if values("--strace"):
+        write_csv(os.path.join(out, "system-calls.csv"), syscalls(values("--strace")[0]))
+    floors = [folder for folder in values("--floor") if present(folder)]
+    if floors:
+        write_csv(os.path.join(out, "client-floor.csv"), floor(floors))
+    for label in values("--soak"):
+        soak(out, folders, label)
+
+
+def setting_charts(out, table, label, text, limit):
+    """The charts of one setting: those of its closed loops, its open loop,
+    its mix and its capacities. limit is the memory limit of its servers
+    in MiB, or None."""
+    closed = by(table, label=label, mode="closed")
+    for workload in sorted({r["workload"] for r in closed}):
+        rows = by(closed, workload=workload)
+        name = f"{file_name(label)}-{workload}"
+        title = WORKLOAD_NAMES.get(workload, workload)
+        title = title[0].upper() + title[1:]
+        line_panels(os.path.join(out, f"throughput-{name}.svg"), f"{title}: answers a second against clients",
+                    f"Closed loop, {text}; median of the runs", [("", series(rows, "clients", "ok requests/s"))],
+                    "clients at once (log scale)", "answers a second")
+        line_panels(os.path.join(out, f"latency-{name}.svg"), f"{title}: latency against clients",
+                    f"Closed loop, {text}: median (left) and 99th percentile (right)",
+                    [("median", series(rows, "clients", "p50 ms")), ("99th percentile", series(rows, "clients", "p99 ms"))],
+                    "clients at once (log scale)", "milliseconds (log scale)", y_log=True)
     # processor time per request, by workload, at 8 clients
-    eight = [r for r in by(closed, label="small") if r["clients"] == 8.0]
+    eight = [r for r in closed if r["clients"] == 8.0]
     if eight:
         rows = [(WORKLOAD_NAMES[w], {s: by(eight, workload=w, server=s)[0]["server cpu ms/request"] for s in SERVERS if by(eight, workload=w, server=s)})
                 for w in WORKLOADS if by(eight, workload=w)]
-        dot_rows(os.path.join(out, "cpu-per-request.svg"), "Processor time of a request, by workload",
-                 "Processor time of every process of the server, divided by the requests; 8 clients, 4 cores", rows,
+        dot_rows(os.path.join(out, f"cpu-per-request-{file_name(label)}.svg"), "Processor time of a request, by workload",
+                 f"Processor time of every process of the server, divided by the requests; 8 clients, {text}", rows,
                  "milliseconds of processor time (log scale)", width=760, label_width=200)
-    opened = by(table, label="small", mode="open", workload="sync")
+    opened = by(table, label=label, mode="open", workload="sync")
     if opened:
-        line_panels(os.path.join(out, "open-loop-sync.svg"), "The sync at a fixed rate: latency against the rate",
-                    "Open loop, testnet4, 4 cores and 8 GB each: median (left) and 99th percentile (right), from the time each request was due",
+        line_panels(os.path.join(out, f"open-loop-sync-{file_name(label)}.svg"), "The sync at a fixed rate: latency against the rate",
+                    f"Open loop, {text}: median (left) and 99th percentile (right), from the time each request was due",
                     [("median", series(opened, "rate", "p50 ms")), ("99th percentile", series(opened, "rate", "p99 ms"))],
                     "requests a second asked", "milliseconds (log scale)", x_log=0, y_log=True)
-    mixed = by(table, label="small", mode="mixed")
+    mixed = by(table, label=label, mode="mixed")
     if mixed:
-        line_panels(os.path.join(out, "mixed.svg"), "Light requests beside heavy pages",
-                    "Balances and transactions at a fixed rate, while N clients ask pages of 200,000 transactions: median (left) and 99th percentile (right)",
+        heavy = WORKLOAD_NAMES.get(mixed[0]["workload"], mixed[0]["workload"])
+        line_panels(os.path.join(out, f"mixed-{file_name(label)}.svg"), "Light requests beside heavy pages",
+                    f"Balances and transactions at a fixed rate, while N clients ask {heavy}, {text}: median (left) and 99th percentile (right)",
                     [("median", series(mixed, "heavy clients", "p50 ms")), ("99th percentile", series(mixed, "heavy clients", "p99 ms"))],
                     "clients that ask heavy pages", "milliseconds (log scale)", x_log=0, y_log=True)
-    # the series of 1 to 16 clients only: the overload ran on servers
-    # started again, whose memory had another history
-    heavy = [r for r in table if r["label"] == "small" and r["mode"] == "closed" and r["workload"] in ("heavytxs", "heavyunspent")]
+    heavy = [r for r in closed if r["workload"] in ("heavytxs", "heavyunspent")]
     if heavy:
         panels = [(title, series(by(heavy, workload=w), "clients", "rss max MiB", refused=True)) for w, title in
                   [("heavytxs", "pages of 200,000 transactions"), ("heavyunspent", "pages of 200,000 unspent outputs")]]
-        line_panels(os.path.join(out, "memory-heavy.svg"), "Memory under heavy pages",
-                    "Most resident memory of the server's processes during a run, 4 cores and a limit of 8 GiB", panels,
-                    "clients at once (log scale)", "MiB", limit=(8192, "limit 8 GiB"))
-    for label in ("small", "large"):
-        found = capacities(table, label)
-        if found:
-            write_csv(os.path.join(out, f"capacity-{label}.csv"), found)
-            rows = [(WORKLOAD_NAMES[w], {r["server"]: r["most requests/s"] for r in found if r["workload"] == w})
-                    for w in WORKLOADS if any(r["workload"] == w for r in found)]
-            dot_rows(os.path.join(out, f"capacity-{label}.svg"), "The most answers a second, by workload",
-                     f"Closed loop, testnet4, {settings[label]}: the best point of 1 to 128 clients", rows,
-                     "answers a second (log scale)", width=760, label_width=210)
-    if values("--ctx"):
-        found = switches(table, values("--ctx"))
-        write_csv(os.path.join(out, "context-switches.csv"), found)
-        # 8 clients: past the knee of the indexer, and below the refusals
-        # of haskoin-store, whose 429 answers cost almost nothing; the
-        # sync of a wallet was logged with gzip only
-        at8 = [r for r in found if r["label"] in ("small", "small gzip") and r["mode"] == "closed" and r["point"] == 8.0]
-        rows = [(WORKLOAD_NAMES[w] + (" (gzip)" if label == "small gzip" else ""),
-                 {r["server"]: r["voluntary per request"] + r["involuntary per request"] for r in at8 if (r["workload"], r["label"]) == (w, label)})
-                for w in WORKLOADS for label in ("small", "small gzip") if any((r["workload"], r["label"]) == (w, label) for r in at8)]
-        if rows:
-            dot_rows(os.path.join(out, "context-switches.svg"), "Context switches of the server's threads, per request",
-                     "Closed loop, 8 clients, testnet4, 4 cores and 8 GB each", rows, "context switches a request (log scale)",
-                     width=760, label_width=210)
-    if values("--strace"):
-        write_csv(os.path.join(out, "system-calls.csv"), syscalls(values("--strace")[0]))
-    if values("--floor"):
-        write_csv(os.path.join(out, "client-floor.csv"), floor(values("--floor")[0]))
-    soak(out)
+        line_panels(os.path.join(out, f"memory-heavy-{file_name(label)}.svg"), "Memory under heavy pages",
+                    f"Most resident memory of the server's processes during a run, {text}", panels, "clients at once (log scale)", "MiB",
+                    limit=(float(limit), f"limit {float(limit) / 1024:g} GiB") if limit else None)
+    found = capacities(table, label)
+    if found:
+        write_csv(os.path.join(out, f"capacity-{file_name(label)}.csv"), found)
+        rows = [(WORKLOAD_NAMES[w], {r["server"]: r["most requests/s"] for r in found if r["workload"] == w})
+                for w in WORKLOADS if any(r["workload"] == w for r in found)]
+        dot_rows(os.path.join(out, f"capacity-{file_name(label)}.svg"), "The most answers a second, by workload",
+                 f"Closed loop, {text}: the best point of the clients asked", rows, "answers a second (log scale)", width=760, label_width=210)
 
 
 WORKLOADS = ["health", "blocks", "tx1", "tx100", "raw100", "bal1", "bal100", "addrtx", "unspent100", "blocktxs", "heavytxs", "heavyunspent", "sync"]
@@ -481,7 +535,7 @@ def capacities(table, label):
     second at the most clients asked."""
     out = []
     for w in WORKLOADS:
-        for s in SERVERS:
+        for s in dict.fromkeys(r["server"] for r in table):
             rows = by(table, label=label, mode="closed", workload=w, server=s)
             served = [r for r in rows if r["refused %"] < 1]
             if not served:
@@ -494,15 +548,16 @@ def capacities(table, label):
     return out
 
 
-def switches(table, logs):
-    """The context switches of a request, for each line of the table that
-    a log of ctxlog.py covers: the counts of the server's threads over
-    the measured seconds of each of its runs (the median of the runs)."""
+def switches(runs, logs):
+    """The context switches of a request, for each label, workload, point
+    and server of the runs that a log of the context switches covers: the
+    counts of the server's threads over the measured seconds of each of
+    its runs (the median of the runs)."""
     import datetime as dt
     t = lambda text: dt.datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
     log = [row for path in logs for row in csv.DictReader(open(path))]
     found = {}
-    for r in read_runs():
+    for r in runs:
         if not isinstance(r["server cores busy"], float) or r["server cores busy"] <= 0:
             continue
         start = t(r["started"])
@@ -549,40 +604,45 @@ def syscalls(folder):
     return out
 
 
-def floor(folder):
+def floor(folders):
     """The runs of the client against the trivial server of the tool: the
     answers a second that it drives in a closed loop, and the latency
-    that it and the machine add at a fixed rate."""
+    that it and the machine add at a fixed rate. The column "floor" names
+    each folder by its own name."""
     out = []
-    for name in sorted(os.listdir(folder)):
-        mode, _, point = name.removesuffix(".json").partition("-")
-        if not name.endswith(".json") or mode not in ("closed", "open"):
-            continue
-        d = json.load(open(os.path.join(folder, name)))
-        latency = d["latency ms"]
-        out.append({"mode": mode, "clients": int(point) if mode == "closed" else "", "rate": int(point) if mode == "open" else "",
-                    "requests/s": round(d["requests per second"]),
-                    "p50 ms": latency["p50"], "p99 ms": latency["p99"], "p99.9 ms": latency["p99.9"], "max ms": latency["max"],
-                    "client threads": d.get("threads", ""), "busiest thread share": round(d["busiest thread cpu s"] / d["client wall s"], 3)})
-    return sorted(out, key=lambda r: (r["mode"], r["clients"] or 0, r["rate"] or 0))
+    for folder in folders:
+        for name in sorted(os.listdir(folder)):
+            mode, _, point = name.removesuffix(".json").partition("-")
+            if not name.endswith(".json") or mode not in ("closed", "open"):
+                continue
+            d = json.load(open(os.path.join(folder, name)))
+            latency = d["latency ms"]
+            out.append({"floor": os.path.basename(os.path.normpath(folder)), "mode": mode, "clients": int(point) if mode == "closed" else "",
+                        "rate": int(point) if mode == "open" else "", "requests/s": round(d["requests per second"]),
+                        "p50 ms": latency["p50"], "p99 ms": latency["p99"], "p99.9 ms": latency["p99.9"], "max ms": latency["max"],
+                        "client threads": d.get("threads", ""), "busiest thread share": round(d["busiest thread cpu s"] / d["client wall s"], 3)})
+    return sorted(out, key=lambda r: (r["floor"], r["mode"], r["clients"] or 0, r["rate"] or 0))
 
 
-def soak(out):
-    """Memory and latency each second of the soak runs."""
-    folder = (values("--soak") or [None])[0]
-    if not folder:
-        return
-    runs = [r for r in csv.DictReader(open(os.path.join(folder, "runs.csv"))) if r["label"] == "soak"]
-    memory, p99 = {}, {}
-    for r in runs:
-        rows = list(csv.DictReader(open(os.path.join(folder, "raw", r["id"] + "-memory.csv"))))
-        memory[r["server"]] = [(float(m["second"]), float(m["rss MiB"])) for m in rows]
-        seconds = list(csv.DictReader(open(os.path.join(folder, "raw", r["id"] + "-seconds.csv"))))
-        p99[r["server"]] = [(float(m["second"]), float(m["p99 ms"])) for m in seconds if m["part"] == "measure" and float(m["answers"]) > 0]
-    line_panels(os.path.join(out, "soak-memory.svg"), "Memory during 5 minutes of sync at 70 % of capacity",
-                "Resident memory of the server's processes each second, 4 cores and 8 GB", [("", memory)], "seconds", "MiB", x_log=0)
-    line_panels(os.path.join(out, "soak-latency.svg"), "Latency during 5 minutes of sync at 70 % of capacity",
-                "99th percentile of the requests that ended in each second, 4 cores and 8 GB", [("", p99)], "seconds", "milliseconds (log scale)",
+def soak(out, folders, label):
+    """Memory and latency each second of the runs of a label, such as a
+    long run at a fixed rate: the longest run of each server."""
+    memory, p99, longest = {}, {}, {}
+    for folder in folders:
+        for r in csv.DictReader(open(os.path.join(folder, "runs.csv"))):
+            if r["label"] != label:
+                continue
+            rows = list(csv.DictReader(open(os.path.join(folder, "raw", r["id"] + "-memory.csv"))))
+            if len(rows) <= longest.get(r["server"], -1):
+                continue
+            longest[r["server"]] = len(rows)
+            memory[r["server"]] = [(float(m["second"]), float(m["rss MiB"])) for m in rows]
+            seconds = list(csv.DictReader(open(os.path.join(folder, "raw", r["id"] + "-seconds.csv"))))
+            p99[r["server"]] = [(float(m["second"]), float(m["p99 ms"])) for m in seconds if m["part"] == "measure" and float(m["answers"]) > 0]
+    line_panels(os.path.join(out, f"soak-memory-{file_name(label)}.svg"), "Memory during a long run at a fixed rate",
+                f"Resident memory of the server's processes each second: {label}", [("", memory)], "seconds", "MiB", x_log=0)
+    line_panels(os.path.join(out, f"soak-latency-{file_name(label)}.svg"), "Latency during a long run at a fixed rate",
+                f"99th percentile of the requests that ended in each second: {label}", [("", p99)], "seconds", "milliseconds (log scale)",
                 x_log=0, y_log=True)
 
 

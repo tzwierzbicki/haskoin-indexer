@@ -57,11 +57,15 @@
 # Before the series: no build of another project may run (ghc, stack,
 # cabal, haskell-dev), and everything but the servers must keep fewer
 # than --max-other cores busy (0.3) over 5 seconds; before each run, no
-# such build. Each server then answers every request of the workload
-# once (the tool with --once), which warms all alike and gives the size
-# of each of its answers, so that the runs count the answers whose size
-# changed; without --gzip, the requests whose sizes differ between the
-# servers are counted as well. Around each
+# such build. Each message of a wait says what it waits for. A
+# --max-other of 1 core or more accepts the builds too: on a machine that
+# other work keeps busy, a high --max-other starts at once, for a trial of
+# a setup whose numbers are not for a report. Each server then answers
+# every request of the workload once (the tool with --once, stopped if
+# the server dies, since it would retry the connection forever), which
+# warms all alike and gives the size of each of its answers, so that the runs
+# count the answers whose size changed; without --gzip, the requests
+# whose sizes differ between the servers are counted as well. Around each
 # run: the processor time of the server's cgroup (the time of a request
 # is that of a second over the answers of a second, since the time of
 # the cgroup covers the warm-up too), its memory each second (the
@@ -70,9 +74,10 @@
 # is run once more), the load, the temperatures of the processor and the
 # drives, the throttling of the processor, the processor time of
 # everything else on the machine (a run during which it took more than
-# half a core, or a build started, is run once more), and the survival
-# of the server (a death or a kill by its memory limit ends its part of
-# the series).
+# half a core, or more than a larger --max-other, or during which a
+# watched build started, is run once more), and the survival of the
+# server (a death or a kill by its memory limit ends its part of the
+# series).
 #
 # "quiet" waits as a series does before it starts, with every process of
 # the machine counted, then prints the time, the load and the sensors:
@@ -506,6 +511,11 @@ OUT = None
 # The cores that other programs may take during a run before it is run
 # again: the desktop of the machine of the measures took 0.0 to 0.3
 DISTURBED = 0.5
+# The cores that other programs may keep busy before a series (--max-other)
+MAX_OTHER = 0.3
+# A build of another project keeps a core or more busy: a --max-other of
+# this or more accepts builds, so that a busy machine can run a trial
+BUILD_CORES = 1
 
 
 def other_cores(servers, seconds=5):
@@ -518,21 +528,29 @@ def other_cores(servers, seconds=5):
     return ((busy_ticks() - busy) / ticks - sum(s.cpu() - u for s, u in zip(servers, used))) / seconds
 
 
-def wait_quiet(servers, max_other):
-    """Waits until no build of another project runs and, with max_other,
-    until everything but the servers keeps fewer cores busy than that;
-    gives the seconds waited. Unlike the load average, which takes minutes
-    to forget the servers' own runs, this measure is free at once."""
+def watched_builds():
+    """The builds of other projects that spoil a measure: none when
+    --max-other accepts them."""
+    return other_builds() if MAX_OTHER < BUILD_CORES else []
+
+
+def wait_quiet(servers, cores=True):
+    """Waits until no build of another project runs (watched_builds) and,
+    with cores, until everything but the servers keeps fewer than
+    --max-other cores busy; gives the seconds waited. Unlike the load
+    average, which takes minutes to forget the servers' own runs, this
+    measure is free at once."""
     start = time.time()
     while True:
-        builds = other_builds()
-        other = other_cores(servers) if max_other is not None and not builds else None
-        if not builds and (other is None or other < max_other):
+        builds = watched_builds()
+        other = other_cores(servers) if cores and not builds else None
+        if not builds and (other is None or other < MAX_OTHER):
             return round(time.time() - start)
         if time.time() - start > 1800:
             log(f"still not quiet after 30 minutes (other cores {other}, builds {builds}): going on, flagged")
             return -round(time.time() - start)
-        log(f"waiting: " + (f"builds of other projects: {builds}" if builds else f"other cores {other:.2f}"))
+        log("waiting for a quiet machine: " + (f"builds of other projects run: {builds}; a --max-other of {BUILD_CORES} or more accepts them"
+                                               if builds else f"the other programs keep {other:.2f} cores busy, over --max-other {MAX_OTHER:g}"))
         time.sleep(10)
 
 
@@ -564,13 +582,35 @@ def tool(url, requests, extra, raw_id, taskset):
     return json.loads(done.stdout)
 
 
+def first_pass(server, command):
+    """Runs the tool's pass of --once against a server; gives its JSON
+    output, or None when the server is gone. The pass asks each request
+    until it is answered, and has no end time: against a dead server, it
+    would try to connect forever, so the server is watched each second."""
+    if not server.alive():
+        return None
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    while True:
+        try:
+            out, err = process.communicate(timeout=1)
+            break
+        except subprocess.TimeoutExpired:
+            if not server.alive():
+                process.kill()
+                process.communicate()
+                return None
+    if process.returncode:
+        raise RuntimeError(f"store_load --once failed: {err.strip()}")
+    return json.loads(out)
+
+
 def expected_sizes(workload, servers):
     """The file of the requests of a workload for each server, with the
     size of each of its answers, which each server gives once, so that
     every server has seen every request before the runs. Without --gzip,
     the requests whose sizes differ between the servers are counted: all
     should give the same bytes. /health and the best block change with
-    each block: they are not checked."""
+    each block: they are not checked. A server that is gone gets no file."""
     lines = read_requests(os.path.join(POOLS, workload + ".tsv"))
     unique = list(dict.fromkeys(tuple(line) for line in lines))
     once = os.path.join(OUT, "files", f"{workload}-once.tsv")
@@ -580,7 +620,10 @@ def expected_sizes(workload, servers):
         samples = os.path.join(OUT, "files", f"{workload}-{server.name}-once.csv")
         extra = ["--once", "--connections", "4", "--threads", "4", "--timeout", str(TIMEOUT), "--samples", samples] + client_options()
         command = ["taskset", "-c", CLIENT_CPUS, TOOL, "run", server.url, once] + extra
-        summary = json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
+        summary = first_pass(server, command)
+        if summary is None:
+            log(f"{server.name} is gone before its runs of {workload}: its part of the series ends")
+            continue
         sizes = {}
         for row in csv.DictReader(open(samples)):
             if row["outcome"] == "answered" and row["status"] == "200":
@@ -591,8 +634,8 @@ def expected_sizes(workload, servers):
         changing = lambda target: target.startswith("/health") or target.startswith("/block/best")
         files[server.name] = os.path.join(OUT, "files", f"{workload}-{server.name}{'-gzip' if GZIP else ''}.tsv")
         write_requests(files[server.name], [line[:3] + [-1 if changing(line[2]) else by_request[tuple(line)]] + line[4:] for line in lines])
-    if not GZIP and len(servers) > 1:
-        differ = [u[2] for u in unique if len({all_sizes[s.name][u] for s in servers}) > 1 and not changing(u[2])]
+    if not GZIP and len(all_sizes) > 1:
+        differ = [u[2] for u in unique if len({sizes[u] for sizes in all_sizes.values()}) > 1 and not changing(u[2])]
         log(f"sizes of {workload}: {len(differ)} requests of other sizes on the servers" + (f", such as {differ[0][:150]}" if differ else ""))
     return files
 
@@ -607,7 +650,7 @@ def client_options():
 def measure_run(server, servers, files, point, repetition, extra, workload, mixed=None):
     """One run of the tool against one server, with the measures around it."""
     raw_id = re.sub(r"[^A-Za-z0-9.-]+", "_", f"{LABEL}-{workload}-{server.name}-{point}-{repetition}-{time.strftime('%H%M%S')}")
-    waited = wait_quiet(servers, None)
+    waited = wait_quiet(servers, cores=False)
     tips = {s.name: s.tip() for s in servers}
     before = read_sensors()
     load = os.getloadavg()[0]
@@ -682,7 +725,7 @@ def measure_run(server, servers, files, point, repetition, extra, workload, mixe
             "memory stall ms": after["memory stall ms"] - before["memory stall ms"],
             "tips before": json.dumps(tips), "tips after": json.dumps(tips_after), "tip moved": tips != tips_after,
             # another program took cores during the run, or a build started
-            "disturbed": alive and (other / wall > DISTURBED or bool(other_builds())),
+            "disturbed": alive and (other / wall > max(DISTURBED, MAX_OTHER) or bool(watched_builds())),
             "waited s": waited, "alive": alive, "oom kills": server.oom_kills() - ooms if alive else "", "id": raw_id}
     if heavy:
         row |= {"heavy requests/s": heavy["requests per second"], "heavy p50 ms": heavy["latency ms"].get("p50", ""),
@@ -708,8 +751,9 @@ def measure_run(server, servers, files, point, repetition, extra, workload, mixe
 
 
 def run_series(folder):
-    global OUT, TOOL, POOLS, LABEL, GZIP, DURATION, WARMUP, TIMEOUT, CLIENT_CPUS, SERVER_CPUS, LIGHT_FILES
+    global OUT, TOOL, POOLS, LABEL, GZIP, DURATION, WARMUP, TIMEOUT, CLIENT_CPUS, SERVER_CPUS, LIGHT_FILES, MAX_OTHER
     OUT = os.path.abspath(folder)
+    MAX_OTHER = float(option("--max-other", MAX_OTHER))
     os.makedirs(os.path.join(OUT, "raw"), exist_ok=True)
     os.makedirs(os.path.join(OUT, "files"), exist_ok=True)
     TOOL = os.path.abspath(option("--tool") or sys.exit("give --tool BIN"))
@@ -733,13 +777,13 @@ def run_series(folder):
         points = [(f"{r}/s", common + ["--rate", r, "--connections", connections], None) for r in option("--rates").split(",")]
     else:
         points = [(f"{n} clients", common + ["--connections", n], None) for n in option("--clients", "1").split(",")]
-    waited = wait_quiet(servers, float(option("--max-other", "0.3")))
+    waited = wait_quiet(servers)
     log(f"series {LABEL} {workload}: {[p[0] for p in points]}, servers {[s.name for s in servers]}, quiet after {waited} s, "
         f"load {os.getloadavg()[0]:.2f}, {read_sensors()}")
     files = expected_sizes(workload, servers)
     if "--mixed" in ARGS:
         LIGHT_FILES = expected_sizes(values("--mixed")[0], servers)
-    gone = set()
+    gone = {s.name for s in servers if s.name not in files or ("--mixed" in ARGS and s.name not in LIGHT_FILES)}
     for point, extra, mixed in points:
         results = {s.name: [] for s in servers}
         for repetition in range(1, repeat + 1):
@@ -766,7 +810,8 @@ if __name__ == "__main__":
     if not ARGS or ARGS[0] not in ("pools", "run", "quiet") or (ARGS[0] != "quiet" and len(ARGS) < 2):
         sys.exit("usage: store_load.py pools DIR ... | run OUT ... | quiet: see the head of the script")
     if ARGS[0] == "quiet":
-        waited = wait_quiet([], float(option("--max-other", "0.3")))
+        MAX_OTHER = float(option("--max-other", MAX_OTHER))
+        waited = wait_quiet([])
         log(f"quiet after {waited} s: load {os.getloadavg()}, {read_sensors()}")
     elif ARGS[0] == "pools":
         make_pools(ARGS[1])

@@ -1,12 +1,11 @@
 # The routes and the program
 
 What to know before work on the modules of `Haskoin.Indexer.Web`, the
-program in `app/`, `Haskoin.Indexer.Follow.Loop`, the scripts
-`store_compare.py`, `store_timing.py` and `store_load.*` of `bench/check/`,
-or `bench/http_load.py`. The design and the results are in
-`architecture.md`: decisions 1, 4, 6 and 8, "Through HTTP" with "Against
-haskoin-store", and "The calls of the program" in "Following the chain".
-A trial of `hw` against the indexer: `hw.md`.
+program in `app/`, `Haskoin.Indexer.Follow.Loop`, the scripts `store_*`
+and `load_report.py` of `bench/check/`, or `bench/http_load.py`. The
+design and the results are in `architecture.md`: decisions 1, 4, 6 and
+8, "Through HTTP" with "Against haskoin-store", and "The calls of the
+program" in "Following the chain". A trial of `hw`: `hw.md`.
 
 ## haskoin-store as the reference
 
@@ -33,18 +32,17 @@ A trial of `hw` against the indexer: `hw.md`.
 - The default ports, 39201 on, lie in Linux's range of outgoing ports
   (32768 to 60999): a bind failed once; `--ports 29201` avoids it.
 - Bitcoin Core 32 wallets skip the blocks older than their birth: with
-  mocked times, call `setmocktime` before `createwallet`.
-- Amounts go to the RPC as strings of 8 decimals: a float is refused.
+  mocked times, `setmocktime` before `createwallet`. Amounts go to the
+  RPC as strings of 8 decimals: a float is refused.
 - A difference with a cause that `architecture.md` lists is counted by
-  `known`; only the others go to `WORK/differences.txt`.
-- `--reuse --mempool-only` asks the mempool stages again on a kept WORK.
+  `known`, the others go to `WORK/differences.txt`. `--reuse
+  --mempool-only` asks the mempool stages again on a kept WORK.
 
 ## Measures
 
 - `answers BLOCKS INDEX show-wallet 5000 500 22` prints the wallet of the
-  measures of the library; `bench/http_load.py` asks its questions over
-  HTTP. Its times are those that curl gives for each request: the 4 to 5
-  ms of the start of curl are left out.
+  library's measures; `bench/http_load.py` asks it over HTTP, with curl's
+  time of each request (the 4 to 5 ms of curl's start left out).
 - An answer is encoded inside its turn (`ok` in `reply` of
   `Application`). A lazy body is encoded by Warp after the turn: 200
   answers of blocks at once took 7 GB, and an error in it had no log line.
@@ -59,24 +57,25 @@ A trial of `hw` against the indexer: `hw.md`.
 
 ## Timing against haskoin-store
 
-- `store_timing.py` (its head says how) times the servers (`--server NAME
-  URL` adds one) on real data, or on a WORK of `store_compare.py --keep`:
-  there give `--depth 0`, whose deeper blocks are empty. `--publish WALLET`
-  spends 90 confirmed coins a run: mine a block between two runs.
-- haskoin-store on testnet4 from a local node: one container with Valkey
-  inside, `--peer 127.0.0.1:48333 --node-rpc http://COOKIE@127.0.0.1:48332
-  --no-blockchain-info`. It synced in 15 minutes to 17 GB. Until it ends,
-  it answers from block 0: `/health` `blocks.blocks` gives its height.
-- Rootless podman has no cpuset controller: pin with `taskset -c CPUS
-  podman run` (inherited), limit with `--memory M --memory-swap M`.
+- `store_timing.py` times the servers (`--server NAME URL` each, the first
+  the reference) on real data, or on a WORK of `store_compare.py --keep`
+  with `--depth 0`. `--publish WALLET` spends 90 coins: mine between runs.
+- haskoin-store on testnet4: one container with Valkey inside, `--peer
+  127.0.0.1:48333 --node-rpc http://COOKIE@127.0.0.1:48332
+  --no-blockchain-info`. Synced in 15 minutes to 17 GB; until then it
+  answers from block 0 (`/health` `blocks.blocks` gives its height).
+- Rootless podman has no cpuset controller: `taskset -c CPUS podman run`
+  (inherited), limit with `--memory M --memory-swap M`.
 - `store_timing.py` gives a request no time limit and prints a case only
-  when it ends: a request that never ends stops the run with no message.
-  Watch that its output grows (a monitor on the line count).
+  when it ends: watch that its output grows, or a stuck request is silent.
 
 ## Load against haskoin-store
 
-- `store_load.c`, `store_load.py` (series), `load_report.py`: heads say
-  how. The bytes of each answer: `files/WORKLOAD-SERVER-once.csv`.
+- `store_suite.py` runs every step of the comparison: `--dry-run`, then
+  `--quick` (15 minutes on testnet4, two servers), then the full run. The
+  same command resumes after a stop. Bytes: `files/WORKLOAD-SERVER-once.csv`.
+- Beside another project's builds, `store_load.py` waits up to 30 minutes
+  a run: `--max-other 100 --max-load 1000` let the quick trial run.
 - Series before 2026-12-05 repeat one order a pass: their peaks of the p99
   every N / R s (pool of N, R a second) are the load's, not the server's.
 - The indexer gzips nothing for a loopback client: measure its gzip from
@@ -100,9 +99,8 @@ A trial of `hw` against the indexer: `hw.md`.
 - `killThread` returns before the stopped thread runs its handlers: a
   test that stops a question in the gate then waits for its counts
   (`waitAdmitted` of `GateSpec`).
-- To measure bounds of the gate, read the bound from the environment in
-  a throwaway tree (`unsafePerformIO (lookupEnv ...)` in `newGate`): one
-  build for every bound.
+- To measure bounds of the gate, read the bound from the environment in a
+  throwaway tree (`unsafePerformIO (lookupEnv ...)` in `newGate`).
 - A bound of the gate is judged in the mix too (`store_load.py --mixed
   light 12666 2,8`, `heavytxs`): on 4 cores, 3 or 4 pages of 200,000 at
   once starved the light requests, where the closed loops liked 4. Pages
