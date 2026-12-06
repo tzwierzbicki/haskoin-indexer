@@ -29,7 +29,8 @@
 --   1,750,150,800, 100 seconds apart, in that order.
 --
 -- 'fromChain' gives a transaction of a block of the chain as though it
--- were unconfirmed, for a test of a block that confirms it.
+-- were unconfirmed, for a test of a block that confirms it, and
+-- 'fromChainOf' one of the chain of Bitcoin Cash Node.
 module Haskoin.Indexer.MempoolTxs
   ( Pooled (..),
     spend,
@@ -43,6 +44,7 @@ module Haskoin.Indexer.MempoolTxs
     fanC,
     fanD,
     fromChain,
+    fromChainOf,
     outputsAmong,
     mempoolOf,
     mqxiScript,
@@ -62,7 +64,8 @@ import Haskoin.Indexer.Layers.Outputs (outputIn, outputStarts)
 import Data.Serialize (decode, encode)
 import Haskoin.Block.Common (Block (..))
 import Haskoin.Indexer.RegtestAddresses (named)
-import Haskoin.Indexer.RegtestData (NodeBlock (..), NodeInput (..), NodePrevout (..), NodeTx (..), loadBlockAt, loadChain)
+import Data.Foldable (fold)
+import Haskoin.Indexer.RegtestData (Fixture, NodeBlock (..), NodeInput (..), NodePrevout (..), NodeTx (..), bitcoinRegtest, loadBlockAtFrom, loadChainFrom)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, decodeTx)
 
@@ -148,13 +151,19 @@ fanD =
 -- block file, decoded by haskoin-core, and its coins from the node's
 -- description of the chain.
 fromChain :: Int -> Int -> Word -> IO Pooled
-fromChain height place time = do
-  chain <- loadChain
-  (_, bytes) <- loadBlockAt height
+fromChain = fromChainOf bitcoinRegtest
+
+-- | 'fromChain' on the chain of the node of a fixture. The script of a
+-- coin is the whole script field of the output: on Bitcoin Cash, its
+-- token prefix, then its locking script.
+fromChainOf :: Fixture -> Int -> Int -> Word -> IO Pooled
+fromChainOf fixture height place time = do
+  chain <- loadChainFrom fixture
+  (_, bytes) <- loadBlockAtFrom fixture height
   block <- either fail pure (decode bytes) :: IO Block
   let tx = block.txs !! place
       node = (chain !! height).transactions !! place
-      coins = [Coin {value = prevout.amount, script = toShort (hex prevout.script)} | NodeInput {prevout = Just prevout} <- node.inputs]
+      coins = [Coin {value = prevout.amount, script = toShort (hex (fold prevout.tokenPrefix <> prevout.script))} | NodeInput {prevout = Just prevout} <- node.inputs]
   pure Pooled {txid = txHash node.txid, tx, member = pooledMember (encode tx) (fromIntegral time) coins}
 
 -- | A transaction of an id and bytes in hex, that came at a second and

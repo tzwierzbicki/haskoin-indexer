@@ -21,6 +21,8 @@ and the node"; what the node sends in each case is in
 - Bitcoin Cash Node: its hints are tested on `test/data/bch-notify`
   (`SequenceData.loadRecordedIn`, `Node/HintsSpec`); what a list of its
   mempool changes on `compareWith` (`Follow/NodeSpec`), with no node.
+- Tokens in the mempool, at the tip, in a reorganisation and a fold:
+  `TokensSpec`, on `cashRegtest` with `fromChainOf` and `grownToFrom`.
 
 ## Measures of the mempool layer
 

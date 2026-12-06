@@ -403,6 +403,7 @@ test-suite spec
       Haskoin.Indexer.Settled.IndexSpec
       Haskoin.Indexer.Settled.TxsSpec
       Haskoin.Indexer.StoreValues
+      Haskoin.Indexer.TokensSpec
       Haskoin.Indexer.Web.AddressTextSpec
       Haskoin.Indexer.Web.CompressSpec
       Haskoin.Indexer.Web.GateSpec

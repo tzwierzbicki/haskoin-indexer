@@ -42,6 +42,7 @@ module Haskoin.Indexer.RegtestData
     loadUnmaskedUndoFile,
     loadBlocks,
     loadBlockAt,
+    loadBlockAtFrom,
     loadUndoRecords,
     withFolderOf,
 
@@ -53,6 +54,7 @@ module Haskoin.Indexer.RegtestData
     putBytes,
     reindexed,
     grownTo,
+    grownToFrom,
 
     -- * The node's description of its chain
     NodeBlock (..),
@@ -211,9 +213,13 @@ loadBlocksFrom fixture = do
 -- | The count of transactions and the bytes, unmasked, of the block of
 -- the main chain at this height.
 loadBlockAt :: Int -> IO (Int, ByteString)
-loadBlockAt height = do
-  node <- (!! height) <$> loadChain
-  blocks <- loadBlocks
+loadBlockAt = loadBlockAtFrom bitcoinRegtest
+
+-- | 'loadBlockAt' in the files of a fixture.
+loadBlockAtFrom :: Fixture -> Int -> IO (Int, ByteString)
+loadBlockAtFrom fixture height = do
+  node <- (!! height) <$> loadChainFrom fixture
+  blocks <- loadBlocksFrom fixture
   pure (node.txCount, blocks Map.! node.hash)
 
 -- | The undo record of each of the 246 blocks that have one, unmasked, by
@@ -304,19 +310,24 @@ reindexed folder =
 -- a copy grows as the node's folder does when it is made again for later
 -- records.
 grownTo :: FilePath -> Text -> Text -> IO ()
-grownTo folder lastBlock lastUndo = do
-  files <- loadFiles
+grownTo = grownToFrom bitcoinRegtest
+
+-- | 'grownTo' on a copy of the folder of the node of a fixture.
+grownToFrom :: Fixture -> FilePath -> Text -> Text -> IO ()
+grownToFrom fixture folder lastBlock lastUndo = do
+  files <- loadFilesFrom fixture
   cutAfter [(file.file, [(placed.hash, placed.offset + placed.size) | placed <- file.blocks]) | file <- files.blockFiles] lastBlock
   -- The checksum of 32 bytes follows each undo record
   cutAfter [(file.file, [(placed.block, placed.offset + placed.size + 32) | placed <- file.records]) | file <- files.undoFiles] lastUndo
   where
+    original name = blocksFolderOf fixture </> T.unpack name
     cutAfter files wanted = case [(number, end) | (number, (_, ends)) <- zip [0 :: Int ..] files, Just end <- [lookup wanted ends]] of
       [] -> fail ("the regtest files have no record of block " <> show wanted)
       (last', end) : _ -> forM_ (zip [0 ..] files) $ \(number, (name, _)) -> do
         let path = folder </> T.unpack name
         case compare number last' of
-          LT -> copyFile (blocksFolder </> T.unpack name) path
-          EQ -> BS.writeFile path . (<> BS.replicate 4096 0) . BS.take end =<< BS.readFile (blocksFolder </> T.unpack name)
+          LT -> copyFile (original name) path
+          EQ -> BS.writeFile path . (<> BS.replicate 4096 0) . BS.take end =<< BS.readFile (original name)
           GT -> removePathForcibly path
 
 -- | A block of @chain.json@ or of @stale.json@.
