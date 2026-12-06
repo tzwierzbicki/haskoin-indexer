@@ -313,7 +313,12 @@ data Stage
     Starting
   | -- | its RPC does not answer, with why
     NoRpc !String
-  | -- | it publishes no channel @sequence@
+  | -- | It publishes no channel @sequence@: its @bitcoin.conf@ lacks the
+    -- line, or another program holds the port of its address. Bitcoin
+    -- Core 32.1 starts without the channel then, and its log has no
+    -- error about it. Bitcoin Cash Node 29.2.0 stops at its start when it
+    -- cannot open the address of @hashtx@ or @hashblock@, so 'NoHints'
+    -- has no such case.
     NoSequence
   | -- | it does not publish @hashtx@ and @hashblock@ on one address, with
     -- the lines of its @bitcoin.conf@ that would make it
@@ -345,7 +350,7 @@ describeStage :: Stage -> String
 describeStage = \case
   Starting -> "The indexer has not reached its node yet."
   NoRpc why -> why <> " Until it answers, the indexer follows the node's block files every " <> show followSeconds <> " seconds, and its mempool is not kept up to date."
-  NoSequence -> "The node publishes no ZeroMQ sequence notifications, which bring the indexer its mempool and its new blocks: add the line zmqpubsequence=tcp://127.0.0.1:28332 to the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every " <> show followSeconds <> " seconds, and has no mempool."
+  NoSequence -> "The node publishes no ZeroMQ sequence notifications, which bring the indexer its mempool and its new blocks: add the line zmqpubsequence=tcp://127.0.0.1:28332 to the node's bitcoin.conf, and start the node again. If the line is there, the node could not open its address because another program holds the port: give the line another port, or stop that program, and start the node again. Until then the indexer follows the node's block files every " <> show followSeconds <> " seconds, and has no mempool."
   NoHints settings -> "The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set " <> both settings <> " in the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every " <> show followSeconds <> " seconds, and compares its mempool with the node's every " <> show compareSeconds <> " seconds."
   NoChannel SequenceWay why -> "The sequence notifications of the node cannot be heard: " <> why <> ". The indexer tries again, follows the node's block files every " <> show followSeconds <> " seconds meanwhile, and its mempool is not kept up to date."
   NoChannel HintsWay why -> "The hashtx and hashblock notifications of the node cannot be heard: " <> why <> ". The indexer tries again, follows the node's block files every " <> show followSeconds <> " seconds meanwhile, and compares its mempool with the node's every " <> show compareSeconds <> " seconds."

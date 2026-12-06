@@ -286,7 +286,7 @@ healthSpec = describe "health" $ do
     (health.peers.count, (.sync) <$> health.mempool, health.warnings)
       `shouldBe` ( 0,
                    Just MempoolUnknown,
-                   ["The node publishes no ZeroMQ sequence notifications, which bring the indexer its mempool and its new blocks: add the line zmqpubsequence=tcp://127.0.0.1:28332 to the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and has no mempool"]
+                   ["The node publishes no ZeroMQ sequence notifications, which bring the indexer its mempool and its new blocks: add the line zmqpubsequence=tcp://127.0.0.1:28332 to the node's bitcoin.conf, and start the node again. If the line is there, the node could not open its address because another program holds the port: give the line another port, or stop that program, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and has no mempool"]
                  )
   it "says which lines the node lacks, with no peer, when a node of Bitcoin Cash does not publish hashtx and hashblock on one address" $ \_ -> do
     let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoHints ["zmqpubhashtx=tcp://127.0.0.1:28342", "zmqpubhashblock=tcp://127.0.0.1:28342"]} tips

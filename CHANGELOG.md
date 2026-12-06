@@ -111,6 +111,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   first answers, and on mainnet when its block files hold the chain of
   the other side of the split at height 478,559, whatever the node says
   of itself.
+- An index that `--dir` gives to a start of another network, or of
+  another node, is refused with a reason that says which folder to give
+  instead, and its files are left as they are. Each start refuses the
+  block files of another network by their magic bytes, before it builds
+  or opens the index.
 - A restart in 0.8 to 1.8 seconds on mainnet, instead of 5 to 16: the
   indexer keeps, in the folder `follower` of the index, its walk of the
   node's files with the stamp of each file, and the summary of each block

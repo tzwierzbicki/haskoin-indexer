@@ -4954,8 +4954,12 @@ afterwards.
 12. A pruned node is refused at the start. A node that was reindexed has
     its blocks at other places, with the same hashes. The first build sees
     it by the digest of the places in the marker of step 2 ("The build as
-    one run"), and builds everything again. The check for an index that is
-    complete is not written yet.
+    one run"), and builds everything again. An index that is complete is
+    refused at its start, and left as it is: its open finds that the
+    node's files no longer hold its last settled block at its place
+    (`checkNode` of `Haskoin.Indexer.Settled.Index`), or the first walk of
+    the follower finds it for another settled block
+    (`Haskoin.Indexer.Follow.Watch`).
 13. A block that the node announced can be incomplete in the files for a
     moment. The walk of a file reads only the start of a record, so it
     cannot see that. Whoever reads a block checks that its header has the
@@ -5071,9 +5075,26 @@ afterwards.
     warning that the RPC does not answer, and stopped 0.8 s after the node
     of the other chain started, before it read the node's mempool. On
     testnet4, the files of the other chain start with other magic bytes:
-    when the first block file holds no record of the network, the first
-    build names the networks whose magic bytes start it
-    (`OtherNetworks` of `Haskoin.Indexer.Node.BlocksFolder`).
+    each start reads those of the first block file before it builds or
+    opens the index, and names the networks whose magic bytes start it
+    (`otherNetworks` of `Haskoin.Indexer.Node.BlocksFolder`). Without
+    this check, a start on an index that exists, which runs no survey,
+    reads the files with the magic bytes of its network, finds none of
+    its blocks, and says that the node was reindexed.
+25. An index of one network opened with another. The default folder of
+    the index is one for each network (`~/.haskoin-indexer/NAME`), so
+    only `--dir` names the index of another network. The files of another
+    node, or of another network, do not hold the last settled block of
+    the index at its place: the open refuses them (edge case 12), with a
+    reason that asks for the folder of this node's index, or a new
+    folder, and never to delete this one. Checked with the release
+    program: an index of the regtest of each chain given to a node of
+    the other, and an index of `btcreg` given to `--net btctest4` on
+    files of testnet4. Each start stopped at once, and every file of the
+    index kept its bytes. The files of one node read as another network
+    of the same folder are refused by their magic bytes (edge case 24),
+    except on the two regtests, which share them and their first block:
+    only the name of the node tells these apart.
 
 ## Build order
 

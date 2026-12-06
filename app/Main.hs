@@ -113,7 +113,7 @@ import Haskoin.Indexer.Managed.Node (NodeEvent (..), describeNodeEvent, describe
 import Haskoin.Indexer.Managed.Release (Archive (..), archiveFor, megabytes, releaseName)
 import Haskoin.Indexer.Managed.Room (Drives (..), shortOf)
 import Haskoin.Indexer.Managed.Sync (ChainState (..), awaitChain, readiness)
-import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
+import Haskoin.Indexer.Node.BlocksFolder (describeSurveyError, openBlocksFolder, otherNetworks)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Index (..), describeOpenFailure)
 import Haskoin.Indexer.Settled.Index qualified as Index
@@ -306,11 +306,16 @@ startVersion network address rpc =
     _ -> pure Nothing
 
 -- | Builds the index when it has no manifest, and tidies the temporary
--- files of a build that ended otherwise.
+-- files of a build that ended otherwise. It first refuses a folder
+-- without block files, or with the files of another network: before it
+-- writes in the folder of the index, which may hold the index of that
+-- network.
 build :: Options -> FilePath -> FilePath -> IO ()
 build options node index = do
   blocks <- hasBlockFiles node
   unless blocks $ failWith ("No block files in " <> node <> ": give the data folder of a " <> (factsOf options.network).client.name <> " node of " <> options.network.name <> " with --node.")
+  folder <- openBlocksFolder options.network node
+  mapM_ (failWith . describeSurveyError) =<< otherNetworks folder
   built <- doesFileExist (manifestPath index)
   let temporary = maybe index id options.temporary
   createDirectoryIfMissing True index
@@ -320,7 +325,6 @@ build options node index = do
     putStrLn "This takes a while. If the program stops, the next start goes on from the last step done."
   cores <- (`buildCoresOn` options) <$> getNumProcessors
   setNumCapabilities cores
-  folder <- openBlocksFolder options.network node
   lastLine <- newIORef =<< getMonotonicTime
   let settings = (settingsFor (ScanFolders index temporary)) {Build.memory = options.buildMemory, Build.processors = Just cores}
       said line = getMonotonicTime >>= writeIORef lastLine >> putStrLn line

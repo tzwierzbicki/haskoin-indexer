@@ -266,6 +266,12 @@ spec = do
       describeSurveyError (OtherNetworks btcTest4 [btc, bch])
         `shouldBe` "The node's block files start with the magic bytes of btc and bch, and --net is btctest4: the files are those of another network. Give the data folder of a node of btctest4 with --node, or the network of the files with --net."
 
+  describe "otherNetworks" $ do
+    it "refuses the regtest files of Bitcoin Core given as testnet4, and names the networks of the magic bytes of their first file" $
+      (otherNetworks =<< openBlocksFolder btcTest4 blocksFolder) `shouldReturn` Just (OtherNetworks btcTest4 [btcRegTest, bchRegTest])
+    it "passes the regtest files of Bitcoin Core given as the regtest of Bitcoin" $
+      (otherNetworks =<< openBlocksFolder btcRegTest blocksFolder) `shouldReturn` Nothing
+
   describe "pooled" $ do
     it "gives the results in the order of the items, though the later items end first" $
       -- Item i waits (41 - i) × 100 µs, and gives i × 10

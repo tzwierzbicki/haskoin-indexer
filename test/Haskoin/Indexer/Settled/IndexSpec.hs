@@ -3,8 +3,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | An index opened by its manifest on the regtest chain: what it holds,
--- what it refuses to open, its reads at a place, the failure of a read
--- that the system refuses, and the lookups that run several at once.
+-- what it refuses to open, the index of another network that it refuses,
+-- its reads at a place, the failure of a read that the system refuses,
+-- and the lookups that run several at once.
 module Haskoin.Indexer.Settled.IndexSpec (spec) where
 
 import Control.Concurrent (myThreadId)
@@ -18,9 +19,11 @@ import Data.List (isInfixOf, isSuffixOf)
 import Haskoin.Indexer.CacheFirst (fromDrive, fromMemory)
 import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Node.BlockFiles (File (..))
-import Haskoin.Indexer.RegtestData (changeByte, cutFile, withFolderOf)
+import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
+import Haskoin.Indexer.RegtestData (blocksFolder, changeByte, cutFile, withFolderOf)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Settled.Index
+import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (removeFile)
 import System.FilePath ((</>))
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
@@ -30,6 +33,7 @@ import Test.Hspec
 spec :: Spec
 spec = do
   openSpec
+  otherNetworkSpec
   positionedSpec
   failureSpec
   severalSpec
@@ -101,6 +105,18 @@ openSpec = aroundAll withRegtestIndex . describe "withIndex" $ do
     differs name = \case
       Left (IndexDiffers path _) -> name `isSuffixOf` path
       _ -> False
+
+otherNetworkSpec :: Spec
+otherNetworkSpec = aroundAll withCashRegtestIndex . describe "withIndex on the files of another network" $
+  it "refuses the index of the regtest node of Bitcoin Cash on the files of the regtest node of Bitcoin, and says to give another folder with --dir" $ \regtest -> do
+    node <- openBlocksFolder btcRegTest blocksFolder
+    opened <- withIndex (settingsFor (regtest.folder </> "index")) node (\_ -> pure ())
+    -- Block 130, the last of the index, is at byte 65,459 of the block
+    -- file of Bitcoin Cash Node (files.json). Its header ends at
+    -- 65,459 + 80 = 65,539, past the 55,567 bytes of the file of Bitcoin
+    -- Core with the same number.
+    either describeOpenFailure (const "opened") opened
+      `shouldBe` "The node's files do not hold the last settled block at its place, in file 0 at byte 65459: test/data/regtest/blocks/blk00000.dat ends before byte 65539. The index was built from the files of another node or of another network, or the node was reindexed after the build. Give the folder of this node's index with --dir, or a new folder, where the indexer builds one."
 
 positionedSpec :: Spec
 positionedSpec = describe "positionedFile" $ do

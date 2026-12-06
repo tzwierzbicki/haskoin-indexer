@@ -72,9 +72,10 @@
 -- A file that ends inside a record stops the survey ('Damaged'), and so
 -- do files without the first block of the network ('Unmapped'), and the
 -- files of another network, whose first file starts with the magic bytes
--- of that network ('OtherNetworks'). A read of
--- a block or of an undo record that does not get all its bytes throws an
--- 'IOError', like any other failure of the system.
+-- of that network ('OtherNetworks'). A start on an index that exists
+-- runs no survey, and 'otherNetworks' makes this last check alone. A
+-- read of a block or of an undo record that does not get all its bytes
+-- throws an 'IOError', like any other failure of the system.
 module Haskoin.Indexer.Node.BlocksFolder
   ( -- * The folder
     BlocksFolder (..),
@@ -100,6 +101,7 @@ module Haskoin.Indexer.Node.BlocksFolder
     SurveyError (..),
     describeSurveyError,
     surveyFolder,
+    otherNetworks,
     pairAgain,
 
     -- * Actions several at once
@@ -439,11 +441,37 @@ surveyFolder readers folder = runExceptT $ do
 whyUnmapped :: BlocksFolder -> Map Int (Walk records) -> MapError -> IO SurveyError
 whyUnmapped folder walks failure = case (failure, Map.lookupMin walks) of
   (NoFirstBlock, Just (number, Walk {end = NotARecord 0})) -> do
-    start <- withNodeFile folder BlockFile number (\file -> unmask folder.key 0 <$> file.range 0 4)
-    pure $ case networksOfMagic (BS.foldl' (\magic byte -> magic * 256 + fromIntegral byte) 0 start) of
-      found | BS.length start == 4, not (null found) -> OtherNetworks folder.network found
-      _ -> Unmapped failure
+    found <- networksOfFile folder number
+    pure (if null found then Unmapped failure else OtherNetworks folder.network found)
   _ -> pure (Unmapped failure)
+
+-- | 'OtherNetworks' when the first block file of the folder starts with
+-- the magic bytes of other networks than the folder's. The program checks
+-- this at each start, before it builds or opens the index: the follower
+-- of an index that exists reads the files with the magic bytes of the
+-- network, finds no block in the files of another, and would say that
+-- the node was reindexed. Networks that share magic bytes, such as the
+-- two regtests, pass: the files cannot tell them apart. A folder without
+-- block files, or whose first file cannot be read or does not start with
+-- the magic bytes of a known network, passes too: the build and the
+-- follower say what is wrong with it.
+otherNetworks :: BlocksFolder -> IO (Maybe SurveyError)
+otherNetworks folder =
+  fileNumbers folder BlockFile >>= \case
+    [] -> pure Nothing
+    number : _ -> do
+      start <- try (networksOfFile folder number)
+      pure $ case start of
+        Right found | not (null found), folder.network `notElem` found -> Just (OtherNetworks folder.network found)
+        Right _ -> Nothing
+        Left (_ :: IOException) -> Nothing
+
+-- | The networks whose magic bytes start a block file, read unmasked:
+-- none when the file has fewer than 4 bytes.
+networksOfFile :: BlocksFolder -> Int -> IO [Network]
+networksOfFile folder number = do
+  start <- withNodeFile folder BlockFile number (\file -> unmask folder.key 0 <$> file.range 0 4)
+  pure (if BS.length start == 4 then networksOfMagic (BS.foldl' (\magic byte -> magic * 256 + fromIntegral byte) 0 start) else [])
 
 -- | A walk of a file, as the pure modules give it, with its records
 -- packed.

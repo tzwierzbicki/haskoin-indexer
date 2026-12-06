@@ -156,6 +156,7 @@ import Haskoin.Indexer.Node.UndoFiles (checkUndo)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (Network)
 import System.FilePath ((</>))
+import System.IO.Error (ioeGetErrorString, isUserError)
 import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd (..))
@@ -246,18 +247,25 @@ data OpenFailure
     ManifestRefused !String
   | -- | a file of the index is not what the manifest says, with the reason
     IndexDiffers !FilePath !String
-  | -- | the node's files do not hold the last settled block, or its undo
-    -- data, at the place that the table of blocks gives, with the reason
+  | -- | The node's files do not hold the last settled block, or its undo
+    -- data, at the place that the table of blocks gives, with the reason:
+    -- the index was built from the files of another node or of another
+    -- network, or the node was reindexed.
     NodeDiffers !Place !String
   deriving (Eq, Show)
 
--- | A sentence that says why an index does not open.
+-- | A sentence that says why an index does not open. The one of
+-- 'NodeDiffers' also says what to do: the folder may hold the index of
+-- another network, which the user keeps, so it names another folder,
+-- and never asks to delete this one.
 describeOpenFailure :: OpenFailure -> String
 describeOpenFailure = \case
   NoManifest why -> "The manifest of the index cannot be read: " <> why
   ManifestRefused why -> "The manifest of the index is refused: " <> why
   IndexDiffers path why -> path <> " is not the file that the manifest describes: " <> why
-  NodeDiffers place why -> "The node's files do not hold the last settled block at its place, in file " <> show place.file <> " at byte " <> show place.offset <> ": " <> why
+  NodeDiffers place why ->
+    "The node's files do not hold the last settled block at its place, in file " <> show place.file <> " at byte " <> show place.offset <> ": " <> why
+      <> ". The index was built from the files of another node or of another network, or the node was reindexed after the build. Give the folder of this node's index with --dir, or a new folder, where the indexer builds one."
 
 -- | Opens the index of a folder on the files of a node, runs an action
 -- with it, and closes its files. The action must not let a lookup of
@@ -272,10 +280,11 @@ describeOpenFailure = \case
 -- whose files do not hold the last settled block, with its undo data,
 -- where the table of blocks says.
 --
--- The last check reads two places of the node's files. It finds a node
--- that was reindexed when the reindex moved the last settled block. It
--- cannot find every such node: that needs the places of the whole chain,
--- which the follower of the chain checks when it starts
+-- The last check reads two places of the node's files. It finds the
+-- files of another node or of another network, whose blocks are others,
+-- and a node that was reindexed when the reindex moved the last settled
+-- block. It cannot find every such node: that needs the places of the
+-- whole chain, which the follower of the chain checks when it starts
 -- ("Haskoin.Indexer.Follow.Watch").
 withIndex :: Settings -> BlocksFolder -> (Index -> IO a) -> IO (Either OpenFailure a)
 withIndex settings node action =
@@ -402,14 +411,22 @@ checkNode fromNode blocks = case blockAt blocks (fromIntegral (blockCount blocks
   Nothing -> pure ()
   Just entry -> do
     let header = Place {file = entry.block.file, offset = entry.block.offset, size = headerSize}
-    bytes <- ExceptT (first (NodeDiffers header . show) <$> tryIO (fromNode.block header))
+    bytes <- ExceptT (first (NodeDiffers header . reasonOf) <$> tryIO (fromNode.block header))
     unless (bytes == encode entry.header) $
       throwE (NodeDiffers header "another block is at the place of the last settled block")
     case entry.undo of
       Nothing -> pure ()
       Just undo -> do
-        record <- ExceptT (first (NodeDiffers undo . show) <$> tryIO (fromNode.undo undo))
+        record <- ExceptT (first (NodeDiffers undo . reasonOf) <$> tryIO (fromNode.undo undo))
         withExceptT (NodeDiffers undo) (except (() <$ checkUndo entry.header.prev record))
+
+-- | The reason of an error of the system, for a sentence: the text of an
+-- error that the indexer raised, such as a read that passes the end of
+-- a file, without the @user error@ around it that 'show' gives.
+reasonOf :: IOException -> String
+reasonOf problem
+  | isUserError problem = ioeGetErrorString problem
+  | otherwise = show problem
 
 -- | How large a file of the index must be.
 data Expected

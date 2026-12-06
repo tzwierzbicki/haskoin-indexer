@@ -407,9 +407,10 @@ the chain of Bitcoin Cash: …` ("Messages"), and an indexer of Bitcoin Cash
 refuses files of Bitcoin the same way. A node below that height
 holds the blocks of both chains, and passes: the first start after it
 reaches that height refuses it. On testnet4, each record of the files
-starts with magic bytes of its own on each chain, and the first build
-refuses files of the other network: `The build stopped: The node's block
-files start with the magic bytes of NAMES, and --net is NET: …`.
+starts with magic bytes of its own on each chain, and each start refuses
+files of the other network before it builds or opens the index: `The
+node's block files start with the magic bytes of NAMES, and --net is NET:
+…`.
 
 The version of the node that runs:
 
@@ -561,9 +562,12 @@ $ bitcoin-cli -testnet4 getzmqnotifications
 After a `-reindex`, the node's files may no longer hold the blocks and
 undo data of the index at the places that it noted. A first build that
 goes on sees it, and reads every block again. A complete index stops the
-indexer: `Cannot follow the chain: The node's files no longer hold the
-settled block at height HEIGHT, … Build the index again.` Delete the folder
-of the index, and start the indexer: it builds the index again.
+indexer: `Cannot open the index: The node's files do not hold the last
+settled block at its place, …` when the reindex moved its last block, or
+else `Cannot follow the chain: The node's files no longer hold the settled
+block at height HEIGHT, … Build the index again.` Delete the folder of the
+index, or give another with `--dir`, and start the indexer: it builds the
+index again.
 
 ### What the indexer says of a node that is not ready
 
@@ -572,8 +576,8 @@ of the index, and start the indexer: it builds the index again.
 | `No block files in BLOCKS: give the data folder of a PROGRAM node of NET with --node.` | `--node` is not the data folder or the `-blocksdir` of a node of that network; PROGRAM is `Bitcoin Core` or `Bitcoin Cash Node` |
 | `The build stopped: The node's block files do not hold the first block of the network: the node is pruned, or the files are those of another network. The indexer needs every block, from the first.` | The node is pruned, or `--net` is not its network |
 | `The node at URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: …`, `The node at URL is Bitcoin Core VERSION, and --net NET is Bitcoin Cash: …` | `--node` and `--node-rpc` name a node of the other chain ("The version") |
-| `The build stopped: The node's block files start with the magic bytes of NAMES, and --net is NET: …` | The first block file holds no record of NET, and starts with the magic bytes of other networks: the files are those of another network, such as the testnet4 of the other chain |
-| `The node publishes no ZeroMQ sequence notifications, …` | No `zmqpubsequence` line for this network, or another node took its address |
+| `The node's block files start with the magic bytes of NAMES, and --net is NET: …` | The first block file starts with the magic bytes of other networks: the files are those of another network, such as the testnet4 of the other chain. Each start checks it, before it builds or opens the index |
+| `The node publishes no ZeroMQ sequence notifications, …` | No `zmqpubsequence` line for this network, or another program, such as another node, holds the port of its address |
 | `The RPC of the node at URL cannot be reached: WHY. Until it answers, …` | The node is stopped, or its RPC is elsewhere: see `--node-rpc` |
 | `The cookie file of the node, PATH, cannot be read: WHY. …` | The node is stopped, runs as another user, sets `rpcpassword`, or keeps its data folder elsewhere than `--node` |
 | `The RPC of the node at URL refused the credentials of the indexer: …` | The user and the password of `--node-rpc` are wrong |
@@ -893,7 +897,7 @@ memory, and 1.5 to 1.7 ms when it read them from the drive.
 | `--node DIR` | the indexer runs a node of its own, on Bitcoin only | The data folder, or the `-blocksdir`, of a node that you run: `--node ~/.bitcoin` for the default folder of Bitcoin Core and of Bitcoin Cash Node. The block files are in `DIR/blocks` for `btc` and `bch`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others. The indexer then starts and stops no node. Not with `--node-data` or `--bitcoind`. Needed on Bitcoin Cash |
 | `--node-data DIR` | the folder `node` of the index | The data folder of the node that the indexer runs: 910 GB for mainnet in December 2026. Not on Bitcoin Cash |
 | `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs. Not on Bitcoin Cash |
-| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 152 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it |
+| `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 152 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it. Each network has a folder of its own by default. A start refuses an index that was built from the files of another node or of another network, and leaves it as it is ("Messages") |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
@@ -1084,6 +1088,7 @@ It prints these on its standard error, and ends with the exit code 1:
 | `The node ended as it started, and said: LINE` | The node of the indexer ended before its RPC answered; LINE is the last that it wrote, such as `Error: Cannot obtain a lock on directory DIR. Bitcoin Core is probably already running.` |
 | `The build stopped: WHY.` | The first build failed; WHY says how |
 | `Cannot open the index: WHY.` | A file of the index is missing or does not match the manifest |
+| `Cannot open the index: The node's files do not hold the last settled block at its place, in file N at byte B: WHY. The index was built from the files of another node or of another network, or the node was reindexed after the build. Give the folder of this node's index with --dir, or a new folder, where the indexer builds one.` | `--dir` names the index of another node, or of another network, such as an index of `btcreg` given to a start with `--net bchreg`; or the node was reindexed ("A reindex of the node"). The indexer does not change the index |
 | `The index in DIR is not one of the network NET: its first block is another.` | The index was built for another network |
 | `Cannot follow the chain: WHY` | The follower cannot go on, at the start or while it serves; the server stops first |
 | `Cannot serve on ADDRESS:PORT: WHY.` | The address or the port cannot be used |
@@ -1131,7 +1136,7 @@ While it serves, it writes these lines on its standard error:
 | `The indexer compares its whole mempool with the node's again: WHY.` | On Bitcoin Cash: the outputs that new transactions spend could not be read |
 | `The transactions of the node's mempool could not be read, and are read again in 5 seconds: WHY` | The RPC failed while the indexer read the whole mempool |
 | `The outputs that transactions of the mempool spend could not be read: WHY` | A file of the index failed while the indexer read the whole mempool: those transactions are left out |
-| `The node publishes no ZeroMQ sequence notifications, …` | The node's `bitcoin.conf` lacks the line `zmqpubsequence=tcp://127.0.0.1:28332`. The line says to add it and to start the node again; meanwhile the indexer looks at the node's files every 5 seconds and has no mempool |
+| `The node publishes no ZeroMQ sequence notifications, …` | The node's `bitcoin.conf` lacks the line `zmqpubsequence=tcp://127.0.0.1:28332`, or has it and another program holds the port: Bitcoin Core then starts without the notifications, and its log has no error about it. The line says to add the line, or to give it another port or stop that program, and to start the node again; meanwhile the indexer looks at the node's files every 5 seconds and has no mempool |
 | `The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set the lines zmqpubhashtx=tcp://127.0.0.1:28342 and zmqpubhashblock=tcp://127.0.0.1:28342 in the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and compares its mempool with the node's every 30 seconds.` | On Bitcoin Cash: the node publishes neither. When it publishes one, or each on its own address, the line names the one to set: `set the line zmqpubhashblock=ADDRESS`, with the address of the other |
 | `The hashtx and hashblock notifications of the node cannot be heard: WHY. …` | On Bitcoin Cash: the node closed the connection, as when it stops, or names an address that the indexer cannot reach; it tries again every 5 seconds |
 | `The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Update the node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last.` | The node's release expired ("The date of expiry of Bitcoin Cash Node") |
