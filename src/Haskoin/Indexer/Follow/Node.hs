@@ -51,10 +51,17 @@
 -- A second thread only listens: it reads the channel as fast as the node
 -- writes, into a queue, so that the node drops nothing while the loop
 -- follows a block, and it connects again when the connection ends. A
--- third asks the node every 10 s for its peers and its best header, for
+-- third asks the node every 10 s, and every second until the node first
+-- gives its version, for its peers and its best header, for
 -- @\/health@, and for its version, which the log warns of when it changes
 -- to one that the indexer is not checked against
--- ("Haskoin.Indexer.Node.Version").
+-- ("Haskoin.Indexer.Node.Version"). A node that names itself a program
+-- of another chain than the network ends the follower, as it ends the
+-- program at its start ('withNodeTiming'): a node whose RPC did not answer
+-- at the start, as a regtest node started after the indexer, could
+-- otherwise have its chain served as the chain of the other program. On
+-- regtest the files of the two chains are the same, and the name of the
+-- program is the only proof.
 --
 -- With Bitcoin Core, no timer runs beside the messages: each block comes
 -- with its message, and a lost message shows in the counter, after which
@@ -204,6 +211,7 @@ module Haskoin.Indexer.Follow.Node
     withNodeTiming,
     applyChanges,
     loadMempool,
+    mempoolNews,
     loadSize,
     loadsAtOnce,
 
@@ -221,7 +229,7 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.Async (race, withAsync)
 import Control.Concurrent.STM (TQueue, TVar, atomically, check, flushTQueue, modifyTVar', newTQueueIO, newTVarIO, orElse, readTQueue, readTVar, readTVarIO, registerDelay, tryReadTQueue, writeTQueue, writeTVar)
 import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import Control.Monad (forever, guard, unless, when)
@@ -250,9 +258,9 @@ import Haskoin.Indexer.Layers.Tip (tipHash)
 import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), NodeWay (..), factsOf)
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Node.Hints (Counters, Heed (..), heedOf, hintTopics, hintsAddress, hintsOf)
-import Haskoin.Indexer.Node.Rpc (NodeFacts, Rpc, RpcFailure, Snapshot (..), bestBlockHash, describeRpcFailure, expired, mempoolEntries, mempoolEntriesFirst, mempoolIds, mempoolSnapshot, nodeFacts, nodeVersion, rpcAddress, zmqNotifications)
+import Haskoin.Indexer.Node.Rpc (NodeFacts, Rpc, RpcFailure, Snapshot (..), bestBlockHash, describeRpcAddress, describeRpcFailure, expired, mempoolEntries, mempoolEntriesFirst, mempoolIds, mempoolSnapshot, nodeFacts, nodeVersion, rpcAddress, zmqNotifications)
 import Haskoin.Indexer.Node.Sequence (Change (..), Meaning (..), meaningOf)
-import Haskoin.Indexer.Node.Version (NodeVersion, versionNews)
+import Haskoin.Indexer.Node.Version (NodeVersion, versionNews, wrongClient)
 import Haskoin.Indexer.Node.Zmq (ZmqError (..), ZmqMessage (..), describeZmqAddress, parseZmqAddress, reachableAddress, subscribe)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Lookup, describeFailure, runLookup)
@@ -409,8 +417,10 @@ data Link = Link
 
 -- | Runs an action with the timing of the loop of a follower that the
 -- node gives, given a log: see the head of the module. The threads that
--- listen to the node end with the action.
-withNodeTiming :: (String -> IO ()) -> Node -> Follower -> (Timing -> IO a) -> IO a
+-- listen to the node end with the action. The action ends early when the
+-- node names itself a program of another chain than the network, with
+-- the sentence that refuses it ('wrongClient').
+withNodeTiming :: (String -> IO ()) -> Node -> Follower -> (Timing -> IO a) -> IO (Either String a)
 withNodeTiming logLine node follower action = do
   queue <- newTQueueIO
   wakes <- case node.client.way of
@@ -421,7 +431,7 @@ withNodeTiming logLine node follower action = do
       hinted <- newHinted logLine node follower queue
       pure (wakeHinted hinted, hinted.retry)
   withAsync (listen node queue) $ \_ ->
-    withAsync (watchFacts logLine node node.version Nothing) $ \_ ->
+    race (watchFacts logLine node node.version Nothing) $
       action Timing {wake = fst wakes, pause = writeIORef (snd wakes) True >> seconds retrySeconds}
 
 -- | The next block for the loop to follow: see the head of the module.
@@ -547,8 +557,8 @@ mempoolNews :: Mempool -> Int -> String
 mempoolNews mempool held =
   "The indexer has the node's mempool: "
     <> show (mempoolSize mempool)
-    <> " transactions"
-    <> (if held > 0 then ", and " <> show held <> " that spend outputs that it does not have." else ".")
+    <> (if mempoolSize mempool == 1 then " transaction" else " transactions")
+    <> (if held > 0 then ", and " <> show held <> (if held == 1 then " that spends" else " that spend") <> " outputs that it does not have." else ".")
 
 -- | Makes changes of the mempool, with the transactions that came read
 -- from the node, or says why it could not.
@@ -1088,18 +1098,26 @@ listen node queue = forever $ do
 -- | Asks the node every 10 s for its peers and its best header, for
 -- @\/health@, and for its version, given a log and the version that the
 -- node gave last: the log warns once of each new version that the
--- indexer is not checked against.
-watchFacts :: (String -> IO ()) -> Node -> Maybe NodeVersion -> Maybe Int64 -> IO Void
+-- indexer is not checked against. Ends with the sentence that refuses a
+-- node of a program of another chain, when the node names itself one.
+-- Until the node first gives its version, it asks every second: a node
+-- whose RPC did not answer at the start may be of the other chain, whose
+-- regtest files are those of this one, and the follower ends then before
+-- it serves much of that node's mempool and new blocks.
+watchFacts :: (String -> IO ()) -> Node -> Maybe NodeVersion -> Maybe Int64 -> IO String
 watchFacts logLine node before warned = do
   answer <- either (const Nothing) Just <$> nodeFacts node.rpc
   atomically (modifyTVar' node.state (\now -> NodeState {stage = now.stage, facts = fst <$> answer, held = now.held}))
   version <- either (const Nothing) Just <$> nodeVersion node.rpc
-  mapM_ logLine (versionNews node.client before =<< version)
-  now <- round <$> getPOSIXTime
-  let news = expiryNews now (snd =<< answer) warned
-  mapM_ (logLine . fst) news
-  seconds 10
-  watchFacts logLine node (version <|> before) (maybe warned (Just . snd) news)
+  case wrongClient (describeRpcAddress (rpcAddress node.rpc)) node.network =<< version of
+    Just refusal -> pure refusal
+    Nothing -> do
+      mapM_ logLine (versionNews node.client before =<< version)
+      now <- round <$> getPOSIXTime
+      let news = expiryNews now (snd =<< answer) warned
+      mapM_ (logLine . fst) news
+      seconds (if isJust (version <|> before) then 10 else 1)
+      watchFacts logLine node (version <|> before) (maybe warned (Just . snd) news)
 
 -- | The line that warns that the node's release of Bitcoin Cash Node
 -- expires soon, or has expired, given the second now, the second when it

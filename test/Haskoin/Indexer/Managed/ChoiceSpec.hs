@@ -7,8 +7,7 @@ module Haskoin.Indexer.Managed.ChoiceSpec (spec) where
 
 import Haskoin.Indexer.CommandLine (readLine)
 import Haskoin.Indexer.Managed.Choice
-import Haskoin.Indexer.Options (Options (..))
-import Haskoin.Network.Constants (bch, btc, btcRegTest)
+import Haskoin.Network.Constants (btc, btcRegTest)
 import Test.Hspec
 
 spec :: Spec
@@ -26,13 +25,21 @@ spec = do
       (readLine ["--node", "/n", "--node-data", "/d"] >>= nodeChoice) `shouldBe` Left "The options --node and --node-data cannot be given together: --node names a node that you run, and --node-data gives the folder of the node that the indexer runs itself."
     it "cannot be a node of the user with a program of the indexer" $
       (readLine ["--node", "/n", "--bitcoind", "/usr/bin/bitcoind"] >>= nodeChoice) `shouldBe` Left "The options --node and --bitcoind cannot be given together: --node names a node that you run, and --bitcoind gives the program of the node that the indexer runs itself."
-    it "is never one that the indexer runs on a network of Bitcoin Cash, which --net does not take yet" $
-      -- The options of the program with the network that --net bch will
-      -- give
-      (readLine [] >>= \options -> nodeChoice (options :: Options) {network = bch})
-        `shouldBe` Left "The indexer runs no node of bch itself: give --node DIR, the data folder of a node that you run with Bitcoin Cash Node."
     it "has no RPC to name when the indexer runs it" $
       (readLine ["--node-rpc", "http://127.0.0.1:8332"] >>= nodeChoice) `shouldBe` Left "The option --node-rpc needs --node DIR: it gives the RPC of a node that you run. The indexer reaches the node that it runs itself with no option."
+  describe "the node of the indexer on a network of Bitcoin Cash" $ do
+    it "is the node of --node, which the user runs" $
+      (readLine ["--net", "bch", "--node", "/home/u/.bitcoin-cash"] >>= nodeChoice) `shouldBe` Right (TheirNode "/home/u/.bitcoin-cash")
+    it "is never one that the indexer runs: without --node, the user is told to run Bitcoin Cash Node and to give its folder" $
+      (readLine ["--net", "bchreg"] >>= nodeChoice) `shouldBe` Left noOwnNode
+    it "needs --node also with --node-rpc, and is not told that the indexer reaches a node of its own" $
+      (readLine ["--net", "bchtest4", "--node-rpc", "http://127.0.0.1:28332"] >>= nodeChoice) `shouldBe` Left noOwnNode
+    it "refuses --bitcoind, with or without --node, since the indexer runs no node of Bitcoin Cash" $
+      map (\line -> readLine line >>= nodeChoice) [["--net", "bch", "--bitcoind", "/opt/bchn/bitcoind"], ["--net", "bch", "--node", "/n", "--bitcoind", "/opt/bchn/bitcoind"]]
+        `shouldBe` replicate 2 (Left "The option --bitcoind gives the program of a node that the indexer runs itself, and the indexer runs no node of Bitcoin Cash: run Bitcoin Cash Node 29.2 yourself, and give its data folder with --node DIR.")
+    it "refuses --node-data, with or without --node, since the indexer runs no node of Bitcoin Cash" $
+      map (\line -> readLine line >>= nodeChoice) [["--net", "bchreg", "--node-data", "/d"], ["--net", "bchreg", "--node", "/n", "--node-data", "/d"]]
+        `shouldBe` replicate 2 (Left "The option --node-data gives the folder of a node that the indexer runs itself, and the indexer runs no node of Bitcoin Cash: run Bitcoin Cash Node 29.2 yourself, and give its data folder with --node DIR.")
   describe "the first start of a node of the indexer" $ do
     it "needs no question on a machine with no node and no bitcoind" $
       ((`firstStart` Facts {started = False, files = Nothing, program = Nothing, terminal = True}) <$> readLine []) `shouldBe` Right Start
@@ -80,3 +87,9 @@ spec = do
     it "gives the two options to a program that cannot ask about the bitcoind of the PATH" $
       cannotAsk btc (Program "/usr/bin/bitcoind")
         `shouldBe` "This machine has Bitcoin Core, /usr/bin/bitcoind, and the indexer cannot ask whether you run a node of btc with it: its standard input is not a terminal. Give --node DIR to use a node that you run, with its data folder, or --node-data DIR to have the indexer run a node of its own in DIR."
+
+-- | What a start on a network of Bitcoin Cash without @--node@ is told:
+-- the release of Bitcoin Cash Node that the indexer is checked against
+-- is 29.2.
+noOwnNode :: String
+noOwnNode = "The indexer runs no node of Bitcoin Cash, and downloads none: run Bitcoin Cash Node 29.2 yourself, and give its data folder with --node DIR."

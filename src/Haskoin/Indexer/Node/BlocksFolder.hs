@@ -70,7 +70,9 @@
 -- == What is refused
 --
 -- A file that ends inside a record stops the survey ('Damaged'), and so
--- do files without the first block of the network ('Unmapped'). A read of
+-- do files without the first block of the network ('Unmapped'), and the
+-- files of another network, whose first file starts with the magic bytes
+-- of that network ('OtherNetworks'). A read of
 -- a block or of an undo record that does not get all its bytes throws an
 -- 'IOError', like any other failure of the system.
 module Haskoin.Indexer.Node.BlocksFolder
@@ -120,7 +122,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Internal (createAndTrim)
 import Data.Char (isDigit)
 import Data.Int (Int64)
-import Data.List (sort, stripPrefix)
+import Data.List (intercalate, sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
@@ -139,7 +141,8 @@ import Haskoin.Indexer.Node.BlockTable (blockTable)
 import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Node.OpenFiles (OpenFiles, keptBound, newOpenFiles, withOpenFile)
 import Haskoin.Indexer.Node.UndoFiles
-import Haskoin.Network.Data (Network)
+import Haskoin.Indexer.Networks (networksOfMagic)
+import Haskoin.Network.Data (Network (..))
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
 import System.Posix.Files (FileStatus, deviceID, fileID, fileSize, getFdStatus, getFileStatus, modificationTimeHiRes, statusChangeTimeHiRes)
@@ -372,6 +375,11 @@ data SurveyError
     Damaged !FileError
   | -- | the blocks do not make a chain
     Unmapped !MapError
+  | -- | The first block file has no record of the network of the folder,
+    -- and starts with the magic bytes of these other networks: the files
+    -- are those of another network, such as the testnet4 of the other
+    -- chain.
+    OtherNetworks !Network ![Network]
   deriving (Eq, Show)
 
 -- | A sentence that says why a folder gives no survey.
@@ -379,6 +387,8 @@ describeSurveyError :: SurveyError -> String
 describeSurveyError = \case
   Damaged (TruncatedRecord file offset) -> printf "A record at byte %d of the node's block or undo file number %d passes the end of the file." offset file
   Unmapped failure -> describeMapError failure
+  OtherNetworks asked found ->
+    "The node's block files start with the magic bytes of " <> intercalate " and " (map (.name) found) <> ", and --net is " <> asked.name <> ": the files are those of another network. Give the data folder of a node of " <> asked.name <> " with --node, or the network of the files with --net."
 
 -- | Walks every undo file, then every block file, links the blocks and
 -- pairs them with their undo records. See the head of the module for the
@@ -396,7 +406,7 @@ surveyFolder readers folder = runExceptT $ do
   -- must not keep the walks of the block files beside the tree
   strangeEnds <- lift . evaluate . force $ strange UndoFile undoWalks <> strange BlockFile blockWalks
   blocks <- lift . evaluate $ mconcat (map (.records) (Map.elems blockWalks))
-  tree <- withExceptT Unmapped . ExceptT . pure $ linkBlocks folder.network blocks
+  tree <- ExceptT (either (fmap Left . whyUnmapped folder blockWalks) (pure . Right) (linkBlocks folder.network blocks))
   pairings <-
     lift . pooled readers (Map.toList undoWalks) $ \(number, walk) ->
       let inFile = blocksOfFile tree number
@@ -419,6 +429,21 @@ surveyFolder readers folder = runExceptT $ do
   where
     strange kind walks =
       [(fileName kind number, offset) | (number, Walk {end = NotARecord offset}) <- Map.toList walks]
+
+-- | Why the blocks of a folder make no chain, given the walks of its block
+-- files: 'OtherNetworks' when the first block file has no record at all
+-- and starts with the magic bytes of other networks, else the failure of
+-- the map. A pruned node has deleted its first files, and the others
+-- have records: its failure stays the one of the map. The first bytes
+-- are read again, unmasked, only in this case: the walks keep no bytes.
+whyUnmapped :: BlocksFolder -> Map Int (Walk records) -> MapError -> IO SurveyError
+whyUnmapped folder walks failure = case (failure, Map.lookupMin walks) of
+  (NoFirstBlock, Just (number, Walk {end = NotARecord 0})) -> do
+    start <- withNodeFile folder BlockFile number (\file -> unmask folder.key 0 <$> file.range 0 4)
+    pure $ case networksOfMagic (BS.foldl' (\magic byte -> magic * 256 + fromIntegral byte) 0 start) of
+      found | BS.length start == 4, not (null found) -> OtherNetworks folder.network found
+      _ -> Unmapped failure
+  _ -> pure (Unmapped failure)
 
 -- | A walk of a file, as the pure modules give it, with its records
 -- packed.

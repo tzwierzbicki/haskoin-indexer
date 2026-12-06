@@ -2,22 +2,33 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 
 -- | The command line of the program, read as the program reads it: the
--- options of the node, of @\/health@ and of the cores, and where the
--- files of the node are.
+-- network, the options of the node, of @\/health@ and of the cores, and
+-- where the files of the node are.
 module Haskoin.Indexer.OptionsSpec (spec) where
 
 import Haskoin.Indexer.CommandLine (readLine)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..))
 import Haskoin.Indexer.Options
-import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
+import Haskoin.Network.Constants (bch, bchRegTest, bchTest4, btc, btcRegTest, btcTest4)
 import Test.Hspec
 
 spec :: Spec
 spec = do
+  networkSpec
   coresSpec
   nodeSpec
   healthSpec
   pathSpec
+
+networkSpec :: Spec
+networkSpec = describe "the network" $ do
+  it "is mainnet of Bitcoin by default" $
+    ((.network) <$> readLine []) `shouldBe` Right btc
+  it "is any of the six networks of Bitcoin and of Bitcoin Cash, by the names of haskoin-store" $
+    mapM (\name -> (.network) <$> readLine ["--net", name]) ["btc", "btctest4", "btcreg", "bch", "bchtest4", "bchreg"]
+      `shouldBe` Right [btc, btcTest4, btcRegTest, bch, bchTest4, bchRegTest]
+  it "refuses a network that the indexer does not know, and names the six" $
+    either Just (const Nothing) (readLine ["--net", "bchtest3"]) `shouldBe` Just "option --net: The network must be btc, btctest4, btcreg, bch, bchtest4 or bchreg."
 
 coresSpec :: Spec
 coresSpec = describe "the cores" $ do
@@ -56,6 +67,9 @@ rpcSpec = describe "the RPC of a node that the user runs" $ do
     ((.port) <$> (readLine ["--net", "btctest4"] >>= rpcAddressOf)) `shouldBe` Right 48332
   it "is on the port of regtest for regtest" $
     ((.port) <$> (readLine ["--net", "btcreg"] >>= rpcAddressOf)) `shouldBe` Right 18443
+  it "is on the ports of Bitcoin Cash Node for Bitcoin Cash: those of Bitcoin Core for mainnet and regtest, and 28332 for testnet4" $
+    -- chainparamsbase.cpp of Bitcoin Cash Node 29.2.0
+    mapM (\name -> (.port) <$> (readLine ["--net", name, "--node", "/n"] >>= rpcAddressOf)) ["bch", "bchtest4", "bchreg"] `shouldBe` Right [8332, 28332, 18443]
   it "is where --node-rpc says, with its user" $
     (readLine ["--node-rpc", "http://alice:secret@10.0.0.2:8332"] >>= rpcAddressOf) `shouldBe` Right RpcAddress {host = "10.0.0.2", port = 8332, user = Just ("alice", "secret")}
   it "says which option is wrong" $
@@ -76,3 +90,6 @@ pathSpec = describe "the files of the node" $ do
     (blocksPath btcTest4 "/data", cookiePath btcTest4 "/data") `shouldBe` ("/data/testnet4/blocks", "/data/testnet4/.cookie")
   it "are in the folder of regtest for regtest" $
     (blocksPath btcRegTest "/data", cookiePath btcRegTest "/data") `shouldBe` ("/data/regtest/blocks", "/data/regtest/.cookie")
+  it "are in the folders of Bitcoin Cash Node for Bitcoin Cash, which are those of Bitcoin Core" $
+    [(blocksPath network "/data", cookiePath network "/data") | network <- [bch, bchTest4, bchRegTest]]
+      `shouldBe` [("/data/blocks", "/data/.cookie"), ("/data/testnet4/blocks", "/data/testnet4/.cookie"), ("/data/regtest/blocks", "/data/regtest/.cookie")]

@@ -63,7 +63,9 @@
 -- a version comes that differs from the last one that the node gave
 -- ('versionNews'): a node that starts again with the same version gives
 -- no second line, and a node upgraded while the indexer runs gives one.
--- Only the start refuses a node of another chain.
+-- A node of another chain is refused at the start, and also while the
+-- indexer serves, when the node's RPC did not answer at the start: the
+-- follower then ends with the same sentence ('wrongClient').
 module Haskoin.Indexer.Node.Version
   ( NodeVersion (..),
     describeRelease,

@@ -438,9 +438,9 @@ maxCompactSize = 9
 -- | A count in the compact size of Bitcoin: one byte below 253, else a
 -- byte that says how many bytes follow, 2, 4 or 8, little-endian.
 --
--- As Bitcoin Core does when it reads the length of a list, this refuses a
--- count that is not in its shortest form, and a count above 33,554,432
--- (@MAX_SIZE@).
+-- As Bitcoin Core and Bitcoin Cash Node do when they read the length of a
+-- list, this refuses a count that is not in its shortest form, and a
+-- count above 33,554,432 (@MAX_SIZE@ of both).
 compactSize :: Get Int
 compactSize =
   getWord8 >>= \case
@@ -452,5 +452,5 @@ compactSize =
     longForm :: Word64 -> Word64 -> Get Int
     longForm least count
       | count < least = fail "a compact size is not in its shortest form"
-      | count > 0x02000000 = fail "a compact size is above the largest count of Bitcoin Core"
+      | count > 0x02000000 = fail "a compact size is above the largest count that the node reads"
       | otherwise = pure (fromIntegral count)

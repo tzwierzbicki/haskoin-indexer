@@ -2245,8 +2245,10 @@ found the node past its date of expiry 18.8 s after the date.
 ## The node that the indexer runs
 
 By default the indexer runs its own node of Bitcoin Core, and `--node DIR`
-names a node that the user runs instead. This section says why, how, and
-what was tried. The README says what the user sees: "The node that the
+names a node that the user runs instead. On Bitcoin Cash the indexer runs
+no node and downloads none: `Choice` refuses a network of Bitcoin Cash
+without `--node`, and with `--node-data` or `--bitcoind`, before anything
+starts. This section says why, how, and what was tried. The README says what the user sees: "The node that the
 indexer runs" and "The Bitcoin Core that the indexer downloads".
 
 ### The problem
@@ -5041,9 +5043,17 @@ afterwards.
     chains. The follower does not check each new block: a node passes a
     split while it is followed only in its first download, and the next
     start checks it. The chains of regtest have no split, so only the name
-    of the node tells them apart. On testnet4, the files of the other
-    chain start with other magic bytes, and the map finds no block of the
-    network: it says that the node is pruned or of another network.
+    of the node tells them apart. A node whose RPC does not answer at the
+    start is asked its name every second while the indexer serves
+    (`watchFacts` of `Haskoin.Indexer.Follow.Node`), and the follower ends
+    on the same refusal, which stops the program: on regtest, the indexer
+    serves the files of such a node until its RPC answers, with the
+    warning that the RPC does not answer, and stopped 0.8 s after the node
+    of the other chain started, before it read the node's mempool. On
+    testnet4, the files of the other chain start with other magic bytes:
+    when the first block file holds no record of the network, the first
+    build names the networks whose magic bytes start it
+    (`OtherNetworks` of `Haskoin.Indexer.Node.BlocksFolder`).
 
 ## Build order
 
@@ -5087,7 +5097,13 @@ afterwards.
    the tests on the blocks of that regtest node show (edge case 8). The
    scanner and the answers give an output with tokens the address of its
    locking script and its whole script field (edge case 11). The mempool
-   and `--net bch` are not written.
+   of Bitcoin Cash ("Following a node of Bitcoin Cash") and the networks
+   `bch`, `bchtest4` and `bchreg` of the program are written. The indexer
+   takes a node of Bitcoin Cash Node that the user runs, and runs none of
+   its own. It was tried on regtest, with tokens in the mempool, at the
+   tip, in a reorganisation and after a fold, and on testnet4, where an
+   index built up to the node's best block holds the unspent outputs and
+   the total amount of `gettxoutsetinfo`.
 7. **The node that the indexer runs**: by default the indexer finds or
    downloads `bitcoind`, starts it, waits for the chain, watches it and
    stops it. It is written, and tried on regtest and on testnet4 ("The
@@ -5457,8 +5473,8 @@ seconds in less than two hours.
    the README together. Bitcoin Cash Node is checked against 29.2 in the
    same way (`test/data/bch-regtest/README.md`, `bitcoinCashNode`), and a
    node of the other chain is refused (edge case 24). While the indexer
-   serves, the version that the node gives is compared with Bitcoin Core:
-   the follower does not take the network yet. The alternative to the undo
+   serves, the version that the node gives is compared with the program
+   of the network. The alternative to the undo
    files, all unspent outputs in memory, works with any node but reads the
    blocks one after the other: hours, not minutes.
 3. **Bitcoin first.** Bitcoin Cash Node writes the block and undo files of
@@ -5474,8 +5490,9 @@ seconds in less than two hours.
    with a token. The scan with the kernels read the 218 GB of blocks and
    the 30 GB of undo data in 43 s, 5.0 GB/s, with no failed block. The
    scanner gives an output with a token the address of its locking script
-   (edge case 11); `--net bch` is not written. It has no `sequence` channel,
-   so its mempool would be read by RPC at intervals.
+   (edge case 11). It has no `sequence` channel: the indexer follows its
+   mempool by its hints and by comparisons with the whole mempool of the
+   node ("Following a node of Bitcoin Cash").
    The first build of that node at height 980,550 (2026-12-06, 24 cores,
    a budget of 34 GB) took 268 seconds: the map 4.9, step 2 184, step 3
    26, step 5 10 and step 4 41. It held 12.5 GB at most, in step 2, and

@@ -104,11 +104,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   goes on, when the node is another release or not Bitcoin Core. The
   README says how to configure the node, with one network or two on one
   machine.
-- The indexer refuses to start on a node of Bitcoin Cash, which keeps the
-  folders, the ports and the file formats of Bitcoin Core: when the node
-  names itself Bitcoin Cash Node, and on mainnet when its block files hold
-  the first block of Bitcoin Cash at height 478,559, whatever the node
-  says of itself.
+- An indexer of Bitcoin refuses a node of Bitcoin Cash, which keeps the
+  folders, the ports and the file formats of Bitcoin Core, and an indexer
+  of Bitcoin Cash refuses a node of Bitcoin Core: when the node names
+  itself the program of the other chain, at the start or when its RPC
+  first answers, and on mainnet when its block files hold the chain of
+  the other side of the split at height 478,559, whatever the node says
+  of itself.
 - A restart in 0.8 to 1.8 seconds on mainnet, instead of 5 to 16: the
   indexer keeps, in the folder `follower` of the index, its walk of the
   node's files with the stamp of each file, and the summary of each block
@@ -299,3 +301,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   that a light request waits less behind a request of 200,000 items: the
   99th percentile of light requests beside such pages fell from 25 ms to
   8 ms on testnet4. `+RTS -C0.02 -RTS` gives GHC's slice back.
+- Bitcoin Cash: `--net bch`, `bchtest4` and `bchreg`, on a node of
+  Bitcoin Cash Node 29.2.0 that the user runs, given with `--node`; the
+  indexer runs and downloads no node of Bitcoin Cash. The answers are
+  those of haskoin-store for Bitcoin Cash, with the addresses in CashAddr
+  and the tokens of each output that holds CashTokens. The indexer
+  follows the node's mempool through its notifications `hashtx` and
+  `hashblock` and a comparison with the node's whole mempool every 30
+  seconds, and says when the node's release nears or passes its date of
+  expiry. On testnet4, an index built up to block 335,501 holds the
+  474,996 unspent outputs and the total amount that the node gives.

@@ -24,9 +24,17 @@
 -- 'nodeChoice' reads the options: @--node DIR@ names a node that the user
 -- runs, and without it the indexer runs its own. The options that make
 -- sense for one of the two only are refused with the other, with a
--- sentence that says which is which. The indexer runs a node of the
--- networks of Bitcoin only ('Haskoin.Indexer.Networks.ownNode'): a
--- network of Bitcoin Cash needs @--node@.
+-- sentence that says which is which.
+--
+-- The indexer runs a node of the networks of Bitcoin only
+-- ('Haskoin.Indexer.Networks.ownNode'), and downloads no program of
+-- Bitcoin Cash. A network of Bitcoin Cash needs @--node@, and refuses
+-- @--node-data@ and @--bitcoind@, which are for a node that the indexer
+-- runs, with or without @--node@: taken in silence, they would let a
+-- user believe that the indexer runs that node. The indexer guesses no
+-- folder for Bitcoin Cash: Bitcoin Cash Node keeps its files in
+-- @~\/.bitcoin@ by default, as Bitcoin Core does, and the files of
+-- mainnet and of regtest cannot tell the two chains apart.
 --
 -- 'firstStart' then says whether the indexer may start a node of its
 -- own without a word. It may not when all of this holds: it has never
@@ -65,6 +73,7 @@ where
 
 import Control.Applicative ((<|>))
 import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), factsOf)
+import Haskoin.Indexer.Node.Version (describeRelease)
 import Haskoin.Indexer.Options (Options (..))
 import Haskoin.Network.Data (Network (..))
 
@@ -78,18 +87,23 @@ data NodeChoice
 
 -- | The node that the options ask for, or why they cannot be followed.
 nodeChoice :: Options -> Either String NodeChoice
-nodeChoice options = case options.node of
-  Just folder
+nodeChoice options = case ((factsOf options.network).ownNode, options.node) of
+  (Nothing, _)
+    | Just _ <- options.nodeData -> Left (noOwnNode "--node-data gives the folder of a node that the indexer runs itself")
+    | Just _ <- options.bitcoind -> Left (noOwnNode "--bitcoind gives the program of a node that the indexer runs itself")
+  (Nothing, Nothing) -> Left ("The indexer runs no node of " <> client.chain <> ", and downloads none: " <> runYourOwn)
+  (Just _, Just _)
     | Just _ <- options.nodeData -> Left (together "--node-data" "--node-data gives the folder of the node that the indexer runs itself")
     | Just _ <- options.bitcoind -> Left (together "--bitcoind" "--bitcoind gives the program of the node that the indexer runs itself")
-    | otherwise -> Right (TheirNode folder)
-  Nothing
+  (_, Just folder) -> Right (TheirNode folder)
+  (Just _, Nothing)
     | Just _ <- options.nodeRpc -> Left "The option --node-rpc needs --node DIR: it gives the RPC of a node that you run. The indexer reaches the node that it runs itself with no option."
-    | Nothing <- facts.ownNode -> Left ("The indexer runs no node of " <> options.network.name <> " itself: give --node DIR, the data folder of a node that you run with " <> facts.client.name <> ".")
     | otherwise -> Right OwnNode
   where
-    facts = factsOf options.network
+    client = (factsOf options.network).client
     together option what = "The options --node and " <> option <> " cannot be given together: --node names a node that you run, and " <> what <> "."
+    noOwnNode what = "The option " <> what <> ", and the indexer runs no node of " <> client.chain <> ": " <> runYourOwn
+    runYourOwn = "run " <> client.name <> " " <> describeRelease client.checked <> " yourself, and give its data folder with --node DIR."
 
 -- | What the indexer does before it starts a node of its own.
 data FirstStart

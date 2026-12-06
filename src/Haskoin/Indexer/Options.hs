@@ -16,15 +16,18 @@
 -- The options are few, and named as those of haskoin-store where they
 -- mean the same: @--net@, @--dir@, @--host@, @--port@, @--node-rpc@,
 -- @--block-timeout@ and @--tx-timeout@ (decision 6 of @architecture.md@).
+-- @--net@ takes the networks that "Haskoin.Indexer.Networks" knows, by
+-- their names there, which are those of haskoin-store.
+--
 -- The defaults keep the server to this machine, and need nothing of the
--- user: the indexer runs a node of its own, in a folder of its index
--- ("Haskoin.Indexer.Managed.Node"). @--node DIR@ names a node that the
--- user runs instead, by its data folder: its RPC is then on the port of
--- the network of this machine, with the cookie that the node writes in
--- that folder, unless @--node-rpc@ says otherwise. The indexer asks the
--- node where it publishes its ZeroMQ notifications, so that no option
--- names them. "Haskoin.Indexer.Managed.Choice" says which options go
--- together.
+-- user on Bitcoin: the indexer runs a node of its own, in a folder of its
+-- index ("Haskoin.Indexer.Managed.Node"). @--node DIR@ names a node that
+-- the user runs instead, by its data folder: its RPC is then on the port
+-- of the network of this machine, with the cookie that the node writes in
+-- that folder, unless @--node-rpc@ says otherwise. On Bitcoin Cash the
+-- indexer runs no node, and @--node@ is needed. The indexer asks the node
+-- where it publishes its ZeroMQ notifications, so that no option names
+-- them. "Haskoin.Indexer.Managed.Choice" says which options go together.
 module Haskoin.Indexer.Options
   ( Options (..),
     readOptions,
@@ -43,8 +46,8 @@ import Data.List (intercalate)
 import Data.Version (showVersion)
 import Data.Word (Word64)
 import Haskoin.Indexer.Node.Rpc (RpcAddress, parseRpcAddress)
-import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf)
-import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
+import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf, knownNetworks, networkNamed)
+import Haskoin.Network.Constants (btc)
 import Haskoin.Network.Data (Network (..))
 import Options.Applicative
 import Paths_haskoin_indexer (version)
@@ -94,19 +97,23 @@ readOptions = execParser (info (parser <**> helper <**> versionOption) about)
     versionOption = simpleVersioner ("haskoin-indexer " <> showVersion version)
     about =
       fullDesc
-        <> header "haskoin-indexer - answers haskoin-wallet from the files of a Bitcoin Core node"
-        <> progDesc "Runs a Bitcoin Core node on this machine, builds an index of its blocks, then answers haskoin-wallet as haskoin-store does."
+        <> header "haskoin-indexer - answers haskoin-wallet from the files of a node of Bitcoin or Bitcoin Cash"
+        <> progDesc "Runs a Bitcoin Core node on this machine, or uses a node that you run, builds an index of its blocks, then answers haskoin-wallet as haskoin-store does."
         <> footer
-          "By default the indexer runs a node of its own: it starts bitcoind, \
-          \which downloads the chain the first time, and stops it when it \
-          \stops. It uses the bitcoind of --bitcoind, or the one of the PATH, \
-          \or asks to download Bitcoin Core from bitcoincore.org, and checks \
-          \its SHA-256. With --node DIR it uses a node that you run instead, \
-          \which must not be pruned and needs the line \
-          \zmqpubsequence=tcp://127.0.0.1:28332 in its bitcoin.conf; its RPC \
-          \is reached with the cookie of its data folder, unless --node-rpc \
-          \gives a user and a password. The index is made from the block and \
-          \undo files of the node. The first start builds it, and a start \
+          "By default the indexer runs a node of Bitcoin Core of its own: it \
+          \starts bitcoind, which downloads the chain the first time, and \
+          \stops it when it stops. It uses the bitcoind of --bitcoind, or the \
+          \one of the PATH, or asks to download Bitcoin Core from \
+          \bitcoincore.org, and checks its SHA-256. With --node DIR it uses a \
+          \node that you run instead, which must not be pruned and needs the \
+          \line zmqpubsequence=tcp://127.0.0.1:28332 in its bitcoin.conf; its \
+          \RPC is reached with the cookie of its data folder, unless --node-rpc \
+          \gives a user and a password. On Bitcoin Cash (bch, bchtest4 and \
+          \bchreg) the indexer runs no node: run Bitcoin Cash Node yourself, \
+          \with the lines zmqpubhashtx=tcp://127.0.0.1:28342 and \
+          \zmqpubhashblock=tcp://127.0.0.1:28342 in its bitcoin.conf, and give \
+          \its data folder with --node DIR. The index is made from the block \
+          \and undo files of the node. The first start builds it, and a start \
           \after that opens it. The indexer then follows the node."
 
 -- | The parser of the options.
@@ -121,7 +128,7 @@ parser =
           <> showDefaultWith (.name)
           <> help ("the network of the node: " <> names)
       )
-    <*> optional (strOption (long "node" <> metavar "DIR" <> help "the data folder, or the -blocksdir, of a node that you run (default: the indexer runs a node of its own)"))
+    <*> optional (strOption (long "node" <> metavar "DIR" <> help "the data folder, or the -blocksdir, of a node that you run (default: on Bitcoin, the indexer runs a node of its own; Bitcoin Cash needs this option)"))
     <*> optional (strOption (long "node-data" <> metavar "DIR" <> help "the data folder of the node that the indexer runs (default: the folder node of the index)"))
     <*> optional (strOption (long "bitcoind" <> metavar "PATH" <> help "the program bitcoind of the node that the indexer runs (default: the one of the PATH, or the one that the indexer downloads, after a question)"))
     <*> optional (strOption (long "dir" <> metavar "DIR" <> help "the folder of the index (default: ~/.haskoin-indexer/NAME)"))
@@ -135,26 +142,11 @@ parser =
     <*> option (positive "count of seconds") (long "block-timeout" <> metavar "SECONDS" <> value (4 * 3600) <> showDefault <> help "/health says that the indexer is not well when its best block is older")
     <*> option (positive "count of seconds") (long "tx-timeout" <> metavar "SECONDS" <> value (30 * 60) <> showDefault <> help "/health says that the last transaction is too old when it is older, as haskoin-store does, but does not count it to say whether the indexer is well")
   where
-    names = intercalate ", " (map (.name) (init networks)) <> " or " <> (last networks).name
+    names = intercalate ", " (map (.name) (init knownNetworks)) <> " or " <> (last knownNetworks).name
     size = maybe (Left "The size must be a number of bytes, or of MiB or GiB with M or G, such as 512M or 8G.") Right . sizeBytes
     positive what = eitherReader $ \text -> case readMaybe text of
       Just n | n > 0 -> Right n
       _ -> Left ("The " <> what <> " must be a whole number above 0.")
-
--- | The networks that @--net@ takes: those of Bitcoin Core, by the names
--- of haskoin-store. The testnet3 of Bitcoin Core is left out:
--- haskoin-core gives it up for testnet4. The networks of Bitcoin Cash
--- are not taken yet, though the indexer knows them
--- ('Haskoin.Indexer.Networks.knownNetworks'): it reads their files, and
--- does not serve them yet.
-networks :: [Network]
-networks = [btc, btcTest4, btcRegTest]
-
--- | A network by its name.
-networkNamed :: String -> Maybe Network
-networkNamed name = case filter (\network -> network.name == name) networks of
-  network : _ -> Just network
-  [] -> Nothing
 
 -- | The cores that the first build and the start of the server compute
 -- on, on a machine of so many cores: those of @--build-cores@, at most

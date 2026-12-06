@@ -41,7 +41,8 @@
 -- is not the release that the indexer is checked against
 -- ("Haskoin.Indexer.Node.Version"), but goes on. The build reads only
 -- files: a node that does not answer within 5 seconds delays it no more,
--- and the follower asks again. The files prove their chain too, by the
+-- and the follower asks again, and stops the server on a node of another
+-- chain, as the start does. The files prove their chain too, by the
 -- blocks where the chains split ("Haskoin.Indexer.Node.Splits"): the
 -- build checks the chain that it maps, before its first step, and each
 -- start checks the chain of the index and of the node's newer blocks.
@@ -404,7 +405,7 @@ serveFollower options logLock cores linking follower onSignal = do
       -- the server cancels it instead
       following = do
         ended <- trySync (withNodeTiming (logLine logLock) node follower (\timing -> followLoop (logLine logLock) timing follower))
-        let why = followFailure (either show describeFollowFailure ended)
+        let why = followFailure (either show (either id describeFollowFailure) ended)
         writeIORef stopped (Just why)
         logLine logLock why
         join (readMVar closer)

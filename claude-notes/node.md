@@ -49,10 +49,6 @@ and the node"; what the node sends in each case is in
   at most (`-blockmaxsize=32000000`), and expires the mempool once a day
   (`-mempoolexpirytaskperiod=0`: each second, with `setmocktime`). What
   it publishes and its mempool calls: `test/data/bch-notify/README.md`.
-- The hints way on a regtest Bitcoin Cash Node: a scratch copy whose
-  `networks` of `Options` takes `bchRegTest`, run with `--net bchreg`
-  (`--net btcreg` refuses the node). The way and the release checked come
-  from the program of the network (`Client` in `Networks`).
 - Lost messages in a trial: `SIGSTOP` the indexer while a block of 250
   transactions leaves and joins 150 times (22,000 messages lost none), then
   send a transaction: a loss shows at the next message. Invalidating the

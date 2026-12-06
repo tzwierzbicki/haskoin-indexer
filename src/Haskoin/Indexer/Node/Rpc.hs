@@ -222,7 +222,7 @@ describeRpcFailure address = \case
   Unreachable why -> "The RPC of the node at " <> describeRpcAddress address <> " cannot be reached: " <> why <> "."
   NoCookie path why -> "The cookie file of the node, " <> path <> ", cannot be read: " <> why <> ". The node writes it when it starts, unless its bitcoin.conf sets rpcpassword: then give --node-rpc http://USER:PASSWORD@HOST:PORT."
   Unauthorised -> "The RPC of the node at " <> describeRpcAddress address <> " refused the credentials of the indexer: check the user and the password of --node-rpc, or that the cookie file is the node's."
-  Unreadable why -> "The RPC at " <> describeRpcAddress address <> " gave an answer that is not one of Bitcoin Core: " <> why <> "."
+  Unreadable why -> "The RPC at " <> describeRpcAddress address <> " gave an answer that the indexer cannot read: " <> why <> "."
   NodeError code message -> "The node answered with error " <> show code <> ": " <> T.unpack message <> "."
 
 -- | Whether a failure says that the node is a release of Bitcoin Cash

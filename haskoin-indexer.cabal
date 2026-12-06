@@ -6,12 +6,12 @@ cabal-version: 1.18
 
 name:           haskoin-indexer
 version:        0.1.0
-synopsis:       Indexer of the Bitcoin chain for haskoin-wallet, without a database
+synopsis:       Indexer of the Bitcoin and Bitcoin Cash chains for haskoin-wallet, without a database
 description:    An indexer that answers the questions haskoin-wallet asks its server, with
                 the routes and the JSON of Haskoin Store. It has no database and keeps no
-                copy of the chain: it reads the block and undo files of a Bitcoin Core node
-                on the same machine, and keeps flat arrays and sorted files that say where
-                things are. The design is in architecture.md.
+                copy of the chain: it reads the block and undo files of a node of Bitcoin
+                Core or of Bitcoin Cash Node on the same machine, and keeps flat arrays and
+                sorted files that say where things are. The design is in architecture.md.
 category:       Bitcoin, Finance, Network
 copyright:      (c) Haskoin Developers
 license:        MIT

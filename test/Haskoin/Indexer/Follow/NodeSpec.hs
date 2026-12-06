@@ -12,7 +12,7 @@ module Haskoin.Indexer.Follow.NodeSpec (spec) where
 
 import Data.ByteString.Short (fromShort, toShort)
 import Data.Map.Strict qualified as Map
-import Haskoin.Indexer.Follow.Node (Cause (..), Comparison (..), NodeWay (..), Stage (..), applyChanges, compareWith, expiryNews, loadMempool, showsLoading, unknownOf)
+import Haskoin.Indexer.Follow.Node (Cause (..), Comparison (..), NodeWay (..), Stage (..), applyChanges, compareWith, expiryNews, loadMempool, mempoolNews, showsLoading, unknownOf)
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), Member (..), emptyMempool, hasTx, memberOf, mempoolSize)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), child, doomed, doomedChild, fan, fanA, fanB, fanC, fanD, mempoolOf, mh5cScript, rival, spend)
@@ -64,6 +64,14 @@ reloadSpec = aroundAll withRegtestIndex $ describe "a whole mempool read" $ do
   it "holds none of the list when the chain has every other output that they spend" $ \regtest ->
     -- fan spends output 1 of 831a3f... of block 206
     snd <$> loadMempool (const (pure ())) btcRegTest regtest.layers family `shouldReturn` 0
+  it "is told by a line that counts its transactions" $ \_ ->
+    mempoolNews (mempoolOf [fan, fanA, fanB, fanC, fanD]) 0 `shouldBe` "The indexer has the node's mempool: 5 transactions."
+  it "is told in the singular when it has one transaction" $ \_ ->
+    mempoolNews (mempoolOf [spend]) 0 `shouldBe` "The indexer has the node's mempool: 1 transaction."
+  it "is told with the count of the transactions that spend outputs that it does not have" $ \_ ->
+    mempoolNews (mempoolOf [spend]) 2 `shouldBe` "The indexer has the node's mempool: 1 transaction, and 2 that spend outputs that it does not have."
+  it "is told in the singular when one transaction spends outputs that it does not have" $ \_ ->
+    mempoolNews (mempoolOf []) 1 `shouldBe` "The indexer has the node's mempool: 0 transactions, and 1 that spends outputs that it does not have."
   where
     family = Map.fromList [(one.txid, (fromShort one.member.raw, one.member.time)) | one <- [fan, fanA, fanB, fanC, fanD]]
 

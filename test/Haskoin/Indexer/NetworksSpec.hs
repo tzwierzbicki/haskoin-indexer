@@ -29,6 +29,9 @@ spec = do
       map ((.fileMagic) . factsOf) knownNetworks `shouldBe` [0xf9beb4d9, 0x1c163f28, 0xfabfb5da, 0xf9beb4d9, 0xcd22a792, 0xfabfb5da]
     it "of mainnet Bitcoin Cash start with the magic bytes of Bitcoin, and not with those of its messages" $
       ((factsOf bch).fileMagic, bch.magic) `shouldBe` (0xf9beb4d9, 0xe3e1f3e8)
+    it "tell the two testnet4 apart by their magic bytes, and not the two mainnets nor the two regtests" $
+      map (map (.name) . networksOfMagic) [0x1c163f28, 0xcd22a792, 0xf9beb4d9, 0xfabfb5da, 0x0b110907]
+        `shouldBe` [["btctest4"], ["bchtest4"], ["btc", "bch"], ["btcreg", "bchreg"], []]
     it "are in the folder of the network in the data folder of the node, and for mainnet in the data folder itself" $
       map ((.subfolder) . factsOf) knownNetworks
         `shouldBe` [Nothing, Just "testnet4", Just "regtest", Nothing, Just "testnet4", Just "regtest"]

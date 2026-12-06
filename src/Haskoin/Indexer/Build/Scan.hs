@@ -240,7 +240,7 @@ describeFailure = \case
   BlockFailed failed -> case failed.failure of
     Refused (ScanError UndoNoHeight _) ->
       printf
-        "Block %d (%s) spends an output for which %s gives no height: Bitcoin Core wrote this undo data before version 0.15. The indexer needs the height of every spent output. Run the node once with -reindex, which writes its block and undo files again, then start the indexer again."
+        "Block %d (%s) spends an output for which %s gives no height: an old release of the node wrote this undo data, such as Bitcoin Core before version 0.15. The indexer needs the height of every spent output. Run the node once with -reindex, which writes its block and undo files again, then start the indexer again."
         failed.height
         (blockHashToHex failed.hash)
         (fileName UndoFile failed.place.file)

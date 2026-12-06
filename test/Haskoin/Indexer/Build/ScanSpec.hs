@@ -242,7 +242,7 @@ failureSpec = describe "a failed block" $ do
       `shouldBe` "The undo record of block 121 (31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac), in rev00000.dat, was refused: UndoChecksum at byte 0 of its undo data. The block is at byte 33035 of blk00000.dat."
   it "says that the node must be reindexed when undo data has no height" $
     describeFailure (BlockFailed (failedBlock121 (Refused (ScanError UndoNoHeight 2))))
-      `shouldBe` "Block 121 (31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac) spends an output for which rev00000.dat gives no height: Bitcoin Core wrote this undo data before version 0.15. The indexer needs the height of every spent output. Run the node once with -reindex, which writes its block and undo files again, then start the indexer again."
+      `shouldBe` "Block 121 (31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac) spends an output for which rev00000.dat gives no height: an old release of the node wrote this undo data, such as Bitcoin Core before version 0.15. The indexer needs the height of every spent output. Run the node once with -reindex, which writes its block and undo files again, then start the indexer again."
 
 -- | Block 210 and its rival, stale block 210, have the same parent and
 -- two transactions each, and their undo records are the same 27 bytes:

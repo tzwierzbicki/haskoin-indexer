@@ -23,7 +23,7 @@ import Haskoin.Indexer.Node.ChainMap
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestReads
-import Haskoin.Network.Constants (bch, btc, btcRegTest)
+import Haskoin.Network.Constants (bch, bchRegTest, bchTest4, btc, btcRegTest, btcTest4)
 import Haskoin.Util (encodeHex)
 import System.Directory (removeFile)
 import System.FilePath ((</>))
@@ -178,9 +178,14 @@ spec = do
       withFolderOf ["xor.dat", "blk00001.dat"] $ \path -> do
         result <- surveyFolder 2 =<< openBlocksFolder btcRegTest path
         fmap (const ()) result `shouldBe` Left (Unmapped NoFirstBlock)
-    it "refuses the folder of a regtest node as the folder of a mainnet node" $ do
+    it "refuses the folder of a regtest node as the folder of a mainnet node, and names the networks of its magic bytes" $ do
       result <- surveyFolder 2 =<< openBlocksFolder btc blocksFolder
-      fmap (const ()) result `shouldBe` Left (Unmapped NoFirstBlock)
+      fmap (const ()) result `shouldBe` Left (OtherNetworks btc [btcRegTest, bchRegTest])
+    it "reads the magic bytes of a masked folder through its key: the regtest files of Bitcoin Core given as testnet4" $ do
+      -- The first 4 bytes of blk00000.dat are masked by the first 4 of
+      -- the key of xor.dat; unmasked, they are fabfb5da
+      result <- surveyFolder 2 =<< openBlocksFolder btcTest4 blocksFolder
+      fmap (const ()) result `shouldBe` Left (OtherNetworks btcTest4 [btcRegTest, bchRegTest])
     it "reports a block file that ends with bytes that are not a block, and maps the blocks before them" $
       withFolderOf ["xor.dat", "blk00000.dat", "rev00000.dat"] $ \path -> do
         BS.appendFile (path </> "blk00000.dat") "bytes left by a crash"
@@ -244,13 +249,22 @@ spec = do
       -- 130 blocks, and the 544 inputs of the main chain that are not of
       -- a coinbase
       (length counts, sum counts) `shouldBe` (130, 544)
-    it "refuses the folder of the regtest node as the folder of a mainnet node of Bitcoin Cash, whose files start with other magic bytes" $ do
+    it "refuses the folder of the regtest node as the folder of a mainnet node of Bitcoin Cash, whose files start with other magic bytes, and names the networks of those of the folder" $ do
       result <- surveyFolder 2 =<< openBlocksFolder bch (blocksFolderOf cashRegtest)
-      fmap (const ()) result `shouldBe` Left (Unmapped NoFirstBlock)
+      fmap (const ()) result `shouldBe` Left (OtherNetworks bch [btcRegTest, bchRegTest])
+    it "refuses the folder of the regtest node as the folder of a testnet4 node of Bitcoin Cash, and names the networks of its magic bytes" $ do
+      result <- surveyFolder 2 =<< openBlocksFolder bchTest4 (blocksFolderOf cashRegtest)
+      fmap (const ()) result `shouldBe` Left (OtherNetworks bchTest4 [btcRegTest, bchRegTest])
 
-  describe "describeSurveyError" $
+  describe "describeSurveyError" $ do
     it "names the byte and the number of the file of a record that passes the end of its file" $
       describeSurveyError (Damaged (TruncatedRecord 1 0)) `shouldBe` "A record at byte 0 of the node's block or undo file number 1 passes the end of the file."
+    it "names the network whose magic bytes start the files, the network of --net, and the two options that mend it" $
+      describeSurveyError (OtherNetworks bchTest4 [btcTest4])
+        `shouldBe` "The node's block files start with the magic bytes of btctest4, and --net is bchtest4: the files are those of another network. Give the data folder of a node of bchtest4 with --node, or the network of the files with --net."
+    it "names both networks of magic bytes that two networks share" $
+      describeSurveyError (OtherNetworks btcTest4 [btc, bch])
+        `shouldBe` "The node's block files start with the magic bytes of btc and bch, and --net is btctest4: the files are those of another network. Give the data folder of a node of btctest4 with --node, or the network of the files with --net."
 
   describe "pooled" $ do
     it "gives the results in the order of the items, though the later items end first" $

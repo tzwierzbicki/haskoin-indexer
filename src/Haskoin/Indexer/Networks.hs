@@ -40,9 +40,11 @@
 -- The six networks are those of Bitcoin and of Bitcoin Cash, by the
 -- names of haskoin-core, which are those of haskoin-store: @btc@,
 -- @btctest4@, @btcreg@, @bch@, @bchtest4@ and @bchreg@. The testnet3 of
--- each and the other test networks of Bitcoin Cash are left out. The
--- option @--net@ accepts fewer ("Haskoin.Indexer.Options"): the networks
--- that the indexer serves.
+-- each and the other test networks of Bitcoin Cash are left out:
+-- haskoin-core gives up the testnet3 of Bitcoin for testnet4. The option
+-- @--net@ of the program and the benchmarks read a name with
+-- 'networkNamed', so that one list says which networks the indexer
+-- takes.
 --
 -- One fact is not here: whether the node masks its files. The folder
 -- says it, by its @xor.dat@: Bitcoin Core writes one from version 28,
@@ -54,6 +56,7 @@ module Haskoin.Indexer.Networks
     factsOf,
     knownNetworks,
     networkNamed,
+    networksOfMagic,
     hasTokens,
 
     -- * The programs that serve them
@@ -343,13 +346,21 @@ allFacts =
       }
   ]
 
--- | The six networks: Bitcoin, then Bitcoin Cash, mainnet first.
+-- | The six networks: Bitcoin, then Bitcoin Cash, mainnet first. These are
+-- the networks that @--net@ takes.
 knownNetworks :: [Network]
 knownNetworks = map (.network) allFacts
 
--- | A network that the indexer knows, by its name.
+-- | A network that the indexer knows, by its name: what @--net@ reads.
 networkNamed :: String -> Maybe Network
 networkNamed name = (.network) <$> find (\facts -> facts.network.name == name) allFacts
+
+-- | The networks whose block and undo files start each record with these
+-- magic bytes ('fileMagic'), in the order of 'knownNetworks'. The two
+-- testnet4 have magic bytes of their own; mainnet and regtest share
+-- theirs with the network of the same kind of the other chain.
+networksOfMagic :: Word32 -> [Network]
+networksOfMagic magic = [facts.network | facts <- allFacts, facts.fileMagic == magic]
 
 -- | Whether an output of a network can hold tokens (CashTokens), at the
 -- front of its script field: on the networks of Bitcoin Cash, since the
@@ -366,7 +377,7 @@ hasTokens network = isJust network.cashAddrPrefix
 -- | The facts of a network that the indexer knows. A network of
 -- haskoin-core that is not one of 'knownNetworks', such as a testnet3,
 -- is a mistake of the code: nothing reads its name from the user but
--- through 'networkNamed' or "Haskoin.Indexer.Options".
+-- through 'networkNamed'.
 factsOf :: Network -> NetworkFacts
 factsOf network = case find (\facts -> facts.network.name == network.name) allFacts of
   Just facts -> facts

@@ -70,6 +70,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.List (partition, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Text qualified as T
 import Data.Serialize (encode)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
@@ -86,12 +87,13 @@ import Haskoin.Indexer.Layers.Mempool qualified as Mempool
 import Haskoin.Indexer.Layers.Tip
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Node.BlockFiles (Place)
-import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), IdPrefix, SpendRecord (..), TxPlace (..), WholeId (..))
+import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), IdPrefix (..), SpendRecord (..), TxPlace (..), WholeId (..))
 import Haskoin.Indexer.Scan.Summary
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledIds, settledTxids, settledTxidsAt)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (Located (..), SettledTx (..), decodeSettledTx, findTx, idsOf, locateTx, txidOf)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), TxOut (..), decodeTx)
+import Haskoin.Util (encodeHex)
 import Text.Printf (printf)
 
 -- | The layers of an answer: see the head of the module.
@@ -306,14 +308,19 @@ foundSpends chain batch scanned = do
     txIn block rank = case txBytes block rank of
       Just (raw, outputs) -> orNodeDefect block.at.block (decodeSettledTx outputs raw)
       Nothing -> nodeDefect block.at.block (printf "the block has no transaction %d" rank)
+    -- No transaction of the chain fits what the undo data of the block
+    -- says of a spent output. The undo data comes from the node's files,
+    -- and the block it names from those files or from the index: which
+    -- one is wrong is not known, so the sentence blames neither.
     missing :: SpendRecord -> Lookup a
     missing spend =
-      defect TxidsFile $
+      nodeDefect scanned.at.block $
         printf
-          "it has no transaction whose id starts with %s in the block at height %d, and an input of the block at height %d spends one"
-          (show spend.txid)
-          spend.height
+          "an input of the block at height %d spends a transaction whose id starts with %s, which the undo data of the block places in the block at height %d, and that block holds no such transaction"
           scanned.at.height
+          (prefixHex spend.txid)
+          spend.height
+    prefixHex (IdPrefix bytes) = T.unpack (encodeHex (fromShort bytes))
     beyond :: SpendRecord -> Lookup ()
     beyond spend =
       nodeDefect scanned.at.block $

@@ -1,6 +1,6 @@
 # haskoin-indexer
 
-An indexer of the Bitcoin chain for
+An indexer of the chains of Bitcoin and Bitcoin Cash for
 [haskoin-wallet](https://github.com/jprupp/haskoin-wallet). It answers the
 questions the wallet asks its server, with the routes and the JSON of
 [Haskoin Store](https://github.com/jprupp/haskoin-store), and it has no
@@ -11,9 +11,10 @@ a node of Bitcoin Core 32.1 on the same machine, and keeps flat arrays and
 sorted files that say where things are. The formats of these files are
 internal to Bitcoin Core, and another release may change them: the
 indexer is checked against Bitcoin Core 32.1 only, and warns of any other
-node. It refuses a node of Bitcoin Cash.
+node. On Bitcoin Cash, it reads the files of a node of Bitcoin Cash Node
+29.2.0 that you run: "Bitcoin Cash".
 
-By default the indexer runs that node itself. It starts `bitcoind`, which
+On Bitcoin, by default the indexer runs its node itself. It starts `bitcoind`, which
 downloads the chain the first time, and stops it when it stops: "The node
 that the indexer runs". When the machine has no `bitcoind`, the indexer
 asks, then downloads Bitcoin Core 32.1 and checks its SHA-256: "The
@@ -27,6 +28,7 @@ you run".
 - [The Bitcoin Core that the indexer downloads](#the-bitcoin-core-that-the-indexer-downloads)
 - [The node that the indexer runs](#the-node-that-the-indexer-runs)
 - [Configure a node that you run](#configure-a-node-that-you-run)
+- [Bitcoin Cash](#bitcoin-cash)
 - [Build](#build)
 - [Run](#run)
 - [Options](#options)
@@ -41,7 +43,9 @@ its index from the files of the node, and
 answers the routes of haskoin-store that haskoin-wallet asks. It follows
 the node's best block and its mempool, as the node announces them on its
 ZeroMQ notifications, and publishes transactions through the node's RPC.
-haskoin-wallet syncs and publishes with it as with haskoin-store.
+haskoin-wallet syncs and publishes with it as with haskoin-store. On
+Bitcoin Cash, it uses a node of Bitcoin Cash Node that you run, and
+answers the outputs that hold tokens as haskoin-store does.
 
 The design is in [architecture.md](architecture.md): the files, the first
 build, how the indexer follows the chain, the tests and the build order.
@@ -58,6 +62,10 @@ build, how the indexer follows the chain, the tests and the build order.
   run: Bitcoin Core 32.1 on the same machine, not pruned, with its ZeroMQ
   sequence notifications on, and run by the same user as the indexer.
   "Configure a node that you run" gives its `bitcoin.conf`.
+- On Bitcoin Cash: a node of Bitcoin Cash Node 29.2.0 that you run on the
+  same machine, not pruned, with its ZeroMQ notifications `hashtx` and
+  `hashblock` on one address, and run by the same user as the indexer.
+  "Bitcoin Cash" gives its `bitcoin.conf`.
 
 ## The Bitcoin Core that the indexer downloads
 
@@ -380,19 +388,28 @@ the indexer could stop on files that it cannot read. The line comes once
 for each version that the node gives, such as after an upgrade of the
 node. `/health` does not change for it.
 
-The indexer refuses a node of Bitcoin Cash. Bitcoin Cash Node keeps the
-data folder, the ports and the formats of the files of Bitcoin Core, and
-its chain is the chain of Bitcoin up to block 478,558: the indexer would
-read its files as those of Bitcoin. So, at its start, a node that names
-itself Bitcoin Cash Node stops the indexer, with `The node at URL is
-Bitcoin Cash Node VERSION, and --net NET is Bitcoin: …`. A node of
-another name gets the warning above, and the indexer goes on. On
+An indexer of Bitcoin refuses a node of Bitcoin Cash. Bitcoin Cash Node
+keeps the data folder, the ports and the formats of the files of Bitcoin
+Core, and its chain is the chain of Bitcoin up to block 478,558: the
+indexer would read its files as those of Bitcoin. So, at its start, a node
+that names itself Bitcoin Cash Node stops the indexer, with `The node at
+URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: …`. An indexer
+of Bitcoin Cash refuses a node of Bitcoin Core the same way. A node whose
+RPC does not answer at the start is asked its name every second while the
+indexer serves, and the same line then stops the indexer, after `Cannot
+follow the chain: `. On regtest, the files of both programs are alike, so
+until the RPC answers the indexer serves the files of such a node. A node
+of another name gets the warning above, and the indexer goes on. On
 mainnet, the first build and each start also check the block files,
 whatever the node says of itself: they refuse files whose block 478,559
 is the first block of Bitcoin Cash, with `The block files in BLOCKS hold
-the chain of Bitcoin Cash: …` ("Messages"). A node below that height
+the chain of Bitcoin Cash: …` ("Messages"), and an indexer of Bitcoin Cash
+refuses files of Bitcoin the same way. A node below that height
 holds the blocks of both chains, and passes: the first start after it
-reaches that height refuses it.
+reaches that height refuses it. On testnet4, each record of the files
+starts with magic bytes of its own on each chain, and the first build
+refuses files of the other network: `The build stopped: The node's block
+files start with the magic bytes of NAMES, and --net is NET: …`.
 
 The version of the node that runs:
 
@@ -552,9 +569,10 @@ of the index, and start the indexer: it builds the index again.
 
 | Line | Cause |
 |---|---|
-| `No block files in BLOCKS: give the data folder of a Bitcoin Core node of NET with --node.` | `--node` is not the data folder or the `-blocksdir` of a node of that network |
+| `No block files in BLOCKS: give the data folder of a PROGRAM node of NET with --node.` | `--node` is not the data folder or the `-blocksdir` of a node of that network; PROGRAM is `Bitcoin Core` or `Bitcoin Cash Node` |
 | `The build stopped: The node's block files do not hold the first block of the network: the node is pruned, or the files are those of another network. The indexer needs every block, from the first.` | The node is pruned, or `--net` is not its network |
-| `The node at URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: …` | `--node` and `--node-rpc` name a node of Bitcoin Cash ("The version") |
+| `The node at URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: …`, `The node at URL is Bitcoin Core VERSION, and --net NET is Bitcoin Cash: …` | `--node` and `--node-rpc` name a node of the other chain ("The version") |
+| `The build stopped: The node's block files start with the magic bytes of NAMES, and --net is NET: …` | The first block file holds no record of NET, and starts with the magic bytes of other networks: the files are those of another network, such as the testnet4 of the other chain |
 | `The node publishes no ZeroMQ sequence notifications, …` | No `zmqpubsequence` line for this network, or another node took its address |
 | `The RPC of the node at URL cannot be reached: WHY. Until it answers, …` | The node is stopped, or its RPC is elsewhere: see `--node-rpc` |
 | `The cookie file of the node, PATH, cannot be read: WHY. …` | The node is stopped, runs as another user, sets `rpcpassword`, or keeps its data folder elsewhere than `--node` |
@@ -562,6 +580,170 @@ of the index, and start the indexer: it builds the index again.
 | `The node is Bitcoin Core VERSION, and the indexer is checked against Bitcoin Core 32.1 only. …` | Another release of Bitcoin Core: the indexer goes on |
 
 "Messages" lists every line.
+
+## Bitcoin Cash
+
+`--net bch`, `--net bchtest4` and `--net bchreg` are the networks of
+Bitcoin Cash: its mainnet, its testnet4 and regtest, by the names of
+haskoin-store. The indexer reads the files of a node of Bitcoin Cash Node
+29.2.0 that you run, and answers the same routes as on Bitcoin, with the
+JSON of haskoin-store for Bitcoin Cash: the addresses are in CashAddr,
+and an output that holds tokens comes with them.
+
+The indexer runs no node of Bitcoin Cash, and downloads none. A start on
+a network of Bitcoin Cash without `--node` stops at once, with the exit
+code 1: `The indexer runs no node of Bitcoin Cash, and downloads none:
+run Bitcoin Cash Node 29.2 yourself, and give its data folder with --node
+DIR.` The options `--node-data` and `--bitcoind`, which are for the node
+that the indexer runs, stop it the same way.
+
+### The node of Bitcoin Cash Node
+
+Bitcoin Cash Node keeps the data folder, the cookie and the ports of the
+RPC of Bitcoin Core: `~/.bitcoin`, and the RPC at 8332 on mainnet and
+18443 on regtest. On testnet4, its files are in `DIR/testnet4`, as with
+Bitcoin Core, and its RPC is at 28332. So "The data folder and
+`-blocksdir`" and "The RPC and the user" hold for it too. A machine
+that runs a node of each chain gives one of them another data folder
+(`-datadir`) and another port of the RPC (`rpcport`), and the indexer of
+that one gets `--node DIR` and `--node-rpc`. Beside a node of Bitcoin
+Core whose notifications are on port 28332, as in "One network", a node
+of testnet4 of Bitcoin Cash Node cannot take that port for its RPC:
+give it another too.
+
+For a node of mainnet, the `bitcoin.conf` of its data folder needs these
+two lines:
+
+```
+zmqpubhashtx=tcp://127.0.0.1:28342
+zmqpubhashblock=tcp://127.0.0.1:28342
+```
+
+Bitcoin Cash Node has no notification `sequence`. It sends `hashtx` for
+each transaction that enters its mempool, and for each transaction of a
+block that joins or leaves the chain, and `hashblock` for each new best
+block. The two must be on one address: the node then names the
+transactions of a block before the block, and the indexer reads them in
+that order. No default of Bitcoin Core or of Bitcoin Cash Node takes
+port 28342. As with Bitcoin Core, the RPC must be on, which is the
+default of `bitcoind`, the node must not be pruned, and the indexer runs
+as the user that runs the node.
+
+The node publishes what the indexer needs when `getzmqnotifications`
+names `pubhashblock` and `pubhashtx` with one address. Here a node of
+regtest, whose data folder is `node`, with the two lines on port 28343:
+
+```console
+$ bitcoin-cli -regtest -datadir=node getzmqnotifications
+[
+  {
+    "type": "pubhashblock",
+    "address": "tcp://127.0.0.1:28343"
+  },
+  {
+    "type": "pubhashtx",
+    "address": "tcp://127.0.0.1:28343"
+  }
+]
+```
+
+A node that publishes one of the two, or each on its own address, or
+none, is followed without them: the indexer says which lines to set,
+with `The node does not publish the ZeroMQ notifications hashtx and
+hashblock on one address, …`, follows the node's files every 5 seconds,
+and compares its mempool with the node's every 30 seconds. `/health`
+fails meanwhile.
+
+### The mempool of Bitcoin Cash
+
+No message of the node says that a transaction left its mempool without
+a block: in conflict with a block, expired, or evicted from a full
+mempool. So the indexer takes each message as a hint, which it checks
+through the RPC, and compares its whole mempool with the list of the
+node's (`getrawmempool`) every 30 seconds, after each new best block,
+and when a message was lost. A transaction that left the node's mempool
+in silence leaves the answers within 30 seconds.
+
+A lost message is normal. The node keeps 1,000 messages at most for the
+indexer, and has no option for more: each block of more than 1,000
+transactions loses some. The indexer then compares its whole mempool,
+and `/health` does not fail. The log says it once for each connection to
+the node: `Messages of the node were lost, and the indexer compares its
+whole mempool with the node's. …`
+
+`/health` fails while the indexer compares its whole mempool for the
+first time after it connects to the node, while it cannot hear the
+notifications or reach the RPC, and while the node is past its date of
+expiry.
+
+### Tokens
+
+An output that holds CashTokens has the address of its locking script.
+The answers about that address and its transactions give it, with two
+fields more, as haskoin-store does: `pkscript` is the whole field of the
+output, the prefix of the tokens (`ef…`) and then the locking script,
+and `token` gives the category of the tokens, their amount, and the NFT
+with its capability and its commitment, when the output holds one. A
+token-aware CashAddr (type 2 or 3) gets the answers of an address that
+nothing paid, as from haskoin-store. The routes of haskoin-store for
+tokens (`/address/ADDRESS/tokens`, `/token/CATEGORY/holders`,
+`/token/CATEGORY/unspent`, `/token/CATEGORY/transactions`) answer 404:
+haskoin-wallet does not ask them.
+
+### The date of expiry of Bitcoin Cash Node
+
+A release of Bitcoin Cash Node expires at the next upgrade of the
+network: on mainnet, 29.2.0 expires on 2027-05-15 at 12:00 UTC. From 30
+days before, the indexer writes on its standard error, once a day: `The
+node's release of Bitcoin Cash Node expires in N days, on DATE: update
+the node before then. …`. After that date, the node refuses every call
+of its RPC until it is updated, or started with `expire=0`. The indexer
+then writes `The node refuses every call of the indexer: its release of
+Bitcoin Cash Node is past its date of expiry. …`, and `/health` fails. It
+answers from the blocks and the mempool that it saw last, follows
+nothing new, and asks the node every 5 seconds. When the node answers
+again, the indexer compares its whole mempool with the node's, and goes
+on.
+
+The indexer is checked against Bitcoin Cash Node 29.2, and warns of any
+other release, as with Bitcoin Core ("The version").
+
+### A first start on Bitcoin Cash
+
+A first start on the regtest node above, whose best block is 102, with
+an output of 1,000 tokens in that block:
+
+```console
+$ haskoin-indexer --net bchreg --node node --dir index
+Building the index in index from the block files in node/regtest/blocks.
+This takes a while. If the program stops, the next start goes on from the last step done.
+Read the list of the node's blocks in 0.0 s: the index takes blocks 0 to 2.
+The build may use 24 cores and 3.9 GiB of memory.
+Step 1 of 4: reading the blocks.
+Step 1 of 4 done in 0.1 s.
+Step 2 of 4: finding the input that spends each output.
+Step 2 of 4 done in 0.0 s.
+Step 3 of 4: sorting the ids of the transactions.
+Step 3 of 4 done in 0.0 s.
+Step 4 of 4: sorting the addresses.
+Step 4 of 4 done in 0.0 s.
+The index is complete: blocks 0 to 2, in 0.2 s.
+Opening the index and reading the node's newer blocks.
+Serving blocks 0 to 102 on 127.0.0.1:3000 with 4 cores.
+It follows the node through its RPC at http://127.0.0.1:18443 and its ZeroMQ notifications.
+The indexer hears the node at tcp://127.0.0.1:28343, and compares its whole mempool with the node's.
+The indexer has the node's mempool: 0 transactions.
+```
+
+Then, from another terminal, the unspent output with the tokens, and the
+balance of its address:
+
+```console
+$ curl 'http://127.0.0.1:3000/address/unspent?addresses=bchreg:qravj54fm0ea5ufsdd0lak2y5t6swr3w65xx0wjgma'
+[{"address":"bchreg:qravj54fm0ea5ufsdd0lak2y5t6swr3w65xx0wjgma","block":{"height":102,"position":1},"txid":"80e6d84216b7fee03aee2c55b478366526d3036153196e0c80b79ca70fbff582","index":0,"pkscript":"efc5bf1e909b4a061adb21b0d7a0d06e57d3dc3f744efe633604690dafc3e8a21310fde80376a914fac952a9dbf3da71306b5ffed944a2f5070e2ed588ac","value":10000,"token":{"category":"13a2e8c3af0d69043663fe4e743fdcd3576ed0a0d7b021db1a064a9b901ebfc5","amount":"1000"}}]
+$ curl 'http://127.0.0.1:3000/address/balances?addresses=bchreg:qravj54fm0ea5ufsdd0lak2y5t6swr3w65xx0wjgma'
+[{"address":"bchreg:qravj54fm0ea5ufsdd0lak2y5t6swr3w65xx0wjgma","confirmed":10000,"unconfirmed":0,"utxo":1,"txs":1,"received":10000}]
+```
 
 ## Build
 
@@ -573,7 +755,7 @@ $ stack test
 ## Run
 
 The program `haskoin-indexer` has one command. With no option, it runs a
-node of mainnet for itself, and the first start waits until that node has
+node of mainnet of Bitcoin for itself, and the first start waits until that node has
 downloaded the chain: "The node that the indexer runs". The first start
 then builds the
 index from the files of the node. For mainnet this took about 8
@@ -593,6 +775,8 @@ mempool: on mainnet, 32,000 transactions in 2 seconds. It follows the node
 until it gets SIGINT (Ctrl-C) or SIGTERM. When the node cannot be reached,
 the program says so, looks at the node's files every 5 seconds for new
 blocks meanwhile, and connects again by itself.
+
+On Bitcoin Cash, it needs `--node`: "Bitcoin Cash" gives an example.
 
 A first start on regtest, where the indexer runs its node, on a machine
 with a `bitcoind` on its `PATH`. The indexer asks first, and the answer
@@ -705,10 +889,10 @@ memory, and 1.5 to 1.7 ms when it read them from the drive.
 
 | Option | Default | What it gives |
 |---|---|---|
-| `--net NAME` | `btc` | The network of the node: `btc`, `btctest4` or `btcreg`, the names of haskoin-store |
-| `--node DIR` | the indexer runs a node of its own | The data folder, or the `-blocksdir`, of a node that you run: `--node ~/.bitcoin` for the default folder of Bitcoin Core. The block files are in `DIR/blocks` for `btc`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others. The indexer then starts and stops no node. Not with `--node-data` or `--bitcoind` |
-| `--node-data DIR` | the folder `node` of the index | The data folder of the node that the indexer runs: 910 GB for mainnet in December 2026 |
-| `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs |
+| `--net NAME` | `btc` | The network of the node, by the names of haskoin-store: `btc`, `btctest4` or `btcreg` for Bitcoin, `bch`, `bchtest4` or `bchreg` for Bitcoin Cash |
+| `--node DIR` | the indexer runs a node of its own, on Bitcoin only | The data folder, or the `-blocksdir`, of a node that you run: `--node ~/.bitcoin` for the default folder of Bitcoin Core and of Bitcoin Cash Node. The block files are in `DIR/blocks` for `btc` and `bch`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others. The indexer then starts and stops no node. Not with `--node-data` or `--bitcoind`. Needed on Bitcoin Cash |
+| `--node-data DIR` | the folder `node` of the index | The data folder of the node that the indexer runs: 910 GB for mainnet in December 2026. Not on Bitcoin Cash |
+| `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs. Not on Bitcoin Cash |
 | `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 152 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
@@ -716,7 +900,7 @@ memory, and 1.5 to 1.7 ms when it read them from the drive.
 | `--build-memory SIZE` | half of the memory available | The memory that the first build may use: bytes, or MiB and GiB with `M` and `G`, such as `8G` |
 | `--build-cores N` | all the cores of the machine | The cores that the first build computes on, and the start of the server, which reads the node's newer blocks; at most those of the machine. Up to N more threads read the node's files ahead of the scan of the blocks: they wait for the drive, or copy from the cache of the system. The walk of the node's files at the start of the build and of the server reads 64 of them at once, whatever N, for the same reason. With 4, a build of the first 300 block files of mainnet used 4 cores at most, but 6.5 in the scan of the blocks |
 | `--cores N` | `4` | The cores that answer requests and follow the node once the server listens, at most those of the machine |
-| `--node-rpc URL` | `http://127.0.0.1:PORT`, with the cookie | With `--node` only: the RPC of the node that you run, `http://[USER:PASSWORD@]HOST[:PORT]`. PORT is 8332 for `btc`, 48332 for `btctest4` and 18443 for `btcreg`. Without a user, the indexer reads the cookie file of the node's data folder |
+| `--node-rpc URL` | `http://127.0.0.1:PORT`, with the cookie | With `--node` only: the RPC of the node that you run, `http://[USER:PASSWORD@]HOST[:PORT]`. PORT is 8332 for `btc` and `bch`, 48332 for `btctest4`, 28332 for `bchtest4`, and 18443 for `btcreg` and `bchreg`. Without a user, the indexer reads the cookie file of the node's data folder |
 | `--block-timeout SECONDS` | `14400` | `/health` fails when the best block is older: 4 hours, as in haskoin-store |
 | `--tx-timeout SECONDS` | `1800` | `/health` says that no transaction came for that long, but does not fail for it, as haskoin-store does |
 | `--version` | | Prints the version |
@@ -873,9 +1057,13 @@ It prints these on its standard error, and ends with the exit code 1:
 
 | Line | Why |
 |---|---|
-| `No block files in BLOCKS: give the data folder of a Bitcoin Core node of NET with --node.` | No `blk*.dat` in the folder of the block files |
+| `No block files in BLOCKS: give the data folder of a Bitcoin Core node of NET with --node.`, `… of a Bitcoin Cash Node node of NET with --node.` | No `blk*.dat` in the folder of the block files |
+| `The indexer runs no node of Bitcoin Cash, and downloads none: run Bitcoin Cash Node 29.2 yourself, and give its data folder with --node DIR.` | A network of Bitcoin Cash without `--node` ("Bitcoin Cash") |
+| `The option --node-data gives the folder of a node that the indexer runs itself, and the indexer runs no node of Bitcoin Cash: …`, `The option --bitcoind gives the program of a node that the indexer runs itself, …` | One of these options on a network of Bitcoin Cash |
 | `The node at URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: give the data folder and the RPC of a node that runs Bitcoin Core.` | The node names itself Bitcoin Cash Node ("The version") |
+| `The node at URL is Bitcoin Core VERSION, and --net NET is Bitcoin Cash: give the data folder and the RPC of a node that runs Bitcoin Cash Node.` | The node names itself Bitcoin Core, and the network is of Bitcoin Cash |
 | `The block files in BLOCKS hold the chain of Bitcoin Cash: their block 478,559 is HASH, the first block of Bitcoin Cash after its split from Bitcoin, and --net btc is Bitcoin. Give the data folder of a node that runs Bitcoin Core.` | The files of the node hold the chain of Bitcoin Cash, whatever the node says of itself: at the first build, after `The build stopped: `, or at a start ("The version") |
+| `The block files in BLOCKS do not hold the chain of Bitcoin Cash, which --net bch names: their block 478,559 is HASH, and the one of Bitcoin Cash is HASH, its first block after its split from Bitcoin. Give the data folder of a node that runs Bitcoin Cash Node.` | The same for `--net bch` on the files of Bitcoin |
 | `The option --node-rpc is wrong: WHY.` | The address of the RPC cannot be read |
 | `The options --node and --node-data cannot be given together: …`, `The options --node and --bitcoind cannot be given together: …` | `--node` names a node that you run, and the other option is for the node that the indexer runs |
 | `The option --node-rpc needs --node DIR: …` | The indexer reaches the node that it runs with no option |
@@ -907,6 +1095,7 @@ serves, but goes on:
 |---|---|
 | `The node is Bitcoin Core VERSION, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read.` | The node is another release than 32.1 ("The version"). Once for each version that the node gives |
 | `The node names itself AGENT, which is not Bitcoin Core, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another node can write its block and undo files in other formats: the index could be wrong, or the indexer could stop on files that it cannot read.` | The user agent of the node has another name than `Satoshi`, or a second part, such as `/Satoshi:32.1.0/Knots:20251110/`: Bitcoin Core gives one part, such as `/Satoshi:32.1.0/` |
+| `The node is Bitcoin Cash Node VERSION, and the indexer is checked against Bitcoin Cash Node 29.2 only. …`, `The node names itself AGENT, which is not Bitcoin Cash Node, …` | The same on Bitcoin Cash: Bitcoin Cash Node gives `/Bitcoin Cash Node:29.2.0/`, and may add a comment in parentheses |
 
 `Cannot follow the chain` ends the program for a reason that no later try
 can mend. When WHY ends with `Build the index again.`, the node
@@ -935,12 +1124,19 @@ While it serves, it writes these lines on its standard error:
 | `The node stopped by itself, and said: LINE. The indexer starts it again in N s.` | The node of the indexer ended while the indexer served; `, and said: LINE` is left out when the node wrote nothing |
 | `The node did not start: WHY The indexer tries again in N s.` | The program of the node could not be started again |
 | `The indexer has started the node again.` | The node of the indexer runs again |
-| `The indexer hears the node at ADDRESS, and reads its whole mempool.` | The indexer subscribed to the node's notifications: at the start, and when the connection comes back |
-| `The indexer has the node's mempool: N transactions.` | The whole mempool is read. `, and N that spend outputs that it does not have.` ends the line when some transactions spend an output that neither the index nor the mempool holds: they are left out |
-| `The indexer reads the node's whole mempool again: WHY.` | A message of the node was lost, or cannot be read, or the RPC did not give what a message announced |
+| `The indexer hears the node at ADDRESS, and reads its whole mempool.`, on Bitcoin Cash `The indexer hears the node at ADDRESS, and compares its whole mempool with the node's.` | The indexer subscribed to the node's notifications: at the start, and when the connection comes back |
+| `The indexer has the node's mempool: N transactions.` | The whole mempool is read, or compared on Bitcoin Cash. `1 transaction.` for one. `, and N that spend outputs that it does not have.` ends the line when some transactions spend an output that neither the index nor the mempool holds: they are left out |
+| `The indexer reads the node's whole mempool again: WHY.` | On Bitcoin: a message of the node was lost, or cannot be read, or the RPC did not give what a message announced |
+| `Messages of the node were lost, and the indexer compares its whole mempool with the node's. The node keeps 1,000 messages at most, so this is expected at each block of more than 1,000 transactions: the log does not say it again until the indexer connects to the node again.` | On Bitcoin Cash: the counter of a message shows that some were lost. Normal operation: `/health` does not fail for it ("The mempool of Bitcoin Cash") |
+| `The indexer compares its whole mempool with the node's again: WHY.` | On Bitcoin Cash: the outputs that new transactions spend could not be read |
 | `The transactions of the node's mempool could not be read, and are read again in 5 seconds: WHY` | The RPC failed while the indexer read the whole mempool |
 | `The outputs that transactions of the mempool spend could not be read: WHY` | A file of the index failed while the indexer read the whole mempool: those transactions are left out |
 | `The node publishes no ZeroMQ sequence notifications, …` | The node's `bitcoin.conf` lacks the line `zmqpubsequence=tcp://127.0.0.1:28332`. The line says to add it and to start the node again; meanwhile the indexer looks at the node's files every 5 seconds and has no mempool |
+| `The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set the lines zmqpubhashtx=tcp://127.0.0.1:28342 and zmqpubhashblock=tcp://127.0.0.1:28342 in the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and compares its mempool with the node's every 30 seconds.` | On Bitcoin Cash: the node publishes neither. When it publishes one, or each on its own address, the line names the one to set: `set the line zmqpubhashblock=ADDRESS`, with the address of the other |
+| `The hashtx and hashblock notifications of the node cannot be heard: WHY. …` | On Bitcoin Cash: the node closed the connection, as when it stops, or names an address that the indexer cannot reach; it tries again every 5 seconds |
+| `The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Update the node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last.` | The node's release expired ("The date of expiry of Bitcoin Cash Node") |
+| `The node's release of Bitcoin Cash Node expires in N days, on DATE at HH:MM UTC: update the node before then. After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails.` | Once a day, from 30 days before the date; `in 1 day`, `in less than a day` at the end |
+| `The node's release of Bitcoin Cash Node expired on DATE at HH:MM UTC, and may be out of consensus with the network: update the node.` | Once a day, when the node still answers after its date, as when it runs with `expire=0` |
 | `The RPC of the node at URL cannot be reached: WHY. Until it answers, …` | The node is stopped, or its RPC is elsewhere: see `--node-rpc`. Another reason may replace the first sentence: the cookie file cannot be read, or the node refused the credentials |
 | `The sequence notifications of the node cannot be heard: WHY. …` | The node names an address of its notifications that the indexer cannot reach; it tries again every 5 seconds |
 | `METHOD TARGET: WHY` | A request failed on the side of the server |
@@ -955,4 +1151,5 @@ The lines on the node are the warnings of `/health` too, without their
 last period, while the trouble lasts. Each is written once when the trouble begins, and the
 indexer mends it by itself: it connects again, reads the whole mempool,
 and writes the line `The indexer hears the node at ADDRESS, and reads its
-whole mempool.`
+whole mempool.`, or on Bitcoin Cash `…, and compares its whole mempool
+with the node's.`
