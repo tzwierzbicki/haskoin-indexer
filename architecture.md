@@ -5201,6 +5201,90 @@ afterwards.
     program that answers nothing that names one of the two runs, with a
     line that quotes its answer.
 
+## Wallet mode
+
+In wallet mode the indexer follows the accounts of one wallet, instead
+of every address of the chain: it watches the addresses of each account
+in the blocks, and keeps only their history. Wallet mode is being built,
+and nothing of it runs in the program yet. This section says what is
+written.
+
+### Descriptors
+
+The code is in `Haskoin.Indexer.Wallet`, and it is pure apart from the
+reading of the input (`readSource` of `Wallet.Input`).
+
+**What the user gives.** The accounts are output descriptors of BIP 380
+and BIP 389, one a line: `pkh(KEY)`, `wpkh(KEY)` and `sh(wpkh(KEY))`,
+where KEY is an extended public key with an optional origin
+`[fingerprint/path]`, then `/<0;1>/*`, or two lines with `/0/*` and `/1/*`.
+A checksum after `#` is checked when it is there. A key of SLIP-132 may
+stand alone, because its version bytes say the type: `zpub` and `vpub`
+mean `wpkh`, `ypub` and `upub` mean `sh(wpkh)`. The file of
+`hw exportwallet` (BIP 329 in JSON lines) gives the same descriptors.
+Only its `xpub` records of the network of the index are taken, and each
+becomes a descriptor from its fields `origin` and `ref`. The input is a
+file that only its owner can read or change, or standard input, never
+the command line: the keys give every address of the wallet, and a
+command line is shown to every user of the machine.
+
+**What it refuses.** A wrong descriptor must give a refusal, never wrong
+answers, so the reader takes only the forms above, and refuses each
+other form with its own message:
+
+- an `xpub` or a `tpub` alone, which says no type of address: the message
+  shows the three descriptors to write;
+- `tr`, multisig and every other script, which this version does not
+  follow, and segwit on Bitcoin Cash;
+- a hardened step after the key, which needs a private key, and every
+  private key;
+- a key of mainnet on a test network, or the reverse;
+- an account of which the input gives one chain only. A wallet uses both
+  chains, and a chain added later, once its past is in blocks that the
+  node has deleted, would cost a new first sync.
+
+No message names a key or an address: a message names the type, the
+origin, a network or a line.
+
+**The same account in another form.** Two descriptors are the same
+account when they have the same type, and their keys have the same
+public key and chain code. Those are exactly what derives the addresses,
+so two descriptors with the same identity watch the same addresses. The
+rest of the text of a key changes no address: its version bytes, its
+depth, its parent and its index. The origin is a note that nothing
+checks. So a `zpub` and the `wpkh(xpub...)` of its key are one account,
+and so is the same key under another origin. The same key with another
+type pays other scripts: `pkh` and `wpkh` of one key share no address,
+and are two accounts.
+
+**Derivation.** The script of index `i` of a chain is that of the
+address that haskoin-core gives the key `i` of the chain
+(`tryDerivePubPath`, then `xPubAddr`, `xPubWitnessAddr` or
+`xPubCompatWitnessAddr`). Its address key is `addressKey` of the whole
+index: one function names an address everywhere. The key of each chain
+is derived once, when the descriptor is read.
+
+Measured on 2026-12-07 with the release build, on 24 cores with both
+mainnet nodes running (load 1.2 to 2.0), in the order A B B A with a time
+slice of 1 ms:
+
+| What | Wall time | Per address |
+|---|---|---|
+| 100,001 address keys of one chain, 1 core | 2.04 and 2.03 s | 20.3 µs |
+| The child keys alone, 1 core | 1.90 and 1.89 s | 18.9 µs |
+| The scripts, without their address keys, 1 core | 1.98 and 1.98 s | 19.8 µs |
+| 4 chains of 100,001, one after the other, 1 core | 8.14 and 8.10 s | 20.3 µs |
+| 4 chains of 100,001, one thread each, 4 cores | 2.67 to 2.70 s | 6.7 µs |
+
+The derivation of the elliptic curve point is 93% of the cost: the
+address and its key add 1.4 µs. Each address allocates 63 KB that
+lives a moment (34 KB of them in the derivation of the child key), so the
+collector takes 1.3% of the time and the largest heap stays below 1 MB.
+The functions are pure, so the chains of a wallet, or parts of one
+chain, derive on several cores with the same code: 4 chains take 2.7 s
+on 4 cores instead of 8.1 s on one. A cheaper derivation would need a
+second one beside haskoin-core's, which could differ from it.
+
 ## Build order
 
 1. **Read the node's files and scan.** Chain map, block and undo readers,

@@ -71,6 +71,8 @@ extra-source-files:
     test/data/bch-notify/record.py
     test/data/bch-notify/messages.jsonl
     test/data/bch-notify/steps.jsonl
+    test/data/wallet/README.md
+    test/data/wallet/hw-export.jsonl
     test/data/mempool/make_txs.py
 extra-doc-files:
     README.md
@@ -186,6 +188,13 @@ library
       Haskoin.Indexer.Settled.Confirmed
       Haskoin.Indexer.Settled.Index
       Haskoin.Indexer.Settled.Txs
+      Haskoin.Indexer.Wallet.Account
+      Haskoin.Indexer.Wallet.Derive
+      Haskoin.Indexer.Wallet.Descriptor
+      Haskoin.Indexer.Wallet.Descriptor.Checksum
+      Haskoin.Indexer.Wallet.Descriptor.Refusal
+      Haskoin.Indexer.Wallet.Export
+      Haskoin.Indexer.Wallet.Input
       Haskoin.Indexer.Web.AddressText
       Haskoin.Indexer.Web.Answers
       Haskoin.Indexer.Web.Application
@@ -407,6 +416,14 @@ test-suite spec
       Haskoin.Indexer.Settled.TxsSpec
       Haskoin.Indexer.StoreValues
       Haskoin.Indexer.TokensSpec
+      Haskoin.Indexer.Wallet.AccountSpec
+      Haskoin.Indexer.Wallet.DeriveSpec
+      Haskoin.Indexer.Wallet.Descriptor.ChecksumSpec
+      Haskoin.Indexer.Wallet.Descriptor.RefusalSpec
+      Haskoin.Indexer.Wallet.DescriptorSpec
+      Haskoin.Indexer.Wallet.ExportSpec
+      Haskoin.Indexer.Wallet.InputSpec
+      Haskoin.Indexer.Wallet.TestKeys
       Haskoin.Indexer.Web.AddressTextSpec
       Haskoin.Indexer.Web.CompressSpec
       Haskoin.Indexer.Web.GateSpec

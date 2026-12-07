@@ -44,6 +44,9 @@ extra-source-files:
   - test/data/bch-notify/README.md
   - test/data/bch-notify/*.py
   - test/data/bch-notify/*.jsonl
+  # The export of a wallet of hw: test/data/wallet/README.md
+  - test/data/wallet/README.md
+  - test/data/wallet/*.jsonl
   # The generator of the unconfirmed transactions of the tests
   - test/data/mempool/make_txs.py
 language: GHC2024
