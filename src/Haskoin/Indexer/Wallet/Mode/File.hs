@@ -60,7 +60,8 @@
 --   says so. Absent: one may start by itself, when the user allowed it.
 -- * @offline@: the nodes whose network the indexer turned off, to turn
 --   on again at the next start: @first@, @second@, or both as
---   @first second@. Absent: none.
+--   @first second@. Absent: none. @second@ only with @new@: the second
+--   node runs for the time of a new first sync.
 --
 -- A start acts only on the fields of 'actedOn'. A file that holds
 -- another field, which a later version of the indexer writes, is
@@ -245,7 +246,7 @@ knownFields = ["network", "width", "live", "new", "reads", "hold", "waits", "off
 -- | The fields that a start of this version acts on. A later step adds
 -- the field that it acts on, in the change that acts on it.
 actedOn :: [String]
-actedOn = ["network", "width", "live"]
+actedOn = ["network", "width", "live", "offline"]
 
 -- | The fields of a mode file that a start of this version does not act
 -- on: see the head of the module.
@@ -287,7 +288,7 @@ data ModeFileError
   | MissingField !String
   | -- | a field, and its value, which is not one of its set
     BadValue !String !String
-  | -- | @reads@ or @hold@ without @new@
+  | -- | @reads@, @hold@ or @offline second@ without @new@
     NeedsNew !String
   | -- | @live@ and @new@ name one generation
     NewIsLive
@@ -357,7 +358,7 @@ parseModeFile text = do
   waits <- optional "waits" (exactly "word")
   offline <- optional "offline" (`lookup` [("first", Offline True False), ("second", Offline False True), ("first second", Offline True True)])
   background <- case new of
-    Nothing -> Nothing <$ mapM_ (Left . NeedsNew) (["reads" | isJust reading] <> ["hold" | isJust hold])
+    Nothing -> Nothing <$ mapM_ (Left . NeedsNew) (["reads" | isJust reading] <> ["hold" | isJust hold] <> ["offline second" | maybe False (\nodes -> nodes.second) offline])
     Just generation
       | generation == live -> Left NewIsLive
       | otherwise -> Right (Just Background {new = generation, reads = fromMaybe SecondNode reading, hold = isJust hold})

@@ -117,6 +117,8 @@ module Haskoin.Indexer.FolderLock
     releaseFolder,
     aloneOf,
     sameFolder,
+    FolderIdentity (..),
+    folderIdentity,
     lockFileName,
     describeLockRefusal,
     describeAlone,
@@ -129,6 +131,8 @@ module Haskoin.Indexer.FolderLock
 
     -- * Pure parts
     homeLockName,
+    identityName,
+    readIdentityName,
   )
 where
 
@@ -141,7 +145,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Foreign.C.Error (Errno, eAGAIN, eINTR, eNOLCK, eNOSYS, eOPNOTSUPP, eWOULDBLOCK, errnoToIOError, getErrno)
 import Foreign.C.Types (CInt (..))
 import GHC.IO.Exception (IOException (..))
-import Numeric (showHex)
+import Numeric (readHex, showHex)
 import System.Directory (canonicalizePath, createDirectoryIfMissing)
 import System.FilePath (takeDirectory, (</>))
 import System.Posix.Files (deviceID, fileID, getFileStatus, ownerReadMode, ownerWriteMode, setFdSize, unionFileModes)
@@ -209,10 +213,10 @@ lockFolder = lockFolderWith lockFile
 lockFolderWith :: (FilePath -> IO (Either LockFailure FileLock)) -> FilePath -> Guarded -> FilePath -> IO (Either LockRefusal Locked)
 lockFolderWith lockInFolder locks guarded folder =
   -- Made first, so that two first starts read one identity
-  try @IOException (createDirectoryIfMissing True folder >> getFileStatus folder) >>= \case
+  try @IOException (folderIdentity folder) >>= \case
     Left e -> pure (Left (Unusable folder e.ioe_description))
-    Right status -> do
-      let home = locks </> homeLockName (deviceID status) (fileID status) guarded
+    Right identity -> do
+      let home = locks </> homeLockName identity.device identity.number guarded
       fromHome <- lockFile home
       fromFolder <- case fromHome of
         -- Held at home: the file of the folder is not tried
@@ -253,19 +257,47 @@ releaseFolder locked = mapM_ releaseLock locked.held
 -- file, once both are made: a @--temp@ that is the folder of the index
 -- is locked with it already.
 sameFolder :: FilePath -> FilePath -> IO Bool
-sameFolder one other = (==) <$> identity one <*> identity other
+sameFolder one other = (==) <$> folderIdentity one <*> folderIdentity other
+
+-- | Which folder a path names, whatever the path that leads to it: its
+-- device and its number of file. Two paths of one folder, through a link
+-- or a mount, give one identity; a folder deleted and made again gets
+-- another.
+data FolderIdentity = FolderIdentity
+  { device :: !DeviceID,
+    number :: !FileID
+  }
+  deriving (Eq, Show)
+
+-- | The identity of a folder, which is made first when it is not there.
+folderIdentity :: FilePath -> IO FolderIdentity
+folderIdentity folder = do
+  createDirectoryIfMissing True folder
+  status <- getFileStatus folder
+  pure FolderIdentity {device = deviceID status, number = fileID status}
+
+-- | The identity of a folder in a word: both numbers in hex, joined by
+-- @-@. The name of a lock file of the home folder starts with it, and the
+-- node file of wallet mode names its index folder with it.
+identityName :: FolderIdentity -> String
+identityName identity = showHex identity.device ("-" <> showHex identity.number "")
+
+-- | The identity that 'identityName' wrote, or 'Nothing'.
+readIdentityName :: String -> Maybe FolderIdentity
+readIdentityName name = case break (== '-') name of
+  (device, '-' : number) -> FolderIdentity <$> hex device <*> hex number
+  _ -> Nothing
   where
-    identity folder = do
-      createDirectoryIfMissing True folder
-      status <- getFileStatus folder
-      pure (deviceID status, fileID status)
+    hex digits = case readHex digits of
+      [(value, "")] | not (null digits) -> Just value
+      _ -> Nothing
 
 -- | The name of the lock file of the home folder for a folder, from its
--- device, its number of file and its kind: both numbers in hex, then the
+-- device, its number of file and its kind: its 'identityName', then the
 -- name of the lock file of the folder, so that the lock of a node never
 -- meets the lock of an index in the same folder.
 homeLockName :: DeviceID -> FileID -> Guarded -> FilePath
-homeLockName device number guarded = showHex device ("-" <> showHex number ("-" <> lockFileName guarded))
+homeLockName device number guarded = identityName FolderIdentity {device, number} <> "-" <> lockFileName guarded
 
 -- | The sentence that refuses a start, given the kind of the folder and
 -- the folder.

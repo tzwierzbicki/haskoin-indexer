@@ -89,7 +89,6 @@ import Control.Concurrent.Async (withAsync)
 import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, fromException, throwIO, try)
 import Control.Monad (forM, forever, join, unless, void, when, (>=>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe, isJust)
 import Data.String (fromString)
 import Data.Version (showVersion)
@@ -117,7 +116,7 @@ import Haskoin.Indexer.Managed.Program (Bitcoind (..), Place (..), choose, descr
 import Haskoin.Indexer.Managed.Release (Archive (..), Download (..), archiveFor, downloadOf, megabytes)
 import Haskoin.Indexer.Managed.Room (Drives (..), shortOf)
 import Haskoin.Indexer.Managed.Sync (ChainState (..), awaitChain, expiredAtFirstStart, readiness)
-import Haskoin.Indexer.Node.BlocksFolder (describeSurveyError, firstFileNetworks, openBlocksFolder, otherNetworks)
+import Haskoin.Indexer.Node.BlocksFolder (describeSurveyError, firstFileNetworks, hasBlockFiles, openBlocksFolder, otherNetworks)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Index (..), describeOpenFailure)
 import Haskoin.Indexer.Settled.Index qualified as Index
@@ -139,7 +138,7 @@ import Haskoin.Indexer.Wallet.Mode.Folder (readHolds)
 import Haskoin.Indexer.Wallet.Mode.Start (askedOf, refusalBeforeWalletMode, startOf)
 import Paths_haskoin_indexer (version)
 import Progress (eventLine, progressLine)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getHomeDirectory, listDirectory, makeAbsolute)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getHomeDirectory, makeAbsolute)
 import System.Exit (exitFailure)
 import System.FilePath (dropTrailingPathSeparator, takeDirectory, (</>))
 import System.IO (BufferMode (..), hFlush, hIsTerminalDevice, hPutStrLn, hSetBuffering, stderr, stdin, stdout)
@@ -408,12 +407,6 @@ build options home node index = do
 -- says how far a step is.
 progressSeconds :: Double
 progressSeconds = 5
-
--- | Whether a folder holds the block files of a node.
-hasBlockFiles :: FilePath -> IO Bool
-hasBlockFiles folder = do
-  exists <- doesDirectoryExist folder
-  if exists then any ("blk" `isPrefixOf`) <$> listDirectory folder else pure False
 
 -- | The RPC of the node, how the program names it, the version that the
 -- node gave at the start, and who runs the node.

@@ -44,6 +44,14 @@ namesSpec = describe "the names of the lock files" $ do
     homeLockName 2049 131073 NodeFolder `shouldBe` "801-20001-indexer-lock"
   it "are indexer-lock in the folder of a node, beside indexer-node, and lock in the others" $
     map lockFileName [IndexFolder, NodeFolder, TemporaryFolder] `shouldBe` ["lock", "indexer-lock", "lock"]
+  it "name a folder in a word by its device and its number of file, in hex" $
+    -- 49 = 0x31, 4,591,460 = 0x460f64
+    identityName FolderIdentity {device = 49, number = 4591460} `shouldBe` "31-460f64"
+  it "read the word of a folder back" $
+    -- 0x801 = 2,049, 0x20001 = 131,073
+    readIdentityName "801-20001" `shouldBe` Just FolderIdentity {device = 2049, number = 131073}
+  it "read no word that is not two numbers in hex" $
+    map readIdentityName ["801", "801-", "-20001", "801-2000g", "801-20001-lock"] `shouldBe` [Nothing, Nothing, Nothing, Nothing, Nothing]
 
 sentencesSpec :: Spec
 sentencesSpec = describe "what the indexer says of a lock" $ do

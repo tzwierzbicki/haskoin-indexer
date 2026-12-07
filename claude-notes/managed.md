@@ -25,6 +25,14 @@ tried are in `architecture.md`, "The node that the indexer runs".
   does not know. A test of a known program copies `fake-version.sh` into
   a new folder with its line (`askedVersion` of `Managed/FetchSpec`); it
   writes its data folder as Bitcoin Core does, to catch a write in home.
+- The start in C: `cbits/check/spawn_check.c` and `Managed/SpawnSpec` run
+  real children. Each check failed with its step taken out of
+  `haskoin_indexer_spawn.c`: prove a new one that way.
+  `haskoin_indexer_spawn_paused` waits before the death signal or the exec.
+- A case that needs a parent that SIGKILL ends: the spec program runs
+  itself again (`getExecutablePath`) with `--match` of one case, which
+  exists only when `HASKOIN_INDEXER_TEST_KILLED_PARENT` is set
+  (`Managed/WalletNodeSpec`).
 - A new release of either program: the table of `Managed.Release`, with
   the size of each archive, the literals of `Managed/ReleaseSpec` and
   `Managed/FetchSpec`, and the hashes of its README section, of the
@@ -55,18 +63,33 @@ tried are in `architecture.md`, "The node that the indexer runs".
   -a | grep DIR`.
 - A regtest node killed with SIGKILL loses the blocks that it had not
   written: `Blocks 1 to 120 left the chain.` after its restart is right.
+- The node of the whole index before and after a change of the start:
+  `/proc/PID/cmdline`, `status` and `fd` of the node, the descriptors as
+  a set of targets. `SigQ` counts the signals of the whole user: it
+  differs at every run.
 
 ## Traps
 
 - A port that a node left a moment ago refuses a plain `bind` for some
   seconds. `listenOn` of `Managed.Node` sets `ReuseAddr`, as Bitcoin Core
   does: without it the node got new ports at each quick restart.
+- The ports of the runs, 44200 to 44299, lie in the range of local ports
+  (`/proc/sys/net/ipv4/ip_local_port_range`, 32768 to 60999): an outgoing
+  connection may hold one, and a scratch node's RPC then fails to bind
+  ("probably already running"). Start it again.
+- The death signal comes when the thread that forked ends, not the
+  process: `startChild` of `Managed.Spawn` forks in a `forkOS` thread
+  that then waits for the child. Only the kill case of `WalletNodeSpec`
+  sees a fork or a wait moved to another thread.
+- A node's `SigIgn` of 0x1000 is SIGPIPE, which `bitcoind` ignores
+  itself: the start resets every signal (`cat /proc/self/status` shows 0).
 - A wait in the release of a `bracket` can be interrupted: a second
   signal ended the wait for the node, and a later one killed the program
   after its `try`. Hence `uninterruptibleMask_` in `stop`, and the
   handler of `main` that counts the first signal only.
 - A race of the start, the watch or the stop: delay the thread that waits
-  for the process (`spawn`) by 1 s in a throwaway edit, and the case fails
+  for the process (`startChild` of `Managed.Spawn`) by 1 s in a throwaway
+  edit, and the case fails
   every time. Under load, the spec binary in a loop beside 48 busy loops
   failed "is not started twice" 8 times in 150 before `hasEnded`.
 - `bitcoind --version` of Bitcoin Core 32.1 makes `~/.bitcoin`, or

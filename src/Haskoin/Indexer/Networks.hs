@@ -70,6 +70,7 @@ module Haskoin.Indexer.Networks
     -- * The node that the indexer runs
     OwnNode (..),
     Need (..),
+    WalletNode (..),
 
     -- * The blocks that tell the chains apart
     Split (..),
@@ -108,6 +109,8 @@ data NetworkFacts = NetworkFacts
     regtest :: !Bool,
     -- | what the indexer needs to run a node of the network itself
     ownNode :: !OwnNode,
+    -- | what wallet mode needs of a pruned node of the network
+    walletNode :: !WalletNode,
     -- | The blocks that prove that a chain is the chain of the network,
     -- and not one that split from it or that it split from. The indexer
     -- refuses files whose chain fails one of them.
@@ -234,6 +237,43 @@ data Need = Need
   }
   deriving (Eq, Show)
 
+-- | What wallet mode needs of a pruned node of a network: the node that
+-- the indexer runs, or a node of the user's with @prune=1@. A node that
+-- keeps its blocks has no budget and no ceiling: the blocks that the
+-- indexer has not read take no room that the node would not take anyway.
+data WalletNode = WalletNode
+  { -- | The bytes of block and undo files (@size_on_disk@) above which
+    -- the indexer prunes the node after a fold. Not a ceiling: each call
+    -- of @pruneblockchain@ that deletes a file makes the node write its
+    -- cache of coins to the drive, so pruning at each fold costs time,
+    -- and pruning rarely costs room. The node keeps its 288 newest blocks
+    -- and its window of 1024 blocks of download whatever the indexer
+    -- does, so its blocks peak at the larger of the budget and that
+    -- floor.
+    budget :: !Word64,
+    -- | The bytes of block and undo files that the node holds and the
+    -- indexer has not read yet, above which the indexer turns the node's
+    -- network off. A node with @prune=1@ deletes nothing by itself: with
+    -- an indexer behind it, its blocks would grow without end. Counted on
+    -- the unread bytes, not on the node's whole size: full blocks of
+    -- Bitcoin Cash put the node's own floor above 8 GB, and the network
+    -- would go off at every block.
+    ceiling :: !Word64,
+    -- | The room on the drive at the peak of the first sync of wallet
+    -- mode, in GB: the files of the node that the indexer runs, then
+    -- the wallet index. The node's part is mostly its set of unspent
+    -- outputs, which a pruned node keeps whole.
+    room :: !Need
+  }
+  deriving (Eq, Show)
+
+-- | The budget and the ceiling of every network, 2 GB and 8 GB of a
+-- billion bytes, with the room of a network. The same limits on every
+-- network: on testnet4 and regtest the node seldom reaches them, which
+-- costs nothing.
+pruneLimits :: Need -> WalletNode
+pruneLimits = WalletNode 2000000000 8000000000
+
 -- | A split of two chains: from a height, each has a block of its own.
 data Split = Split
   { -- | the height of the first block that differs
@@ -305,6 +345,22 @@ fromBitcoin = Split {height = 478559, block = "000000000000000000651ef99cb9fcbe0
 -- * testnet4 in December 2026, at height 335,506: 0.5 GB for the node,
 --   counted as 1 GB; 1 GB for the first build.
 --
+-- The room of wallet mode, at the peak of its first sync, rounded up to
+-- a whole GB (estimates from measured parts, December 2026):
+--
+-- * Bitcoin: the node 22 GB (its set of unspent outputs 16 to 18 GB at
+--   the peak, its block index 0.19 GB, 3.4 GB of blocks kept at the
+--   peak, 0.3 GB of other files), the wallet index 8 GB (its seen set
+--   6.6 GB at the peak, @blocks.dat@ 0.18 GB, up to 0.75 GB for the rest).
+-- * Bitcoin Cash: the node 10 GB (6.7 + 0.18 + 2.6 + 0.3), the wallet
+--   index 3 GB (1.7 + 0.18 + 0.75).
+-- * testnet4 of Bitcoin: the node 2 GB (1.6 to 1.9 GB measured at the
+--   peak of three pruned syncs), the wallet index 1 GB (less than 0.1 GB
+--   but for its store).
+-- * testnet4 of Bitcoin Cash: not measured. A pruned node and a wallet
+--   index hold less than an unpruned node and a whole index: the room of
+--   the whole index, 1 GB and 1 GB.
+--
 -- The ports and the folders of Bitcoin Cash Node are those of its
 -- @chainparamsbase.cpp@: on mainnet and regtest, they are those of
 -- Bitcoin Core; on testnet4, the port of the RPC is 28332, where Bitcoin
@@ -319,6 +375,7 @@ allFacts =
         client = bitcoinCore,
         regtest = False,
         ownNode = OwnNode {arguments = ["-chain=main"], room = Need {node = 910, build = 338}},
+        walletNode = pruneLimits Need {node = 22, build = 8},
         proofs = [Lacks fromBitcoin]
       },
     NetworkFacts
@@ -329,6 +386,7 @@ allFacts =
         client = bitcoinCore,
         regtest = False,
         ownNode = OwnNode {arguments = ["-chain=testnet4"], room = Need {node = 15, build = 4}},
+        walletNode = pruneLimits Need {node = 2, build = 1},
         proofs = []
       },
     NetworkFacts
@@ -339,6 +397,7 @@ allFacts =
         client = bitcoinCore,
         regtest = True,
         ownNode = OwnNode {arguments = ["-chain=regtest"], room = Need {node = 0, build = 0}},
+        walletNode = pruneLimits Need {node = 0, build = 0},
         proofs = []
       },
     NetworkFacts
@@ -349,6 +408,7 @@ allFacts =
         client = bitcoinCashNode,
         regtest = False,
         ownNode = OwnNode {arguments = cashChain "main" <> ["-nowallet"], room = Need {node = 254, build = 113}},
+        walletNode = pruneLimits Need {node = 10, build = 3},
         proofs = map Holds bitcoinCashSplits
       },
     NetworkFacts
@@ -359,6 +419,7 @@ allFacts =
         client = bitcoinCashNode,
         regtest = False,
         ownNode = OwnNode {arguments = cashChain "testnet4" <> ["-nowallet"], room = Need {node = 1, build = 1}},
+        walletNode = pruneLimits Need {node = 1, build = 1},
         proofs = []
       },
     NetworkFacts
@@ -369,6 +430,7 @@ allFacts =
         client = bitcoinCashNode,
         regtest = True,
         ownNode = OwnNode {arguments = cashChain "regtest" <> ["-nowallet"], room = Need {node = 0, build = 0}},
+        walletNode = pruneLimits Need {node = 0, build = 0},
         proofs = []
       }
   ]

@@ -36,6 +36,11 @@ spec = do
       map ((.subfolder) . factsOf) knownNetworks
         `shouldBe` [Nothing, Just "testnet4", Just "regtest", Nothing, Just "testnet4", Just "regtest"]
 
+  describe "the node of wallet mode" $
+    it "is pruned past 2 GB of blocks, and loses its network past 8 GB of blocks not read, on every network" $
+      map (\network -> ((factsOf network).walletNode.budget, (factsOf network).walletNode.ceiling)) knownNetworks
+        `shouldBe` [(2000000000, 8000000000), (2000000000, 8000000000), (2000000000, 8000000000), (2000000000, 8000000000), (2000000000, 8000000000), (2000000000, 8000000000)]
+
   describe "the node of a network" $ do
     it "answers its RPC on the port of its program by default: Bitcoin Cash Node on 28332 on testnet4, where Bitcoin Core is on 48332" $
       map ((.rpcPort) . factsOf) knownNetworks `shouldBe` [8332, 48332, 18443, 8332, 28332, 18443]

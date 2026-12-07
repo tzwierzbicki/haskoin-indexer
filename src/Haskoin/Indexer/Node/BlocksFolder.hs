@@ -80,6 +80,7 @@ module Haskoin.Indexer.Node.BlocksFolder
   ( -- * The folder
     BlocksFolder (..),
     openBlocksFolder,
+    hasBlockFiles,
     readXorKey,
     Kind (..),
     fileName,
@@ -125,7 +126,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Internal (createAndTrim)
 import Data.Char (isDigit)
 import Data.Int (Int64)
-import Data.List (intercalate, sort, stripPrefix)
+import Data.List (intercalate, isPrefixOf, sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
@@ -146,7 +147,7 @@ import Haskoin.Indexer.Node.OpenFiles (OpenFiles, keptBound, newOpenFiles, withO
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Indexer.Networks (networksOfMagic)
 import Haskoin.Network.Data (Network (..))
-import System.Directory (doesFileExist, listDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
 import System.Posix.Files (FileStatus, deviceID, fileID, fileSize, getFdStatus, getFileStatus, modificationTimeHiRes, statusChangeTimeHiRes)
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
@@ -167,6 +168,12 @@ data BlocksFolder = BlocksFolder
     -- | the files kept open for the reads at a place
     openFiles :: !OpenFiles
   }
+
+-- | Whether a folder holds the block files of a node.
+hasBlockFiles :: FilePath -> IO Bool
+hasBlockFiles folder = do
+  exists <- doesDirectoryExist folder
+  if exists then any ("blk" `isPrefixOf`) <$> listDirectory folder else pure False
 
 -- | The folder of a node of this network, with its key read from
 -- @xor.dat@. Raises the limit of the open files of the process, for the

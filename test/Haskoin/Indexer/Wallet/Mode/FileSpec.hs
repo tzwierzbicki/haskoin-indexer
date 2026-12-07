@@ -43,8 +43,12 @@ writeSpec = describe "the mode file that a start writes" $ do
     renderModeFile firstWalletIndex {background = Just Background {new = generation 2, reads = SecondNode, hold = False}}
       `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nnew wallet-2\nreads second\nend\n"
   it "holds offline second alone when only the second node is off" $
-    renderModeFile firstWalletIndex {offline = Offline {first = False, second = True}}
-      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\noffline second\nend\n"
+    renderModeFile
+      firstWalletIndex
+        { background = Just Background {new = generation 2, reads = SecondNode, hold = False},
+          offline = Offline {first = False, second = True}
+        }
+      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nnew wallet-2\nreads second\noffline second\nend\n"
 
 readSpec :: Spec
 readSpec = describe "a mode file read" $ do
@@ -100,6 +104,10 @@ refusalSpec = describe "a mode file refused" $ do
     refusal (fields ["network btcreg", "width 56", "live wallet-1", "reads first"]) `shouldBe` "it has the field reads without the field new"
   it "is hold without new" $
     refusal (fields ["network btcreg", "width 56", "live wallet-1", "hold on"]) `shouldBe` "it has the field hold without the field new"
+  it "is the second node offline without new, since the second node runs only for a new first sync" $
+    refusal (fields ["network btcreg", "width 56", "live wallet-1", "offline first second"]) `shouldBe` "it has the field offline second without the field new"
+  it "is not the first node offline without new" $
+    refusal (fields ["network btcreg", "width 56", "live wallet-1", "offline first"]) `shouldBe` "read"
   it "is a new generation that is the live one" $
     refusal (fields ["network btcreg", "width 56", "live wallet-3", "new wallet-3"]) `shouldBe` "its fields live and new name the same folder"
   it "is both nodes offline written in another order" $
@@ -113,12 +121,12 @@ refusalSpec = describe "a mode file refused" $ do
 
 actedOnSpec :: Spec
 actedOnSpec = describe "the fields that this version acts on" $ do
-  it "are the network, the width and the live generation" $
-    actedOn `shouldBe` ["network", "width", "live"]
+  it "are the network, the width, the live generation and the nodes offline" $
+    actedOn `shouldBe` ["network", "width", "live", "offline"]
   it "leave no field out of the file of a first start" $
     notActedOn firstWalletIndex `shouldBe` []
-  it "leave out the fields of a new first sync, of the word of the user and of the nodes offline, which later versions write" $
-    notActedOn fullMode `shouldBe` ["new", "reads", "hold", "waits", "offline"]
+  it "leave out the fields of a new first sync and of the word of the user, which later versions write" $
+    notActedOn fullMode `shouldBe` ["new", "reads", "hold", "waits"]
   it "are said in the reason of a refusal of a field that a newer version wrote" $
     describeModeFileError (NotActedOn "hold") `shouldBe` "it has the field hold, which a newer version of the indexer writes, and this version does not act on"
 

@@ -1,0 +1,256 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The node of wallet mode: its node file, whose folder it may use, its
+-- start beside a node left from before, and its end with a parent that
+-- is killed, beside the node of the whole index, which outlives it. With
+-- the program in the place of @bitcoind@ of
+-- @test\/data\/managed\/fake-node.sh@; one case runs the @bitcoind@ of the
+-- @PATH@ on regtest, when the machine has one.
+--
+-- A killed parent is this program of the specs, started again with one
+-- case only: the one that stands for an indexer, which exists only in a
+-- process whose environment names its folder.
+module Haskoin.Indexer.Managed.WalletNodeSpec (spec) where
+
+import Control.Concurrent (readMVar, threadDelay)
+import Control.Monad (forever)
+import Data.Aeson (Value (..))
+import Data.Aeson.KeyMap qualified as KeyMap
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Haskoin.Indexer.FolderLock (FolderIdentity (..), folderIdentity)
+import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
+import Haskoin.Indexer.Managed.Node
+import Haskoin.Indexer.Managed.Spawn (Child (..), Program (..), startChild)
+import Haskoin.Indexer.Managed.Sync (readiness)
+import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
+import Haskoin.Indexer.Options (cookiePath)
+import Haskoin.Indexer.Programs (eventually, runsNode)
+import Haskoin.Indexer.RegtestData (withFolderOf)
+import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer (..), nodeBlocks, pruneTo, setNetworkActive)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
+import Haskoin.Network.Constants (btcRegTest)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, findExecutable)
+import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
+import System.FilePath ((</>))
+import System.IO (IOMode (..), readFile', withFile)
+import System.Posix.Signals (sigKILL, sigTERM, signalProcess)
+import System.Process (CreateProcess (..), StdStream (..), getPid, proc, waitForProcess, withCreateProcess)
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  parent <- runIO (lookupEnv parentVariable)
+  maybe (pure ()) parentSpec parent
+  fileSpec
+  folderSpec
+  linesSpec
+  runSpec
+  killSpec
+  bitcoindSpec
+
+-- | The identity of an index folder, as a case gives it.
+thisIndex :: FolderIdentity
+thisIndex = FolderIdentity {device = 2049, number = 131073}
+
+fileSpec :: Spec
+fileSpec = describe "the node file of wallet mode" $ do
+  it "holds the lines of the whole index, then the mode and the identity of the index folder" $
+    -- 2,049 = 0x801, 131,073 = 0x20001
+    renderOwnedNodeFile (WalletIndex thisIndex) NodeFile {pid = 4242, ports = Ports {rpc = 4001, notifications = 4002}}
+      `shouldBe` "pid 4242\nrpc 4001\nsequence 4002\nmode wallet\nindex 801-20001\n"
+  it "is the node file of the whole index for the whole index" $
+    renderOwnedNodeFile WholeIndex NodeFile {pid = 4242, ports = Ports {rpc = 4001, notifications = 4002}}
+      `shouldBe` "pid 4242\nrpc 4001\nsequence 4002\n"
+  it "is read back with its owner" $
+    parseOwnedNodeFile "pid 4242\nrpc 4001\nsequence 4002\nmode wallet\nindex 801-20001\n"
+      `shouldBe` Just (WalletIndex thisIndex, NodeFile {pid = 4242, ports = Ports {rpc = 4001, notifications = 4002}})
+  it "is read as that of the whole index when it has three lines" $
+    parseOwnedNodeFile "pid 4242\nrpc 4001\nsequence 4002\n"
+      `shouldBe` Just (WholeIndex, NodeFile {pid = 4242, ports = Ports {rpc = 4001, notifications = 4002}})
+  it "is not read by the whole index, which takes it for a file not written whole" $
+    parseNodeFile "pid 4242\nrpc 4001\nsequence 4002\nmode wallet\nindex 801-20001\n" `shouldBe` Nothing
+  it "is not read when its mode is another" $
+    parseOwnedNodeFile "pid 4242\nrpc 4001\nsequence 4002\nmode whole\nindex 801-20001\n" `shouldBe` Nothing
+
+folderSpec :: Spec
+folderSpec = describe "the folder of a node, for a start of wallet mode" $ do
+  it "is this index's when its node file names this index" $
+    otherOwner thisIndex (Just "pid 4242\nrpc 4001\nsequence 4002\nmode wallet\nindex 801-20001\n") True `shouldBe` Nothing
+  it "is this index's when it is new, with no node file and no block file" $
+    otherOwner thisIndex Nothing False `shouldBe` Nothing
+  it "is another wallet index's when its node file names another index folder" $
+    otherOwner thisIndex (Just "pid 4242\nrpc 4001\nsequence 4002\nmode wallet\nindex 801-20002\n") True
+      `shouldBe` Just (AWalletIndex FolderIdentity {device = 2049, number = 131074})
+  it "is a whole index's when its node file has three lines" $
+    otherOwner thisIndex (Just "pid 4242\nrpc 4001\nsequence 4002\n") True `shouldBe` Just AWholeIndex
+  it "is unknown when it holds block files and no node file" $
+    otherOwner thisIndex Nothing True `shouldBe` Just Unknown
+  it "is unknown when its node file was not written whole" $
+    otherOwner thisIndex (Just "pid 4242\nrpc 4001\n") False `shouldBe` Just Unknown
+  it "is cleared when it is new" $
+    withFolderOf [] $ \folder ->
+      either (const False) (const True) <$> checkNodeFolder thisIndex btcRegTest (folder </> "node") `shouldReturn` True
+  it "is not cleared when it holds block files of the network and no node file" $
+    withFolderOf [] $ \folder -> do
+      createDirectoryIfMissing True (folder </> "node" </> "regtest" </> "blocks")
+      writeFile (folder </> "node" </> "regtest" </> "blocks" </> "blk00000.dat") ""
+      either (.owner) (const AWholeIndex) <$> checkNodeFolder thisIndex btcRegTest (folder </> "node") `shouldReturn` Unknown
+
+linesSpec :: Spec
+linesSpec = describe "what wallet mode says of its node" $ do
+  it "says that it stops a node left from before, and starts it again" $
+    describeNodeEvent (LeftBefore "/data/node")
+      `shouldBe` "A node that an earlier run of the indexer started still runs, with its files in /data/node: the indexer stops it, and starts it again."
+  it "names the node of a whole index" $
+    describeOtherOwner AWholeIndex `shouldBe` "the node of a whole index of haskoin-indexer"
+
+runSpec :: Spec
+runSpec = describe "the node of wallet mode" $ do
+  it "runs during the action, noted with its mode and its index, and has stopped after it" $
+    withWalletFolder $ \folder ownIndex events run -> do
+      inside <- run $ \node -> do
+        Just (owner, noted) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
+        (,,) owner (noted.ports == nodePorts node) <$> runsNode folder noted.pid
+      inside `shouldBe` Right (WalletIndex ownIndex, True, True)
+      Just (_, noted) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
+      runsNode folder noted.pid `shouldReturn` False
+      readIORef events `shouldReturn` [Starting folder, Stopping, Stopped]
+  it "stops a node that it left from before, and starts its own, on the same ports" $
+    withWalletFolder $ \folder ownIndex events run -> do
+      node <- canonicalizePath fakeNode
+      left <- startChild Program {path = node, arguments = ["-datadir=" <> folder], errors = folder </> "left", deathSignal = Nothing}
+      writeFile (folder </> "indexer-node") (renderOwnedNodeFile (WalletIndex ownIndex) NodeFile {pid = left.pid, ports = Ports {rpc = 44210, notifications = 44211}})
+      inside <- run $ \started -> do
+        Just (_, noted) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
+        (,) (noted.pid /= left.pid, nodePorts started) <$> runsNode folder left.pid
+      inside `shouldBe` Right ((True, Ports {rpc = 44210, notifications = 44211}), False)
+      readIORef events `shouldReturn` [LeftBefore folder, Stopping, Stopped, Starting folder, Stopping, Stopped]
+  it "takes, after a yes, the folder of a whole index whose node does not run, and notes its own node there" $
+    withFolderOf [] $ \scratch -> do
+      folder <- canonicalizePath scratch
+      ownIndex <- folderIdentity (folder </> "index")
+      binary <- canonicalizePath fakeNode
+      -- No process runs as a node with the number 1
+      writeFile (folder </> "indexer-node") (renderNodeFile NodeFile {pid = 1, ports = Ports {rpc = 44216, notifications = 44217}})
+      Left others <- checkNodeFolder ownIndex btcRegTest folder
+      let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
+      inside <- withWalletNode (const (pure ())) (agreed others) settings (const (pure Ready)) $ \_ ->
+        fmap fst . parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
+      (others.owner, inside) `shouldBe` (AWholeIndex, Right (Just (WalletIndex ownIndex)))
+  it "leaves alone the running node of a whole index whose folder is not cleared" $
+    withFolderOf [] $ \scratch -> do
+      folder <- canonicalizePath scratch
+      node <- canonicalizePath fakeNode
+      theirs <- startChild Program {path = node, arguments = ["-datadir=" <> folder], errors = folder </> "theirs", deathSignal = Nothing}
+      let noted = renderNodeFile NodeFile {pid = theirs.pid, ports = Ports {rpc = 44212, notifications = 44213}}
+      writeFile (folder </> "indexer-node") noted
+      checked <- either (.owner) (const Unknown) <$> checkNodeFolder thisIndex btcRegTest folder
+      later <- (,) <$> readFile' (folder </> "indexer-node") <*> runsNode folder theirs.pid
+      signalProcess sigTERM theirs.pid >> readMVar theirs.ended
+      (checked, later) `shouldBe` (AWholeIndex, (noted, True))
+
+killSpec :: Spec
+killSpec = describe "a kill of the indexer with SIGKILL" $ do
+  it "stops the node of wallet mode" $
+    withKilledParent "wallet" $ \folder noted _ -> do
+      eventually 10 (not <$> runsNode folder noted.pid)
+      runsNode folder noted.pid `shouldReturn` False
+  it "leaves the node of the whole index, which the next start takes again" $
+    withKilledParent "whole" $ \folder noted settings -> do
+      threadDelay 1000000
+      running <- runsNode folder noted.pid
+      events <- newIORef []
+      taken <- withManagedNode (tellInto events) folder settings (const (pure Ready)) (pure . nodePorts)
+      told <- readIORef events
+      gone <- not <$> runsNode folder noted.pid
+      (running, taken == Right noted.ports, told, gone) `shouldBe` (True, True, [Found folder, Stopping, Stopped], True)
+
+bitcoindSpec :: Spec
+bitcoindSpec = describe "a bitcoind that wallet mode runs" $
+  it "prunes by hand, takes a chain too short for pruning as not yet, and turns its network off" $ do
+    program <- maybe (pendingWith "the machine has no bitcoind on its PATH" >> pure "") pure =<< findExecutable "bitcoind"
+    withFolderOf [] $ \scratch -> do
+      folder <- canonicalizePath scratch
+      ownIndex <- folderIdentity (folder </> "index")
+      Right cleared <- checkNodeFolder ownIndex btcRegTest (folder </> "node")
+      let settings ports = NodeSettings {binary = program, folder = folder </> "node", network = btcRegTest, ports}
+          rpcOf ports = newRpc RpcAddress {host = "127.0.0.1", port = ports.rpc, user = Nothing} (cookiePath btcRegTest (folder </> "node"))
+      answer <- withWalletNode (const (pure ())) cleared settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
+        rpc <- rpcOf (nodePorts node)
+        blocks <- nodeBlocks rpc
+        pruned <- pruneTo rpc 0
+        off <- setNetworkActive rpc False
+        info <- call rpc "getnetworkinfo" []
+        pure (fmap (.pruning) blocks, pruned, off, fmap (\case Object fields -> KeyMap.lookup "networkactive" fields; _ -> Nothing) info)
+      answer `shouldBe` Right (Right (ByHand 0), NotYet "Blockchain is too short for pruning.", Right (), Right (Just (Bool False)))
+
+-- | Runs a case on a new folder of a node, with the identity of its index
+-- folder, the events that the indexer tells, and a way to run an action
+-- beside the node of wallet mode there.
+withWalletFolder :: (FilePath -> FolderIdentity -> IORef [NodeEvent] -> (forall a. (ManagedNode -> IO a) -> IO (Either StartFailure a)) -> IO ()) -> IO ()
+withWalletFolder check = withFolderOf [] $ \scratch -> do
+  folder <- canonicalizePath scratch
+  ownIndex <- folderIdentity (folder </> "index")
+  binary <- canonicalizePath fakeNode
+  events <- newIORef []
+  -- The folder of the node holds the index folder: no block file
+  Right cleared <- checkNodeFolder ownIndex btcRegTest folder
+  let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
+  check folder ownIndex events (withWalletNode (tellInto events) cleared settings (const (pure Ready)))
+
+-- | Keeps the events that the indexer tells, in their order.
+tellInto :: IORef [NodeEvent] -> NodeEvent -> IO ()
+tellInto events event = atomicModifyIORef' events (\told -> (told <> [event], ()))
+
+-- | The program in the place of @bitcoind@.
+fakeNode :: FilePath
+fakeNode = "test/data/managed/fake-node.sh"
+
+-- | The variable of the environment that names, in a process of the
+-- specs that stands for an indexer, its mode and its folder.
+parentVariable :: String
+parentVariable = "HASKOIN_INDEXER_TEST_KILLED_PARENT"
+
+-- | The one case of a process that stands for an indexer: it runs the
+-- node of its mode on its folder, says when the node runs, and waits to
+-- be killed.
+parentSpec :: String -> Spec
+parentSpec value = it "stands for an indexer that a kill ends" $ do
+  let (mode, folder) = drop 1 <$> break (== ' ') value
+  binary <- canonicalizePath fakeNode
+  let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
+      ready = writeFile (folder </> "ready") "" >> forever (threadDelay 1000000)
+  _ <-
+    if mode == "wallet"
+      then do
+        ownIndex <- folderIdentity (folder </> "index")
+        Right cleared <- checkNodeFolder ownIndex btcRegTest folder
+        withWalletNode (const (pure ())) cleared settings (const (pure Ready)) (const ready)
+      else withManagedNode (const (pure ())) folder settings (const (pure Ready)) (const ready)
+  pure ()
+
+-- | Starts this program of the specs as an indexer of a mode on a new
+-- folder, waits for its node, kills it with SIGKILL, and runs a case on
+-- the folder, what the node file said, and the settings of a node there.
+withKilledParent :: String -> (FilePath -> NodeFile -> (Ports -> NodeSettings) -> IO ()) -> IO ()
+withKilledParent mode check = withFolderOf [] $ \scratch -> do
+  folder <- canonicalizePath scratch
+  self <- getExecutablePath
+  inherited <- getEnvironment
+  binary <- canonicalizePath fakeNode
+  withFile (folder </> "parent.out") WriteMode $ \out -> do
+    let parent =
+          (proc self ["--match", "stands for an indexer that a kill ends"])
+            { env = Just ((parentVariable, mode <> " " <> folder) : inherited),
+              std_out = UseHandle out,
+              std_err = UseHandle out
+            }
+    withCreateProcess parent $ \_ _ _ process -> do
+      eventually 60 (doesFileExist (folder </> "ready"))
+      Just (_, noted) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
+      Just parentPid <- getPid process
+      signalProcess sigKILL parentPid
+      _ <- waitForProcess process
+      check folder noted (\ports -> NodeSettings {binary, folder, network = btcRegTest, ports})

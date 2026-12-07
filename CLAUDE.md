@@ -144,7 +144,8 @@ Read a file before any work on what its line names.
   mempool layer, `Follow.Node`, `/health`, publishing, the options of the
   program, or a run against a node.
 - `claude-notes/wallet.md`: before work on wallet mode, the modules of
-  `Haskoin.Indexer.Wallet`, descriptors, or the export of `hw`.
+  `Haskoin.Indexer.Wallet`, descriptors, the export of `hw`, or a pruned
+  node on regtest.
 
 ## Working notes
 

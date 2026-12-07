@@ -130,13 +130,20 @@ canRun path = do
 -- program stopped at the end of the 10 seconds may still write in the
 -- folder while it is deleted: what is left there then stays, and the
 -- start goes on.
+--
+-- A path without a slash names a file of the working folder, as for
+-- the check that the file can run and for the start of the node, which
+-- does not search the @PATH@ ("Haskoin.Indexer.Managed.Spawn"). The
+-- program is asked as @.\/NAME@: given as it is, it would be looked for
+-- on the @PATH@, and the indexer would ask one program and run another.
 askIdentity :: FilePath -> IO Identity
 askIdentity path = do
   temporary <- getTemporaryDirectory
   let remove folder = void (try @IOException (removeDirectoryRecursive folder))
+      here = if '/' `elem` path then path else "." </> path
   said <-
     bracket (mkdtemp (temporary </> "haskoin-indexer-")) remove $ \folder ->
-      timeout 10000000 (try (readProcessWithExitCode path ["-datadir=" <> folder, "--version"] ""))
+      timeout 10000000 (try (readProcessWithExitCode here ["-datadir=" <> folder, "--version"] ""))
   pure $ case said of
     Just (Right (_, output, _)) -> identityOf output
     Just (Left (_ :: IOException)) -> Unknown ""

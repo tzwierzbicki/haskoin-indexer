@@ -1,7 +1,9 @@
 # Wallet mode
 
 What to know before work on wallet mode: the descriptors of the accounts,
-their derivation, the export of `hw`, and the literals of their tests.
+their derivation, the export of `hw`, the literals of their tests, and
+the node that it prunes (`Haskoin.Indexer.Wallet.Node`, `withWalletNode`).
+The start of a node in C: `managed.md`.
 
 ## haskoin-core 3.0.0
 
@@ -42,3 +44,21 @@ their derivation, the export of `hw`, and the literals of their tests.
   bytes and first addresses). Keys with changed bytes (depth, version,
   public key) are written by a script that encodes Base58Check apart from
   haskoin-core.
+
+## The node on regtest
+
+- A prune that deletes a file, on Bitcoin Core: `fastprune=1` under
+  `[regtest]` in the node's `bitcoin.conf` (small files, pruning from
+  height 100), and 1300 blocks of an OP_RETURN of 5000 bytes each.
+- Bitcoin Cash Node has no `-fastprune`, and files of 128 MiB: on a miner
+  with `-acceptnonstdtxn=1`, coinbases paid to P2SH(OP_TRUE)
+  (`2ND8PB9RrfCaAcjfjP1Y6nAgFd9zWHYX4DN`) and spent by 150 transactions of
+  950 kB of OP_RETURN fill the first file by height 1019. Mine to 1400.
+- Both programs delete whole files and keep their 288 newest blocks: a
+  prune to the node's height keeps far more. Below height 1000 (100 with
+  `fastprune`): "too short".
+- `pruneblockchain` succeeds on a node with automatic pruning: only
+  `checkPruned` after it refuses that node. A node not pruned answers
+  (-1) "Cannot prune blocks because node is not in prune mode.".
+- `withWalletNode` on chosen ports: write `indexer-node` first with them
+  and pid 1 (`renderOwnedNodeFile`); the start takes them while free.

@@ -2395,6 +2395,7 @@ The code is in `Haskoin.Indexer.Managed`, and the program wires it
 | `Archive` | pure: one file out of a tar archive |
 | `Fetch` | input/output: the program found, or downloaded and checked |
 | `Command` | pure: the arguments of the node |
+| `Spawn` | input/output: the start of the node's process, in C, and the wait for its end |
 | `Node` | input/output: the start, the watch and the stop of the node |
 | `Sync` | input/output: the wait for the RPC and for the first download |
 
@@ -2438,6 +2439,36 @@ indexer alone, which then stops the node in its turn, after the server
 and the follower. `-daemon=1` would hide the process from the indexer,
 which could then neither wait for it nor see it end.
 
+**The start, in C.** One function in C, `haskoin_indexer_spawn` of
+`cbits/haskoin_indexer_spawn.c`, starts the node of both modes
+(`Spawn`). It forks, and the child sets every signal to its default
+action, empties its mask of signals, opens a new session, takes
+`/dev/null` as its standard input and `indexer-bitcoind.err` as its
+standard output and error, closes every other descriptor (the lock of
+the folder of the index too), and runs the program with `execv`. `execv`
+does not search the `PATH`: the program that runs is the file that the
+indexer checked and asked for its version. A failure before the program
+runs comes back through a pipe, with its step and its error, in the
+message that the `process` package gave before. The start is in C
+because wallet mode sets the death signal of Linux in the child ("Driving
+the node"), which must happen between the fork and the exec: the
+`process` package has no hook there, and a fork in Haskell under the
+threaded runtime may call there only what is safe after a fork in a
+program with threads. One function for both modes keeps one start to
+check.
+
+The whole index starts its node with no death signal, and keeps its
+takeover (below). The start in C made one difference for it: the node's
+standard input is `/dev/null`, where the `process` package closed it, so
+that the first file that the node opened took descriptor 0 (a pipe of
+Bitcoin Core, `/dev/urandom` of Bitcoin Cash Node). Runs before and
+after, with release builds on regtest of both programs, gave the same
+command line of the node, the same lines on standard output and
+standard error, the same exit codes, the same files `indexer-node` and
+`indexer-bitcoind.err`, the same stop on SIGINT and SIGTERM, and the same
+takeover after `kill -9`. The node's signals were the same, and its open
+files differed by that descriptor alone.
+
 **The stop.** The indexer sends SIGTERM, on which both programs stop as
 on their command `stop`, also while it loads its files, and waits with no
 limit. It never sends SIGKILL, and a second signal to the indexer does
@@ -2451,8 +2482,10 @@ number of process that the system may have given to another program. A
 test saw it once under load, when a second indexer had taken the node
 and stopped it.
 
-**A node that outlived the indexer.** An indexer that is killed leaves
-its node running, which is the safe outcome for the node's files. The
+**A node that outlived the indexer.** An indexer of the whole index that
+is killed leaves its node running, which is the safe outcome for the
+node's files. (A node of wallet mode ends with its indexer instead:
+"Driving the node".) The
 next start reads `indexer-node`, and takes the process as its node when
 `/proc/PID/cmdline` still holds `-datadir=` with this folder: the system
 gives a number of process again to another program. The path of the
@@ -2665,6 +2698,22 @@ the test with a small archive that GNU tar wrote. Another script answers
 its own, for the line of each program, and deletes that folder. One case runs the
 `bitcoind` of the `PATH` on regtest, and is pending on a machine without
 one.
+
+The start in C is checked on real children, in C under the sanitizers
+(`cbits/check/spawn_check.c`) and from Haskell (`Managed.SpawnSpec`):
+every signal at its default and an empty mask, no descriptor above 2
+(the lock of a folder held, and a descriptor left open across an exec),
+a failed exec with its error, and the death signal. A child with the
+signal ends when its parent is killed with SIGKILL, and lives while its
+parent and the thread that started it live; a child without it outlives
+its parent. The parent that a kill ends is the spec program itself, run
+again with one case. `Managed.WalletNodeSpec` runs the node of wallet
+mode with the fake node: the node of an earlier start stopped and
+started again, the node of a whole index left alone, and the node ended
+by a kill of its indexer, where the node of a whole index outlives it
+and is taken over. With the `bitcoind` of the `PATH` on regtest, it
+reads a node pruned by hand, gets "not yet" for a prune of a short
+chain, and turns the network off.
 
 ## The cost of each question
 
@@ -4565,6 +4614,7 @@ src/Haskoin/Indexer/
     Archive      pure: one file out of a tar archive
     Fetch        input/output: the program bitcoind, found or downloaded and checked
     Command      pure: the arguments of the node
+    Spawn        input/output: the start of the node's process in C, its death signal, the wait for its end
     Node         input/output: the start, the watch and the stop of the node
     Sync         input/output: the wait for the RPC of the node and for its first download
   Layers       the layers of an answer joined, and the summaries of new blocks
@@ -4597,8 +4647,13 @@ src/Haskoin/Indexer/
       Start      pure: the mode of a start, or why it is refused
       Folder     input/output: the mode file read and written, one change at a time, the test of hard links
       Question   pure: the question before the first sync
+    Node/
+      Kind       pure: what wallet mode does with a node, by its own setting, or why it refuses it
+      Prune      pure: the height to which the indexer prunes a node, and the node's answers
+      Ceiling    pure: when the indexer turns the network of a node off, and on again
+      Calls      input/output: the calls of the RPC that these decide, and the flag of the mode file
 app/           the program: the locks of its folders, the node that it runs, the first build with its progress, the follower, the server
-cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache and from it only
+cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache and from it only, the start of the node
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 vendor/        packages of Hackage with a fix that no release has yet, linked by stack.yaml: recv
 ```
@@ -4725,7 +4780,10 @@ One more C file is no kernel: `haskoin_indexer_room.c` asks the system the
 room on a drive (`statvfs`), which no Haskell library of the package gives:
 the `unix` package has no binding for it. The join of base and recent asks
 it before it writes a second copy of the base files ("Following the
-chain", "A join of base and recent").
+chain", "A join of base and recent"). Nor is `haskoin_indexer_spawn.c`,
+the start of the node, which must run between a fork and an exec ("The
+node that the indexer runs", "The start, in C"). Its check under the
+sanitizers runs real children.
 
 The encoding of the address records in step 4 is Haskell, as rule 2 asks.
 It was measured: 13 to 18% of the time of the threads of step 4, once it
@@ -5445,7 +5503,8 @@ end
   the old one. A version that adds a field gives its absence the meaning
   of the state before it: a newer program reads an older file as it is.
 - **Only the fields that it acts on.** A start acts on the fields of one
-  list, `actedOn`: `network`, `width` and `live` in this version. A file
+  list, `actedOn`: `network`, `width`, `live` and `offline` in this
+  version (`offline` by the calls of "Driving the node"). A file
   that holds another field that the parser knows, which a later version
   writes, is refused as made by a newer version: a program that read
   `hold` and did not act on it would prune the node behind a sync. A
@@ -5460,6 +5519,107 @@ end
 - **Not the frame of a marker.** A marker of the first build is binary
   after its first line, and a marker that does not decode counts as no
   marker, which is right for a step that can run again, and wrong here.
+
+### Driving the node
+
+Wallet mode reads each block once, through REST, and needs no block below
+what it has folded. So it lets its node delete the blocks, and the
+indexer decides which. The code is in `Haskoin.Indexer.Wallet.Node`:
+`Kind`, `Prune` and `Ceiling` decide, pure, and `Calls` makes the calls
+of the RPC that they decide. The arguments and the start of the node are
+those of the node that the indexer runs, in `Haskoin.Indexer.Managed`.
+The program has no option of wallet mode yet, and runs none of it.
+
+**The arguments.** The node of wallet mode takes the arguments of the
+node of the whole index with three changes (`walletArguments`):
+
+- `-prune=1` for `-prune=0`: the node deletes no block by itself, only
+  those that the indexer names with `pruneblockchain`. A prune target
+  (`prune=550` or more) deletes the oldest blocks whatever the indexer has
+  read.
+- `-rest=1`: REST serves the blocks of a pruned folder, which the
+  readers of the node's files would have to learn.
+- `-dbcache=450`: the cache of Bitcoin Cash Node, and of Bitcoin Core on
+  a machine of less than 4 GiB. Wallet mode puts memory and the drive
+  before speed.
+
+The second node of a new first sync takes `-blocksonly=1` too, and
+publishes no notification (`secondNodeArguments`); nothing starts it
+yet. The budget and the ceiling below are facts of each network
+(`walletNode` of `Haskoin.Indexer.Networks`): 2 GB and 8 GB on every
+network.
+
+**The node ends with the indexer.** A node with `prune=1` deletes nothing
+by itself. Left running by an indexer that was killed, it would download
+blocks that no one reads, and fill the drive. So its start sets the
+death signal of Linux (`PR_SET_PDEATHSIG`) to SIGTERM in the child, on
+which the node stops cleanly, as on its command `stop`. The signal comes
+when the thread that forked ends, not the process. So the start runs in
+a bound thread (`forkOS`) that then waits for the child, and ends only
+after it. The child compares its parent with the indexer after it sets
+the signal, and ends if the indexer died before. A prune target as the
+bound was rejected: it deletes the blocks that the indexer has not read.
+Tried on regtest, with the indexer killed by `kill -9`: the node of
+Bitcoin Core 32.1 ended 0.16 s later and that of Bitcoin Cash Node
+29.2.0 0.15 s later, each after its line "Shutdown done", and each
+started again at the same height, with no repair.
+
+**A node left from before.** A wallet index notes its node in
+`indexer-node` with two more lines, `mode wallet` and the identity of the
+folder of the index (`renderOwnedNodeFile`). Its start never takes a
+node over: a node that still runs from an earlier start of the same
+index is stopped with SIGTERM, then started again with the death signal.
+In a folder whose node file is another index's, of the whole index or of
+another wallet index, or that holds block files and no node file, the
+start touches no node, and returns that fact (`checkNodeFolder`) for its
+caller to ask or refuse. The whole index reads only its own form of the
+file, as before.
+
+**Pruning.** Once the node's `size_on_disk` passes the budget, the
+indexer asks `pruneblockchain` to the lowest of three heights
+(`pruneTarget` of `Prune`): the last block that its folds have made
+durable, the node's height, which both programs refuse to pass, and the
+height that a new first sync holds. A call that deletes a file makes the
+node write its cache of coins, so the indexer does not prune at each
+fold. While the node is behind the index (after `-reindex`, or with an
+older copy of its folder), the index folds nothing, and the target is
+`J - 1`, below the node's lowest block at the last prune, `J`: the
+journal may need block `J` to undo the fold of it, and without a prune
+during the wait the node keeps every block that it downloads again. The
+node deletes whole files only, and keeps its 288 newest blocks: on
+regtest of Bitcoin Core, a call to height 1300, the node's height, kept
+the blocks from 1005.
+
+The indexer reads the node's lowest height back after each call, since
+Bitcoin Core answers with it and Bitcoin Cash Node with the height
+asked, and refuses a node that holds less than it was asked to keep
+(`checkPruned`). The answers "Blockchain is too short for pruning." and
+"Blockchain is shorter than the attempted prune height." mean "not yet",
+not an error (`notYet`): both programs gave them on regtest.
+
+**The ceiling.** Past 8 GB of blocks that the node holds and the indexer
+has not read, the indexer turns the node's network off
+(`setnetworkactive`), and on again once it has read every block that
+the node has connected (`linkStep` of `Ceiling`). Counted on the unread
+bytes, not on the node's size: full blocks of Bitcoin Cash put the
+node's own 288 blocks above 8 GB. The indexer writes `offline first` in
+the mode file before it turns the network off, and clears it after it
+turns it on again, so that a start after a crash turns the network of a
+node of the user's on again (`turnOnIfOff` of `Calls`). The bytes read
+come from the reader of the blocks, a later step, through a function
+that `linkFacts` takes.
+
+**A node of the user's.** The indexer never starts, stops or configures
+it: its own setting decides (`kindOf` of `Kind`), from
+`getblockchaininfo` and whether its REST answers. A node that keeps its
+blocks is never pruned, and has no budget, no ceiling and no flag. A
+node with `prune=1` is pruned as the node of the indexer, after a
+warning and a yes. A node that prunes by itself is refused, as are a
+node with no REST and a node that has deleted a block that the index
+has not folded. On regtest of both programs, a node with `-prune=550`
+was refused with its line, and a node that keeps its blocks was not
+pruned: the rule gave no height, and a call made anyway was refused by
+the node.
 
 ## Build order
 
@@ -5530,8 +5690,12 @@ end
 9. **Wallet mode** ("Wallet mode"). Its first part is written: the locks
    of the folders, which serve both modes ("One indexer on a folder"),
    the mode file, the decisions of a start, and the text of the question
-   before the first sync. The program refuses a folder of wallet mode,
-   and has no option of it yet.
+   before the first sync. The driving of its node is written as a
+   library, and tried on regtest of both programs ("Driving the node"):
+   its arguments, its start in C with the death signal, its node file,
+   the rules of pruning and of the ceiling, and the kind of a node of the
+   user's. The program refuses a folder of wallet mode, and has no option
+   of it yet.
 
 ## Why these choices
 

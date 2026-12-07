@@ -27,7 +27,9 @@
 --
 -- __The start.__ The node is a child of the indexer, in a session of
 -- its own, so that a Ctrl-C in the terminal reaches the indexer alone,
--- which then stops the node in its turn. It gets its settings as
+-- which then stops the node in its turn. One function in C starts it,
+-- with nothing to read on its standard input
+-- ("Haskoin.Indexer.Managed.Spawn"). It gets its settings as
 -- arguments ("Haskoin.Indexer.Managed.Command"), with two ports that the
 -- indexer found free on this machine: those of the last run of the node
 -- when they still are, so that a user who calls @bitcoin-cli@ on the
@@ -67,9 +69,43 @@
 -- runs, since the thread that waits for the process can learn of its end
 -- later.
 --
+-- == The node of wallet mode
+--
+-- 'withWalletNode' runs the node of wallet mode with the same start, the
+-- same watch and the same stop, and three differences, all because the
+-- indexer deletes that node's blocks itself, once it has read them.
+--
+-- __The death signal.__ The node gets SIGTERM from the system when the
+-- indexer ends, however it ends, a @kill -9@ included, and stops cleanly
+-- ("Haskoin.Indexer.Managed.Spawn"). A node left running would keep
+-- every new block, since @prune=1@ deletes nothing by itself. A prune
+-- target that the node keeps by itself (@prune=550@ or more) would bound
+-- it without the indexer, but would delete the blocks that the indexer
+-- has not read.
+--
+-- __No adoption.__ A node that a wallet index left from before is either
+-- stopping (it got its signal) or was started without the signal. The
+-- start stops it (SIGTERM, then a wait for its end, as a stop does), and
+-- starts its own; after a crash, that costs one start of the node.
+--
+-- __Whose folder.__ The node file of wallet mode has two more lines,
+-- @mode wallet@ and @index@ with the identity of the index folder
+-- ('Haskoin.Indexer.FolderLock.identityName'): the lock of the folder
+-- refuses a second indexer only while the first runs, and a start of
+-- wallet mode on the folder of a whole index, or of another wallet
+-- index, would prune its blocks for good. So before it stops or starts
+-- any node, the start needs a t'Cleared' folder: the node
+-- file names this index, or there is no node file and no block file
+-- ('checkNodeFolder'); otherwise the user has said yes to the question
+-- of a node of the user's ('agreed'). The whole index keeps its node file
+-- of three lines and its strict reader, which takes the file of wallet
+-- mode for one not written whole: it finds no node to take, and starts
+-- its own, with @-prune=0@, which a node that has pruned refuses.
+--
 -- What is pure is apart and tested alone: the file @indexer-node@
--- ('renderNodeFile', 'parseNodeFile') and the test of a process by its
--- arguments ('runsOn').
+-- ('renderNodeFile', 'parseNodeFile', 'renderOwnedNodeFile',
+-- 'parseOwnedNodeFile'), the owner of a node folder ('otherOwner') and
+-- the test of a process by its arguments ('runsOn').
 module Haskoin.Indexer.Managed.Node
   ( -- * The node
     ManagedNode,
@@ -81,34 +117,51 @@ module Haskoin.Indexer.Managed.Node
     withManagedNode,
     nodePorts,
 
+    -- * The node of wallet mode
+    withWalletNode,
+    Cleared,
+    OthersFolder (..),
+    OtherOwner (..),
+    checkNodeFolder,
+    agreed,
+    describeOtherOwner,
+
     -- * Pure parts
     NodeFile (..),
     renderNodeFile,
     parseNodeFile,
+    Owner (..),
+    renderOwnedNodeFile,
+    parseOwnedNodeFile,
+    otherOwner,
     runsOn,
     nodeFilePath,
     errorsPath,
   )
 where
 
-import Control.Concurrent (MVar, forkIO, newEmptyMVar, putMVar, readMVar, threadDelay, tryReadMVar)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, threadDelay, tryReadMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (IOException, SomeException, bracket, displayException, mask_, try, uninterruptibleMask_)
-import Control.Monad (unless, void)
+import Control.Monad (unless, when)
 import Data.ByteString.Char8 qualified as C
 import Data.Maybe (isJust, listToMaybe)
 import Data.Void (Void)
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Indexer.Build.Drive (writeDurably)
-import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..), nodeArguments)
+import Haskoin.Indexer.FolderLock (FolderIdentity, identityName, readIdentityName)
+import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..), nodeArguments, walletArguments)
+import Haskoin.Indexer.Managed.Spawn (Child (..), Program (..), startChild)
+import Haskoin.Indexer.Node.BlocksFolder (hasBlockFiles)
+import Haskoin.Indexer.Options (blocksPath)
+import Haskoin.Network.Data (Network)
 import Network.Socket (Family (..), SockAddr (..), SocketOption (..), SocketType (..), bind, close, defaultProtocol, setSocketOption, socket, socketPort, tupleToHostAddress)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
-import System.IO (IOMode (..), openBinaryFile)
+import System.IO (readFile')
 import System.Posix.Signals (sigTERM, signalProcess)
 import System.Posix.Types (ProcessID)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, proc, waitForProcess)
 import Text.Read (readMaybe)
 
 -- | What the indexer notes of its node, in the file @indexer-node@ of the
@@ -149,17 +202,110 @@ parseNodeFile text = case map words (lines text) of
 runsOn :: FilePath -> C.ByteString -> Bool
 runsOn folder arguments = C.pack ("-datadir=" <> folder) `elem` C.split '\0' arguments
 
--- | A node that runs.
-data Running = Running
-  { pid :: !ProcessID,
-    -- | filled when the process has ended
-    ended :: !(MVar ())
+-- | Whose node it is, which decides how it is started, noted and found
+-- again: see the head of the module.
+data Owner
+  = -- | the whole index: no death signal, a node file of three lines, and
+    -- a node left from before taken again
+    WholeIndex
+  | -- | a wallet index, by the identity of its index folder: the death
+    -- signal, two more lines in the node file, and a node left from
+    -- before stopped
+    WalletIndex !FolderIdentity
+  deriving (Eq, Show)
+
+-- | The lines of the file @indexer-node@ of a node of an owner: those of
+-- 'renderNodeFile', then, in wallet mode, @mode wallet@ and @index@ with
+-- the identity of the index folder.
+renderOwnedNodeFile :: Owner -> NodeFile -> String
+renderOwnedNodeFile owner file = renderNodeFile file <> case owner of
+  WholeIndex -> ""
+  WalletIndex index -> unlines ["mode wallet", "index " <> identityName index]
+
+-- | What a file @indexer-node@ of either mode says, or 'Nothing' for one
+-- that the indexer did not write whole.
+parseOwnedNodeFile :: String -> Maybe (Owner, NodeFile)
+parseOwnedNodeFile text = case splitAt 3 (lines text) of
+  (noted, []) -> (WholeIndex,) <$> parseNodeFile (unlines noted)
+  (noted, [mode, index])
+    | ["mode", "wallet"] <- words mode,
+      ["index", name] <- words index ->
+        (,) <$> (WalletIndex <$> readIdentityName name) <*> parseNodeFile (unlines noted)
+  _ -> Nothing
+
+-- | Who else's files a node folder holds, for a start of wallet mode.
+data OtherOwner
+  = -- | the node of a whole index: its node file
+    AWholeIndex
+  | -- | the node of another wallet index: its node file names that
+    -- index folder
+    AWalletIndex !FolderIdentity
+  | -- | block files and no node file, or a node file that the indexer
+    -- did not write whole: a node of the user's, most often
+    Unknown
+  deriving (Eq, Show)
+
+-- | Whose a node folder is, for a start of the wallet index of this
+-- identity, from its node file, if any, and whether it holds block
+-- files: 'Nothing' when this index may use it, its node file naming this
+-- index, or a new folder with neither.
+otherOwner :: FolderIdentity -> Maybe String -> Bool -> Maybe OtherOwner
+otherOwner index noted blocks = case parseOwnedNodeFile <$> noted of
+  Just (Just (WalletIndex other, _))
+    | other == index -> Nothing
+    | otherwise -> Just (AWalletIndex other)
+  Just (Just (WholeIndex, _)) -> Just AWholeIndex
+  Just Nothing -> Just Unknown
+  Nothing -> if blocks then Just Unknown else Nothing
+
+-- | A node folder that a start of wallet mode may use, for the index of
+-- this identity: the only way to 'withWalletNode'. Made by
+-- 'checkNodeFolder' or by 'agreed', so that no node is stopped, started
+-- or pruned on a folder that holds another's blocks before the user has
+-- said yes.
+data Cleared = Cleared
+  { index :: !FolderIdentity,
+    folder :: !FilePath
   }
+
+-- | A node folder that holds another's files: see 'OtherOwner'.
+data OthersFolder = OthersFolder
+  { index :: !FolderIdentity,
+    folder :: !FilePath,
+    owner :: !OtherOwner
+  }
+  deriving (Eq, Show)
+
+-- | Whether a start of the wallet index of this identity may use a node
+-- folder of a network: see 'otherOwner'. Reads the folder, and changes
+-- nothing.
+checkNodeFolder :: FolderIdentity -> Network -> FilePath -> IO (Either OthersFolder Cleared)
+checkNodeFolder index network folder = do
+  noted <- either (\(_ :: IOException) -> Nothing) Just <$> try (readFile' (nodeFilePath folder))
+  blocks <- hasBlockFiles (blocksPath network folder)
+  pure $ case otherOwner index noted blocks of
+    Nothing -> Right Cleared {index, folder}
+    Just owner -> Left OthersFolder {index, folder, owner}
+
+-- | The folder of another, once the user has said yes to the question of
+-- a node of the user's on it: wallet mode may then stop its node and
+-- prune its blocks.
+agreed :: OthersFolder -> Cleared
+agreed others = Cleared {index = others.index, folder = others.folder}
+
+-- | Whose files a node folder holds, in a few words, for the question.
+-- A proposal.
+describeOtherOwner :: OtherOwner -> String
+describeOtherOwner = \case
+  AWholeIndex -> "the node of a whole index of haskoin-indexer"
+  AWalletIndex other -> "the node of another wallet index of haskoin-indexer, whose folder has the identity " <> identityName other
+  Unknown -> "the blocks of a node that haskoin-indexer did not start"
 
 -- | The node of the indexer.
 data ManagedNode = ManagedNode
-  { settings :: !NodeSettings,
-    running :: !(TVar Running)
+  { owner :: !Owner,
+    settings :: !NodeSettings,
+    running :: !(TVar Child)
   }
 
 -- | The ports of the node.
@@ -186,6 +332,9 @@ data NodeEvent
     Stopping
   | -- | the node has stopped
     Stopped
+  | -- | in wallet mode, a node that an earlier run left runs on this
+    -- data folder: the indexer stops it, and starts it again
+    LeftBefore !FilePath
   deriving (Eq, Show)
 
 -- | The line of an event.
@@ -199,6 +348,7 @@ describeNodeEvent = \case
   Loading what -> "The node is starting: " <> what
   Stopping -> "Stopping the node, which writes its data to the drive first: this can take minutes."
   Stopped -> "The node has stopped."
+  LeftBefore folder -> "A node that an earlier run of the indexer started still runs, with its files in " <> folder <> ": the indexer stops it, and starts it again."
 
 -- | Why the node did not start.
 data StartFailure
@@ -234,7 +384,18 @@ describeStartFailure = \case
 -- is watched meanwhile, and stopped after the action: see the head of
 -- the module. The first argument takes the lines of the log.
 withManagedNode :: (NodeEvent -> IO ()) -> FilePath -> (Ports -> NodeSettings) -> (Ports -> IO Readiness) -> (ManagedNode -> IO a) -> IO (Either StartFailure a)
-withManagedNode tell folder settingsWith ready action = do
+withManagedNode = withNodeOf WholeIndex
+
+-- | 'withManagedNode' for the node of wallet mode, on a folder cleared
+-- for that index: see the head of the module. The node starts with
+-- 'walletArguments' and the death signal; a node that runs there
+-- already is stopped first, and started again.
+withWalletNode :: (NodeEvent -> IO ()) -> Cleared -> (Ports -> NodeSettings) -> (Ports -> IO Readiness) -> (ManagedNode -> IO a) -> IO (Either StartFailure a)
+withWalletNode tell cleared = withNodeOf (WalletIndex cleared.index) tell cleared.folder
+
+-- | The node of an owner beside an action: see 'withManagedNode'.
+withNodeOf :: Owner -> (NodeEvent -> IO ()) -> FilePath -> (Ports -> NodeSettings) -> (Ports -> IO Readiness) -> (ManagedNode -> IO a) -> IO (Either StartFailure a)
+withNodeOf owner tell folder settingsWith ready action = do
   made <- try (createDirectoryIfMissing True folder)
   case made of
     Left (e :: IOException) -> pure (Left (NoFolder folder (displayException e)))
@@ -260,18 +421,33 @@ withManagedNode tell folder settingsWith ready action = do
             Warming what | said /= Just what -> tell (Loading what) >> pause >> answers node (Just what)
             _ -> pause >> answers node said
     pause = threadDelay 500000
-    start =
-      adopted folder >>= \case
-        Just (file, running) -> do
-          tell (Found folder)
-          Right . ManagedNode (settingsWith file.ports) <$> newTVarIO running
-        Nothing -> do
-          ports <- portsFor folder
-          let settings = settingsWith ports
-          tell (Starting folder)
-          spawn settings >>= \case
-            Left why -> pure (Left (NoProgram settings.binary why))
-            Right running -> Right . ManagedNode settings <$> newTVarIO running
+    start = case owner of
+      WholeIndex ->
+        adopted folder >>= \case
+          Just (file, running) -> do
+            tell (Found folder)
+            Right . ManagedNode owner (settingsWith file.ports) <$> newTVarIO running
+          Nothing -> fresh
+      WalletIndex _ -> stopLeft >> fresh
+    fresh = do
+      ports <- portsFor owner folder
+      let settings = settingsWith ports
+      tell (Starting folder)
+      spawn owner settings >>= \case
+        Left why -> pure (Left (NoProgram settings.binary why))
+        Right running -> Right . ManagedNode owner settings <$> newTVarIO running
+    -- Not the indexer's child: the end is seen in /proc, as for a node
+    -- taken again. With no limit, as a stop
+    stopLeft =
+      notedIn owner folder >>= mapM_ (\file -> do
+        there <- alive folder file.pid
+        when there $ do
+          tell (LeftBefore folder)
+          tell Stopping
+          _ <- try (signalProcess sigTERM file.pid) :: IO (Either IOException ())
+          let wait = alive folder file.pid >>= \still -> when still (threadDelay 500000 >> wait)
+          wait
+          tell Stopped)
     stop node = do
       running <- readTVarIO node.running
       over <- hasEnded node.settings.folder running
@@ -296,16 +472,16 @@ withManagedNode tell folder settingsWith ready action = do
 -- system may have given to another program. That happened when a second
 -- indexer had taken the node and stopped it, or when the node ended by
 -- itself as the indexer stopped.
-hasEnded :: FilePath -> Running -> IO Bool
+hasEnded :: FilePath -> Child -> IO Bool
 hasEnded folder running = do
   seen <- isJust <$> tryReadMVar running.ended
   if seen then pure True else not <$> alive folder running.pid
 
 -- | The node that the file @indexer-node@ of a data folder names, when
 -- its process still runs on that folder.
-adopted :: FilePath -> IO (Maybe (NodeFile, Running))
+adopted :: FilePath -> IO (Maybe (NodeFile, Child))
 adopted folder = do
-  noted <- notedIn folder
+  noted <- notedIn WholeIndex folder
   case noted of
     Nothing -> pure Nothing
     Just file -> do
@@ -318,41 +494,42 @@ adopted folder = do
                 still <- alive folder file.pid
                 if still then threadDelay 500000 >> wait else putMVar ended ()
           _ <- forkIO wait
-          pure (Just (file, Running {pid = file.pid, ended}))
+          pure (Just (file, Child {pid = file.pid, ended}))
 
 -- | What the file @indexer-node@ of a data folder says, if it is there
--- and whole.
-notedIn :: FilePath -> IO (Maybe NodeFile)
-notedIn folder = either (\(_ :: IOException) -> Nothing) parseNodeFile <$> try (readFile (nodeFilePath folder))
+-- and whole, as an owner reads it: the whole index reads only its own
+-- form ('parseNodeFile'), wallet mode both.
+notedIn :: Owner -> FilePath -> IO (Maybe NodeFile)
+notedIn owner folder = either (\(_ :: IOException) -> Nothing) parse <$> try (readFile (nodeFilePath folder))
+  where
+    parse = case owner of
+      WholeIndex -> parseNodeFile
+      WalletIndex _ -> fmap snd . parseOwnedNodeFile
 
 -- | Whether a process runs, as a node on a data folder.
 alive :: FilePath -> ProcessID -> IO Bool
 alive folder pid = either (\(_ :: IOException) -> False) (runsOn folder) <$> try (C.readFile ("/proc" </> show pid </> "cmdline"))
 
--- | Starts a node, and notes it in its data folder: the node, or why the
--- program did not run.
-spawn :: NodeSettings -> IO (Either String Running)
-spawn settings = do
-  started <- try $ do
-    errors <- openBinaryFile (errorsPath settings.folder) WriteMode
-    (_, _, _, process) <-
-      createProcess
-        (proc settings.binary (nodeArguments settings))
-          { std_in = NoStream,
-            std_out = UseHandle errors,
-            std_err = UseHandle errors,
-            close_fds = True,
-            -- Away from the terminal of the indexer and from its signals
-            new_session = True
-          }
-    getPid process >>= \case
-      Nothing -> ioError (userError "the program ended at once")
-      Just pid -> do
-        ended <- newEmptyMVar
-        _ <- forkIO (void (waitForProcess process) >> putMVar ended ())
-        writeDurably (nodeFilePath settings.folder) (C.pack (renderNodeFile NodeFile {pid, ports = settings.ports}))
-        pure Running {pid, ended}
-  pure (either (\(e :: SomeException) -> Left (displayException e)) Right started)
+-- | Starts the node of an owner, and notes it in its data folder: the
+-- node, or why the program did not run. A node that cannot be noted is
+-- stopped: no later start would find it, and the whole index would start
+-- a second node on the folder.
+spawn :: Owner -> NodeSettings -> IO (Either String Child)
+spawn owner settings =
+  try (startChild program) >>= \case
+    Left (e :: SomeException) -> pure (Left (displayException e))
+    Right child ->
+      try (writeDurably (nodeFilePath settings.folder) (C.pack (renderOwnedNodeFile owner NodeFile {pid = child.pid, ports = settings.ports}))) >>= \case
+        Right () -> pure (Right child)
+        Left (e :: SomeException) -> do
+          _ <- try (signalProcess sigTERM child.pid) :: IO (Either IOException ())
+          uninterruptibleMask_ (readMVar child.ended)
+          pure (Left (displayException e))
+  where
+    program = case owner of
+      WholeIndex -> Program {path = settings.binary, arguments = nodeArguments settings, errors, deathSignal = Nothing}
+      WalletIndex _ -> Program {path = settings.binary, arguments = walletArguments settings, errors, deathSignal = Just sigTERM}
+    errors = errorsPath settings.folder
 
 -- | Starts the node again each time that it ends by itself.
 watch :: (NodeEvent -> IO ()) -> ManagedNode -> IO Void
@@ -373,7 +550,7 @@ watch tell node = getMonotonicTime >>= go firstWait
       threadDelay (wait * 1000000)
       -- Masked: a stop of the indexer between the start and its note
       -- would leave a node that nothing stops
-      mask_ (spawn node.settings >>= either (pure . Left) (\running -> Right <$> atomically (writeTVar node.running running))) >>= \case
+      mask_ (spawn node.owner node.settings >>= either (pure . Left) (\running -> Right <$> atomically (writeTVar node.running running))) >>= \case
         Right () -> tell Again
         Left why -> do
           let next = min 60 (2 * wait)
@@ -389,9 +566,9 @@ lastError folder = either (\(_ :: IOException) -> Nothing) (listToMaybe . revers
 -- run when no program listens on them, or two that are free. Another
 -- program can take one before the node does: the node then fails to
 -- start, and says so.
-portsFor :: FilePath -> IO Ports
-portsFor folder =
-  notedIn folder >>= \case
+portsFor :: Owner -> FilePath -> IO Ports
+portsFor owner folder =
+  notedIn owner folder >>= \case
     Just file -> do
       free <- and <$> mapM (fmap isJust . listenOn) [file.ports.rpc, file.ports.notifications]
       if free then pure file.ports else fresh

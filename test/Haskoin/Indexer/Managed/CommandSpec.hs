@@ -57,6 +57,71 @@ spec = do
       chainOf bch `shouldBe` ["-regtest=0", "-testnet=0", "-testnet4=0", "-scalenet=0", "-chipnet=0"]
     it "name regtest by setting it to 1 and the other chains to 0" $
       chainOf bchRegTest `shouldBe` ["-regtest=1", "-testnet=0", "-testnet4=0", "-scalenet=0", "-chipnet=0"]
+  describe "the arguments of the node of wallet mode" $ do
+    it "prune by hand, serve REST and take a cache of 450 MiB, in the place of every block, on Bitcoin" $
+      walletArguments NodeSettings {binary = "/usr/bin/bitcoind", folder = "/data/node", network = btc, ports = Ports {rpc = 4001, notifications = 4002}}
+        `shouldBe` [ "-datadir=/data/node",
+                     "-blocksdir=/data/node",
+                     "-chain=main",
+                     "-prune=1",
+                     "-rest=1",
+                     "-dbcache=450",
+                     "-server=1",
+                     "-rpcbind=127.0.0.1",
+                     "-rpcallowip=127.0.0.1",
+                     "-rpcport=4001",
+                     "-rpcpassword=",
+                     "-rpccookiefile=.cookie",
+                     "-zmqpubsequence=tcp://127.0.0.1:4002",
+                     "-listen=0",
+                     "-daemon=0",
+                     "-printtoconsole=0"
+                   ]
+    it "keep the chain, the absence of a wallet and the notifications of Bitcoin Cash Node" $
+      walletArguments NodeSettings {binary = "/opt/bchn/bin/bitcoind", folder = "/data/node", network = bchTest4, ports = Ports {rpc = 4001, notifications = 4002}}
+        `shouldBe` [ "-datadir=/data/node",
+                     "-blocksdir=/data/node",
+                     "-regtest=0",
+                     "-testnet=0",
+                     "-testnet4=1",
+                     "-scalenet=0",
+                     "-chipnet=0",
+                     "-nowallet",
+                     "-prune=1",
+                     "-rest=1",
+                     "-dbcache=450",
+                     "-server=1",
+                     "-rpcbind=127.0.0.1",
+                     "-rpcallowip=127.0.0.1",
+                     "-rpcport=4001",
+                     "-rpcpassword=",
+                     "-rpccookiefile=.cookie",
+                     "-zmqpubhashtx=tcp://127.0.0.1:4002",
+                     "-zmqpubhashblock=tcp://127.0.0.1:4002",
+                     "-listen=0",
+                     "-daemon=0",
+                     "-printtoconsole=0"
+                   ]
+  describe "the arguments of the second node of wallet mode" $
+    it "are those of the first node with no notifications, and blocks only" $
+      secondNodeArguments NodeSettings {binary = "/usr/bin/bitcoind", folder = "/data/sync-node", network = btc, ports = Ports {rpc = 4003, notifications = 4004}}
+        `shouldBe` [ "-datadir=/data/sync-node",
+                     "-blocksdir=/data/sync-node",
+                     "-chain=main",
+                     "-prune=1",
+                     "-rest=1",
+                     "-dbcache=450",
+                     "-blocksonly=1",
+                     "-server=1",
+                     "-rpcbind=127.0.0.1",
+                     "-rpcallowip=127.0.0.1",
+                     "-rpcport=4003",
+                     "-rpcpassword=",
+                     "-rpccookiefile=.cookie",
+                     "-listen=0",
+                     "-daemon=0",
+                     "-printtoconsole=0"
+                   ]
   where
     -- The arguments that name a chain
     chainOf network =
