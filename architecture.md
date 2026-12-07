@@ -1924,6 +1924,26 @@ changes of the mempool and the block in one publication would close the
 first window, at the cost of holding the mempool changes during the
 call.
 
+**What follows the node, and what keeps the state** (`Keeper` of
+`Follow.Node`). The follower of the node talks to the node: the channel,
+its counters and gaps, the whole reads of the mempool, the hints and the
+comparisons of Bitcoin Cash, and the RPC reads of the transactions that
+came. What it changes is kept by a keeper, a record of functions given
+at the start: the state of now, whether it holds a block, or a
+transaction in a block above the settled ones, its best block and its
+mempool, and four changes of the mempool, made from the bytes and the
+seconds that the node gave. The keeper of the whole index
+(`wholeIndex`) is its layers, with the code that made these changes
+before. Wallet mode is to follow the same node with this code and a
+keeper of its own. A record and not a class: the calls through it are a
+few for each run of the node's changes, beside the RPC request of that
+run, and with no class the module is compiled once. Measured on regtest
+(2026-12-07, 2,000 transactions sent one by one, then blocks), the
+record showed no cost: the program used 1.20 s of processor time
+against 1.24 s before with Bitcoin Core, and 1.385 s against 1.368 s
+with Bitcoin Cash Node (means of 4 and 6 runs a side, which differ by
+up to 0.1 s), and it allocated the same bytes within 0.2 MB of 2 GB.
+
 **The mempool layer** (`Layers.Mempool`). For each transaction: its
 bytes, the second it came, as the node's `getmempoolentry` gives it, the
 amount and script of each output that it spends, and where each of its
@@ -6148,8 +6168,10 @@ that do not overlap, and could run on several cores.
    library, and tried on regtest of both programs ("Driving the node"):
    its arguments, its start in C with the death signal, its node file,
    the rules of pruning and of the ceiling, and the kind of a node of the
-   user's. The program refuses a folder of wallet mode, and has no option
-   of it yet.
+   user's. The follower of the node takes what it keeps as a record of
+   functions ("The mempool and the node"), so that wallet mode can
+   follow the node with the same code. The program refuses a folder of
+   wallet mode, and has no option of it yet.
 
 ## Why these choices
 

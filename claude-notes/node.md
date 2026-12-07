@@ -30,6 +30,10 @@ and the node"; what the node sends in each case is in
   release library, `RegtestIndex.withRegtestIndex` for the `Layers`, and
   transactions made with haskoin-core's `Tx` and `encode`. The follower
   after its request is `membersOf` then `applyChanges` (exported in a copy).
+- A change of `Follow.Node`, which the bench `follow` does not link: diff
+  the dumps (`-ddump-simpl -ddump-stg-final -ddump-to-file -dsuppress-uniques`)
+  of two release trees, but their date lines; then time 2,000 transactions
+  sent to a regtest node, 3 series A B B A: one alone can show 5 % either way.
 - The live bytes of a mempool: keep its inputs in an `IORef` up to the
   second reading, or they die before it and the difference is wrong.
 - A pure function timed in rounds (the walk of `Layers.Outputs`): GHC
@@ -65,7 +69,8 @@ and the node"; what the node sends in each case is in
   send a transaction: a loss shows at the next message. Invalidating the
   tip drops the wallet's mempool (lock time = height) with no message.
 - Regtest nodes of your own have no peer, so `/health` fails for that
-  alone: its `mempool.sync` (`synced`) says that the indexer follows.
+  alone: `mempool.sync` (`synced`) says that the indexer follows; `known`
+  counts what is left to read, not the mempool (`/address/balances` `txs`).
 - The line of another node version, for real: a scratch copy with another
   `checked` release in `Haskoin.Indexer.Networks`, built with `stack
   build`, on a regtest node of your own. A stopped node deletes its cookie:
@@ -78,8 +83,6 @@ and the node"; what the node sends in each case is in
 - The memory of the mempool: the live bytes of `+RTS -S` after the load,
   against a start with `--node DIR --node-rpc http://127.0.0.1:1`, which
   has none.
-- `hw` with no proxy: `claude-notes/hw.md`; `/health` fails until the
-  whole mempool is read.
 
 ## The collector on mainnet
 

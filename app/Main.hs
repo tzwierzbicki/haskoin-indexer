@@ -103,7 +103,7 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt)
 import Haskoin.Indexer.Files.Manifest (manifestPath)
 import Haskoin.Indexer.Follow (FollowFailure (..), Follower, describeFollowFailure, followSettings, withFollower, withLayers)
 import Haskoin.Indexer.Follow.Loop (followLoop)
-import Haskoin.Indexer.Follow.Node (RunBy (..), newNode, withNodeTiming)
+import Haskoin.Indexer.Follow.Node (RunBy (..), newNode, wholeIndex, withNodeTiming)
 import Haskoin.Indexer.FolderLock (Guarded (..), Locked, aloneOf, describeAlone, describeLockRefusal, lockFolder, releaseFolder, sameFolder)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Build.Drive (freeBytes)
@@ -470,7 +470,7 @@ serveFollower options logLock cores linking follower onSignal = do
       -- Ends with the line of a failure, and closes the server: a stop of
       -- the server cancels it instead
       following = do
-        ended <- trySync (withNodeTiming (logLine logLock) node follower (\timing -> followLoop (logLine logLock) timing follower))
+        ended <- trySync (withNodeTiming (logLine logLock) node (wholeIndex (logLine logLock) node follower) (\timing -> followLoop (logLine logLock) timing follower))
         let why = followFailure (either show (either id describeFollowFailure) ended)
         writeIORef stopped (Just why)
         logLine logLock why
