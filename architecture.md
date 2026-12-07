@@ -5621,6 +5621,173 @@ was refused with its line, and a node that keeps its blocks was not
 pruned: the rule gave no height, and a call made anyway was refused by
 the node.
 
+### Reading through REST
+
+Wallet mode reads the blocks, and the outputs that they spend, through
+the REST interface of its node only, also from a node that keeps its
+blocks: one way to build a wallet index, whatever the node. It reads no
+file of the node, whose formats are not public and which a pruned node
+deletes. The whole index keeps reading the files ("The first build").
+Once the bytes are in memory, both modes read them with the same code:
+the scanner of the first build gives the ids and the places, and
+`outputKey` of `Kernel.ScanRecords` gives the address key of each script.
+
+The code is in four modules, a library that nothing in the program calls
+yet: `Node.Rest.Client` (HTTP), `Node.Rest` (the calls and the formats of
+their answers), `Wallet.Rest.Block` (a block and its spent outputs,
+checked) and `Wallet.Rest.Range` (the blocks from a height on, in order).
+
+**The calls.** The node serves REST on the port of its RPC, with no
+password, when it runs with `-rest=1`; with `-rest=0`, its default, every
+path answers 404 with no words, which `restIsOff` tells apart. Wallet
+mode asks, in binary form:
+
+| Path | Answer |
+|---|---|
+| `/rest/chaininfo.json` | the height and the best block of the node's chain, and its prune height |
+| `/rest/blockhashbyheight/H.bin` | the hash of the block at a height (Bitcoin Cash Node since 29.2.0) |
+| `/rest/block/HASH.bin` | the bytes of the block |
+| `/rest/spenttxouts/HASH.bin` | the output that each input of the block spends (Bitcoin Cash Node since 29.1.0) |
+| `/rest/headers/1/HASH.bin` | the header, or nothing for a block out of the node's chain |
+| `/rest/tx/TXID.bin` | a transaction of the mempool (of the chain too with `-txindex`) |
+| `/rest/getutxos/TXID-N/….bin` | up to 15 outputs that the chain has not spent, without the mempool |
+
+The spent outputs are not in the form of the undo files: for each
+transaction, coinbase included, the count of its spent outputs, then each
+as in a transaction, an amount of 8 bytes and the script field with its
+length (`test/data/rest/README.md`). No height, nothing compressed, and
+the token prefix of Bitcoin Cash inside the script field, as in a
+transaction. So the scanner of the undo files does not read them, and
+`spentOutputs` of `Wallet.Rest.Block` does. Both nodes answer 404 with a
+line of words for what they do not have, and 503 while they start; the
+words are kept in the failure.
+
+**The checks.** Nothing proves that the bytes of an answer are those of
+the block asked. A confused node, or a bug of the indexer, would give
+wrong answers forever, so `checkBlock` refuses, each with its own failure:
+
+- a header whose double SHA-256 is not the hash asked;
+- a block that the scanner refuses, as it is;
+- ids whose merkle root is not the one of the header: every byte that an
+  id covers is then the one that the header commits to;
+- spent outputs of another count of transactions than the block has, a
+  transaction with another count of spent outputs than it has inputs (0
+  for the coinbase), or bytes after them.
+
+`readRange` checks that each block names the block before it. The spent
+outputs are trusted as the whole index trusts the undo files: no hash
+covers them, but the counts refuse a list that is shifted or cut.
+
+**The client.** HTTP/1.1 GET on a connection that stays open from one
+request to the next: three requests a block, a million blocks, would
+otherwise be three million connections. The nodes close a connection
+idle for 30 s (`-rpcservertimeout`): a request whose connection ended
+before any byte of its answer is sent again once, on a new connection.
+The body goes into one buffer of the size of its `Content-Length`,
+straight from the socket, so a block is never copied; a body above what
+the request takes is refused before any memory is taken for it. A block
+may have 256 MiB, eight times the 32 MB of Bitcoin Cash today. Its spent
+outputs are asked once the block is checked, and may have 10,300 bytes
+for each of its inputs (`largestSpent`): a spent script has 10,000 bytes
+at most, and one bound for all blocks would be too low for a block of
+Bitcoin Cash of 32 MB, whose inputs can spend 7.8 GB. Every wait has a
+bound (60 s). The
+failures are kinds that a caller can act on: not found, busy, another
+status, unreachable, closed, cut short, too large, timed out, unreadable.
+No library: `http-client`, which the RPC uses, gives a body in pieces to
+join, and keeps its connections open until the collector finds them,
+while Bitcoin Cash Node waits for every open connection before it stops:
+the indexer must close them first (`closeConnection`).
+
+**A range.** `readRange` reads the blocks from a height with one thread
+for each connection, each taking the next height, and gives them to an
+action in the order of the heights. A thread takes a height only within
+a window as wide as the count of connections above the block that the
+action takes next: with K connections, at most K blocks wait in memory
+besides the one that the action has, whatever the speed of the action.
+The threads also check the blocks, on as many cores. The reading stops
+at the first height that it cannot give, with the position to go on
+from and why:
+
+- `AtTip`: the node has no block there yet, and its chain still holds
+  the block given last;
+- `Pruned` or `Missing`: a 404 below or above the prune height of
+  `chaininfo`, with the node's words; that is as far as the node tells
+  a deleted block from one that it never had;
+- `Reorganised`: the block there does not name the block given before it,
+  also when read again, and the node's chain no longer holds that block,
+  or the chain now ends below without it;
+- `PreviousDiffers`: the same, while the node's chain still holds the
+  block given before: the node contradicts itself;
+- `Stopped`: a request failed, or a block was refused.
+
+What to do then, wait, go back, stop, is the caller's.
+
+**The mempool.** `spentCoins` finds the outputs that a transaction of
+the mempool spends: those that the chain has not spent with
+`/rest/getutxos`, then the others in their transactions with `/rest/tx`,
+which looks in the mempool first. Both are needed: after a
+reorganisation, a child in the mempool spends an output of a transaction
+that came back to the mempool, which the chain no longer has.
+
+**The tests.** The REST answers of both regtest fixtures were recorded
+from scratch nodes of Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0
+started on copies of their block files (`test/data/rest`, 94 KB). A node
+in the test process (Warp) serves them, and a test may change what it
+holds between two requests, cut an answer, close a connection or keep
+silent. Read through it, every block of both chains gives the ids, the
+key and amount of every output with an address, the count and sum of all
+outputs, and the key and amount of every spent output, that the scan of
+the whole index gives from the block and undo files.
+
+**The speed.** Measured on 2026-12-07, the release build on 24 cores,
+the node on the same machine, each run alone on a quiet machine (a
+load of one minute of 0.4 to 2.9). Each connection works on one block
+at a time: the hash of the height, the block and its checks, then its
+spent outputs and theirs. The reader held 112 to 377 MB of resident
+memory in every run. On mainnet, 500 blocks from each
+height, read a second time (the first read, partly from the drive, took
+up to 42 % longer):
+
+| 500 blocks from | MB, with spent outputs | 8 connections | 4 | 1 |
+|---|---|---|---|---|
+| Bitcoin 500,000 | 609 | 1,237 MB/s | 739 | 208 |
+| Bitcoin 781,893, the heaviest 500 | 1,266 | 2,062 MB/s | 1,304 | 412 |
+| Bitcoin 977,500 | 948 | 1,312 MB/s | 754 | 198 |
+| Bitcoin Cash 500,000 | 46 | 402 MB/s | 291 | 82 |
+| Bitcoin Cash 512,572, the heaviest 500 | 1,665 | 1,109 MB/s | 668 | 235 |
+| Bitcoin Cash 977,500 | 69 | 486 MB/s | 345 | 102 |
+
+The whole testnet4 chains, from the page cache: Bitcoin Core, 165,193
+blocks and 13.8 GB, in 25.5 s with 8 connections (6,480 blocks a
+second), 42.2 s with 4, 77.1 s with 2, 160.2 s with 1; Bitcoin Cash
+Node, 335,516 blocks of 0.9 kB on average, in 10.5 s with 8 connections
+(31,887 blocks a second) and 245.4 s with 1. On both mainnets, the 500
+blocks from 500,000 and from 977,500 gave the counts of outputs and
+inputs that the whole index has for them.
+
+The processor time of the reader follows the outputs and the inputs
+more than the bytes: about 350 ns for each output or input (the address
+keys, the arrays), 0.56 ns for each byte (the scanner and its SHA-256),
+and 80 µs for each block. The node takes 30 to 70 % of that. With one
+connection, large blocks keep the reader's thread busy all the time,
+and small ones leave it waiting for the node: 730 µs a block on the
+testnet4 of Bitcoin Cash Node, for three requests and 200 µs of
+checks. With 8 connections the reader takes 2 to 5 cores and the node 1
+to 1.7: no side fills the processors, each connection waits for the
+node, then checks, in turn. More connections would read faster, up to
+the 16 requests that both nodes serve at once by default
+(`-rpcthreads`).
+
+A whole first sync, the reading alone: Bitcoin has 787 GB of blocks,
+about 118 GB of spent outputs (33 bytes an input), 4.04 billion outputs
+and 3.58 billion inputs, so about 3,200 s of the reader's processor: 12
+to 16 minutes with 8 connections, 1.2 to 1.4 hours with one. Bitcoin
+Cash has 218 GB of blocks, about 35 GB of spent outputs, 1.16 billion
+outputs and 1.03 billion inputs, about 1,000 s of the processor: 5 to 7
+minutes with 8 connections, 25 to 30 with one. What wallet mode does
+with each block comes on top, in the thread of the action.
+
 ## Build order
 
 1. **Read the node's files and scan.** Chain map, block and undo readers,

@@ -146,6 +146,8 @@ Read a file before any work on what its line names.
 - `claude-notes/wallet.md`: before work on wallet mode, the modules of
   `Haskoin.Indexer.Wallet`, descriptors, the export of `hw`, or a pruned
   node on regtest.
+- `claude-notes/wallet-rest.md`: before work on the REST interface of a
+  node, `Node.Rest`, `Haskoin.Indexer.Wallet.Rest`, or a measure of it.
 
 ## Working notes
 

@@ -56,6 +56,10 @@ extra-source-files:
     test/data/bch-regtest/stale.json
     test/data/bch-regtest/blocks/blk00000.dat
     test/data/bch-regtest/blocks/rev00000.dat
+    test/data/rest/README.md
+    test/data/rest/record.py
+    test/data/rest/bchn-spent.json
+    test/data/rest/core-spent.json
     test/data/managed/README.md
     test/data/managed/fake-node.sh
     test/data/managed/fake-version.sh
@@ -170,6 +174,8 @@ library
       Haskoin.Indexer.Node.HashIndex
       Haskoin.Indexer.Node.Hints
       Haskoin.Indexer.Node.OpenFiles
+      Haskoin.Indexer.Node.Rest
+      Haskoin.Indexer.Node.Rest.Client
       Haskoin.Indexer.Node.Rpc
       Haskoin.Indexer.Node.Sequence
       Haskoin.Indexer.Node.Splits
@@ -206,6 +212,8 @@ library
       Haskoin.Indexer.Wallet.Node.Ceiling
       Haskoin.Indexer.Wallet.Node.Kind
       Haskoin.Indexer.Wallet.Node.Prune
+      Haskoin.Indexer.Wallet.Rest.Block
+      Haskoin.Indexer.Wallet.Rest.Range
       Haskoin.Indexer.Web.AddressText
       Haskoin.Indexer.Web.Answers
       Haskoin.Indexer.Web.Application
@@ -402,6 +410,8 @@ test-suite spec
       Haskoin.Indexer.Node.HashIndexSpec
       Haskoin.Indexer.Node.HintsSpec
       Haskoin.Indexer.Node.OpenFilesSpec
+      Haskoin.Indexer.Node.Rest.ClientSpec
+      Haskoin.Indexer.Node.RestSpec
       Haskoin.Indexer.Node.RpcSpec
       Haskoin.Indexer.Node.SequenceSpec
       Haskoin.Indexer.Node.SplitsSpec
@@ -415,6 +425,7 @@ test-suite spec
       Haskoin.Indexer.RegtestData
       Haskoin.Indexer.RegtestIndex
       Haskoin.Indexer.RegtestReads
+      Haskoin.Indexer.RestNode
       Haskoin.Indexer.Scan.AddressKeySpec
       Haskoin.Indexer.Scan.ByHand
       Haskoin.Indexer.Scan.ChainSpec
@@ -448,6 +459,8 @@ test-suite spec
       Haskoin.Indexer.Wallet.Node.CeilingSpec
       Haskoin.Indexer.Wallet.Node.KindSpec
       Haskoin.Indexer.Wallet.Node.PruneSpec
+      Haskoin.Indexer.Wallet.Rest.BlockSpec
+      Haskoin.Indexer.Wallet.Rest.RangeSpec
       Haskoin.Indexer.Wallet.TestKeys
       Haskoin.Indexer.Web.AddressTextSpec
       Haskoin.Indexer.Web.CompressSpec

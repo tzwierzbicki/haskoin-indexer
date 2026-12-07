@@ -1,0 +1,242 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The blocks of a range read through REST, from a node in the test
+-- process that answers as the recorded nodes did ("Haskoin.Indexer.RestNode").
+--
+-- The reading of each whole regtest chain is compared with the scan of the
+-- whole index, from the block and undo files
+-- ('Haskoin.Indexer.Scan.Summary.scanSummary'): the same ids, the same key
+-- and amount for each output with an address, the same count and sum of
+-- all outputs, and the same key and amount for each spent output, in the
+-- records of the whole index. The other cases change what the node holds
+-- or answers, and check where the reading stops and why. The hashes are
+-- those of @chain.json@ and @stale.json@ of @test\/data\/regtest@.
+module Haskoin.Indexer.Wallet.Rest.RangeSpec (spec) where
+
+import Control.Exception (bracket)
+import Control.Monad (replicateM, when)
+import Data.ByteString qualified as BS
+import Data.ByteString.Short (toShort)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isJust)
+import Data.Serialize (decode, encode)
+import Data.Vector qualified as V
+import Data.Vector.Storable qualified as VS
+import Data.Word (Word16, Word32, Word64)
+import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Hex (blockHash)
+import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
+import Haskoin.Indexer.Node.BlockFiles (Place (..))
+import Haskoin.Indexer.Node.Rest.Client (Failure (..), closeConnection, defaultSettings, newConnection)
+import Haskoin.Indexer.RegtestData (Fixture (..), bitcoinRegtest, cashRegtest)
+import Haskoin.Indexer.RestNode
+import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), FundingRecord (..), IdPrefix (..), SpendRecord (..), WholeId (..))
+import Haskoin.Indexer.Scan.RecordCases (Asked (..), loadAskedFrom, recordGroupSize)
+import Haskoin.Indexer.Scan.Summary (BlockAt (..), Scanned (..), SpentOutput (..), scanSummary)
+import Haskoin.Indexer.Scan.Tokens (marked)
+import Haskoin.Indexer.Wallet.Rest.Block
+import Haskoin.Indexer.Wallet.Rest.Range
+import Haskoin.Transaction.Common (OutPoint (..))
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  describe "readRange on a whole chain" $ do
+    it "gives every block of the Bitcoin Core regtest chain, with four connections, with the facts that the whole index scans from the block and undo files" $
+      sameAsTheWholeIndex bitcoinRegtest 4
+    it "gives every block of the Bitcoin Cash Node regtest chain, with one connection, with the facts that the whole index scans from the block and undo files" $
+      sameAsTheWholeIndex cashRegtest 1
+
+  describe "readRange at the end of the chain" $ do
+    it "gives the blocks up to the best block, then stops at the height after it, with the hash of the best block" $ do
+      rest <- loadRestChain bitcoinRegtest
+      (heights, end) <- readHeights rest (constantly (mainView rest)) 4 (positionAt 239 "6295a55cc615e472ba40ee0d5cbaa122139414873c944e35b4f0059fc6f6c5ed")
+      (heights, end) `shouldBe` ([239, 240], (positionAt 241 "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", AtTip))
+    it "says that the chain changed, not that it ended, when the node's chain ends below the position without the block given last" $ do
+      -- The node's chain is now 205 to 207 stale, which ends at 207: below
+      -- 208, and without block 207 of the main chain
+      rest <- loadRestChain bitcoinRegtest
+      (heights, end) <- readHeights rest (constantly (staleView rest)) 1 (positionAt 208 "06b8cf5a791e175dcf6be22b644cd90289ccba9cac99a2d1cabbb3e617a33da0")
+      (heights, end) `shouldBe` ([], (positionAt 208 "06b8cf5a791e175dcf6be22b644cd90289ccba9cac99a2d1cabbb3e617a33da0", Reorganised))
+
+  describe "readRange when the chain changes" $ do
+    it "stops at the first block that does not follow the block given before it, when the node's chain no longer holds that block" $ do
+      -- Block 205 of the main chain is given, then the node changes to the
+      -- stale blocks 205 to 207: block 206 stale follows block 205 stale
+      rest <- loadRestChain bitcoinRegtest
+      view <- newIORef (mainView rest)
+      let switch path = when (path == "/rest/spenttxouts/68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157.bin") (writeIORef view (staleView rest))
+      (heights, end) <- readHeightsWith rest (readIORef view) switch 1 (positionAt 204 "7312878621d9ee0a3dfaa678b82bc4f02d80b0452a571189d4615cd397113d4b")
+      (heights, end) `shouldBe` ([204, 205], (positionAt 206 "68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157", Reorganised))
+    it "refuses a block that does not follow the block given before it, when the node's chain still holds that block, and names the block that it follows" $ do
+      -- At height 206 the node gives block 206 stale, which follows block
+      -- 205 stale, while its chain holds block 205 of the main chain
+      rest <- loadRestChain bitcoinRegtest
+      let main = mainView rest
+          mixed = main {heights = main.heights V.// [(206, blockHash "650bb2c1ca1c347387a2053edea94289026486b653906ec45d617e06ec087fd7")]}
+      (heights, end) <- readHeights rest (constantly mixed) 1 (positionAt 205 "603efc39fa4aa40feaaf9552b1fced916c34fc11d9804c21bde3ed8b67756686")
+      (heights, end) `shouldBe` ([205], (positionAt 206 "68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157", PreviousDiffers (blockHash "214e9412afedca487ca33b656ca49fe4f875d6198a95318674c75ccbfbae2df3")))
+
+  describe "readRange when the node has no answer" $ do
+    it "stops at a block that the node deleted below the height of its pruning, with the words of the node" $ do
+      -- After the spent outputs of block 54, the node deletes its blocks
+      -- below 60
+      rest <- loadRestChain bitcoinRegtest
+      view <- newIORef (mainView rest)
+      let prune path = when (path == "/rest/spenttxouts/11b93d55521b0feac2d4f16136afa60950d1084fc8d0de5bdc6ada278d3a0b31.bin") (writeIORef view ((mainView rest) {prunedBelow = Just 60}))
+      (heights, end) <- readHeightsWith rest (readIORef view) prune 1 (positionAt 50 "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee")
+      (heights, end) `shouldBe` ([50 .. 54], (positionAt 55 "11b93d55521b0feac2d4f16136afa60950d1084fc8d0de5bdc6ada278d3a0b31", Pruned "751cd90ab02292d293f02aa31c5951690cdada11f21f866e66a79da6ea785b91 not available (pruned data)"))
+    it "stops at a block of the chain whose spent outputs the node does not have, though it did not prune it, with the words of the node" $ do
+      rest <- loadRestChain bitcoinRegtest
+      let without100 = withoutSpent (blockHash "1d7a94a23b9c0f838c110be3a8bf2157f7bba3e29bc9c4c332257143939b53ef") rest
+      (heights, end) <- readHeights without100 (constantly (mainView rest)) 4 (positionAt 98 "06338d678ae3108ac839ad1b06b9121494ef5e1a11df1d0e36d5a1b5d4cdc9c7")
+      (heights, end) `shouldBe` ([98, 99], (positionAt 100 "74365b254b8a1b5e79ea378701571add82faf6540f9defb319c1e1b71e052d42", Missing "1d7a94a23b9c0f838c110be3a8bf2157f7bba3e29bc9c4c332257143939b53ef undo not available"))
+
+  describe "readRange when a connection ends" $ do
+    it "stops at a block whose answer the node cut short, with the bytes that came and the size" $ do
+      -- Block 50 has 260 bytes: the node sends 100
+      rest <- loadRestChain bitcoinRegtest
+      let cut path answer = if path == "/rest/block/5570e69f3f7afbee2c83b5f35ed883207fca8b9e8487c10c5f7ded0326b68060.bin" then CutAfter 100 answer else answer
+      (heights, end) <- readHeightsAnswering rest (constantly (mainView rest)) cut 4 (positionAt 48 "711534db73025121e68af6b8ad8bb5c2d0a4d16ef0d84c5aa81133b7ca46a7d6")
+      (heights, end) `shouldBe` ([48, 49], (positionAt 50 "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee", Stopped (Failed (Cut 100 260))))
+    it "reads to the end of the chain when the node closes each connection after the spent outputs of each block" $ do
+      rest <- loadRestChain bitcoinRegtest
+      let closing path answer = if "/rest/spenttxouts/" `BS.isPrefixOf` path then ClosingAfter answer else answer
+      (heights, end) <- readHeightsAnswering rest (constantly (mainView rest)) closing 4 firstPosition
+      (heights, end) `shouldBe` ([0 .. 240], (positionAt 241 "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", AtTip))
+
+  describe "readRange when an answer is refused" $ do
+    it "stops at a block whose bytes the checks refuse, with the refusal" $ do
+      -- At the path of block 50, the node sends block 49
+      rest <- loadRestChain bitcoinRegtest
+      let other path answer = if path == "/rest/block/5570e69f3f7afbee2c83b5f35ed883207fca8b9e8487c10c5f7ded0326b68060.bin" then Answer 200 (rest.blocks Map.! hashOfHeight rest 49) else answer
+      (heights, end) <- readHeightsAnswering rest (constantly (mainView rest)) other 4 (positionAt 48 "711534db73025121e68af6b8ad8bb5c2d0a4d16ef0d84c5aa81133b7ca46a7d6")
+      (heights, end) `shouldBe` ([48, 49], (positionAt 50 "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee", Stopped (Refused (HashDiffers (blockHash "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee")))))
+    it "stops at a block whose spent outputs are larger than its inputs can spend, before it reads them" $ do
+      -- Block 50 is its coinbase alone: 5 × (1 + 1) = 10 bytes at most.
+      -- The node sends 11
+      rest <- loadRestChain bitcoinRegtest
+      let large path answer = if path == "/rest/spenttxouts/5570e69f3f7afbee2c83b5f35ed883207fca8b9e8487c10c5f7ded0326b68060.bin" then Answer 200 (BS.replicate 11 0) else answer
+      (heights, end) <- readHeightsAnswering rest (constantly (mainView rest)) large 4 (positionAt 48 "711534db73025121e68af6b8ad8bb5c2d0a4d16ef0d84c5aa81133b7ca46a7d6")
+      (heights, end) `shouldBe` ([48, 49], (positionAt 50 "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee", Stopped (Failed (TooLarge 11))))
+  where
+    constantly = pure
+    positionAt height hash = Position {height, previous = blockHash hash}
+
+-- | The view of the node whose chain is the main chain up to block 204,
+-- then the stale blocks 205 to 207.
+staleView :: RestChain -> View
+staleView rest =
+  main
+    { heights =
+        V.take 205 main.heights
+          <> V.fromList (map blockHash ["214e9412afedca487ca33b656ca49fe4f875d6198a95318674c75ccbfbae2df3", "650bb2c1ca1c347387a2053edea94289026486b653906ec45d617e06ec087fd7", "2174c3e4fc530aca09585c66d6bcab56a7af9e0203a2811f4f6a1ba72e18b3d7"])
+    }
+  where
+    main = mainView rest
+
+-- | The heights of the blocks that a reading gives, and where and why it
+-- stops, from a node of this view that answers as recorded.
+readHeights :: RestChain -> IO View -> Int -> Position -> IO ([BlockHeight], (Position, End))
+readHeights rest view = readHeightsWith rest view (const (pure ()))
+
+-- | 'readHeights' with an action that runs after each answer, with its
+-- path.
+readHeightsWith :: RestChain -> IO View -> (BS.ByteString -> IO ()) -> Int -> Position -> IO ([BlockHeight], (Position, End))
+readHeightsWith rest view afterAnswer count start =
+  fmap (\(blocks, end) -> (map fst blocks, end)) $
+    readWith (\path -> do now <- view; let answer = nodeAnswer rest now path in answer <$ afterAnswer path) rest count start
+
+-- | 'readHeights' from a node that changes its answer to each path.
+readHeightsAnswering :: RestChain -> IO View -> (BS.ByteString -> Answer -> Answer) -> Int -> Position -> IO ([BlockHeight], (Position, End))
+readHeightsAnswering rest view change count start =
+  fmap (\(blocks, end) -> (map fst blocks, end)) $
+    readWith (\path -> change path . (\now -> nodeAnswer rest now path) <$> view) rest count start
+
+-- | Reads from a position with so many connections to a server, and keeps
+-- the facts of each block that it gives.
+readWith :: (BS.ByteString -> IO Answer) -> RestChain -> Int -> Position -> IO ([(BlockHeight, Facts)], (Position, End))
+readWith answers rest count start =
+  withServer answers $ \server ->
+    bracket (replicateM count (newConnection defaultSettings "127.0.0.1" server.port)) (mapM_ closeConnection) $ \connections -> do
+      given <- newIORef []
+      end <- readRange connections (addressKinds rest.fixture.network) start (\height block -> modifyIORef' given ((height, restFacts block) :))
+      (,end) . reverse <$> readIORef given
+
+-- | Reads the whole chain of a fixture with so many connections, and
+-- compares each block with the scan of the whole index.
+sameAsTheWholeIndex :: Fixture -> Int -> Expectation
+sameAsTheWholeIndex fixture count = do
+  rest <- loadRestChain fixture
+  asked <- take (length rest.chain) <$> loadAskedFrom fixture
+  (given, _) <- readWith (\path -> pure (nodeAnswer rest (mainView rest) path)) rest count firstPosition
+  given `shouldBe` zip [0 ..] (map (wholeFacts fixture . snd) asked)
+
+-- | What wallet mode needs of a block, in the records of the whole index.
+data Facts = Facts
+  { -- | the id of each transaction
+    ids :: [WholeId],
+    -- | each output with an address, with the number of its transaction
+    -- in the block and its position among the outputs of the block
+    fundings :: [FundingRecord],
+    outputCount :: Int,
+    amount :: Word64,
+    -- | the key and the amount of the output that each input spends
+    spent :: [SpentOutput],
+    -- | the outpoint of each input, by the first 8 bytes of the id and the
+    -- index, with the number of its transaction and its index in it
+    outpoints :: [(IdPrefix, Word32, Word32, Word16)]
+  }
+  deriving (Eq, Show)
+
+-- | The facts of a block as the whole index scans them from the block and
+-- undo files, with the transactions numbered from 0.
+wholeFacts :: Fixture -> Asked -> Facts
+wholeFacts fixture asked =
+  Facts
+    { ids = VS.toList scanned.records.wholeIds,
+      fundings = VS.toList scanned.records.fundings,
+      outputCount = scanned.records.totals.outputCount,
+      amount = scanned.records.totals.amount,
+      spent = scanned.spent,
+      outpoints = [(spend.txid, spend.output, spend.spender, spend.input) | spend <- VS.toList scanned.records.spends]
+    }
+  where
+    scanned = either error id (scanSummary (addressKinds fixture.network) recordGroupSize at asked.blockBytes (fromMaybe "" asked.undoRecord))
+    at =
+      BlockAt
+        { header = either error id (decode (BS.take 80 asked.blockBytes)),
+          block = Place 0 0 (BS.length asked.blockBytes),
+          undo = (\record -> Place 0 0 (BS.length record - 32)) <$> asked.undoRecord,
+          height = asked.blockHeight,
+          txCount = asked.expectedTxs,
+          firstTx = 0,
+          firstOutput = 0,
+          work = 0
+        }
+
+-- | The facts of a block read through REST, in the records of the whole
+-- index: the amount of an output with an address and tokens has the mark
+-- of the tokens there.
+restFacts :: CheckedBlock -> Facts
+restFacts block =
+  Facts
+    { ids = [WholeId (toShort (encode txid)) | txid <- txIds block],
+      fundings =
+        [ FundingRecord {key, tx = fromIntegral tx, position, amount = marked output.tokens output.value}
+        | (position, (tx, output)) <- zip [0 ..] [(tx, output) | tx <- [0 .. txCount block - 1], output <- VS.toList (outputsOf block tx)],
+          Just key <- [output.key]
+        ],
+      outputCount = VS.length block.outputs,
+      amount = sum [output.value | output <- VS.toList block.outputs],
+      spent = [SpentOutput {amount = if isJust input.spent.key then marked input.spent.tokens input.spent.value else input.spent.value, key = input.spent.key} | input <- VS.toList block.inputs],
+      outpoints =
+        [ (IdPrefix (toShort (BS.take 8 (encode outpoint.hash))), outpoint.index, fromIntegral tx, index)
+        | tx <- [1 .. txCount block - 1],
+          (index, input) <- zip [0 ..] (VS.toList (inputsOf block tx)),
+          let outpoint = outpointOf block input
+        ]
+    }

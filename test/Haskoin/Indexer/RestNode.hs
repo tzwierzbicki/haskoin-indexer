@@ -1,0 +1,233 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The REST interface of a node, served in the test process: it answers
+-- as Bitcoin Core or Bitcoin Cash Node answered for the chain of a regtest
+-- fixture, from the bytes of the fixture's blocks and the answers recorded
+-- in @test\/data\/rest@ (its README says how).
+--
+-- A test chooses what the node holds, a t'View' of its chain, and may
+-- change it between two requests, or make the node fail at a path: close
+-- the connection, cut an answer, or keep silent. The server is Warp, an
+-- HTTP server that shares no code with the client under test.
+module Haskoin.Indexer.RestNode
+  ( -- * The answers of the recorded nodes
+    RestChain (..),
+    loadRestChain,
+    hashOfHeight,
+    withoutSpent,
+
+    -- * What the node holds
+    View (..),
+    mainView,
+    nodeAnswer,
+
+    -- * The server
+    Answer (..),
+    Server (..),
+    withServer,
+    withNodeOf,
+  )
+where
+
+import Control.Concurrent (threadDelay)
+import Data.Aeson (FromJSON (..), Value, eitherDecodeFileStrict, object, withObject, (.:), (.=))
+import Data.Aeson qualified as Aeson
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as C
+import Data.ByteString.Lazy qualified as BL
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
+import Data.Serialize (encode)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding (decodeUtf8, encodeUtf8)
+import Data.Vector qualified as V
+import Haskoin.Block.Common (BlockHash, blockHashToHex)
+import Haskoin.Indexer.Hex (blockHash, hex, txHash)
+import Haskoin.Indexer.RegtestData
+import Haskoin.Transaction.Common (OutPoint (..), TxHash, txHashToHex)
+import Network.HTTP.Types (mkStatus)
+import Network.Wai (Response, rawPathInfo, responseLBS, responseRaw)
+import Network.Wai.Handler.Warp (defaultSettings, setOnOpen, testWithApplicationSettings)
+import Text.Read (readMaybe)
+
+-- | What the recorded node answered for the chain of a fixture.
+data RestChain = RestChain
+  { fixture :: Fixture,
+    -- | the main chain, from height 0
+    chain :: [NodeBlock],
+    -- | the stale blocks, as @stale.json@ has them
+    stale :: [NodeBlock],
+    -- | the bytes of every block of the block files
+    blocks :: Map BlockHash ByteString,
+    -- | the answer of @\/rest\/spenttxouts@ for each block of the main
+    -- chain and each stale block that the node connected
+    spent :: Map BlockHash ByteString,
+    -- | the chain info, as the node gave it
+    chainInfo :: Value,
+    -- | the outpoints of the recorded @\/rest\/getutxos@, and its answer
+    unspentAsked :: [OutPoint],
+    unspentAnswer :: ByteString
+  }
+
+-- | The recorded answers of @test\/data\/rest@.
+data Recorded = Recorded [Text] [(Text, Text)] Value [(Text, Int)] Text
+
+instance FromJSON Recorded where
+  parseJSON = withObject "recorded" $ \recorded -> do
+    staleSpent <- recorded .: "stale" >>= mapM (withObject "stale" (\one -> (,) <$> one .: "hash" <*> one .: "spent"))
+    samples <- recorded .: "samples"
+    unspent <- samples .: "getutxos"
+    Recorded
+      <$> recorded .: "chain"
+      <*> pure staleSpent
+      <*> samples .: "chaininfo"
+      <*> (unspent .: "outpoints" >>= mapM pair)
+      <*> unspent .: "answer"
+    where
+      pair value =
+        parseJSON value >>= \case
+          [txid, index] -> (,) <$> parseJSON txid <*> parseJSON index
+          _ -> fail "an outpoint is a pair"
+
+-- | The answers of the node of a fixture: Bitcoin Core for
+-- 'bitcoinRegtest', Bitcoin Cash Node for 'cashRegtest'.
+loadRestChain :: Fixture -> IO RestChain
+loadRestChain fixture = do
+  chain <- loadChainFrom fixture
+  stale <- loadStaleFrom fixture
+  blocks <- Map.mapKeys blockHash <$> loadBlocksFrom fixture
+  let file = if fixture.folder == bitcoinRegtest.folder then "test/data/rest/core-spent.json" else "test/data/rest/bchn-spent.json"
+  Recorded chainSpent staleSpent chainInfo outpoints answer <- either fail pure =<< eitherDecodeFileStrict file
+  pure
+    RestChain
+      { fixture,
+        chain,
+        stale,
+        blocks,
+        spent = Map.fromList ([(blockHash node.hash, hex one) | (node, one) <- zip chain chainSpent] <> [(blockHash hash, hex one) | (hash, one) <- staleSpent]),
+        chainInfo,
+        unspentAsked = [OutPoint {hash = txHash txid, index = fromIntegral index} | (txid, index) <- outpoints],
+        unspentAnswer = hex answer
+      }
+
+-- | The hash of the block of the main chain at a height.
+hashOfHeight :: RestChain -> Int -> BlockHash
+hashOfHeight rest height = blockHash (hashAt rest.chain height)
+
+-- | The answers of a node that does not have the spent outputs of a
+-- block.
+withoutSpent :: BlockHash -> RestChain -> RestChain
+withoutSpent hash rest = rest {spent = Map.delete hash rest.spent}
+
+-- | What the node holds: the hash of its block at each height, from 0, the
+-- height below which it deleted its blocks, and the transactions of its
+-- mempool.
+data View = View
+  { heights :: V.Vector BlockHash,
+    prunedBelow :: Maybe Int,
+    mempool :: Map TxHash ByteString
+  }
+
+-- | The main chain of the fixture, every block kept, an empty mempool.
+mainView :: RestChain -> View
+mainView rest = View {heights = V.fromList (map (blockHash . (.hash)) rest.chain), prunedBelow = Nothing, mempool = Map.empty}
+
+-- | What the server does for a request.
+data Answer
+  = -- | an answer, with its status and its body, and a @Content-Length@
+    Answer Int ByteString
+  | -- | this answer, then the end of the connection: the node closed it
+    -- while it waited for the next request
+    ClosingAfter Answer
+  | -- | the head of this answer and so many bytes of its body, then the
+    -- end of the connection
+    CutAfter Int Answer
+  | -- | the end of the connection, and no answer
+    Silent
+  | -- | no answer for 2 s
+    Stalled
+  deriving (Eq, Show)
+
+-- | What the node answers to a path, with the words of Bitcoin Core 32.1
+-- and Bitcoin Cash Node 29.2.0, which are the same: each is in
+-- @test\/data\/rest\/README.md@, but for the words of a pruned block, which
+-- are those of @rest.cpp@.
+nodeAnswer :: RestChain -> View -> ByteString -> Answer
+nodeAnswer rest view path
+  | path == "/rest/chaininfo.json" = Answer 200 (BL.toStrict (Aeson.encode info))
+  | Just height <- bin "/rest/blockhashbyheight/" >>= readMaybe . C.unpack =
+      maybe (Answer 404 "Block height out of range\r\n") (Answer 200 . encode) (view.heights V.!? height)
+  | Just hash <- hashIn "/rest/block/" = case Map.lookup hash rest.blocks of
+      _ | pruned hash -> words' (hexOf hash <> " not available (pruned data)")
+      Just bytes -> Answer 200 bytes
+      Nothing -> words' (hexOf hash <> " not found")
+  | Just hash <- hashIn "/rest/spenttxouts/" = maybe (words' (hexOf hash <> " undo not available")) (Answer 200) (Map.lookup hash rest.spent)
+  | Just hash <- hashIn "/rest/headers/1/" = Answer 200 (if inView hash then maybe "" (BS.take 80) (Map.lookup hash rest.blocks) else "")
+  | Just txid <- decodeUtf8 <$> bin "/rest/tx/" = maybe (words' (txid <> " not found")) (Answer 200) (Map.lookup (txHash txid) view.mempool)
+  | path == unspentPathOf rest = Answer 200 rest.unspentAnswer
+  | otherwise = Answer 404 ""
+  where
+    bin prefix = BS.stripPrefix prefix path >>= BS.stripSuffix ".bin"
+    hashIn prefix = blockHash . decodeUtf8 <$> bin prefix
+    hexOf = blockHashToHex
+    words' text = Answer 404 (C.pack (T.unpack text) <> "\r\n")
+    inView hash = isJust (V.elemIndex hash view.heights)
+    pruned hash = maybe False (\below -> maybe False (< below) (V.elemIndex hash view.heights)) view.prunedBelow
+    info =
+      object $
+        [ "chain" .= ("regtest" :: Text),
+          "blocks" .= (V.length view.heights - 1),
+          "bestblockhash" .= V.last view.heights,
+          "pruned" .= isJust view.prunedBelow
+        ]
+          <> maybe [] (\below -> ["pruneheight" .= below]) view.prunedBelow
+
+-- | The path of the recorded @\/rest\/getutxos@.
+unspentPathOf :: RestChain -> ByteString
+unspentPathOf rest = "/rest/getutxos" <> BS.concat ["/" <> encodeUtf8 (txHashToHex outpoint.hash) <> "-" <> C.pack (show outpoint.index) | outpoint <- rest.unspentAsked] <> ".bin"
+
+-- | A server that runs: its port, and the count of the connections that
+-- it took so far.
+data Server = Server
+  { port :: Int,
+    connections :: IO Int
+  }
+
+-- | Runs an action with a server that answers each path as told.
+withServer :: (ByteString -> IO Answer) -> (Server -> IO a) -> IO a
+withServer answerOf action = do
+  count <- newIORef (0 :: Int)
+  let settings = setOnOpen (\_ -> atomicModifyIORef' count (\n -> (n + 1, True))) defaultSettings
+  testWithApplicationSettings settings (pure application) $ \port -> action Server {port, connections = readIORef count}
+  where
+    application request respond = answerOf (rawPathInfo request) >>= respond . response
+    response :: Answer -> Response
+    response = \case
+      Answer status body -> responseLBS (mkStatus status "Status") [("Content-Type", "application/octet-stream"), ("Content-Length", C.pack (show (BS.length body)))] (BL.fromStrict body)
+      ClosingAfter answer -> raw (bytesOf answer)
+      CutAfter count answer -> raw (BS.take (headSize answer + count) (bytesOf answer))
+      Silent -> raw ""
+      Stalled -> responseRaw (\_ _ -> threadDelay 2000000) (responseLBS (mkStatus 500 "Raw") [] "")
+    -- Sends these bytes and ends the connection, as Warp does after a raw
+    -- answer
+    raw bytes = responseRaw (\_ send -> if BS.null bytes then pure () else send bytes) (responseLBS (mkStatus 500 "Raw") [] "")
+    bytesOf answer = headOf answer <> bodyOf answer
+    headSize = BS.length . headOf
+    headOf = \case
+      Answer status body -> "HTTP/1.1 " <> C.pack (show status) <> " Status\r\nContent-Type: application/octet-stream\r\nContent-Length: " <> C.pack (show (BS.length body)) <> "\r\n\r\n"
+      _ -> ""
+    bodyOf = \case
+      Answer _ body -> body
+      _ -> ""
+
+-- | Runs an action with a server that answers as the node of a chain with
+-- the view that it reads at each request: a test may change the view
+-- between two requests.
+withNodeOf :: RestChain -> IO View -> (Server -> IO a) -> IO a
+withNodeOf rest view = withServer (\path -> (\now -> nodeAnswer rest now path) <$> view)
