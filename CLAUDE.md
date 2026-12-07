@@ -138,7 +138,8 @@ Read a file before any work on what its line names.
 - `claude-notes/hw.md`: before a trial of `hw` against the indexer.
 - `claude-notes/managed.md`: before work on the node that the indexer
   runs, the modules of `Haskoin.Indexer.Managed`, the download of Bitcoin
-  Core or of Bitcoin Cash Node, or a trial of a start with no `--node`.
+  Core or of Bitcoin Cash Node, a trial of a start with no `--node`, or
+  a spec that runs the program itself.
 - `claude-notes/node.md`: before work on the RPC, the ZeroMQ channel, the
   mempool layer, `Follow.Node`, `/health`, publishing, the options of the
   program, or a run against a node.

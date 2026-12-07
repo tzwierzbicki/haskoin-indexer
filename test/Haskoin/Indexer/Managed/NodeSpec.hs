@@ -9,23 +9,20 @@
 -- the @PATH@ on regtest, when the machine has one.
 module Haskoin.Indexer.Managed.NodeSpec (spec) where
 
-import Control.Concurrent (threadDelay)
-import Control.Monad (unless)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.ByteString.Char8 qualified as C
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
 import Haskoin.Indexer.Managed.Node
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
+import Haskoin.Indexer.Programs (eventually, runsNode)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable)
 import System.FilePath ((</>))
 import System.Posix.Signals (sigKILL, signalProcess)
-import System.Posix.Types (ProcessID)
 import Test.Hspec
 
 spec :: Spec
@@ -77,10 +74,10 @@ runSpec = describe "the node of the indexer" $ do
       inside <- run $ \node -> do
         Just noted <- parseNodeFile <$> readFile (folder </> "indexer-node")
         noted.ports `shouldBe` nodePorts node
-        runs folder noted.pid
+        runsNode folder noted.pid
       inside `shouldBe` Right True
       Just noted <- parseNodeFile <$> readFile (folder </> "indexer-node")
-      runs folder noted.pid `shouldReturn` False
+      runsNode folder noted.pid `shouldReturn` False
       readIORef events `shouldReturn` [Starting folder, Stopping, Stopped]
   it "starts again on the ports of its last run" $
     withNode "test/data/managed/fake-node.sh" Ready $ \_ _ run -> do
@@ -101,7 +98,7 @@ runSpec = describe "the node of the indexer" $ do
         -- The node starts again after 5 seconds
         eventually 20 (elem Again <$> readIORef events)
         Just second <- parseNodeFile <$> readFile (folder </> "indexer-node")
-        (,) (second.pid /= first.pid, second.ports == first.ports) <$> runs folder second.pid
+        (,) (second.pid /= first.pid, second.ports == first.ports) <$> runsNode folder second.pid
       again `shouldBe` Right ((True, True), True)
       readIORef events `shouldReturn` [Starting folder, Ended Nothing 5, Again, Stopping, Stopped]
   it "ends the indexer when the program ends before it answers" $
@@ -139,17 +136,3 @@ withNode program ready check = withFolderOf [] $ \scratch -> do
       -- The watch of the node tells its events from a thread of its own
       tell event = atomicModifyIORef' events (\told -> (told <> [event], ()))
   check folder events (withManagedNode tell folder settings (const (pure ready)))
-
--- | Whether a process runs as a node on a folder.
-runs :: FilePath -> ProcessID -> IO Bool
-runs folder pid = do
-  there <- doesFileExist ("/proc" </> show pid </> "cmdline")
-  if there then runsOn folder <$> C.readFile ("/proc" </> show pid </> "cmdline") else pure False
-
--- | Waits for a condition, for so many seconds at most.
-eventually :: Int -> IO Bool -> IO ()
-eventually seconds condition = go (seconds * 10 :: Int)
-  where
-    go left = do
-      holds <- condition
-      unless (holds || left == 0) (threadDelay 100000 >> go (left - 1))

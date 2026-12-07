@@ -284,6 +284,11 @@ and the folder can be deleted, at the cost of one slow start. Each file
 ends with its SHA-256, and each is written into a new file that is then
 renamed.
 
+**The file `lock`** of the folder is not part of the index either: no
+manifest names it, and no step lists or deletes it. The program holds a
+lock on it while it runs, so that a second indexer does not use the
+folder ("One indexer on a folder").
+
 ## The three layers of an answer
 
 An answer joins three layers, oldest first:
@@ -2260,6 +2265,88 @@ that no block will hold. The indexer forgets the transaction at its
 next comparison, and agrees with the node's unspent outputs. The
 comparison with haskoin-store counts these answers apart (decision 4).
 
+## One indexer on a folder
+
+The program locks each folder that it writes in, and holds the lock
+while it uses the folder. The code is `Haskoin.Indexer.FolderLock`, and
+`app/Main.hs` takes the locks; the module header gives the details.
+
+### The problem
+
+Nothing stopped two processes of the indexer on one folder. With
+`--node`, a second start on the folder of a running index built or
+followed beside the first, and only a port in use could stop it. With a
+node of its own, a second start took the running node as its own ("A
+node that outlived the indexer"), so that two indexers shared one node,
+and the first that stopped stopped it for both. Two index folders whose
+nodes are in one folder (`--node-data`) shared that node too. And two
+first builds with one `--temp` deleted each other's files: a build puts
+the folders of its steps right in that folder, and deletes the folder of
+a step before it writes it again.
+
+### The design
+
+- **What is locked, and for how long.** The folder of the index, at once,
+  before anything reads it, for the life of the process. The data folder
+  of the node that the indexer runs, for the life of the process, with
+  the file `indexer-lock` beside `indexer-node`: before any question or
+  download when the folder is there, else after the questions of a first
+  start and before the node is started. A `--temp`
+  folder that is not the folder of the index, for the time of the first
+  build, which alone uses it. Not the folder of a node that the user
+  runs, in which the indexer writes nothing. A start that finds a lock
+  held ends with a line that names it, and changes nothing.
+- **The lock of the system.** `flock(LOCK_EX | LOCK_NB)` on a file of mode
+  0600. The system releases it when the process ends, however it ends:
+  after a `kill -9`, the next start takes it. So no file of a process
+  number, which a dead process leaves behind, and no lock file is ever
+  deleted: a start that deleted a file that another process holds would
+  lock a new file beside it. The descriptor is closed when the process
+  runs another program, and the node is started with every other
+  descriptor closed: a node that outlives a killed indexer holds no lock.
+- **Two places, both at every start.** Some filesystems cannot lock, such
+  as a network filesystem whose lock service does not answer. Each folder
+  has a lock file in itself and one in `~/.haskoin-indexer/locks`, and a
+  start tries both, the file of the home folder first. A lock held in
+  either refuses the start. A start that takes one of the two goes on,
+  and says on its standard error which one it took. A start that takes
+  neither is refused. A choice of one place at each start would let two
+  starts run whose lock services came and went between them. One case
+  stays open: a start that took only the file of the folder, its home
+  folder unable to lock, and a later start that takes only the file of
+  the home folder, its folder now unable to lock.
+- **What counts as "cannot lock".** Only the errors of `flock` that say
+  that the filesystem cannot lock: `ENOLCK`, `EOPNOTSUPP` and `ENOSYS`.
+  Any other failure of the file of the folder refuses the start, such as
+  `EACCES` on the file of another user, whose indexer may run there.
+- **The name in the home folder.** The device and the number of file of
+  the folder, in hex, and the name of the lock file of the folder: every
+  path to the folder, through a link or a bind mount, gives one name. The
+  file holds the path of the folder, for a person who looks.
+- **One machine.** The locks keep off a second indexer of this machine. A
+  folder of a network filesystem that two machines use is not protected.
+
+The library, the benchmarks and the tests take no lock: they use folders
+of their own, and the folders whose bytes the tests compare would hold
+one more file.
+
+Two behaviours of a start change with the locks: a start makes the
+folder of the index and its file `lock` before a check that may then
+refuse it, and the folder of the node that the indexer runs holds
+`indexer-lock`.
+
+### What was rejected
+
+- **The lock of a `Handle`** (`hTryLock` of base). On Linux it is a lock of
+  `fcntl` on the open file, which `flock(1)` does not see, and the
+  collector closes a `Handle` that nothing holds.
+- **A record lock of `fcntl`** (`setLock` of the package `unix`). It
+  belongs to the process, which a second lock of the same process does
+  not meet, and the system releases it when any descriptor of the file
+  closes in the process.
+- **A file of the process number.** A process that dies leaves it, and a
+  start must then guess whether the number is still its indexer.
+
 ## The node that the indexer runs
 
 By default the indexer runs its own node: of Bitcoin Core on the
@@ -2373,6 +2460,16 @@ folder is made canonical first, so that two spellings of one folder are
 one node. When the test fails for a node that does run, the second
 `bitcoind` finds the lock of the folder and ends, and the indexer ends
 with its line.
+
+**One indexer for a node.** The indexer locks the data folder of its node
+with the file `indexer-lock` before it looks for a node that runs there
+("One indexer on a folder"). Without it, two indexes whose nodes are in
+one folder took the same node, and the first indexer that stopped
+stopped the node of the other. A folder that is there is locked before
+any question or download: a second indexer is refused before it
+downloads a `bitcoind`. A folder that is not there is locked after the
+questions of a first start, which ask whether it exists, so that a
+start that ends at a question leaves no folder behind.
 
 **A node that ends.** At the start of the indexer, a node that ends
 before its RPC answers ends the indexer, with the last line of the node's
@@ -4459,6 +4556,7 @@ src/Haskoin/Indexer/
   Answers      the questions of the wallet, as values of haskoin-store-data
   Networks     pure: the facts of each network, its files, its node and the blocks that prove its chain
   Options      the command line of the program
+  FolderLock   input/output: one indexer at a time on a folder, by the lock of the system in two places
   Managed/     the node that the indexer runs
     Choice       pure: the node that the options ask for, the question before a first start
     Room         pure: the room on the drive that a network needs
@@ -4493,7 +4591,13 @@ src/Haskoin/Indexer/
     AddressText  pure: the text of an address in Base58 or Bech32, without haskoin-core's slow path
     Gate         input/output: the questions admitted and the turns of those that run, in order of arrival
     Application  the application of WAI: turns, bodies, encoding, failures to the log
-app/           the program: the node that it runs, the first build with its progress, the follower, the server
+  Wallet/      wallet mode
+    Mode/
+      File       pure: the mode file, its fields, its frame and its refusals
+      Start      pure: the mode of a start, or why it is refused
+      Folder     input/output: the mode file read and written, one change at a time, the test of hard links
+      Question   pure: the question before the first sync
+app/           the program: the locks of its folders, the node that it runs, the first build with its progress, the follower, the server
 cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache and from it only
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 vendor/        packages of Hackage with a fix that no release has yet, linked by stack.yaml: recv
@@ -5203,11 +5307,31 @@ afterwards.
 
 ## Wallet mode
 
-In wallet mode the indexer follows the accounts of one wallet, instead
-of every address of the chain: it watches the addresses of each account
-in the blocks, and keeps only their history. Wallet mode is being built,
-and nothing of it runs in the program yet. This section says what is
-written.
+Wallet mode is the second mode of the indexer, for a user who wants the
+answers for the accounts of a wallet, and not the room of the whole
+index. It follows only those accounts, keeps the whole history of each,
+and lets its node delete each block once it has read it. The whole index
+stays the mode of a start that asks for nothing, as before.
+
+The two modes never share a folder. A wallet index has no manifest, and
+a start that took its folder for an empty one would build a whole index
+in it. So a folder of wallet mode holds a mode file, `wallet`, and a
+start reads it right after it has locked the folder, before it chooses a
+node: the node of the whole index keeps every block, and a node of
+wallet mode deletes them (`Haskoin.Indexer.Wallet.Mode.Start`). The
+first build looks for the file too, before it reads or writes anything,
+for the callers other than the program. This version has no option of
+wallet mode yet, and refuses a folder that holds a mode file.
+
+The first start of wallet mode asks before its first sync, as the first
+start of the node of the indexer asks before it runs one: it lists the
+accounts, by their type and their origin, says that an account with
+transactions added later costs a new read of the whole chain, and, on a
+node of the user's with `prune=1`, that the indexer deletes the blocks
+that the node keeps (`Haskoin.Indexer.Wallet.Mode.Question`). A new
+first sync beside the index that answers links the files that it shares
+with it, so the first start also tests that the filesystem of the folder
+makes hard links, and is refused when it does not.
 
 ### Descriptors
 
@@ -5285,6 +5409,58 @@ chain, derive on several cores with the same code: 4 chains take 2.7 s
 on 4 cores instead of 8.1 s on one. A cheaper derivation would need a
 second one beside haskoin-core's, which could differ from it.
 
+### The mode file
+
+The file `wallet` of the folder of a wallet index says that the folder
+is one, and holds every state of the index that a start must know: its
+network, the width of its fingerprints, the generation that answers,
+and, during a new first sync beside it, the generation that the sync
+builds, the node that it reads, and the flags that the indexer set on
+its nodes. A start reads them in one place, before it starts a node. The
+code is `Haskoin.Indexer.Wallet.Mode.File`, whose header lists each field,
+its values and what its absence means. An example, during a new first
+sync:
+
+```
+haskoin-indexer-wallet 1
+network btc
+width 56
+live wallet-7
+new wallet-8
+reads second
+hold on
+end
+```
+
+- **Text, as the manifest.** A first line with the name of the format and
+  its version, one field on each line, a name and a value with one space
+  between them, and a last line `end`. Without the last line, a file cut
+  at the end of a line would read as a file with fewer fields, which may
+  drop a sync that runs or a node that the indexer turned off.
+- **Refused, never taken for no file.** A file that this version cannot
+  read whole is refused, with its reason: a field that it does not know,
+  a value outside the set of its field, a field twice, a line of another
+  form, a missing field that is required. Taken for no file, it would let
+  a start build a whole index in the folder, or a new wallet index over
+  the old one. A version that adds a field gives its absence the meaning
+  of the state before it: a newer program reads an older file as it is.
+- **Only the fields that it acts on.** A start acts on the fields of one
+  list, `actedOn`: `network`, `width` and `live` in this version. A file
+  that holds another field that the parser knows, which a later version
+  writes, is refused as made by a newer version: a program that read
+  `hold` and did not act on it would prune the node behind a sync. A
+  later step adds the field that it acts on to the list, in the change
+  that acts on it.
+- **One write at a time.** Two threads may change the file: the one of
+  the index that answers, and the one of a new first sync. Each change
+  takes the fields as the last change left them, under a lock in memory,
+  runs again the check that it depends on, changes its own fields, and
+  writes the whole file under another name, synced, then renamed
+  (`Haskoin.Indexer.Wallet.Mode.Folder`).
+- **Not the frame of a marker.** A marker of the first build is binary
+  after its first line, and a marker that does not decode counts as no
+  marker, which is right for a step that can run again, and wrong here.
+
 ## Build order
 
 1. **Read the node's files and scan.** Chain map, block and undo readers,
@@ -5351,6 +5527,11 @@ second one beside haskoin-core's, which could differ from it.
    regtest, against haskoin-store too, and are measured on mainnet and
    on testnet4 ("The cost of each question", "Against haskoin-store").
    This step is complete.
+9. **Wallet mode** ("Wallet mode"). Its first part is written: the locks
+   of the folders, which serve both modes ("One indexer on a folder"),
+   the mode file, the decisions of a start, and the text of the question
+   before the first sync. The program refuses a folder of wallet mode,
+   and has no option of it yet.
 
 ## Why these choices
 

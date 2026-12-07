@@ -30,7 +30,7 @@ import Haskoin.Indexer.Node.BlocksFolder (SurveyError (..))
 import Haskoin.Indexer.Node.ChainMap (MapError (..))
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestIndex (fileDigests, sameBytes)
-import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile)
+import System.Directory (createDirectory, doesDirectoryExist, doesFileExist, listDirectory, removeFile)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -103,6 +103,15 @@ indexSpec = describe "firstBuild" $ do
       (result, events) <- wholeBuild (buildSettings out) blocksFolder
       (either describeBuildFailure (const "built") result, milestones events)
         `shouldBe` ("The manifest of the index is refused: the index is in version 2 of the format of its files, and this indexer reads version 1 only. Build the index again.", [])
+  it "refuses a folder that holds the mode file of wallet mode, and writes nothing in it or in the build folder" $
+    withFolderOf [] $ \out -> do
+      let index = out </> "index"
+      createDirectory index
+      BS.writeFile (index </> "wallet") "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nend\n"
+      (result, events) <- wholeBuild (buildSettings out) blocksFolder
+      (either describeBuildFailure (const "built") result, length events)
+        `shouldBe` ("The folder " <> index <> " holds a wallet index, and the whole index is never built in it. Give another folder.", 0)
+      writtenFiles out `shouldReturn` [("index/wallet", "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nend\n")]
   it "writes the same index into the folder of the index as its build folder" $
     withFolderOf [] $ \out -> do
       (result, _) <- wholeBuild (buildSettings out) {folders = ScanFolders out out} blocksFolder

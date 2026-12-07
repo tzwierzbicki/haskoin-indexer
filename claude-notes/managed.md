@@ -11,6 +11,10 @@ tried are in `architecture.md`, "The node that the indexer runs".
   fake-node.sh` in the place of `bitcoind`: `withNode` of
   `Managed/NodeSpec`. One case needs a `bitcoind` on the `PATH`, and is
   pending without one.
+- A spec that runs the program itself: `builtIndexer` and `startIndexer`
+  of `test/Haskoin/Indexer/Programs.hs`. With `--bitcoind` of
+  `fake-node.sh` it waits for an RPC that never answers, its locks held,
+  until SIGTERM: `withRunning` of `FolderLockSpec`.
 - A program that ends at once still runs at the first look of
   `withManagedNode`: a case on such a program gives the readiness
   `Silent`, as a dead RPC does, never `Ready`.

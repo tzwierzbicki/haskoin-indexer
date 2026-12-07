@@ -466,12 +466,13 @@ The node keeps its files in the folder `node` of the index:
 `~/.haskoin-indexer/NAME/node`, or `DIR/node` with `--dir DIR`.
 `--node-data DIR` gives another folder, such as one on a larger drive.
 The folder is a data folder of Bitcoin Core or of Bitcoin Cash Node,
-with two files of the indexer:
+with three files of the indexer:
 
 | File | What it holds |
 |---|---|
 | `indexer-node` | The process of the node and its two ports, in three lines: `pid 4242`, `rpc 40797`, `sequence 47611`. The third is the port of the notifications, with that name on both chains |
 | `indexer-bitcoind.err` | What the node wrote on its standard error at its last start: why it did not start |
+| `indexer-lock` | Nothing: the indexer that runs the node holds a lock on it, so that a second indexer does not take the node ("One indexer on a folder") |
 | `debug.log`, or `testnet4/debug.log`, `regtest/debug.log` | The log of the node |
 
 ### Its settings
@@ -1124,6 +1125,45 @@ of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
 transaction took 0.06 to 0.07 ms when the system had its files in
 memory, and 1.5 to 1.7 ms when it read them from the drive.
 
+### One indexer on a folder
+
+A start locks the folder of its index, so that a second indexer of this
+machine cannot use it at the same time. A second start on the folder is
+refused, and changes nothing there:
+
+```console
+$ haskoin-indexer --net btcreg --node node --dir index
+Another indexer runs on this folder.
+```
+
+The indexer also locks the data folder of the node that it runs, so that
+two indexers never share one node, and a `--temp` folder that is not the
+folder of the index, for the time of the first build: two builds in one
+folder delete each other's files. It does not lock the folder of a node
+that you run, in which it writes nothing.
+
+Each folder has two lock files, and a start takes both: the file `lock`
+in the folder, or `indexer-lock` in the folder of a node, and a file of
+`~/.haskoin-indexer/locks`. The name of the second comes from the device
+and the number of the folder on its filesystem, so that every path to
+the folder gives the same lock, and the file holds the path of the
+folder. When the filesystem of the folder cannot lock, such as a network
+filesystem whose lock service does not answer, the start takes the
+second file only, and says so on its standard error. When it can take
+neither, it does not start.
+
+The system releases the locks when the program ends, however it ends:
+after a `kill -9`, the next start takes them, and the node that still
+runs ("Its stop, and what happens when it ends"). The node holds no
+lock. The indexer never deletes a lock file: a `--temp` folder keeps its
+file `lock` after the build, and so stays. A start makes the folder of
+the index and its file `lock` before anything else, also when it then
+stops for another reason.
+
+The locks keep off a second indexer of this machine only. A folder of a
+network filesystem that two machines use is not protected: give each
+machine a folder of its own.
+
 ## Options
 
 | Option | Default | What it gives |
@@ -1133,7 +1173,7 @@ memory, and 1.5 to 1.7 ms when it read them from the drive.
 | `--node-data DIR` | the folder `node` of the index | The data folder of the node that the indexer runs: 910 GB for mainnet of Bitcoin, and 254 GB for that of Bitcoin Cash, in December 2026 |
 | `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs: Bitcoin Core on Bitcoin, and Bitcoin Cash Node on Bitcoin Cash. The program of the other chain ends the indexer |
 | `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 152 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it. Each network has a folder of its own by default. A start refuses an index that was built from the files of another node or of another network, and leaves it as it is ("Messages") |
-| `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
+| `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index. One build at a time uses a folder: "One indexer on a folder" |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
 | `--build-memory SIZE` | half of the memory available | The memory that the first build may use: bytes, or MiB and GiB with `M` and `G`, such as `8G` |
@@ -1298,6 +1338,11 @@ It prints these on its standard error, and ends with the exit code 1:
 
 | Line | Why |
 |---|---|
+| `Another indexer runs on this folder.` | Another indexer of this machine runs on the folder of the index: "One indexer on a folder" |
+| `Another indexer runs the node in DIR: two indexers cannot share one node. Give this one another folder for its node with --node-data, or stop the other.` | Another indexer runs its node in the data folder of the node of this one |
+| `Another indexer uses the folder DIR, as its index or for the temporary files of its first build, and two first builds in one folder delete each other's files. Give this one another folder with --temp, or start it when the other build is done.` | The folder of `--temp` is in use |
+| `The indexer cannot use PATH, which keeps a second indexer off the folder DIR: WHY.` | The lock file of a folder cannot be made or opened, such as a file `lock` of another user, or a folder that cannot be made |
+| `The indexer cannot lock the folder DIR: WHY. Nor can it lock PATH in its place: WHY. It does not start without a lock, which keeps a second indexer of this machine off the folder.` | Neither the filesystem of the folder nor the home folder can lock |
 | `No block files in BLOCKS: give the data folder of a Bitcoin Core node of NET with --node.`, `… of a Bitcoin Cash Node node of NET with --node.` | No `blk*.dat` in the folder of the block files |
 | `The bitcoind of --bitcoind, PATH, is PROGRAM VERSION, and --net NET is CHAIN: give the bitcoind of PROGRAM, or leave the option out, and the indexer finds or downloads one.` | `--bitcoind` names the program of the other chain ("What a start does") |
 | `The node at URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: give the data folder and the RPC of a node that runs Bitcoin Core.` | The node names itself Bitcoin Cash Node ("The version") |
@@ -1330,11 +1375,13 @@ It prints these on its standard error, and ends with the exit code 1:
 | `Cannot follow the chain: WHY` | The follower cannot go on, at the start or while it serves; the server stops first |
 | `Cannot serve on ADDRESS:PORT: WHY.` | The address or the port cannot be used |
 
-It writes this line on its standard error, at its start and while it
+It writes these lines on its standard error, at its start and while it
 serves, but goes on:
 
 | Line | When |
 |---|---|
+| `The filesystem of DIR cannot lock: WHY. The indexer locks PATH in its place, which keeps a second indexer of this machine off the folder, and not one of another machine.` | The folder is on a filesystem that cannot lock: the indexer locks a file of `~/.haskoin-indexer/locks` only ("One indexer on a folder") |
+| `The indexer cannot lock PATH: WHY. It locks the folder DIR by its own lock file only, which keeps a second indexer of this machine off the folder while that filesystem can lock.` | The home folder cannot hold the lock files |
 | `The node is Bitcoin Core VERSION, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read.` | The node is another release than 32.1 ("The version"). Once for each version that the node gives |
 | `The node names itself AGENT, which is not Bitcoin Core, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another node can write its block and undo files in other formats: the index could be wrong, or the indexer could stop on files that it cannot read.` | The user agent of the node has another name than `Satoshi`, or a second part, such as `/Satoshi:32.1.0/Knots:20251110/`: Bitcoin Core gives one part, such as `/Satoshi:32.1.0/` |
 | `The node is Bitcoin Cash Node VERSION, and the indexer is checked against Bitcoin Cash Node 29.2 only. …`, `The node names itself AGENT, which is not Bitcoin Cash Node, …` | The same on Bitcoin Cash: Bitcoin Cash Node gives `/Bitcoin Cash Node:29.2.0/`, and may add a comment in parentheses |

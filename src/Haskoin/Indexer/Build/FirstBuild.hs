@@ -63,6 +63,11 @@
 -- * a manifest of another version of the format of the index: a
 --   t'BuildFailure' that asks the user to build the index again. The
 --   build does not write over an index that the user did not delete.
+-- * the mode file of wallet mode ("Haskoin.Indexer.Wallet.Mode.File"): a
+--   t'BuildFailure', and nothing else read or written. A wallet index
+--   has no manifest, and a build would take its folder for an empty one.
+--   The program refuses such a folder before it starts a node; this
+--   check is for the other callers, such as the benchmarks.
 -- * a marker of step 2 whose chain is in the node's files: the chain of
 --   that marker, and the first step that has no marker for its tip.
 -- * no marker of step 2, and the tip that a start before wrote
@@ -151,7 +156,8 @@ import Haskoin.Indexer.Node.ChainMap (BlockTree, ChainBlock (..), ChainMap, Link
 import Haskoin.Indexer.Node.Splits (ChainMismatch, chainMismatch, describeMismatch)
 import Haskoin.Indexer.Scan.BuildRecord (TxPlace, UndoGroup, WholeId)
 import Haskoin.Indexer.Scan.Plan (filesOfChain)
-import System.Directory (createDirectoryIfMissing, removeDirectory, removePathForcibly)
+import Haskoin.Indexer.Wallet.Mode.File (modeFilePath)
+import System.Directory (createDirectoryIfMissing, doesPathExist, removeDirectory, removePathForcibly)
 import System.FilePath (equalFilePath, takeFileName, (</>))
 import Text.Printf (printf)
 
@@ -270,6 +276,9 @@ data BuildFailure
   | -- | The index has a manifest of another version of the format, with
     -- the reason: the build does not write over it.
     OtherVersion !String
+  | -- | The folder of the index holds the mode file of wallet mode: the
+    -- folder.
+    WalletFolder !FilePath
   deriving (Eq, Show)
 
 -- | A failure as a message for the user of the indexer: the message of
@@ -287,6 +296,7 @@ describeBuildFailure = \case
   AddressesFailed failure -> Addresses.describeAddressesFailure failure
   IndexDiffers what -> "The files of the index are not what the steps of the build left: " <> what
   OtherVersion why -> "The manifest of the index is refused: " <> why
+  WalletFolder folder -> "The folder " <> folder <> " holds a wallet index, and the whole index is never built in it. Give another folder."
 
 -- | The file of the build folder that names the tip of the chain of a
 -- build that has no marker of step 2 yet: the 32 bytes of its hash.
@@ -296,7 +306,15 @@ tipFile folders = folders.build </> "tip"
 -- | The first build: see the head of the module. The action is called
 -- with each t'Event', by one thread at a time.
 firstBuild :: Settings -> BlocksFolder -> (Event -> IO ()) -> IO (Either BuildFailure Manifest)
-firstBuild settings node tell = do
+firstBuild settings node tell =
+  -- One look, before anything is read or written
+  doesPathExist (modeFilePath settings.folders.index) >>= \case
+    True -> pure (Left (WalletFolder settings.folders.index))
+    False -> buildIndex settings node tell
+
+-- | 'firstBuild' in a folder that holds no mode file of wallet mode.
+buildIndex :: Settings -> BlocksFolder -> (Event -> IO ()) -> IO (Either BuildFailure Manifest)
+buildIndex settings node tell = do
   (result, time) <-
     timed $
       readDecoded known (manifestPath settings.folders.index) >>= \case

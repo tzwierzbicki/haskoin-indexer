@@ -321,3 +321,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   seconds, and says when the node's release nears or passes its date of
   expiry. On testnet4, an index built up to block 335,501 holds the
   474,996 unspent outputs and the total amount that the node gives.
+- One indexer at a time on a folder of this machine: a start locks the
+  folder of its index, the data folder of the node that it runs, and a
+  `--temp` folder that is not the folder of the index for the time of
+  the first build. A second start on one of them is refused, with a line
+  that names it, and changes nothing: two indexers no longer share one
+  node, and two first builds no longer delete each other's temporary
+  files. The locks are those of the system, in the folder and in
+  `~/.haskoin-indexer/locks`, so that a folder on a filesystem that
+  cannot lock is still locked, and the system releases them when the
+  program ends, even after `kill -9`.

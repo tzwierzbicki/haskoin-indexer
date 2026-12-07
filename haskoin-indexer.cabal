@@ -126,6 +126,7 @@ library
       Haskoin.Indexer.Files.Txs
       Haskoin.Indexer.Files.UndoGroups
       Haskoin.Indexer.Files.Vlq
+      Haskoin.Indexer.FolderLock
       Haskoin.Indexer.Follow
       Haskoin.Indexer.Follow.Chain
       Haskoin.Indexer.Follow.Fold
@@ -195,6 +196,10 @@ library
       Haskoin.Indexer.Wallet.Descriptor.Refusal
       Haskoin.Indexer.Wallet.Export
       Haskoin.Indexer.Wallet.Input
+      Haskoin.Indexer.Wallet.Mode.File
+      Haskoin.Indexer.Wallet.Mode.Folder
+      Haskoin.Indexer.Wallet.Mode.Question
+      Haskoin.Indexer.Wallet.Mode.Start
       Haskoin.Indexer.Web.AddressText
       Haskoin.Indexer.Web.Answers
       Haskoin.Indexer.Web.Application
@@ -348,6 +353,7 @@ test-suite spec
       Haskoin.Indexer.Files.TxsSpec
       Haskoin.Indexer.Files.UndoGroupsSpec
       Haskoin.Indexer.Files.VlqSpec
+      Haskoin.Indexer.FolderLockSpec
       Haskoin.Indexer.Follow.FoldSpec
       Haskoin.Indexer.Follow.JoinSpec
       Haskoin.Indexer.Follow.LoopSpec
@@ -378,6 +384,7 @@ test-suite spec
       Haskoin.Indexer.Managed.RoomSpec
       Haskoin.Indexer.Managed.SyncSpec
       Haskoin.Indexer.MempoolTxs
+      Haskoin.Indexer.ModeFiles
       Haskoin.Indexer.NetworksSpec
       Haskoin.Indexer.Node.BlockFilesSpec
       Haskoin.Indexer.Node.BlocksFolderSpec
@@ -393,6 +400,7 @@ test-suite spec
       Haskoin.Indexer.Node.VersionSpec
       Haskoin.Indexer.Node.ZmqSpec
       Haskoin.Indexer.OptionsSpec
+      Haskoin.Indexer.Programs
       Haskoin.Indexer.RegtestAddresses
       Haskoin.Indexer.RegtestAnswers
       Haskoin.Indexer.RegtestData
@@ -423,6 +431,10 @@ test-suite spec
       Haskoin.Indexer.Wallet.DescriptorSpec
       Haskoin.Indexer.Wallet.ExportSpec
       Haskoin.Indexer.Wallet.InputSpec
+      Haskoin.Indexer.Wallet.Mode.FileSpec
+      Haskoin.Indexer.Wallet.Mode.FolderSpec
+      Haskoin.Indexer.Wallet.Mode.QuestionSpec
+      Haskoin.Indexer.Wallet.Mode.StartSpec
       Haskoin.Indexer.Wallet.TestKeys
       Haskoin.Indexer.Web.AddressTextSpec
       Haskoin.Indexer.Web.CompressSpec

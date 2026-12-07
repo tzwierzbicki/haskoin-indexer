@@ -105,6 +105,7 @@ import Haskoin.Indexer.Files.Manifest (manifestPath)
 import Haskoin.Indexer.Follow (FollowFailure (..), Follower, describeFollowFailure, followSettings, withFollower, withLayers)
 import Haskoin.Indexer.Follow.Loop (followLoop)
 import Haskoin.Indexer.Follow.Node (RunBy (..), newNode, withNodeTiming)
+import Haskoin.Indexer.FolderLock (Guarded (..), Locked, aloneOf, describeAlone, describeLockRefusal, lockFolder, releaseFolder, sameFolder)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Build.Drive (freeBytes)
 import Haskoin.Indexer.Managed.Answer (saysYes, saysYesOrNothing)
@@ -134,6 +135,8 @@ import Haskoin.Network.Data (Network (..))
 import Network.HTTP.Client.TLS (newTlsManager)
 import Network.Wai.Handler.Warp qualified as Warp
 import Haskoin.Indexer.Options (Options (..), blocksPath, buildCoresOn, cookiePath, readOptions, rpcAddressOf, serverCoresOn)
+import Haskoin.Indexer.Wallet.Mode.Folder (readHolds)
+import Haskoin.Indexer.Wallet.Mode.Start (askedOf, refusalBeforeWalletMode, startOf)
 import Paths_haskoin_indexer (version)
 import Progress (eventLine, progressLine)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getHomeDirectory, listDirectory, makeAbsolute)
@@ -153,7 +156,13 @@ main = do
   options <- readOptions
   home <- getHomeDirectory
   choice <- either failWith pure (nodeChoice options)
-  let index = fromMaybe (home </> ".haskoin-indexer" </> options.network.name) options.index
+  let index = fromMaybe (indexerHome home </> options.network.name) options.index
+  -- Before anything else uses the folder. The lock lasts until the
+  -- process ends: nothing closes its descriptors.
+  _ <- holdLock home IndexFolder index
+  -- Before the node is chosen: the node of the whole index keeps every
+  -- block
+  wholeIndexOnly options index
   logLock <- newMVar ()
   -- A signal stops the build where it is, and the server when it serves.
   -- What it does changes once the server runs. Only the first signal
@@ -168,7 +177,7 @@ main = do
     TheirNode folder -> do
       rpcAddress <- either failWith pure (rpcAddressOf options)
       rpc <- newRpc rpcAddress (cookiePath options.network folder)
-      run options logLock folder index rpc rpcAddress RunByUser onSignal
+      run options logLock home folder index rpc rpcAddress RunByUser onSignal
     OwnNode -> ownNode options logLock home index onSignal
   case stopped of
     Left UserInterrupt -> putStrLn "Stopped."
@@ -176,14 +185,15 @@ main = do
     Right () -> putStrLn "Stopped."
 
 -- | Builds the index if it is not there, then serves it, beside a node
--- that runs: its data folder, its RPC, where the RPC is and who runs the
--- node. Returns when a signal stopped the server.
-run :: Options -> MVar () -> FilePath -> FilePath -> Rpc -> RpcAddress -> RunBy -> (IO () -> IO ()) -> IO ()
-run options logLock folder index rpc rpcAddress runBy onSignal = do
+-- that runs: the home folder, the data folder of the node, its RPC, where
+-- the RPC is and who runs the node. Returns when a signal stopped the
+-- server.
+run :: Options -> MVar () -> FilePath -> FilePath -> FilePath -> Rpc -> RpcAddress -> RunBy -> (IO () -> IO ()) -> IO ()
+run options logLock home folder index rpc rpcAddress runBy onSignal = do
   let node = blocksPath options.network folder
       described = describeRpcAddress rpcAddress
   started <- startVersion options.network described rpc
-  build options node index
+  build options home node index
   serve options logLock node index (Linking rpc described started runBy) onSignal
 
 -- | Runs a node of the indexer, and the indexer beside it: see the head
@@ -196,7 +206,7 @@ ownNode options logLock home index onSignal = do
   folder <- dropTrailingPathSeparator <$> canonicalizePath (fromMaybe (index </> "node") options.nodeData)
   let network = options.network
       download = downloadOf (factsOf network).client
-      kept = ownBitcoind (home </> ".haskoin-indexer") download
+      kept = ownBitcoind (indexerHome home) download
   -- What each bitcoind is, before a question: one of the other chain is
   -- no sign of a node of the network, and does not run
   given <- forM options.bitcoind $ findGiven >=> either (\path -> failWith ("The option --bitcoind names no program that this user can run: " <> path <> ".")) pure
@@ -205,6 +215,11 @@ ownNode options logLock home index onSignal = do
   (passed, chosen) <- either failWith pure (choose network given onPath downloaded)
   files <- filesOf network (home </> ".bitcoin")
   facts <- Facts <$> doesDirectoryExist folder <*> pure files <*> pure (programSign network =<< onPath) <*> hIsTerminalDevice stdin
+  -- A folder that is there may hold the node of another indexer: locked
+  -- before a question or a download. One that is not there is locked
+  -- after the questions, which ask whether it is there, so that a start
+  -- that stops at one leaves no folder behind
+  early <- if facts.started then Just <$> holdLock home NodeFolder folder else pure Nothing
   case firstStart options facts of
     Start -> pure ()
     CannotAsk sign -> failWith (cannotAsk network sign)
@@ -228,6 +243,8 @@ ownNode options logLock home index onSignal = do
             rpc <- newRpc (address ports) (cookiePath network folder)
             rpc <$ writeIORef linked (Just rpc)
       settings ports = NodeSettings {binary = program, folder, network, ports}
+  -- Before the node is found or started
+  _ <- maybe (holdLock home NodeFolder folder) pure early
   ran <- withManagedNode (tellNode logLock) folder settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
     rpc <- rpcOf (nodePorts node)
     built <- doesFileExist (manifestPath index)
@@ -241,8 +258,31 @@ ownNode options logLock home index onSignal = do
       -- The node stops before the program ends, as on any failure here
       (waited, state) <- maybe (failWith expiredAtFirstStart) pure =<< awaitChain network rpc tell
       when waited (putStrLn ("The node has the chain: blocks 0 to " <> show state.blocks <> "."))
-    run options logLock folder index rpc (address (nodePorts node)) RunByIndexer onSignal
+    run options logLock home folder index rpc (address (nodePorts node)) RunByIndexer onSignal
   either (failWith . describeStartFailure) pure ran
+
+-- | The folder of the indexer in the home folder, given the home folder:
+-- the default folders of the indexes, the program bitcoind that the
+-- indexer downloads, and the locks of "Haskoin.Indexer.FolderLock".
+indexerHome :: FilePath -> FilePath
+indexerHome home = home </> ".haskoin-indexer"
+
+-- | Locks a folder for this process, given the home folder, or ends the
+-- program with the reason ("Haskoin.Indexer.FolderLock"). The log says
+-- when the lock is in one place only.
+holdLock :: FilePath -> Guarded -> FilePath -> IO Locked
+holdLock home guarded folder =
+  lockFolder (indexerHome home </> "locks") guarded folder >>= \case
+    Left why -> failWith (describeLockRefusal guarded folder why)
+    Right locked -> locked <$ mapM_ (hPutStrLn stderr . describeAlone folder) (aloneOf locked)
+
+-- | Ends the program unless the folder of the index is one of the whole
+-- index, or none yet: the program has no option of wallet mode yet
+-- ("Haskoin.Indexer.Wallet.Mode.Start").
+wholeIndexOnly :: Options -> FilePath -> IO ()
+wholeIndexOnly options index = do
+  holds <- readHolds index
+  mapM_ failWith (refusalBeforeWalletMode index (startOf holds (askedOf options)))
 
 -- | Writes the line of an event of the node: on the standard output for
 -- what a start and a stop do, and in the log for what happens to the
@@ -329,12 +369,14 @@ startVersion network address rpc =
     _ -> pure Nothing
 
 -- | Builds the index when it has no manifest, and tidies the temporary
--- files of a build that ended otherwise. It first refuses a folder
--- without block files, or with the files of another network: before it
--- writes in the folder of the index, which may hold the index of that
--- network.
-build :: Options -> FilePath -> FilePath -> IO ()
-build options node index = do
+-- files of a build that ended otherwise, given the home folder. It first
+-- refuses a folder without block files, or with the files of another
+-- network: before it writes in the folder of the index, which may hold
+-- the index of that network. A folder of temporary files that is not the
+-- folder of the index is locked for the time of the build, which alone
+-- uses it.
+build :: Options -> FilePath -> FilePath -> FilePath -> IO ()
+build options home node index = do
   blocks <- hasBlockFiles node
   unless blocks $ failWith ("No block files in " <> node <> ": give the data folder of a " <> (factsOf options.network).client.name <> " node of " <> options.network.name <> " with --node.")
   folder <- openBlocksFolder options.network node
@@ -343,6 +385,8 @@ build options node index = do
   let temporary = maybe index id options.temporary
   createDirectoryIfMissing True index
   createDirectoryIfMissing True temporary
+  apart <- maybe (pure False) (fmap not . sameFolder index) options.temporary
+  temporaryLock <- if apart then Just <$> holdLock home TemporaryFolder temporary else pure Nothing
   unless built $ do
     putStrLn ("Building the index in " <> index <> " from the block files in " <> node <> ".")
     putStrLn "This takes a while. If the program stops, the next start goes on from the last step done."
@@ -358,6 +402,7 @@ build options node index = do
           unless quiet (mapM_ said (progressLine step done total))
         event -> mapM_ said (eventLine event)
   firstBuild settings folder tell >>= either (failWith . ("The build stopped: " <>) . describeBuildFailure) (const (pure ()))
+  mapM_ releaseFolder temporaryLock
 
 -- | The seconds after a line of the build before the next line that
 -- says how far a step is.
