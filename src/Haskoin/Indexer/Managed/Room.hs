@@ -14,7 +14,8 @@
 --
 -- == The problem
 --
--- A node of mainnet downloads 900 GB over hours or days. On a drive that
+-- A node of mainnet downloads 900 GB over hours or days on Bitcoin, and
+-- 250 GB on Bitcoin Cash. On a drive that
 -- is too small, it stops when the drive is full, and the user has
 -- waited for nothing. The first build then needs room of its own.
 --
@@ -41,11 +42,9 @@ import Haskoin.Indexer.Networks (Need (..), NetworkFacts (..), OwnNode (..), fac
 import Haskoin.Network.Data (Network (..))
 
 -- | The room that a network took, as measured: see the head of the
--- module, and the measures in "Haskoin.Indexer.Networks". A network
--- whose node the indexer does not run needs none here: the indexer
--- never starts such a node.
+-- module, and the measures in "Haskoin.Indexer.Networks".
 needOf :: Network -> Need
-needOf network = maybe Need {node = 0, build = 0} (.room) (factsOf network).ownNode
+needOf network = (factsOf network).ownNode.room
 
 -- | The room that is free for the two folders, in bytes.
 data Drives = Drives

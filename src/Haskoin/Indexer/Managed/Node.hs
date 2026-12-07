@@ -57,7 +57,8 @@
 -- that the user runs.
 --
 -- __The stop.__ The indexer sends the node SIGTERM, on which Bitcoin
--- Core stops as on its command @stop@, also while it starts, and waits
+-- Core and Bitcoin Cash Node stop as on their command @stop@, also while
+-- they start, and waits
 -- for the process to end, with no limit: a node writes its cache to the
 -- drive first, which can take minutes. A second signal to the indexer
 -- does not end the wait. The indexer never sends SIGKILL. A node that
@@ -128,9 +129,12 @@ nodeFilePath folder = folder </> "indexer-node"
 errorsPath :: FilePath -> FilePath
 errorsPath folder = folder </> "indexer-bitcoind.err"
 
--- | The lines of the file @indexer-node@.
+-- | The lines of the file @indexer-node@. The port of the notifications
+-- is on the line @sequence@, the first notification that it carried, on
+-- Bitcoin Cash Node too: the files of the nodes of earlier releases of
+-- the indexer stay readable.
 renderNodeFile :: NodeFile -> String
-renderNodeFile file = unlines ["pid " <> show file.pid, "rpc " <> show file.ports.rpc, "sequence " <> show file.ports.sequence]
+renderNodeFile file = unlines ["pid " <> show file.pid, "rpc " <> show file.ports.rpc, "sequence " <> show file.ports.notifications]
 
 -- | What a file @indexer-node@ says, or 'Nothing' for one that the
 -- indexer did not write whole.
@@ -389,7 +393,7 @@ portsFor :: FilePath -> IO Ports
 portsFor folder =
   notedIn folder >>= \case
     Just file -> do
-      free <- and <$> mapM (fmap isJust . listenOn) [file.ports.rpc, file.ports.sequence]
+      free <- and <$> mapM (fmap isJust . listenOn) [file.ports.rpc, file.ports.notifications]
       if free then pure file.ports else fresh
     Nothing -> fresh
   where

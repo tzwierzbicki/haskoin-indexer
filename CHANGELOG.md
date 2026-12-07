@@ -307,8 +307,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   99th percentile of light requests beside such pages fell from 25 ms to
   8 ms on testnet4. `+RTS -C0.02 -RTS` gives GHC's slice back.
 - Bitcoin Cash: `--net bch`, `bchtest4` and `bchreg`, on a node of
-  Bitcoin Cash Node 29.2.0 that the user runs, given with `--node`; the
-  indexer runs and downloads no node of Bitcoin Cash. The answers are
+  Bitcoin Cash Node 29.2.0 that the indexer runs, as it runs Bitcoin Core
+  on Bitcoin, or that the user runs, given with `--node`. The indexer
+  takes the `bitcoind` of Bitcoin Cash Node of `--bitcoind` or of the
+  `PATH`, or asks, then downloads Bitcoin Cash Node 29.2.0 from its
+  release on GitHub and keeps it only when the archive has the SHA-256
+  that the source holds. It asks each `bitcoind` which program it is, and
+  never runs the one of the other chain. The answers are
   those of haskoin-store for Bitcoin Cash, with the addresses in CashAddr
   and the tokens of each output that holds CashTokens. The indexer
   follows the node's mempool through its notifications `hashtx` and

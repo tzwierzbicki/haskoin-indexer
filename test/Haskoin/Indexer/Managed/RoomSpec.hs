@@ -5,7 +5,7 @@
 module Haskoin.Indexer.Managed.RoomSpec (spec) where
 
 import Haskoin.Indexer.Managed.Room
-import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
+import Haskoin.Network.Constants (bch, bchRegTest, bchTest4, btc, btcRegTest, btcTest4)
 import Test.Hspec
 
 spec :: Spec
@@ -30,3 +30,9 @@ spec = describe "the room for a node of the indexer" $ do
     needOf btcTest4 `shouldBe` Need {node = 15, build = 4}
   it "is never short for regtest, whose chain is what the user mines" $
     shortOf btcRegTest "/d/node" "/d/index" Drives {node = 0, index = 0, same = True} `shouldBe` Nothing
+  it "is 254 GB for the node of mainnet Bitcoin Cash and 113 GB for the first build of its index" $
+    needOf bch `shouldBe` Need {node = 254, build = 113}
+  it "is 1 GB for the node of testnet4 of Bitcoin Cash and 1 GB for the first build of its index" $
+    needOf bchTest4 `shouldBe` Need {node = 1, build = 1}
+  it "is never short for the regtest of Bitcoin Cash" $
+    shortOf bchRegTest "/d/node" "/d/index" Drives {node = 0, index = 0, same = True} `shouldBe` Nothing

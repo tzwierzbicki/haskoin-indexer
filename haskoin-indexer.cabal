@@ -57,6 +57,7 @@ extra-source-files:
     test/data/bch-regtest/blocks/rev00000.dat
     test/data/managed/README.md
     test/data/managed/fake-node.sh
+    test/data/managed/fake-version.sh
     test/data/managed/make.sh
     test/data/managed/release.tar
     test/data/managed/ustar.tar
@@ -152,6 +153,7 @@ library
       Haskoin.Indexer.Managed.Command
       Haskoin.Indexer.Managed.Fetch
       Haskoin.Indexer.Managed.Node
+      Haskoin.Indexer.Managed.Program
       Haskoin.Indexer.Managed.Release
       Haskoin.Indexer.Managed.Room
       Haskoin.Indexer.Managed.Sync
@@ -362,6 +364,7 @@ test-suite spec
       Haskoin.Indexer.Managed.CommandSpec
       Haskoin.Indexer.Managed.FetchSpec
       Haskoin.Indexer.Managed.NodeSpec
+      Haskoin.Indexer.Managed.ProgramSpec
       Haskoin.Indexer.Managed.ReleaseSpec
       Haskoin.Indexer.Managed.RoomSpec
       Haskoin.Indexer.Managed.SyncSpec

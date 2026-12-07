@@ -11,7 +11,7 @@
 --
 -- == The problem
 --
--- The indexer takes @bitcoind@ out of the archive of Bitcoin Core that
+-- The indexer takes @bitcoind@ out of the archive of the program that
 -- it downloaded ("Haskoin.Indexer.Managed.Fetch"). The machine may have
 -- no @tar@ program, and the archive holds programs that the indexer does
 -- not want on the drive.
@@ -31,7 +31,9 @@
 --
 -- A path of more than 100 bytes in an archive of GNU tar is written in a
 -- header of its own, which 'tarFile' passes over as a file of another
--- path: such a file is not found. The path of @bitcoind@ has 25 bytes.
+-- path: such a file is not found. The path of @bitcoind@ has 25 bytes in
+-- the archives of Bitcoin Core 32.1, and 34 in those of Bitcoin Cash Node
+-- 29.2.0, which GNU tar wrote.
 module Haskoin.Indexer.Managed.Archive
   ( tarFile,
   )

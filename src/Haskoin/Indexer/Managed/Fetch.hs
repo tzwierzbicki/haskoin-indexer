@@ -14,10 +14,12 @@
 --
 -- == Where it is found
 --
--- 'findBitcoind' looks, in this order, at the path that the user gave,
--- at the @bitcoind@ of the @PATH@, and at the one that the indexer
--- downloaded before. The user's choice comes first, and a program that
--- the system installed, and keeps up to date, before a download.
+-- The indexer looks, in this order, at the path that the user gave
+-- ('findGiven'), at the @bitcoind@ of the @PATH@ ('findOnPath'), and at
+-- the one that it downloaded before ('findDownloaded'). The user's choice
+-- comes first, and a program that the system installed, and keeps up to
+-- date, before a download. It asks each what it is ('askIdentity'), and
+-- runs none of the other chain ("Haskoin.Indexer.Managed.Program").
 --
 -- == The question
 --
@@ -26,7 +28,7 @@
 -- download, from where, how much, where it keeps the program, and the
 -- hash that it holds ('downloadQuestion'). The Enter key alone is a yes:
 -- a user with no @bitcoind@ who starts the indexer wants its node, and
--- has no other way to get one than to install Bitcoin Core. A program
+-- has no other way to get one than to install the program. A program
 -- with no terminal cannot ask, and downloads nothing: it ends with what
 -- to do ('cannotAskDownload'). No option answers the question in
 -- advance: @--bitcoind@ names a program that the user installed.
@@ -41,24 +43,26 @@
 -- a program of the right name is always whole and checked. The archive
 -- is deleted in every case, and nothing else of it touches the drive.
 -- A download that failed leaves nothing, and the next start tries again.
+-- Each program has its own folder ('ownBitcoind').
 --
 -- The hash is the whole check. The indexer does not check the
--- signatures of the builders of Bitcoin Core at run time: it would need
--- their keys and a program for OpenPGP. The hashes in its source are
--- compared with the signed list once, by whoever wants to, as the README
--- says.
+-- signatures of the release at run time: it would need the keys of the
+-- signers and a program for OpenPGP. The hashes in its source are
+-- compared with the signed lists once, by whoever wants to, as the
+-- README says.
 module Haskoin.Indexer.Managed.Fetch
   ( -- * Where the program is
-    Bitcoind (..),
-    bitcoindPath,
-    describeBitcoind,
-    findBitcoind,
+    findGiven,
+    findOnPath,
+    findDownloaded,
+    askIdentity,
     ownBitcoind,
 
     -- * The question before a download
     downloadQuestion,
     downloadRefused,
     cannotAskDownload,
+    noArchive,
 
     -- * The download
     FetchFailure (..),
@@ -69,86 +73,109 @@ where
 
 import Codec.Compression.GZip qualified as GZip
 import Codec.Compression.Zlib.Internal (DecompressError)
-import Control.Exception (IOException, displayException, try)
+import Control.Exception (IOException, bracket, displayException, try)
+import Control.Monad (void)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as L
 import Data.Text qualified as T
 import Haskoin.Indexer.Build.Drive (removeIfThere)
 import Haskoin.Indexer.Kernel.Sha256 (sha256Pieces)
 import Haskoin.Indexer.Managed.Archive (tarFile)
-import Haskoin.Indexer.Managed.Release (Archive (..), megabytes, releaseFolder)
+import Haskoin.Indexer.Managed.Program (Bitcoind (..), Identity (..), Place (..), identityOf)
+import Haskoin.Indexer.Managed.Release (Archive (..), Download (..), megabytes)
 import Haskoin.Util (encodeHex)
 import Network.HTTP.Client (HttpException (..), HttpExceptionContent (..), Manager, brRead, parseRequest, responseBody, responseStatus, withResponse)
 import Network.HTTP.Types.Status (statusCode)
-import System.Directory (createDirectoryIfMissing, doesFileExist, findExecutable, getPermissions, executable, renameFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist, executable, findExecutable, getPermissions, getTemporaryDirectory, removeDirectoryRecursive, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (IOMode (..), withBinaryFile)
 import System.Posix.Files (setFileMode)
+import System.Posix.Temp (mkdtemp)
+import System.Process (readProcessWithExitCode)
+import System.Timeout (timeout)
 
--- | A program @bitcoind@, and where the indexer found it.
-data Bitcoind
-  = -- | the one that the user gave
-    Given !FilePath
-  | -- | the one of the @PATH@
-    OnPath !FilePath
-  | -- | the one that the indexer downloaded
-    Downloaded !FilePath
-  deriving (Eq, Show)
+-- | The program of @--bitcoind@, and what it says that it is, or 'Left'
+-- with the path when it names no program that this user can run.
+findGiven :: FilePath -> IO (Either FilePath Bitcoind)
+findGiven path = do
+  runs <- canRun path
+  if runs then Right . Bitcoind Given path <$> askIdentity path else pure (Left path)
 
--- | The path of a program found.
-bitcoindPath :: Bitcoind -> FilePath
-bitcoindPath = \case
-  Given path -> path
-  OnPath path -> path
-  Downloaded path -> path
+-- | The @bitcoind@ of the @PATH@, if any, and what it says that it is.
+findOnPath :: IO (Maybe Bitcoind)
+findOnPath = findExecutable "bitcoind" >>= traverse (\path -> Bitcoind OnPath path <$> askIdentity path)
 
--- | The line that says which program the node of the indexer is.
-describeBitcoind :: Bitcoind -> String
-describeBitcoind = \case
-  Given path -> "The node of the indexer is the bitcoind of --bitcoind: " <> path <> "."
-  OnPath path -> "The node of the indexer is the bitcoind of the PATH: " <> path <> "."
-  Downloaded path -> "The node of the indexer is the bitcoind that the indexer downloaded: " <> path <> "."
+-- | The @bitcoind@ that the indexer downloaded before, at its place
+-- ('ownBitcoind'), if it is there, and what it says that it is.
+findDownloaded :: FilePath -> IO (Maybe Bitcoind)
+findDownloaded kept = do
+  runs <- canRun kept
+  if runs then Just . Bitcoind Downloaded kept <$> askIdentity kept else pure Nothing
 
--- | Where the indexer keeps the @bitcoind@ that it downloads, given its
--- own folder: one place for every network.
-ownBitcoind :: FilePath -> FilePath
-ownBitcoind home = home </> releaseFolder </> "bitcoind"
+-- | Whether a path is a program that this user can run.
+canRun :: FilePath -> IO Bool
+canRun path = do
+  exists <- doesFileExist path
+  if exists then executable <$> getPermissions path else pure False
 
--- | The program to run, given the path of the user, if any, and the
--- place of the one that the indexer downloads: 'Nothing' when the
--- machine has none yet. 'Left' with the path of the user when it names
--- no program that this user can run.
-findBitcoind :: Maybe FilePath -> FilePath -> IO (Either FilePath (Maybe Bitcoind))
-findBitcoind given own = case given of
-  Just path -> (\runs -> if runs then Right (Just (Given path)) else Left path) <$> canRun path
-  Nothing ->
-    findExecutable "bitcoind" >>= \case
-      Just path -> pure (Right (Just (OnPath path)))
-      Nothing -> (\runs -> Right (if runs then Just (Downloaded own) else Nothing)) <$> canRun own
-  where
-    canRun path = do
-      exists <- doesFileExist path
-      if exists then executable <$> getPermissions path else pure False
+-- | What a program says that it is, by what it writes for @--version@
+-- within 10 seconds: nothing when it fails to run or takes longer.
+--
+-- Bitcoin Core 32.1 makes its data folder, with a file @settings.json@,
+-- before it answers @--version@: @~\/.bitcoin@ by default, which a user
+-- with a node elsewhere does not have, and whose file a node of that
+-- folder owns. So the program is asked with a data folder of its own,
+-- new and empty, in the folder of temporary files of the system, which
+-- the indexer then deletes. It reads no @bitcoin.conf@ there either. A
+-- program stopped at the end of the 10 seconds may still write in the
+-- folder while it is deleted: what is left there then stays, and the
+-- start goes on.
+askIdentity :: FilePath -> IO Identity
+askIdentity path = do
+  temporary <- getTemporaryDirectory
+  let remove folder = void (try @IOException (removeDirectoryRecursive folder))
+  said <-
+    bracket (mkdtemp (temporary </> "haskoin-indexer-")) remove $ \folder ->
+      timeout 10000000 (try (readProcessWithExitCode path ["-datadir=" <> folder, "--version"] ""))
+  pure $ case said of
+    Just (Right (_, output, _)) -> identityOf output
+    Just (Left (_ :: IOException)) -> Unknown ""
+    Nothing -> Unknown ""
 
--- | The question before a download, given the archive and where the
--- indexer would keep its @bitcoind@. The answer is read on the same
--- line, and the empty answer is a yes.
-downloadQuestion :: Archive -> FilePath -> String
-downloadQuestion archive kept =
+-- | Where the indexer keeps the @bitcoind@ of a release that it
+-- downloads, given its own folder: one place for every network of the
+-- program, in a folder of its own for each program and release.
+ownBitcoind :: FilePath -> Download -> FilePath
+ownBitcoind home download = home </> download.folder </> "bitcoind"
+
+-- | The question before a download, given the release, its archive for
+-- the machine and where the indexer would keep its @bitcoind@. The
+-- answer is read on the same line, and the empty answer is a yes.
+downloadQuestion :: Download -> Archive -> FilePath -> String
+downloadQuestion download archive kept =
   unlines
-    [ "The machine has no bitcoind. The indexer can download Bitcoin Core " <> archive.release <> " for its node: " <> show (megabytes archive.size) <> " MB, from " <> archive.url <> ".",
+    [ "The machine has no bitcoind of " <> download.program <> ". The indexer can download " <> release download <> " for its node: " <> show (megabytes archive.size) <> " MB, from " <> archive.url <> ".",
       "It keeps bitcoind in " <> kept <> ", and only when the archive has the SHA-256 " <> archive.sha256 <> "."
     ]
     <> "Download it? [Y/n] "
 
--- | What the indexer says after a no to the download of an archive.
-downloadRefused :: Archive -> String
-downloadRefused archive = "Nothing was downloaded. Install Bitcoin Core " <> archive.release <> " yourself, and give its program with --bitcoind PATH."
+-- | What the indexer says after a no to the download of a release.
+downloadRefused :: Download -> String
+downloadRefused download = "Nothing was downloaded. Install " <> release download <> " yourself, and give its program with --bitcoind PATH."
 
--- | What the indexer says when it should ask before the download of an
--- archive, and has no terminal.
-cannotAskDownload :: Archive -> String
-cannotAskDownload archive = "The machine has no bitcoind, and the indexer cannot ask whether to download Bitcoin Core " <> archive.release <> ": its standard input is not a terminal. Start the indexer once in a terminal to answer, or install Bitcoin Core " <> archive.release <> " yourself and give its program with --bitcoind PATH."
+-- | What the indexer says when it should ask before the download of a
+-- release, and has no terminal.
+cannotAskDownload :: Download -> String
+cannotAskDownload download = "The machine has no bitcoind of " <> download.program <> ", and the indexer cannot ask whether to download " <> release download <> ": its standard input is not a terminal. Start the indexer once in a terminal to answer, or install " <> release download <> " yourself and give its program with --bitcoind PATH."
+
+-- | What the indexer says when the program publishes no archive of the
+-- release for the architecture of the machine.
+noArchive :: Download -> String -> String
+noArchive download machine = "The indexer knows no archive of " <> release download <> " for this machine (" <> machine <> "). Install " <> release download <> " yourself, and give its program with --bitcoind PATH."
+
+-- | The program and its release, such as @Bitcoin Core 32.1@.
+release :: Download -> String
+release download = download.program <> " " <> download.release
 
 -- | Why a download kept no program.
 data FetchFailure
@@ -163,10 +190,10 @@ data FetchFailure
     NotKept !FilePath !String
   deriving (Eq, Show)
 
--- | A sentence that says why a download kept no program.
-describeFetchFailure :: FetchFailure -> String
-describeFetchFailure = \case
-  NoArchive url why -> "The archive of Bitcoin Core cannot be downloaded from " <> url <> ": " <> why <> ". Install Bitcoin Core yourself and give its program with --bitcoind PATH, or try again."
+-- | A sentence that says why a download of a release kept no program.
+describeFetchFailure :: Download -> FetchFailure -> String
+describeFetchFailure download = \case
+  NoArchive url why -> "The archive of " <> download.program <> " cannot be downloaded from " <> url <> ": " <> why <> ". Install " <> download.program <> " yourself and give its program with --bitcoind PATH, or try again."
   WrongHash url expected found -> "The archive from " <> url <> " has the SHA-256 " <> found <> ", and the indexer holds " <> expected <> " for it: it is not the release that the indexer knows. Nothing of it was kept."
   NoProgram url why -> "The archive from " <> url <> " has the right SHA-256, but the indexer cannot take bitcoind out of it: " <> why <> "."
   NotKept path why -> "The indexer cannot write " <> path <> ": " <> why <> "."

@@ -102,6 +102,7 @@ module Haskoin.Indexer.Node.BlocksFolder
     describeSurveyError,
     surveyFolder,
     otherNetworks,
+    firstFileNetworks,
     pairAgain,
 
     -- * Actions several at once
@@ -468,14 +469,20 @@ whyUnmapped folder recordless failure = case (failure, recordless) of
 -- follower say what is wrong with it.
 otherNetworks :: BlocksFolder -> IO (Maybe SurveyError)
 otherNetworks folder =
+  firstFileNetworks folder >>= \case
+    found | not (null found), folder.network `notElem` found -> pure (Just (OtherNetworks folder.network found))
+    _ -> pure Nothing
+
+-- | The networks whose magic bytes start the first block file of a
+-- folder: none when it has no block file, or when the first cannot be
+-- read or starts with the magic bytes of no network that the indexer
+-- knows. The program also asks it of the default folder of the nodes
+-- before it starts a node of its own ("Haskoin.Indexer.Managed.Choice").
+firstFileNetworks :: BlocksFolder -> IO [Network]
+firstFileNetworks folder =
   fileNumbers folder BlockFile >>= \case
-    [] -> pure Nothing
-    number : _ -> do
-      start <- try (networksOfFile folder number)
-      pure $ case start of
-        Right found | not (null found), folder.network `notElem` found -> Just (OtherNetworks folder.network found)
-        Right _ -> Nothing
-        Left (_ :: IOException) -> Nothing
+    [] -> pure []
+    number : _ -> either (\(_ :: IOException) -> []) id <$> try (networksOfFile folder number)
 
 -- | The networks whose magic bytes start a block file, read unmasked:
 -- none when the file has fewer than 4 bytes.

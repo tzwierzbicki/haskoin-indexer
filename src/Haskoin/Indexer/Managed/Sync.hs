@@ -37,8 +37,14 @@
 -- best block is, as with a node that the user runs.
 --
 -- 'readiness' is what the start of the node asks of the RPC
--- ("Haskoin.Indexer.Managed.Node"): Bitcoin Core answers every call
--- with the error -28 and what it is doing while it loads its files.
+-- ("Haskoin.Indexer.Managed.Node"): both programs answer every call
+-- with the error -28 and what they are doing while they load their files.
+--
+-- A release of Bitcoin Cash Node past its date of expiry refuses every
+-- call but @stop@ ('expired'), and the indexer never starts its node with
+-- @expire=0@. Such a node cannot tell how far it is, and the indexer
+-- could wait for ever: 'awaitChain' ends then, and the program says what
+-- to do ('expiredAtFirstStart').
 module Haskoin.Indexer.Managed.Sync
   ( -- * The RPC of a node that starts
     readiness,
@@ -51,6 +57,7 @@ module Haskoin.Indexer.Managed.Sync
     percentOf,
     describeChainState,
     awaitChain,
+    expiredAtFirstStart,
   )
 where
 
@@ -58,9 +65,10 @@ import Control.Concurrent (threadDelay)
 import Data.Aeson (Value, withObject, (.:))
 import Data.Aeson.Types (parseEither)
 import Data.Text qualified as T
+import Haskoin.Indexer.Follow.Node (RunBy (..), updateAdvice)
 import Haskoin.Indexer.Managed.Node (Readiness (..))
 import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf)
-import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call)
+import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call, expired)
 import Haskoin.Network.Data (Network)
 
 -- | Whether the RPC of a node answers, and what the node does when it
@@ -115,14 +123,21 @@ describeChainState state = "The node has checked " <> show (percentOf state) <> 
 -- each new hundredth: the state of the node at the end, and whether
 -- there was a wait. A node that has the chain already gives no line. An
 -- RPC that does not answer is asked again: the indexer starts its node
--- again when it ends.
-awaitChain :: Network -> Rpc -> (String -> IO ()) -> IO (Bool, ChainState)
+-- again when it ends. 'Nothing' for a node past its date of expiry,
+-- which answers no call.
+awaitChain :: Network -> Rpc -> (String -> IO ()) -> IO (Maybe (Bool, ChainState))
 awaitChain network rpc tell = go Nothing
   where
     go said =
       chainState rpc >>= \case
         Right state
-          | downloaded network state -> pure (said /= Nothing, state)
+          | downloaded network state -> pure (Just (said /= Nothing, state))
           | said /= Just (percentOf state) -> tell (describeChainState state) >> pause >> go (Just (percentOf state))
+        Left failure | expired failure -> pure Nothing
         _ -> pause >> go said
     pause = threadDelay 2000000
+
+-- | What the indexer says when its node is past its date of expiry
+-- before the first build.
+expiredAtFirstStart :: String
+expiredAtFirstStart = "The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry, and the indexer cannot build its index without it. " <> updateAdvice RunByIndexer

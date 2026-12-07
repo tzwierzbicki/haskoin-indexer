@@ -30,8 +30,8 @@ extra-source-files:
   - test/data/bch-regtest/generate.py
   - test/data/bch-regtest/*.json
   - test/data/bch-regtest/blocks/*.dat
-  # What stands for the Bitcoin Core that the indexer downloads and
-  # runs: test/data/managed/README.md
+  # What stands for the bitcoind that the indexer downloads and runs:
+  # test/data/managed/README.md
   - test/data/managed/README.md
   - test/data/managed/*.sh
   - test/data/managed/*.tar
@@ -80,8 +80,8 @@ dependencies:
   # The RPC of the node, over HTTP on the machine: it is in the snapshot,
   # with no library of the system
   - http-client ^>= 0.7.19
-  # The download of the archive of Bitcoin Core for the node that the
-  # indexer runs, over HTTPS
+  # The download of the archive of Bitcoin Core or of Bitcoin Cash Node
+  # for the node that the indexer runs, over HTTPS
   - http-client-tls ^>= 0.4.0
   # The command line of the program
   # The sockets of the ZeroMQ subscriber, which speaks ZMTP itself
@@ -101,7 +101,8 @@ dependencies:
   - time ^>= 1.14
   - transformers ^>= 0.6.3.0
   # The reads of the node's files at a place, without the buffers of a
-  # Handle. In the tests, a temporary folder.
+  # Handle. A temporary folder, for the tests and for the version of a
+  # bitcoind.
   - unix ^>= 2.8.8.0
   # The records that the scanner kernel fills, read where they are, and
   # the columns of the map of the chain

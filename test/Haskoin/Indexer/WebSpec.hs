@@ -27,7 +27,7 @@ import Data.Text qualified as T
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Layers (confirmed)
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..))
-import Haskoin.Indexer.Follow.Node (NodeState (..), NodeWay (..), Stage (..))
+import Haskoin.Indexer.Follow.Node (NodeState (..), NodeWay (..), RunBy (..), Stage (..))
 import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
 import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (..), lastBlockAtOrBefore, layerAnswers)
 import Haskoin.Indexer.Web.Health (HealthLimits (..), Tips (..), defaultHealthLimits, healthOf)
@@ -296,9 +296,12 @@ healthSpec = describe "health" $ do
                    ["The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set the lines zmqpubhashtx=tcp://127.0.0.1:28342 and zmqpubhashblock=tcp://127.0.0.1:28342 in the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and compares its mempool with the node's every 30 seconds"]
                  )
   it "is not well, and says why, when the node is past its date of expiry and refuses every call" $ \_ -> do
-    let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Expired} tips
+    let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Expired RunByUser} tips
     (isOK health, health.warnings)
       `shouldBe` (False, ["The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Update the node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last"])
+  it "tells to give a newer bitcoind or to update the indexer when the node that the indexer runs is past its date of expiry" $ \_ ->
+    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Expired RunByIndexer} tips).warnings
+      `shouldBe` ["The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last"]
   it "says that it has not reached its node yet, before it tried" $ \_ ->
     (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Starting} tips).warnings
       `shouldBe` ["The indexer has not reached its node yet"]
@@ -339,7 +342,7 @@ healthSpec = describe "health" $ do
         NoHints ["zmqpubhashblock=tcp://127.0.0.1:28342"],
         NoChannel SequenceWay "tcp://127.0.0.1:28332: the node closed the connection",
         NoChannel HintsWay "tcp://127.0.0.1:28342: the node closed the connection",
-        Expired,
+        Expired RunByUser,
         Loading 1200 5000,
         Following
       ]

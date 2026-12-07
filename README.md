@@ -12,20 +12,24 @@ sorted files that say where things are. The formats of these files are
 internal to Bitcoin Core, and another release may change them: the
 indexer is checked against Bitcoin Core 32.1 only, and warns of any other
 node. On Bitcoin Cash, it reads the files of a node of Bitcoin Cash Node
-29.2.0 that you run: "Bitcoin Cash".
+29.2.0: "Bitcoin Cash".
 
-On Bitcoin, by default the indexer runs its node itself. It starts `bitcoind`, which
+By default the indexer runs its node itself, of Bitcoin Core on Bitcoin
+and of Bitcoin Cash Node on Bitcoin Cash. It starts `bitcoind`, which
 downloads the chain the first time, and stops it when it stops: "The node
-that the indexer runs". When the machine has no `bitcoind`, the indexer
-asks, then downloads Bitcoin Core 32.1 and checks its SHA-256: "The
-Bitcoin Core that the indexer downloads" says how to check that hash
-yourself. With `--node
-DIR` the indexer uses a node that you run instead: "Configure a node that
-you run".
+that the indexer runs". When the machine has no `bitcoind` of that
+program, the indexer asks, then downloads Bitcoin Core 32.1 or Bitcoin
+Cash Node 29.2.0 and checks its SHA-256: "The Bitcoin Core that the
+indexer downloads" says how to check that hash yourself, and "The
+Bitcoin Cash Node that the indexer downloads" gives the hashes. With
+`--node DIR` the
+indexer uses a node that you run instead: "Configure a node that you
+run".
 
 - [Status](#status)
 - [Requirements](#requirements)
 - [The Bitcoin Core that the indexer downloads](#the-bitcoin-core-that-the-indexer-downloads)
+- [The Bitcoin Cash Node that the indexer downloads](#the-bitcoin-cash-node-that-the-indexer-downloads)
 - [The node that the indexer runs](#the-node-that-the-indexer-runs)
 - [Configure a node that you run](#configure-a-node-that-you-run)
 - [Bitcoin Cash](#bitcoin-cash)
@@ -38,14 +42,14 @@ you run".
 
 ## Status
 
-The indexer runs a Bitcoin Core node, or uses one that you run. It builds
-its index from the files of the node, and
+The indexer runs a node of Bitcoin Core or of Bitcoin Cash Node, or uses
+one that you run. It builds its index from the files of the node, and
 answers the routes of haskoin-store that haskoin-wallet asks. It follows
 the node's best block and its mempool, as the node announces them on its
 ZeroMQ notifications, and publishes transactions through the node's RPC.
 haskoin-wallet syncs and publishes with it as with haskoin-store. On
-Bitcoin Cash, it uses a node of Bitcoin Cash Node that you run, and
-answers the outputs that hold tokens as haskoin-store does.
+Bitcoin Cash, it answers the outputs that hold tokens as haskoin-store
+does.
 
 The design is in [architecture.md](architecture.md): the files, the first
 build, how the indexer follows the chain, the tests and the build order.
@@ -56,29 +60,33 @@ build, how the indexer follows the chain, the tests and the build order.
 - Room on the drive. For mainnet in December 2026, the node that the
   indexer runs takes 910 GB, and the index 152 GB, with 338 GB at the
   peak of its first build: "The node that the indexer runs", "Room on the
-  drive". For testnet4: 15 GB and 1.6 GB, with 3.7 GB at the peak.
+  drive". For testnet4: 15 GB and 1.6 GB, with 3.7 GB at the peak. On
+  Bitcoin Cash, for mainnet: 254 GB for the node, and 41 GB for the
+  index, with 113 GB at most at the peak of its first build; for
+  testnet4: 0.5 GB and 0.13 GB, with 0.2 GB at the peak.
 - The C library `libsecp256k1`, which haskoin-core needs.
 - No node to install or to set up, by default. To use a node that you
   run: Bitcoin Core 32.1 on the same machine, not pruned, with its ZeroMQ
   sequence notifications on, and run by the same user as the indexer.
   "Configure a node that you run" gives its `bitcoin.conf`.
-- On Bitcoin Cash: a node of Bitcoin Cash Node 29.2.0 that you run on the
-  same machine, not pruned, with its ZeroMQ notifications `hashtx` and
-  `hashblock` on one address, and run by the same user as the indexer.
-  "Bitcoin Cash" gives its `bitcoin.conf`.
+- On Bitcoin Cash, no node to install either. To use a node that you
+  run: Bitcoin Cash Node 29.2.0 on the same machine, not pruned, with its
+  ZeroMQ notifications `hashtx` and `hashblock` on one address, and run by
+  the same user as the indexer. "Bitcoin Cash" gives its `bitcoin.conf`.
 
 ## The Bitcoin Core that the indexer downloads
 
-The indexer downloads Bitcoin Core in one case only: it runs its own node,
-`--bitcoind` names no program, the `PATH` has no `bitcoind`, and you say
-yes. It then downloads the archive of Bitcoin Core 32.1 for the machine
-from `bitcoincore.org`, 94 MB, at its first start. The repository of the
-indexer holds no part of Bitcoin Core.
+The indexer downloads Bitcoin Core in one case only: it runs its own node
+on a network of Bitcoin, `--bitcoind` names no program, neither the
+`PATH` nor the folder of the indexer has a `bitcoind` of Bitcoin Core,
+and you say yes. It then downloads the archive of Bitcoin Core 32.1 for
+the machine from `bitcoincore.org`, 94 MB, at its first start. The
+repository of the indexer holds no part of Bitcoin Core.
 
 It asks first, and the Enter key alone is a yes:
 
 ```console
-The machine has no bitcoind. The indexer can download Bitcoin Core 32.1 for its node: 94 MB, from https://bitcoincore.org/bin/bitcoin-core-32.1/bitcoin-32.1-x86_64-linux-gnu.tar.gz.
+The machine has no bitcoind of Bitcoin Core. The indexer can download Bitcoin Core 32.1 for its node: 94 MB, from https://bitcoincore.org/bin/bitcoin-core-32.1/bitcoin-32.1-x86_64-linux-gnu.tar.gz.
 It keeps bitcoind in /home/u/.haskoin-indexer/bitcoin-core-32.1/bitcoind, and only when the archive has the SHA-256 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963.
 Download it? [Y/n]
 ```
@@ -160,14 +168,14 @@ Download it? [Y/n]
 Downloading Bitcoin Core 32.1.
 Downloaded 94 MB.
 Its SHA-256 is the one that the indexer holds for this archive: 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963.
-The node of the indexer is the bitcoind that the indexer downloaded: /home/u/.haskoin-indexer/bitcoin-core-32.1/bitcoind.
+The node of the indexer is Bitcoin Core 32.1.0, the bitcoind that the indexer downloaded: /home/u/.haskoin-indexer/bitcoin-core-32.1/bitcoind.
 ```
 
-It keeps the program at that path, for every network, and downloads
-nothing at the next start. The signed list has the hashes of the archives,
-not of the files inside them. To check the program that the indexer kept,
-compare it with the one of an archive that you downloaded and checked
-yourself:
+It keeps the program at that path, for every network of Bitcoin, and
+downloads nothing at the next start. The signed list has the hashes of
+the archives, not of the files inside them. To check the program that
+the indexer kept, compare it with the one of an archive that you
+downloaded and checked yourself:
 
 ```console
 $ tar -xzOf bitcoin-32.1-x86_64-linux-gnu.tar.gz bitcoin-32.1/bin/bitcoind | sha256sum
@@ -187,17 +195,72 @@ PATH`. With a `bitcoind` on the `PATH`, the indexer asks once whether to
 run a node of its own ("What a start does"); `--bitcoind PATH` is an
 answer. With `--node DIR` it runs no node, and downloads nothing.
 
+## The Bitcoin Cash Node that the indexer downloads
+
+On a network of Bitcoin Cash, the node of the indexer runs Bitcoin Cash
+Node, and the indexer downloads it as it downloads Bitcoin Core on
+Bitcoin: when `--bitcoind` names no program, neither the `PATH` nor the
+folder of the indexer has a `bitcoind` of Bitcoin Cash Node, and you say
+yes. A `bitcoind` of Bitcoin Core on the `PATH` does not count: the
+indexer never runs the program of the other chain ("What a start does").
+It downloads the archive of Bitcoin Cash Node 29.2.0 for the machine, 33
+MB, from the release of the project on GitHub, where the download page
+of <https://bitcoincashnode.org> sends you. The repository of the
+indexer holds no part of Bitcoin Cash Node.
+
+It asks first, and the Enter key alone is a yes:
+
+```console
+The machine has no bitcoind of Bitcoin Cash Node. The indexer can download Bitcoin Cash Node 29.2.0 for its node: 33 MB, from https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v29.2.0/bitcoin-cash-node-29.2.0-x86_64-linux-gnu.tar.gz.
+It keeps bitcoind in /home/u/.haskoin-indexer/bitcoin-cash-node-29.2.0/bitcoind, and only when the archive has the SHA-256 23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc.
+Download it? [Y/n]
+```
+
+As for Bitcoin Core, any answer that is not `y` or `yes` downloads
+nothing: `Nothing was downloaded. Install Bitcoin Cash Node 29.2.0
+yourself, and give its program with --bitcoind PATH.` A program with no
+terminal downloads nothing either. The project publishes no archive for
+64-bit RISC-V: on such a machine, install Bitcoin Cash Node yourself.
+
+The indexer holds the SHA-256 of each archive in its code
+(`src/Haskoin/Indexer/Managed/Release.hs`), keeps `bitcoind` out of an
+archive only when the archive has that SHA-256, and checks no signature:
+
+| Machine | Archive | SHA-256 that the indexer holds |
+|---|---|---|
+| x86-64 | `bitcoin-cash-node-29.2.0-x86_64-linux-gnu.tar.gz` | `23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc` |
+| 64-bit ARM | `bitcoin-cash-node-29.2.0-aarch64-linux-gnu.tar.gz` | `27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383` |
+
+After a yes, the indexer prints the hash that it checked:
+
+```console
+Download it? [Y/n]
+Downloading Bitcoin Cash Node 29.2.0.
+Downloaded 33 MB.
+Its SHA-256 is the one that the indexer holds for this archive: 23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc.
+The node of the indexer is Bitcoin Cash Node 29.2.0, the bitcoind that the indexer downloaded: /home/u/.haskoin-indexer/bitcoin-cash-node-29.2.0/bitcoind.
+```
+
+It keeps the program at that path, for every network of Bitcoin Cash,
+in a folder of its own beside the one of Bitcoin Core.
+
+To have no download at all, install Bitcoin Cash Node 29.2.0 yourself,
+and give its `bitcoind` with `--bitcoind PATH`, or put it on the `PATH`
+in the place of the one of Bitcoin Core.
+
 ## The node that the indexer runs
 
-Without `--node`, the indexer runs a node of Bitcoin Core for itself. You
-install nothing and write no `bitcoin.conf`.
+Without `--node`, the indexer runs a node for itself: of Bitcoin Core on
+the networks of Bitcoin, and of Bitcoin Cash Node on those of Bitcoin
+Cash. You install nothing and write no `bitcoin.conf`. What follows is
+the same for both programs, except where it names one.
 
 ### What a start does
 
 1. **It asks, when the machine may have a node already.** The indexer
    does not start a second node without a word in two cases. In the
    first, a node of the network has its block files in `~/.bitcoin`, the
-   default folder of Bitcoin Core:
+   default folder of both programs:
 
    ```console
    $ haskoin-indexer
@@ -206,9 +269,23 @@ install nothing and write no `bitcoin.conf`.
    Run a node of its own? [y/N]
    ```
 
-   In the second, the `PATH` has a `bitcoind`: you may run a node whose
-   files are elsewhere, where the indexer cannot find them, such as a
-   node installed from a package, or one with a `-datadir`:
+   On mainnet and on regtest, the block files of Bitcoin and of Bitcoin
+   Cash begin with the same bytes, and the indexer does not read them
+   all to tell them apart. The question then names both networks, and
+   `--node` takes the folder only if it is a node of the network:
+
+   ```console
+   $ haskoin-indexer --net bch
+   A node of bch or of btc has its files in /home/u/.bitcoin: the files of these networks look the same. If it is a node of bch, the indexer uses it only when asked: --node /home/u/.bitcoin does that.
+   Without it, the indexer runs a node of its own, with its files in /home/u/.haskoin-indexer/bch/node, which downloads the whole chain.
+   Run a node of its own? [y/N]
+   ```
+
+   On testnet4 they differ, and the files of the other chain are no
+   reason to ask. In the second case, the `PATH` has a `bitcoind` of the
+   program of the network: you may run a node whose files are
+   elsewhere, where the indexer cannot find them, such as a node
+   installed from a package, or one with a `-datadir`:
 
    ```console
    $ haskoin-indexer
@@ -216,6 +293,8 @@ install nothing and write no `bitcoin.conf`.
    Without it, the indexer runs a node of its own, with its files in /home/u/.haskoin-indexer/btc/node, which downloads the whole chain.
    Run a node of its own? [y/N]
    ```
+
+   A `bitcoind` of the other chain on the `PATH` is no reason to ask.
 
    `y` or `yes` goes on. Any other answer starts nothing, and ends the
    program with `Nothing was started. To use your node, start the indexer
@@ -230,11 +309,29 @@ install nothing and write no `bitcoin.conf`.
 2. **It checks the room on the drive**, before the first start of its
    node: "Room on the drive".
 3. **It finds `bitcoind`**: the program of `--bitcoind PATH`, or the
-   `bitcoind` of the `PATH`, or the one that it downloaded before.
-   Otherwise it asks `Download it? [Y/n]`, and downloads it after a yes
-   ("The Bitcoin Core that the indexer downloads"). A
-   `bitcoind` of another release than 32.1 gets the warning of "The
-   version".
+   `bitcoind` of the `PATH`, or the one that it downloaded before. It
+   runs `bitcoind --version` on each, in a temporary data folder that it
+   deletes after, to learn which program it is. It never runs the
+   program of the other chain: a `bitcoind` of Bitcoin Core on a network
+   of Bitcoin Cash, or the reverse. When `--bitcoind` names one, the
+   indexer ends ("Messages"). When the `PATH` has one, the indexer says
+   that it does not run it, and looks further:
+
+   ```console
+   $ haskoin-indexer --net bchtest4
+   The bitcoind of the PATH, /usr/local/bin/bitcoind, is Bitcoin Core 32.1.0, and --net bchtest4 is Bitcoin Cash: the indexer does not run it.
+   ```
+
+   When it finds no `bitcoind` of the program of the network, it asks
+   `Download it? [Y/n]`, and downloads it after a yes ("The Bitcoin Core
+   that the indexer downloads", "The Bitcoin Cash Node that the indexer
+   downloads"). It then names the program that it runs, as in `The node
+   of the indexer is Bitcoin Core 32.1.0, the bitcoind of the PATH:
+   /usr/local/bin/bitcoind.` A `bitcoind` that names neither program,
+   such as a build of another project, runs, with a line that says what
+   its `--version` says. A release other than the one that the indexer
+   is checked against gets the warning of "The version" when the node
+   starts.
 4. **It starts the node**, and waits until its RPC answers.
 5. **It waits for the chain**, when it has no index yet: the node
    downloads and checks every block, for hours on mainnet, and days on a
@@ -250,7 +347,7 @@ names, so that the indexer asks nothing:
 
 ```console
 $ haskoin-indexer --net btctest4 --bitcoind /usr/local/bin/bitcoind
-The node of the indexer is the bitcoind of --bitcoind: /usr/local/bin/bitcoind.
+The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of --bitcoind: /usr/local/bin/bitcoind.
 Starting the node of the indexer, with its files in /home/u/.haskoin-indexer/btctest4/node.
 The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.
 The node has checked 0% of the chain: blocks 0 to 0, and the headers to 3801.
@@ -269,14 +366,14 @@ transactions and not blocks: the first blocks are almost empty.
 The node keeps its files in the folder `node` of the index:
 `~/.haskoin-indexer/NAME/node`, or `DIR/node` with `--dir DIR`.
 `--node-data DIR` gives another folder, such as one on a larger drive.
-The folder is a data folder of Bitcoin Core, with two files of the
-indexer:
+The folder is a data folder of Bitcoin Core or of Bitcoin Cash Node,
+with two files of the indexer:
 
 | File | What it holds |
 |---|---|
-| `indexer-node` | The process of the node and its two ports, in three lines: `pid 4242`, `rpc 40797`, `sequence 47611` |
+| `indexer-node` | The process of the node and its two ports, in three lines: `pid 4242`, `rpc 40797`, `sequence 47611`. The third is the port of the notifications, with that name on both chains |
 | `indexer-bitcoind.err` | What the node wrote on its standard error at its last start: why it did not start |
-| `debug.log`, or `testnet4/debug.log`, `regtest/debug.log` | The log of Bitcoin Core |
+| `debug.log`, or `testnet4/debug.log`, `regtest/debug.log` | The log of the node |
 
 ### Its settings
 
@@ -286,28 +383,32 @@ The indexer gives the node its settings as arguments, and writes no
 | Argument | Why |
 |---|---|
 | `-datadir=DIR`, `-blocksdir=DIR` | The files of the node in its folder, the blocks too |
-| `-chain=main`, `testnet4` or `regtest` | The network of `--net` |
+| `-chain=main`, `testnet4` or `regtest` | Bitcoin Core: the network of `--net` |
+| `-regtest=0`, `-testnet=0`, `-testnet4=0`, `-scalenet=0`, `-chipnet=0`, with `=1` for the network of `--net` | Bitcoin Cash Node, which has no `-chain`: the network of `--net`. All five, so that a `bitcoin.conf` cannot add another |
+| `-nowallet` | Bitcoin Cash Node, which otherwise makes a wallet that the indexer does not use |
 | `-prune=0` | Every block: the index reads them in the node's files |
 | `-server=1`, `-rpcbind=127.0.0.1`, `-rpcallowip=127.0.0.1`, `-rpcport=PORT` | The RPC, for this machine only, on a free port |
 | `-rpcpassword=`, `-rpccookiefile=.cookie` | The cookie file of the RPC, in its usual place |
-| `-zmqpubsequence=tcp://127.0.0.1:PORT` | The notifications, for this machine only, on a free port |
+| `-zmqpubsequence=tcp://127.0.0.1:PORT` | Bitcoin Core: the notifications, for this machine only, on a free port |
+| `-zmqpubhashtx=tcp://127.0.0.1:PORT`, `-zmqpubhashblock=tcp://127.0.0.1:PORT` | Bitcoin Cash Node, which has no `sequence`: the notifications, on one free port |
 | `-listen=0` | No connection from other nodes. The node connects to other nodes itself |
 | `-daemon=0`, `-printtoconsole=0` | The node is a child of the indexer, and logs to `debug.log` |
 
-The two ports are not those of Bitcoin Core, so that the node runs beside
-another node of the machine. The indexer takes two free ports at the first
-start, and the same ones at each later start while they are free.
+The two ports are not those of the program, so that the node runs
+beside another node of the machine. The indexer takes two free ports at
+the first start, and the same ones at each later start while they are
+free.
 
 Your own settings go in a `bitcoin.conf` of the folder of the node, which
 you create: `dbcache=4000` for a faster first download on a machine with
 memory, a proxy, a limit of the traffic. On testnet4 and regtest they go
-under `[testnet4]` and `[regtest]`, as Bitcoin Core asks. An argument
-wins over the same setting of the file, so the file cannot undo what the
-table sets.
+under `[testnet4]` and `[regtest]` for Bitcoin Core, and under `[test4]`
+and `[regtest]` for Bitcoin Cash Node. An argument wins over the same
+setting of the file, so the file cannot undo what the table sets.
 
-To ask the node something, give `bitcoin-cli` its folder and its port,
-which is in `indexer-node`, with `-testnet4` or `-regtest` for those
-networks:
+To ask the node something, give `bitcoin-cli` of the same program its
+folder and its port, which is in `indexer-node`, with `-testnet4` or
+`-regtest` for those networks:
 
 ```console
 $ bitcoin-cli -regtest -datadir=index/node -rpcport=40797 getblockcount
@@ -354,8 +455,13 @@ with what the network took when it was measured:
 | `btc` | 910 GB | 338 GB | December 2026, height 978,160 |
 | `btctest4` | 15 GB | 4 GB | December 2026, height 164,707 |
 | `btcreg` | nothing | nothing | |
+| `bch` | 254 GB | 113 GB | December 2026, heights 980,580 and 980,550 |
+| `bchtest4` | 1 GB | 1 GB | December 2026, height 335,523 |
+| `bchreg` | nothing | nothing | |
 
-The chain only grows: a drive with less cannot hold it, and the indexer
+The figures are rounded up to whole gigabytes. The peak of the build of
+`bch` was measured with its temporary files kept to the end, so it is
+higher than the real one. The chain only grows: a drive with less cannot hold it, and the indexer
 ends with the numbers, such as `The drive of /home/u/.haskoin-indexer/btc/node
 has 719 GB free. The node of btc needs 910 GB there or more, and the first
 build of the index 338 GB: 1248 GB in all. Free some room, or give folders
@@ -590,16 +696,34 @@ index again.
 `--net bch`, `--net bchtest4` and `--net bchreg` are the networks of
 Bitcoin Cash: its mainnet, its testnet4 and regtest, by the names of
 haskoin-store. The indexer reads the files of a node of Bitcoin Cash Node
-29.2.0 that you run, and answers the same routes as on Bitcoin, with the
-JSON of haskoin-store for Bitcoin Cash: the addresses are in CashAddr,
-and an output that holds tokens comes with them.
+29.2.0, and answers the same routes as on Bitcoin, with the JSON of
+haskoin-store for Bitcoin Cash: the addresses are in CashAddr, and an
+output that holds tokens comes with them.
 
-The indexer runs no node of Bitcoin Cash, and downloads none. A start on
-a network of Bitcoin Cash without `--node` stops at once, with the exit
-code 1: `The indexer runs no node of Bitcoin Cash, and downloads none:
-run Bitcoin Cash Node 29.2 yourself, and give its data folder with --node
-DIR.` The options `--node-data` and `--bitcoind`, which are for the node
-that the indexer runs, stop it the same way.
+Without `--node`, the indexer runs that node itself, as it runs Bitcoin
+Core on Bitcoin: "The node that the indexer runs". It takes the
+`bitcoind` of Bitcoin Cash Node of `--bitcoind`, of the `PATH`, or that
+it downloaded before, and otherwise asks whether to download it: "The
+Bitcoin Cash Node that the indexer downloads". A first start on
+testnet4, on a machine where the indexer downloaded it already:
+
+```console
+$ haskoin-indexer --net bchtest4
+The node of the indexer is Bitcoin Cash Node 29.2.0, the bitcoind that the indexer downloaded: /home/u/.haskoin-indexer/bitcoin-cash-node-29.2.0/bitcoind.
+Starting the node of the indexer, with its files in /home/u/.haskoin-indexer/bchtest4/node.
+The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.
+The node has checked 0% of the chain: blocks 0 to 0, and the headers to 0.
+The node has checked 1% of the chain: blocks 0 to 4436, and the headers to 335523.
+…
+The node has checked 99% of the chain: blocks 0 to 332195, and the headers to 335523.
+The node has the chain: blocks 0 to 335523.
+Building the index in /home/u/.haskoin-indexer/bchtest4 from the block files in /home/u/.haskoin-indexer/bchtest4/node/testnet4/blocks.
+```
+
+The node of testnet4 had the chain in 5 minutes, and the index was
+built 12 seconds later (December 2026). The rest of this section is
+about a node of Bitcoin Cash Node that you run, with `--node`, except
+"The date of expiry of Bitcoin Cash Node", which is about both.
 
 ### The node of Bitcoin Cash Node
 
@@ -709,6 +833,17 @@ nothing new, and asks the node every 5 seconds. When the node answers
 again, the indexer compares its whole mempool with the node's, and goes
 on.
 
+The node that the indexer runs expires the same way, and the lines say
+what to do in its case: `… expires in N days, on DATE: before then, give
+the indexer the bitcoind of a newer release with --bitcoind PATH, or
+update the indexer, whose newer releases download a newer Bitcoin Cash
+Node. …`. The indexer never starts its node with `expire=0`: a node
+past its date may follow rules that the network has left. A first start
+whose node is past its date cannot wait for the chain: the indexer
+stops the node, and ends with the exit code 1 and `The node refuses
+every call of the indexer: its release of Bitcoin Cash Node is past its
+date of expiry, and the indexer cannot build its index without it. …`.
+
 The indexer is checked against Bitcoin Cash Node 29.2, and warns of any
 other release, as with Bitcoin Core ("The version").
 
@@ -780,7 +915,8 @@ until it gets SIGINT (Ctrl-C) or SIGTERM. When the node cannot be reached,
 the program says so, looks at the node's files every 5 seconds for new
 blocks meanwhile, and connects again by itself.
 
-On Bitcoin Cash, it needs `--node`: "Bitcoin Cash" gives an example.
+On Bitcoin Cash, its node is one of Bitcoin Cash Node: "Bitcoin Cash"
+gives an example.
 
 A first start on regtest, where the indexer runs its node, on a machine
 with a `bitcoind` on its `PATH`. The indexer asks first, and the answer
@@ -791,7 +927,7 @@ $ haskoin-indexer --net btcreg --dir index
 This machine has Bitcoin Core: /usr/local/bin/bitcoind. If you run a node of btcreg with it, the indexer uses that node only when asked: --node DIR does that, with the data folder of the node.
 Without it, the indexer runs a node of its own, with its files in /home/u/index/node, on a new chain.
 Run a node of its own? [y/N] y
-The node of the indexer is the bitcoind of the PATH: /usr/local/bin/bitcoind.
+The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of the PATH: /usr/local/bin/bitcoind.
 Starting the node of the indexer, with its files in /home/u/index/node.
 Building the index in index from the block files in /home/u/index/node/regtest/blocks.
 This takes a while. If the program stops, the next start goes on from the last step done.
@@ -894,9 +1030,9 @@ memory, and 1.5 to 1.7 ms when it read them from the drive.
 | Option | Default | What it gives |
 |---|---|---|
 | `--net NAME` | `btc` | The network of the node, by the names of haskoin-store: `btc`, `btctest4` or `btcreg` for Bitcoin, `bch`, `bchtest4` or `bchreg` for Bitcoin Cash |
-| `--node DIR` | the indexer runs a node of its own, on Bitcoin only | The data folder, or the `-blocksdir`, of a node that you run: `--node ~/.bitcoin` for the default folder of Bitcoin Core and of Bitcoin Cash Node. The block files are in `DIR/blocks` for `btc` and `bch`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others. The indexer then starts and stops no node. Not with `--node-data` or `--bitcoind`. Needed on Bitcoin Cash |
-| `--node-data DIR` | the folder `node` of the index | The data folder of the node that the indexer runs: 910 GB for mainnet in December 2026. Not on Bitcoin Cash |
-| `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs. Not on Bitcoin Cash |
+| `--node DIR` | the indexer runs a node of its own | The data folder, or the `-blocksdir`, of a node that you run: `--node ~/.bitcoin` for the default folder of Bitcoin Core and of Bitcoin Cash Node. The block files are in `DIR/blocks` for `btc` and `bch`, `DIR/testnet4/blocks` and `DIR/regtest/blocks` for the others. The indexer then starts and stops no node. Not with `--node-data` or `--bitcoind` |
+| `--node-data DIR` | the folder `node` of the index | The data folder of the node that the indexer runs: 910 GB for mainnet of Bitcoin, and 254 GB for that of Bitcoin Cash, in December 2026 |
+| `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs: Bitcoin Core on Bitcoin, and Bitcoin Cash Node on Bitcoin Cash. The program of the other chain ends the indexer |
 | `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 152 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it. Each network has a folder of its own by default. A start refuses an index that was built from the files of another node or of another network, and leaves it as it is ("Messages") |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index |
 | `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
@@ -1026,15 +1162,17 @@ The program prints these lines on its standard output:
 
 | Line | When |
 |---|---|
-| `A node of NET has its files in DIR. …`, `This machine has Bitcoin Core: PATH. …`, each with `Run a node of its own? [y/N]` | The indexer is about to start its first node, and a node of the network has its files in `~/.bitcoin`, or the `PATH` has a `bitcoind`: "What a start does" |
-| `The machine has no bitcoind. The indexer can download Bitcoin Core 32.1 for its node: N MB, from URL. …`, `Download it? [Y/n]` | The indexer runs its node, and finds no `bitcoind`: "The Bitcoin Core that the indexer downloads" |
-| `Downloading Bitcoin Core 32.1.` | The answer was a yes, or the Enter key alone |
+| `A node of NET has its files in DIR. …`, `A node of NET or of NET has its files in DIR: the files of these networks look the same. …`, `This machine has PROGRAM: PATH. …`, each with `Run a node of its own? [y/N]` | The indexer is about to start its first node, and a node of the network has its files in `~/.bitcoin`, or the `PATH` has a `bitcoind` of the program of the network: "What a start does" |
+| `The bitcoind of the PATH, PATH, is PROGRAM VERSION, and --net NET is CHAIN: the indexer does not run it.`, `The bitcoind that the indexer downloaded, PATH, is …` | The indexer runs its node, and passes over a `bitcoind` of the other chain: "What a start does" |
+| `The machine has no bitcoind of Bitcoin Core. The indexer can download Bitcoin Core 32.1 for its node: N MB, from URL. …`, `… of Bitcoin Cash Node. The indexer can download Bitcoin Cash Node 29.2.0 …`, `Download it? [Y/n]` | The indexer runs its node, and finds no `bitcoind` of the program of the network: "The Bitcoin Core that the indexer downloads", "The Bitcoin Cash Node that the indexer downloads" |
+| `Downloading Bitcoin Core 32.1.`, `Downloading Bitcoin Cash Node 29.2.0.` | The answer was a yes, or the Enter key alone |
 | `Downloaded N MB.` | The archive is on the drive, not checked yet |
 | `Its SHA-256 is the one that the indexer holds for this archive: HASH.` | The archive is the one expected, and its `bitcoind` is kept |
-| `The node of the indexer is the bitcoind of --bitcoind: PATH.`, `… of the PATH: PATH.`, `… that the indexer downloaded: PATH.` | Each start with a node of the indexer: the program that it runs |
+| `The node of the indexer is PROGRAM VERSION, the bitcoind of --bitcoind: PATH.`, `… the bitcoind of the PATH: PATH.`, `… the bitcoind that the indexer downloaded: PATH.` | Each start with a node of the indexer: the program that it runs, as its `--version` names it |
+| `The node of the indexer is the bitcoind of --bitcoind: PATH. It does not name itself PROGRAM: its --version says "LINE".`, `… its --version says nothing.` | The same, for a `bitcoind` that names neither program: the indexer runs it |
 | `Starting the node of the indexer, with its files in DIR.` | The indexer starts its node |
 | `The node of the indexer runs already, with its files in DIR: the indexer uses it.` | The node outlived an indexer that was killed |
-| `The node is starting: WHAT` | The node loads its files before its RPC answers; WHAT is what Bitcoin Core says, such as `Verifying blocks…` |
+| `The node is starting: WHAT` | The node loads its files before its RPC answers; WHAT is what the node says, such as `Verifying blocks…` |
 | `The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.` | No index yet, and the node of the indexer does not have the chain |
 | `The node has checked P% of the chain: blocks 0 to HEIGHT, and the headers to HEIGHT.` | A hundredth more of the first download |
 | `The node has the chain: blocks 0 to HEIGHT.` | The first download is over |
@@ -1062,8 +1200,7 @@ It prints these on its standard error, and ends with the exit code 1:
 | Line | Why |
 |---|---|
 | `No block files in BLOCKS: give the data folder of a Bitcoin Core node of NET with --node.`, `… of a Bitcoin Cash Node node of NET with --node.` | No `blk*.dat` in the folder of the block files |
-| `The indexer runs no node of Bitcoin Cash, and downloads none: run Bitcoin Cash Node 29.2 yourself, and give its data folder with --node DIR.` | A network of Bitcoin Cash without `--node` ("Bitcoin Cash") |
-| `The option --node-data gives the folder of a node that the indexer runs itself, and the indexer runs no node of Bitcoin Cash: …`, `The option --bitcoind gives the program of a node that the indexer runs itself, …` | One of these options on a network of Bitcoin Cash |
+| `The bitcoind of --bitcoind, PATH, is PROGRAM VERSION, and --net NET is CHAIN: give the bitcoind of PROGRAM, or leave the option out, and the indexer finds or downloads one.` | `--bitcoind` names the program of the other chain ("What a start does") |
 | `The node at URL is Bitcoin Cash Node VERSION, and --net NET is Bitcoin: give the data folder and the RPC of a node that runs Bitcoin Core.` | The node names itself Bitcoin Cash Node ("The version") |
 | `The node at URL is Bitcoin Core VERSION, and --net NET is Bitcoin Cash: give the data folder and the RPC of a node that runs Bitcoin Cash Node.` | The node names itself Bitcoin Core, and the network is of Bitcoin Cash |
 | `The block files in BLOCKS hold the chain of Bitcoin Cash: their block 478,559 is HASH, the first block of Bitcoin Cash after its split from Bitcoin, and --net btc is Bitcoin. Give the data folder of a node that runs Bitcoin Core.` | The files of the node hold the chain of Bitcoin Cash, whatever the node says of itself: at the first build, after `The build stopped: `, or at a start ("The version") |
@@ -1072,19 +1209,20 @@ It prints these on its standard error, and ends with the exit code 1:
 | `The options --node and --node-data cannot be given together: …`, `The options --node and --bitcoind cannot be given together: …` | `--node` names a node that you run, and the other option is for the node that the indexer runs |
 | `The option --node-rpc needs --node DIR: …` | The indexer reaches the node that it runs with no option |
 | `Nothing was started. To use your node, start the indexer with --node DIR.`, with the folder of the node, or with `, the data folder of the node.` when the indexer does not know it | The answer to `Run a node of its own? [y/N]` was not a yes |
-| `A node of NET has its files in DIR, and the indexer cannot ask whether to use it: its standard input is not a terminal. Give --node DIR to use that node, or --node-data DIR to have the indexer run a node of its own in DIR.` | The indexer would ask about the files in `~/.bitcoin`, and has no terminal |
-| `This machine has Bitcoin Core, PATH, and the indexer cannot ask whether you run a node of NET with it: its standard input is not a terminal. Give --node DIR to use a node that you run, with its data folder, or --node-data DIR to have the indexer run a node of its own in DIR.` | The indexer would ask about the `bitcoind` of the `PATH`, and has no terminal |
+| `A node of NET has its files in DIR, and the indexer cannot ask whether to use it: its standard input is not a terminal. Give --node DIR to use that node, or --node-data DIR to have the indexer run a node of its own in DIR.`, `A node of NET or of NET has its files in DIR, and …` | The indexer would ask about the files in `~/.bitcoin`, and has no terminal |
+| `This machine has PROGRAM, PATH, and the indexer cannot ask whether you run a node of NET with it: its standard input is not a terminal. Give --node DIR to use a node that you run, with its data folder, or --node-data DIR to have the indexer run a node of its own in DIR.` | The indexer would ask about the `bitcoind` of the `PATH`, and has no terminal |
 | `The drive of DIR has N GB free. …`, `The drive of DIR has N GB free, and …` | The drive is too small for the node of the indexer, for the first build, or for both: "Room on the drive" |
 | `The option --bitcoind names no program that this user can run: PATH.` | No such file, or a file that is no program |
-| `Nothing was downloaded. Install Bitcoin Core 32.1 yourself, and give its program with --bitcoind PATH.` | The answer to `Download it? [Y/n]` was not a yes |
-| `The machine has no bitcoind, and the indexer cannot ask whether to download Bitcoin Core 32.1: its standard input is not a terminal. Start the indexer once in a terminal to answer, or install Bitcoin Core 32.1 yourself and give its program with --bitcoind PATH.` | The indexer would ask before a download, and has no terminal |
-| `The indexer knows no archive of Bitcoin Core 32.1 for this machine (ARCH). Install Bitcoin Core 32.1 yourself, and give its program with --bitcoind PATH.` | The machine has no `bitcoind`, and is not x86-64, 64-bit ARM or 64-bit RISC-V |
-| `The archive of Bitcoin Core cannot be downloaded from URL: WHY. Install Bitcoin Core yourself and give its program with --bitcoind PATH, or try again.` | The download failed |
-| `The archive from URL has the SHA-256 FOUND, and the indexer holds EXPECTED for it: it is not the release that the indexer knows. Nothing of it was kept.` | The archive is not the one that the indexer expects: "The Bitcoin Core that the indexer downloads" |
+| `Nothing was downloaded. Install Bitcoin Core 32.1 yourself, and give its program with --bitcoind PATH.`, `… Install Bitcoin Cash Node 29.2.0 yourself, …` | The answer to `Download it? [Y/n]` was not a yes |
+| `The machine has no bitcoind of Bitcoin Core, and the indexer cannot ask whether to download Bitcoin Core 32.1: its standard input is not a terminal. Start the indexer once in a terminal to answer, or install Bitcoin Core 32.1 yourself and give its program with --bitcoind PATH.`, the same for Bitcoin Cash Node 29.2.0 | The indexer would ask before a download, and has no terminal |
+| `The indexer knows no archive of Bitcoin Core 32.1 for this machine (ARCH). Install Bitcoin Core 32.1 yourself, and give its program with --bitcoind PATH.`, the same for Bitcoin Cash Node 29.2.0 | The machine has no `bitcoind` of the program, and is not x86-64, 64-bit ARM or 64-bit RISC-V for Bitcoin Core, or not x86-64 or 64-bit ARM for Bitcoin Cash Node |
+| `The archive of Bitcoin Core cannot be downloaded from URL: WHY. Install Bitcoin Core yourself and give its program with --bitcoind PATH, or try again.`, the same for Bitcoin Cash Node | The download failed |
+| `The archive from URL has the SHA-256 FOUND, and the indexer holds EXPECTED for it: it is not the release that the indexer knows. Nothing of it was kept.` | The archive is not the one that the indexer expects: "The Bitcoin Core that the indexer downloads", "The Bitcoin Cash Node that the indexer downloads" |
 | `The archive from URL has the right SHA-256, but the indexer cannot take bitcoind out of it: WHY.` | The archive cannot be read |
 | `The indexer cannot write PATH: WHY.` | The folder of the program that the indexer downloads cannot be written |
 | `The indexer cannot run PATH: WHY.` | The program `bitcoind` cannot be started |
 | `The indexer cannot use the folder DIR for its node: WHY.` | The data folder of the node cannot be made |
+| `The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry, and the indexer cannot build its index without it. Give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node.` | The node of the indexer is past its date of expiry at a first start, before it has the chain; the indexer stops it first |
 | `The node ended as it started, and said: LINE` | The node of the indexer ended before its RPC answered; LINE is the last that it wrote, such as `Error: Cannot obtain a lock on directory DIR. Bitcoin Core is probably already running.` |
 | `The build stopped: WHY.` | The first build failed; WHY says how |
 | `Cannot open the index: WHY.` | A file of the index is missing or does not match the manifest |
@@ -1139,7 +1277,7 @@ While it serves, it writes these lines on its standard error:
 | `The node publishes no ZeroMQ sequence notifications, …` | The node's `bitcoin.conf` lacks the line `zmqpubsequence=tcp://127.0.0.1:28332`, or has it and another program holds the port: Bitcoin Core then starts without the notifications, and its log has no error about it. The line says to add the line, or to give it another port or stop that program, and to start the node again; meanwhile the indexer looks at the node's files every 5 seconds and has no mempool |
 | `The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set the lines zmqpubhashtx=tcp://127.0.0.1:28342 and zmqpubhashblock=tcp://127.0.0.1:28342 in the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and compares its mempool with the node's every 30 seconds.` | On Bitcoin Cash: the node publishes neither. When it publishes one, or each on its own address, the line names the one to set: `set the line zmqpubhashblock=ADDRESS`, with the address of the other |
 | `The hashtx and hashblock notifications of the node cannot be heard: WHY. …` | On Bitcoin Cash: the node closed the connection, as when it stops, or names an address that the indexer cannot reach; it tries again every 5 seconds |
-| `The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Update the node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last.` | The node's release expired ("The date of expiry of Bitcoin Cash Node") |
+| `The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Update the node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last.` | The node's release expired ("The date of expiry of Bitcoin Cash Node"). With the node of the indexer, `Give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node.` replaces `Update the node.`, here and in the two lines below |
 | `The node's release of Bitcoin Cash Node expires in N days, on DATE at HH:MM UTC: update the node before then. After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails.` | Once a day, from 30 days before the date; `in 1 day`, `in less than a day` at the end |
 | `The node's release of Bitcoin Cash Node expired on DATE at HH:MM UTC, and may be out of consensus with the network: update the node.` | Once a day, when the node still answers after its date, as when it runs with `expire=0` |
 | `The RPC of the node at URL cannot be reached: WHY. Until it answers, …` | The node is stopped, or its RPC is elsewhere: see `--node-rpc`. Another reason may replace the first sentence: the cookie file cannot be read, or the node refused the credentials |

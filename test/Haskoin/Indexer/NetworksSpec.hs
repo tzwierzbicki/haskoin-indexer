@@ -44,8 +44,8 @@ spec = do
         `shouldBe` ["Bitcoin Core", "Bitcoin Core", "Bitcoin Core", "Bitcoin Cash Node", "Bitcoin Cash Node", "Bitcoin Cash Node"]
     it "is followed by its channel sequence on the networks of Bitcoin, and by hints and comparisons on those of Bitcoin Cash, whose node has no channel sequence" $
       map ((.way) . (.client) . factsOf) knownNetworks `shouldBe` [SequenceWay, SequenceWay, SequenceWay, HintsWay, HintsWay, HintsWay]
-    it "is one that the indexer can run itself on the networks of Bitcoin only" $
-      map ((/= Nothing) . (.ownNode) . factsOf) knownNetworks `shouldBe` [True, True, True, False, False, False]
+    it "runs with no wallet, when the indexer runs it, on the networks of Bitcoin Cash, whose node makes one by default" $
+      map (elem "-nowallet" . (.arguments) . (.ownNode) . factsOf) knownNetworks `shouldBe` [False, False, False, True, True, True]
     it "makes a chain of its own on regtest" $
       map ((.regtest) . factsOf) knownNetworks `shouldBe` [False, False, True, False, False, True]
 

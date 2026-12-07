@@ -191,7 +191,11 @@
 -- are and answers from them, follows neither the files nor the node, and
 -- asks the node every 'followSeconds' until it answers, to compare the
 -- whole mempool then. The third thread warns in the log of that date,
--- once a day from 30 days before ('expiryNews').
+-- once a day from 30 days before ('expiryNews'). What the user does then
+-- depends on who runs the node ('RunBy'): the user updates a node that
+-- they run, but the node that the indexer runs is the program that the
+-- indexer found or downloaded, which the indexer never starts with
+-- @expire=0@ ('updateAdvice').
 module Haskoin.Indexer.Follow.Node
   ( -- * The node
     Node,
@@ -199,6 +203,8 @@ module Haskoin.Indexer.Follow.Node
     nodeRpc,
     nodeNetwork,
     NodeWay (..),
+    RunBy (..),
+    updateAdvice,
 
     -- * What the indexer knows of its node
     NodeState (..),
@@ -277,14 +283,34 @@ data Node = Node
     -- | the version that the node gave before the indexer followed it,
     -- which the log warned of already when it had to
     version :: !(Maybe NodeVersion),
+    -- | who runs the node
+    runBy :: !RunBy,
     state :: !(TVar NodeState)
   }
 
+-- | Who runs a node.
+data RunBy
+  = -- | the user, who gave it with @--node@
+    RunByUser
+  | -- | the indexer ("Haskoin.Indexer.Managed.Node")
+    RunByIndexer
+  deriving (Eq, Show)
+
 -- | The node of a network that answers on an RPC, not followed yet, with
--- the version that it gave at the start of the program, if it answered.
--- It is followed in the way of the program of its network.
-newNode :: Network -> Rpc -> Maybe NodeVersion -> IO Node
-newNode network rpc version = Node network (factsOf network).client rpc version <$> newTVarIO NodeState {stage = Starting, facts = Nothing, held = 0}
+-- the version that it gave at the start of the program, if it answered,
+-- and who runs it. It is followed in the way of the program of its
+-- network.
+newNode :: Network -> Rpc -> Maybe NodeVersion -> RunBy -> IO Node
+newNode network rpc version runBy = Node network (factsOf network).client rpc version runBy <$> newTVarIO NodeState {stage = Starting, facts = Nothing, held = 0}
+
+-- | What the user does about a release of Bitcoin Cash Node that expires,
+-- given who runs the node. The node that the indexer runs is the
+-- @bitcoind@ of @--bitcoind@, of the @PATH@ or of a download: the user
+-- gives a newer one, or a newer release of the indexer downloads one.
+updateAdvice :: RunBy -> String
+updateAdvice = \case
+  RunByUser -> "Update the node."
+  RunByIndexer -> "Give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node."
 
 -- | The RPC of the node.
 nodeRpc :: Node -> Rpc
@@ -326,8 +352,8 @@ data Stage
   | -- | the notifications of its way cannot be heard, with why
     NoChannel !NodeWay !String
   | -- | its release of Bitcoin Cash Node is past its date of expiry, and
-    -- it refuses every call
-    Expired
+    -- it refuses every call; with who runs it
+    Expired !RunBy
   | -- | its mempool is being read whole: so many transactions of so many
     Loading !Int !Int
   | -- | the indexer follows its messages, and has its whole mempool
@@ -354,7 +380,7 @@ describeStage = \case
   NoHints settings -> "The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set " <> both settings <> " in the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every " <> show followSeconds <> " seconds, and compares its mempool with the node's every " <> show compareSeconds <> " seconds."
   NoChannel SequenceWay why -> "The sequence notifications of the node cannot be heard: " <> why <> ". The indexer tries again, follows the node's block files every " <> show followSeconds <> " seconds meanwhile, and its mempool is not kept up to date."
   NoChannel HintsWay why -> "The hashtx and hashblock notifications of the node cannot be heard: " <> why <> ". The indexer tries again, follows the node's block files every " <> show followSeconds <> " seconds meanwhile, and compares its mempool with the node's every " <> show compareSeconds <> " seconds."
-  Expired -> "The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Update the node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last."
+  Expired runBy -> "The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. " <> updateAdvice runBy <> " Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last."
   Loading done total -> "The indexer is reading the node's mempool: " <> show done <> " of " <> show total <> " transactions."
   Following -> "The indexer follows the node's mempool and blocks."
   where
@@ -369,7 +395,7 @@ trouble = \case
   NoSequence -> True
   NoHints _ -> True
   NoChannel _ _ -> True
-  Expired -> True
+  Expired _ -> True
   _ -> False
 
 -- | Where the indexer stands with a node whose RPC failed: a node of
@@ -377,7 +403,7 @@ trouble = \case
 -- not answer, with why.
 failedStage :: Node -> RpcFailure -> Stage
 failedStage node failure
-  | node.client.way == HintsWay && expired failure = Expired
+  | node.client.way == HintsWay && expired failure = Expired node.runBy
   | otherwise = NoRpc (describeRpcFailure (rpcAddress node.rpc) failure)
 
 -- | What the listening thread heard.
@@ -1119,28 +1145,32 @@ watchFacts logLine node before warned = do
     Nothing -> do
       mapM_ logLine (versionNews node.client before =<< version)
       now <- round <$> getPOSIXTime
-      let news = expiryNews now (snd =<< answer) warned
+      let news = expiryNews node.runBy now (snd =<< answer) warned
       mapM_ (logLine . fst) news
       seconds (if isJust (version <|> before) then 10 else 1)
       watchFacts logLine node (version <|> before) (maybe warned (Just . snd) news)
 
 -- | The line that warns that the node's release of Bitcoin Cash Node
--- expires soon, or has expired, given the second now, the second when it
--- expires, if the node gives one, and the day of the last line: from 30
--- days before, as the node warns in its own log, one line a day. The day
--- is the count of whole days left, below 0 once the date is past. A node
--- that refuses its calls after that date says nothing more here: its
--- stage says it ('Expired').
-expiryNews :: Int64 -> Maybe Word64 -> Maybe Int64 -> Maybe (String, Int64)
-expiryNews now expires warned = do
+-- expires soon, or has expired, given who runs the node, the second now,
+-- the second when it expires, if the node gives one, and the day of the
+-- last line: from 30 days before, as the node warns in its own log, one
+-- line a day. The day is the count of whole days left, below 0 once the
+-- date is past. A node that refuses its calls after that date says
+-- nothing more here: its stage says it ('Expired').
+expiryNews :: RunBy -> Int64 -> Maybe Word64 -> Maybe Int64 -> Maybe (String, Int64)
+expiryNews runBy now expires warned = do
   at <- fromIntegral <$> expires
   let day = (at - now) `div` 86400
   guard (at - now < 30 * 86400 && Just day /= warned)
   pure (line at day, day)
   where
     line at day
-      | day >= 0 = "The node's release of Bitcoin Cash Node expires " <> left day <> ", on " <> date at <> ": update the node before then. After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails."
-      | otherwise = "The node's release of Bitcoin Cash Node expired on " <> date at <> ", and may be out of consensus with the network: update the node."
+      | day >= 0 = "The node's release of Bitcoin Cash Node expires " <> left day <> ", on " <> date at <> ": " <> before <> " After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails."
+      | otherwise = "The node's release of Bitcoin Cash Node expired on " <> date at <> ", and may be out of consensus with the network" <> after
+    -- What to do before the date, and after it
+    (before, after) = case runBy of
+      RunByUser -> ("update the node before then.", ": update the node.")
+      RunByIndexer -> ("before then, give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node.", ". " <> updateAdvice runBy)
     left day
       | day == 0 = "in less than a day"
       | day == 1 = "in 1 day"

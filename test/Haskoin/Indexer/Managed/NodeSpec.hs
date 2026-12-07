@@ -38,9 +38,9 @@ spec = do
 fileSpec :: Spec
 fileSpec = describe "the note of the node of the indexer" $ do
   it "holds the process and the two ports, one on a line" $
-    renderNodeFile NodeFile {pid = 4242, ports = Ports {rpc = 4001, sequence = 4002}} `shouldBe` "pid 4242\nrpc 4001\nsequence 4002\n"
+    renderNodeFile NodeFile {pid = 4242, ports = Ports {rpc = 4001, notifications = 4002}} `shouldBe` "pid 4242\nrpc 4001\nsequence 4002\n"
   it "is read back" $
-    parseNodeFile "pid 4242\nrpc 4001\nsequence 4002\n" `shouldBe` Just NodeFile {pid = 4242, ports = Ports {rpc = 4001, sequence = 4002}}
+    parseNodeFile "pid 4242\nrpc 4001\nsequence 4002\n" `shouldBe` Just NodeFile {pid = 4242, ports = Ports {rpc = 4001, notifications = 4002}}
   it "is not read when a line is missing" $
     parseNodeFile "pid 4242\nrpc 4001\n" `shouldBe` Nothing
   it "is not read when a number is not one" $

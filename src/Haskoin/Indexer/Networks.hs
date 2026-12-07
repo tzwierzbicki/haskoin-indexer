@@ -106,9 +106,8 @@ data NetworkFacts = NetworkFacts
     -- It has no chain to download, and says for ever that its first
     -- download goes on.
     regtest :: !Bool,
-    -- | What the indexer needs to run a node of the network itself, or
-    -- 'Nothing' when it does not: then the user runs the node.
-    ownNode :: !(Maybe OwnNode),
+    -- | what the indexer needs to run a node of the network itself
+    ownNode :: !OwnNode,
     -- | The blocks that prove that a chain is the chain of the network,
     -- and not one that split from it or that it split from. The indexer
     -- refuses files whose chain fails one of them.
@@ -183,7 +182,9 @@ bitcoinCore =
 -- | Bitcoin Cash Node, checked against 29.2: @test\/data\/bch-regtest@.
 -- Its version number has two more digits than the one of Bitcoin Core,
 -- for a fourth number that its releases leave at 0
--- (@clientversion.h@ of 29.2.0).
+-- (@clientversion.h@ of 29.2.0). A new release changes the README and
+-- the archives that the indexer downloads
+-- ("Haskoin.Indexer.Managed.Release") with it, as for Bitcoin Core.
 bitcoinCashNode :: Client
 bitcoinCashNode =
   Client
@@ -201,12 +202,28 @@ clients = [bitcoinCore, bitcoinCashNode]
 
 -- | What the indexer needs to run the node of a network itself.
 data OwnNode = OwnNode
-  { -- | the name of the network in the option @-chain@ of @bitcoind@
-    chain :: !String,
+  { -- | The arguments of @bitcoind@ that are of the network: the chain,
+    -- and what the program does by default that the indexer does not
+    -- want. Bitcoin Core names the chain with @-chain@. Bitcoin Cash Node
+    -- has no @-chain@, only one option for each chain other than mainnet
+    -- (@cashChain@ below). It also makes and loads a wallet by default, where
+    -- Bitcoin Core makes none: @-nowallet@ loads none, and leaves
+    -- @createwallet@ to the user, as on Bitcoin Core.
+    arguments :: ![String],
     -- | the room on the drive that the node and the first build take
     room :: !Need
   }
   deriving (Eq, Show)
+
+-- | The options of Bitcoin Cash Node 29.2.0 that name its chain, with the
+-- one of a chain set, or none for mainnet: each is given, set to 1 or to
+-- 0. The node takes the options of its command line before those of its
+-- @bitcoin.conf@ (@GetNetBoolArg@), and refuses to start with two set
+-- (@GetChainName@): so a @bitcoin.conf@ in the folder of the node can
+-- neither change its chain nor stop it, as it cannot with @-chain@ of
+-- Bitcoin Core.
+cashChain :: String -> [String]
+cashChain chain = ["-" <> option <> "=" <> if option == chain then "1" else "0" | option <- ["regtest", "testnet", "testnet4", "scalenet", "chipnet"]]
 
 -- | The room that a network needs, in GB of a billion bytes.
 data Need = Need
@@ -278,6 +295,16 @@ fromBitcoin = Split {height = 478559, block = "000000000000000000651ef99cb9fcbe0
 --   included.
 -- * A regtest chain is what the user mines.
 --
+-- The room of the networks of Bitcoin Cash, as measured:
+--
+-- * Mainnet in December 2026, at height 980,580: 249 GB of block and
+--   undo files and 5 GB for the set of unspent outputs; 113 GB at the
+--   peak of the first build, at height 980,550, whose index has 41 GB
+--   (@architecture.md@, decision 3). That build kept its temporary files
+--   to its end, so a build that deletes them as it goes takes less.
+-- * testnet4 in December 2026, at height 335,506: 0.5 GB for the node,
+--   counted as 1 GB; 1 GB for the first build.
+--
 -- The ports and the folders of Bitcoin Cash Node are those of its
 -- @chainparamsbase.cpp@: on mainnet and regtest, they are those of
 -- Bitcoin Core; on testnet4, the port of the RPC is 28332, where Bitcoin
@@ -291,7 +318,7 @@ allFacts =
         rpcPort = 8332,
         client = bitcoinCore,
         regtest = False,
-        ownNode = Just OwnNode {chain = "main", room = Need {node = 910, build = 338}},
+        ownNode = OwnNode {arguments = ["-chain=main"], room = Need {node = 910, build = 338}},
         proofs = [Lacks fromBitcoin]
       },
     NetworkFacts
@@ -301,7 +328,7 @@ allFacts =
         rpcPort = 48332,
         client = bitcoinCore,
         regtest = False,
-        ownNode = Just OwnNode {chain = "testnet4", room = Need {node = 15, build = 4}},
+        ownNode = OwnNode {arguments = ["-chain=testnet4"], room = Need {node = 15, build = 4}},
         proofs = []
       },
     NetworkFacts
@@ -311,7 +338,7 @@ allFacts =
         rpcPort = 18443,
         client = bitcoinCore,
         regtest = True,
-        ownNode = Just OwnNode {chain = "regtest", room = Need {node = 0, build = 0}},
+        ownNode = OwnNode {arguments = ["-chain=regtest"], room = Need {node = 0, build = 0}},
         proofs = []
       },
     NetworkFacts
@@ -321,7 +348,7 @@ allFacts =
         rpcPort = 8332,
         client = bitcoinCashNode,
         regtest = False,
-        ownNode = Nothing,
+        ownNode = OwnNode {arguments = cashChain "main" <> ["-nowallet"], room = Need {node = 254, build = 113}},
         proofs = map Holds bitcoinCashSplits
       },
     NetworkFacts
@@ -331,7 +358,7 @@ allFacts =
         rpcPort = 28332,
         client = bitcoinCashNode,
         regtest = False,
-        ownNode = Nothing,
+        ownNode = OwnNode {arguments = cashChain "testnet4" <> ["-nowallet"], room = Need {node = 1, build = 1}},
         proofs = []
       },
     NetworkFacts
@@ -341,7 +368,7 @@ allFacts =
         rpcPort = 18443,
         client = bitcoinCashNode,
         regtest = True,
-        ownNode = Nothing,
+        ownNode = OwnNode {arguments = cashChain "regtest" <> ["-nowallet"], room = Need {node = 0, build = 0}},
         proofs = []
       }
   ]

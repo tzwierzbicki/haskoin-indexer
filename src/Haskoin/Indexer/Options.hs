@@ -20,12 +20,12 @@
 -- their names there, which are those of haskoin-store.
 --
 -- The defaults keep the server to this machine, and need nothing of the
--- user on Bitcoin: the indexer runs a node of its own, in a folder of its
--- index ("Haskoin.Indexer.Managed.Node"). @--node DIR@ names a node that
--- the user runs instead, by its data folder: its RPC is then on the port
--- of the network of this machine, with the cookie that the node writes in
--- that folder, unless @--node-rpc@ says otherwise. On Bitcoin Cash the
--- indexer runs no node, and @--node@ is needed. The indexer asks the node
+-- user: the indexer runs a node of its own, in a folder of its index
+-- ("Haskoin.Indexer.Managed.Node"), on Bitcoin and on Bitcoin Cash.
+-- @--node DIR@ names a node that the user runs instead, by its data
+-- folder: its RPC is then on the port of the network of this machine,
+-- with the cookie that the node writes in that folder, unless
+-- @--node-rpc@ says otherwise. The indexer asks the node
 -- where it publishes its ZeroMQ notifications, so that no option names
 -- them. "Haskoin.Indexer.Managed.Choice" says which options go together.
 module Haskoin.Indexer.Options
@@ -98,23 +98,24 @@ readOptions = execParser (info (parser <**> helper <**> versionOption) about)
     about =
       fullDesc
         <> header "haskoin-indexer - answers haskoin-wallet from the files of a node of Bitcoin or Bitcoin Cash"
-        <> progDesc "Runs a Bitcoin Core node on this machine, or uses a node that you run, builds an index of its blocks, then answers haskoin-wallet as haskoin-store does."
+        <> progDesc "Runs a node of Bitcoin Core or of Bitcoin Cash Node on this machine, or uses a node that you run, builds an index of its blocks, then answers haskoin-wallet as haskoin-store does."
         <> footer
-          "By default the indexer runs a node of Bitcoin Core of its own: it \
-          \starts bitcoind, which downloads the chain the first time, and \
-          \stops it when it stops. It uses the bitcoind of --bitcoind, or the \
-          \one of the PATH, or asks to download Bitcoin Core from \
-          \bitcoincore.org, and checks its SHA-256. With --node DIR it uses a \
-          \node that you run instead, which must not be pruned and needs the \
-          \line zmqpubsequence=tcp://127.0.0.1:28332 in its bitcoin.conf; its \
-          \RPC is reached with the cookie of its data folder, unless --node-rpc \
-          \gives a user and a password. On Bitcoin Cash (bch, bchtest4 and \
-          \bchreg) the indexer runs no node: run Bitcoin Cash Node yourself, \
-          \with the lines zmqpubhashtx=tcp://127.0.0.1:28342 and \
-          \zmqpubhashblock=tcp://127.0.0.1:28342 in its bitcoin.conf, and give \
-          \its data folder with --node DIR. The index is made from the block \
-          \and undo files of the node. The first start builds it, and a start \
-          \after that opens it. The indexer then follows the node."
+          "By default the indexer runs a node of its own, of Bitcoin Core on \
+          \Bitcoin (btc, btctest4 and btcreg) and of Bitcoin Cash Node on \
+          \Bitcoin Cash (bch, bchtest4 and bchreg): it starts bitcoind, which \
+          \downloads the chain the first time, and stops it when it stops. It \
+          \uses the bitcoind of --bitcoind, or the one of the PATH, or asks to \
+          \download Bitcoin Core from bitcoincore.org or Bitcoin Cash Node from \
+          \its release on GitHub, and checks its SHA-256. It never runs the \
+          \bitcoind of the other chain. With --node DIR it uses a node that you \
+          \run instead, which must not be pruned and needs in its bitcoin.conf \
+          \the line zmqpubsequence=tcp://127.0.0.1:28332 on Bitcoin, or the \
+          \lines zmqpubhashtx=tcp://127.0.0.1:28342 and \
+          \zmqpubhashblock=tcp://127.0.0.1:28342 on Bitcoin Cash; its RPC is \
+          \reached with the cookie of its data folder, unless --node-rpc gives \
+          \a user and a password. The index is made from the block and undo \
+          \files of the node. The first start builds it, and a start after that \
+          \opens it. The indexer then follows the node."
 
 -- | The parser of the options.
 parser :: Parser Options
@@ -128,7 +129,7 @@ parser =
           <> showDefaultWith (.name)
           <> help ("the network of the node: " <> names)
       )
-    <*> optional (strOption (long "node" <> metavar "DIR" <> help "the data folder, or the -blocksdir, of a node that you run (default: on Bitcoin, the indexer runs a node of its own; Bitcoin Cash needs this option)"))
+    <*> optional (strOption (long "node" <> metavar "DIR" <> help "the data folder, or the -blocksdir, of a node that you run (default: the indexer runs a node of its own)"))
     <*> optional (strOption (long "node-data" <> metavar "DIR" <> help "the data folder of the node that the indexer runs (default: the folder node of the index)"))
     <*> optional (strOption (long "bitcoind" <> metavar "PATH" <> help "the program bitcoind of the node that the indexer runs (default: the one of the PATH, or the one that the indexer downloads, after a question)"))
     <*> optional (strOption (long "dir" <> metavar "DIR" <> help "the folder of the index (default: ~/.haskoin-indexer/NAME)"))

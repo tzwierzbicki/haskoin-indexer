@@ -12,7 +12,7 @@ module Haskoin.Indexer.Follow.NodeSpec (spec) where
 
 import Data.ByteString.Short (fromShort, toShort)
 import Data.Map.Strict qualified as Map
-import Haskoin.Indexer.Follow.Node (Cause (..), Comparison (..), NodeWay (..), Stage (..), applyChanges, compareWith, expiryNews, loadMempool, mempoolNews, showsLoading, unknownOf)
+import Haskoin.Indexer.Follow.Node (Cause (..), Comparison (..), NodeWay (..), RunBy (..), Stage (..), applyChanges, compareWith, expiryNews, loadMempool, mempoolNews, showsLoading, unknownOf)
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), Member (..), emptyMempool, hasTx, memberOf, mempoolSize)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), child, doomed, doomedChild, fan, fanA, fanB, fanC, fanD, mempoolOf, mh5cScript, rival, spend)
@@ -118,23 +118,30 @@ expirySpec = describe "the warning of the node's date of expiry" $ do
   -- Cash Node 29.2.0 on mainnet
   it "says nothing 30 days or more before the date" $
     -- 1810382400 - 30 × 86400 = 1807790400
-    expiryNews 1807790400 (Just 1810382400) Nothing `shouldBe` Nothing
+    expiryNews RunByUser 1807790400 (Just 1810382400) Nothing `shouldBe` Nothing
   it "says, less than 30 days before, the whole days left and the date" $
     -- 1810382400 - 1807790401 = 2591999 s, 29 days and 86399 s
-    expiryNews 1807790401 (Just 1810382400) Nothing
+    expiryNews RunByUser 1807790401 (Just 1810382400) Nothing
       `shouldBe` Just ("The node's release of Bitcoin Cash Node expires in 29 days, on 2027-05-15 at 12:00 UTC: update the node before then. After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails.", 29)
   it "says it once a day" $
     -- 1810382400 - 1807794001 = 2588399 s, 29 days and 82799 s
-    expiryNews 1807794001 (Just 1810382400) (Just 29) `shouldBe` Nothing
+    expiryNews RunByUser 1807794001 (Just 1810382400) (Just 29) `shouldBe` Nothing
   it "says it again the next day" $
     -- 1810382400 - 1807876801 = 2505599 s, 28 days and 86399 s
-    snd <$> expiryNews 1807876801 (Just 1810382400) (Just 29) `shouldBe` Just 28
+    snd <$> expiryNews RunByUser 1807876801 (Just 1810382400) (Just 29) `shouldBe` Just 28
   it "says less than a day on the last day" $
     -- 1810382400 - 1810378800 = 3600 s
-    expiryNews 1810378800 (Just 1810382400) (Just 1)
+    expiryNews RunByUser 1810378800 (Just 1810382400) (Just 1)
       `shouldBe` Just ("The node's release of Bitcoin Cash Node expires in less than a day, on 2027-05-15 at 12:00 UTC: update the node before then. After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails.", 0)
   it "says that the release expired once the date is past" $
-    expiryNews 1810382401 (Just 1810382400) (Just 0)
+    expiryNews RunByUser 1810382401 (Just 1810382400) (Just 0)
       `shouldBe` Just ("The node's release of Bitcoin Cash Node expired on 2027-05-15 at 12:00 UTC, and may be out of consensus with the network: update the node.", -1)
   it "says nothing of a node with no date of expiry, as Bitcoin Core" $
-    expiryNews 1807790401 Nothing Nothing `shouldBe` Nothing
+    expiryNews RunByUser 1807790401 Nothing Nothing `shouldBe` Nothing
+  it "tells, for the node that the indexer runs, to give a newer bitcoind or to update the indexer, before the date" $
+    -- 1810382400 - 1807790401 = 2591999 s, 29 days and 86399 s
+    expiryNews RunByIndexer 1807790401 (Just 1810382400) Nothing
+      `shouldBe` Just ("The node's release of Bitcoin Cash Node expires in 29 days, on 2027-05-15 at 12:00 UTC: before then, give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node. After that date the node refuses the calls of the indexer, which then answers from the last state that it saw, and /health fails.", 29)
+  it "tells, for the node that the indexer runs, to give a newer bitcoind or to update the indexer, once the date is past" $
+    expiryNews RunByIndexer 1810382401 (Just 1810382400) (Just 0)
+      `shouldBe` Just ("The node's release of Bitcoin Cash Node expired on 2027-05-15 at 12:00 UTC, and may be out of consensus with the network. Give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node.", -1)
