@@ -20,9 +20,8 @@ downloads the chain the first time, and stops it when it stops: "The node
 that the indexer runs". When the machine has no `bitcoind` of that
 program, the indexer asks, then downloads Bitcoin Core 32.1 or Bitcoin
 Cash Node 29.2.0 and checks its SHA-256: "The Bitcoin Core that the
-indexer downloads" says how to check that hash yourself, and "The
-Bitcoin Cash Node that the indexer downloads" gives the hashes. With
-`--node DIR` the
+indexer downloads" and "The Bitcoin Cash Node that the indexer
+downloads" say how to check that hash yourself. With `--node DIR` the
 indexer uses a node that you run instead: "Configure a node that you
 run".
 
@@ -231,6 +230,93 @@ archive only when the archive has that SHA-256, and checks no signature:
 | x86-64 | `bitcoin-cash-node-29.2.0-x86_64-linux-gnu.tar.gz` | `23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc` |
 | 64-bit ARM | `bitcoin-cash-node-29.2.0-aarch64-linux-gnu.tar.gz` | `27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383` |
 
+Bitcoin Cash Node signs its releases in another way than Bitcoin Core.
+It signs no archive, and has no one list with the signatures of several
+builders. Instead, some of its maintainers each publish a list of the
+SHA-256 of the files of the release, signed with their own key, in the
+repository `announcements` of the project on GitLab. For 29.2.0 there
+are two such lists, by Calin Culianu and by im_uname, and both hold the
+hashes of the table. The download page links a third one, of
+freetrader, whose link answers 404. A good signature proves that the
+holder of that key signed these hashes. It does not prove, as the
+signatures of the builders of Bitcoin Core do, that several people
+built the same files from the source. The project keeps the keys of its
+maintainers in its source, in `contrib/gitian-signing/pubkeys.txt`, with
+their fingerprints in `keys.txt` beside it.
+
+1. Download the two signed lists, and the keys:
+
+   ```console
+   $ curl -O https://gitlab.com/bitcoin-cash-node/announcements/-/raw/master/release-sigs/29.2.0/SHA256SUMS.29.2.0.asc.Calin_Culianu
+   $ curl -O https://gitlab.com/bitcoin-cash-node/announcements/-/raw/master/release-sigs/29.2.0/SHA256SUMS.29.2.0.asc.imaginary_username
+   $ curl -O https://gitlab.com/bitcoin-cash-node/bitcoin-cash-node/-/raw/master/contrib/gitian-signing/pubkeys.txt
+   $ gpg --import pubkeys.txt
+   gpg: key C07A7C345E86B06C: public key "freetrader <freetrader@tuta.io>" imported
+   gpg: key A9CA1D0EE3789741: public key "Andrea Suisani (sickpig) <sickpig@gmail.com>" imported
+   gpg: key 21810A542031C02C: public key "Calin Culianu (NilacTheGrim) <calin.culianu@gmail.com>" imported
+   gpg: key 33D777A4C467A4D1: public key "Jt Freeman <blockparty-sh@yandex.com>" imported
+   gpg: key A93E50646A20ED95: public key "im_uname (2025) <im_uname@bitcoincashnode.org>" imported
+   gpg: key C18C2DBD82B0202B: public key "freetrader-launchpad-signing (freetrader's launchpad signing key) <freetrader@tuta.io>" imported
+   gpg: key 78642A8D1B590A7A: public key "BigBlockIfTrue (Gitian signing key for Bitcoin Cash Node) <info@bitcoinlogo.eu>" imported
+   gpg: Total number processed: 7
+   gpg:               imported: 7
+   ```
+
+2. Check the signature of each list:
+
+   ```console
+   $ gpg --verify SHA256SUMS.29.2.0.asc.Calin_Culianu
+   gpg: Signature made Fri 02 Oct 2026 02:34:03 AM CEST
+   gpg:                using DSA key D465135F97D0047E18E99DC321810A542031C02C
+   gpg: Good signature from "Calin Culianu (NilacTheGrim) <calin.culianu@gmail.com>" [unknown]
+   gpg: Signature notation: manu=2,2.5+1.12,0,3
+   gpg: WARNING: This key is not certified with a trusted signature!
+   gpg:          There is no indication that the signature belongs to the owner.
+   Primary key fingerprint: D465 135F 97D0 047E 18E9  9DC3 2181 0A54 2031 C02C
+   $ gpg --verify SHA256SUMS.29.2.0.asc.imaginary_username
+   gpg: Signature made Fri 02 Oct 2026 02:32:04 AM CEST
+   gpg:                using EDDSA key BA578BC691D53253036D02C8A93E50646A20ED95
+   gpg:                issuer "im_uname@bitcoincashnode.org"
+   gpg: Good signature from "im_uname (2025) <im_uname@bitcoincashnode.org>" [unknown]
+   gpg: WARNING: The key's User ID is not certified with a trusted signature!
+   gpg:          There is no indication that the signature belongs to the owner.
+   Primary key fingerprint: BA57 8BC6 91D5 3253 036D  02C8 A93E 5064 6A20 ED95
+   ```
+
+   Each must say `Good signature`, and none `BAD signature`. The warning
+   says that gpg cannot tell whose key this is: it imported the keys from
+   the same project as the lists, and nobody that you trust has certified
+   them. That part is yours. Compare the two fingerprints with a copy of
+   the list of fingerprints that comes from another place than the keys,
+   such as the mirror of the source of Bitcoin Cash Node on GitHub, or a
+   copy of that source that you have:
+
+   ```console
+   $ curl -O https://raw.githubusercontent.com/bitcoin-cash-node/bitcoin-cash-node/master/contrib/gitian-signing/keys.txt
+   $ grep -E 'D465135F97D0047E18E99DC321810A542031C02C|BA578BC691D53253036D02C8A93E50646A20ED95' keys.txt
+   D465135F97D0047E18E99DC321810A542031C02C calin.culianu@gmail.com
+   BA578BC691D53253036D02C8A93E50646A20ED95 im_uname@bitcoincashnode.org
+   ```
+
+   Both copies come from the project itself: they guard against a change
+   of one of its places, not against the project. A key that someone you
+   trust has certified, or a fingerprint that a maintainer gave you
+   another way, proves more.
+
+3. Compare the hashes of the signed lists with the table above, and with
+   the file `src/Haskoin/Indexer/Managed/Release.hs` of the source that
+   you build:
+
+   ```console
+   $ grep -h -E '(x86_64|aarch64)-linux-gnu.tar.gz' SHA256SUMS.29.2.0.asc.*
+   27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383  bitcoin-cash-node-29.2.0-aarch64-linux-gnu.tar.gz
+   23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc  bitcoin-cash-node-29.2.0-x86_64-linux-gnu.tar.gz
+   27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383  bitcoin-cash-node-29.2.0-aarch64-linux-gnu.tar.gz
+   23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc  bitcoin-cash-node-29.2.0-x86_64-linux-gnu.tar.gz
+   $ grep -c -E '23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc|27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383' src/Haskoin/Indexer/Managed/Release.hs
+   2
+   ```
+
 After a yes, the indexer prints the hash that it checked:
 
 ```console
@@ -242,7 +328,20 @@ The node of the indexer is Bitcoin Cash Node 29.2.0, the bitcoind that the index
 ```
 
 It keeps the program at that path, for every network of Bitcoin Cash,
-in a folder of its own beside the one of Bitcoin Core.
+in a folder of its own beside the one of Bitcoin Core. As for Bitcoin
+Core, the signed lists have the hashes of the archives, not of the files
+inside them. To check the program that the indexer kept, compare it
+with the one of an archive that you downloaded and checked yourself:
+
+```console
+$ tar -xzOf bitcoin-cash-node-29.2.0-x86_64-linux-gnu.tar.gz bitcoin-cash-node-29.2.0/bin/bitcoind | sha256sum
+e883a170968fda3e05e6b9eedd5cf3216f2b392b2eb7c8517b345c341927f905  -
+$ sha256sum ~/.haskoin-indexer/bitcoin-cash-node-29.2.0/bitcoind
+e883a170968fda3e05e6b9eedd5cf3216f2b392b2eb7c8517b345c341927f905  /home/u/.haskoin-indexer/bitcoin-cash-node-29.2.0/bitcoind
+```
+
+The program of the archive for 64-bit ARM has the SHA-256
+`2b3b5ff7fe46b57ff8ab3c6519e1625cb91fa081fb6ee00ff353e9ea8721f27c`.
 
 To have no download at all, install Bitcoin Cash Node 29.2.0 yourself,
 and give its `bitcoind` with `--bitcoind PATH`, or put it on the `PATH`
