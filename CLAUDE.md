@@ -148,6 +148,9 @@ Read a file before any work on what its line names.
   node on regtest.
 - `claude-notes/wallet-rest.md`: before work on the REST interface of a
   node, `Node.Rest`, `Haskoin.Indexer.Wallet.Rest`, or a measure of it.
+- `claude-notes/wallet-seen.md`: before work on the seen set of wallet
+  mode, the modules of `Haskoin.Indexer.Wallet.Seen`, its coder in C, or
+  the benchmark `seen-set`.
 
 ## Working notes
 

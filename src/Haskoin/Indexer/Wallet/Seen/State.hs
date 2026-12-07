@@ -1,0 +1,564 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Wallet.Seen.State
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The runs of the seen set of wallet mode, as its manifest names them,
+-- and the plan of their merges: the pure part of
+-- "Haskoin.Indexer.Wallet.Seen.Writer".
+--
+-- == The problem
+--
+-- Each fold adds the fingerprints of the outputs of its blocks to the
+-- seen set, about a million on Bitcoin today, and a key is never removed.
+-- A set rewritten whole at each fold would write 5 GB a fold. Runs that
+-- are never merged would make a check read one block per fold. And the
+-- drive must hold the set while it is rewritten: on a laptop, its peak
+-- matters more than its speed.
+--
+-- == The design
+--
+-- The set is runs of sorted fingerprints, as a log-structured merge
+-- tree. Each fold writes a run of tier 0 for each 'foldKeys' keys, most
+-- often one. Runs of one tier merge, as soon as 'fanIn' of them are
+-- there, into one run of the next tier: a check reads one block of each
+-- run, and the tiers keep them few. The /base/ is the one large run; it
+-- is cut in /parts/ by the first bits of the fingerprint, each part a
+-- file of about 'partBytes'. When the fresh runs, those of the tiers,
+-- pass a share of the base, half in 'defaultPolicy' ('flushShare'), they
+-- merge with the base into a new base: a /flush/.
+--
+-- A merge whose output is larger than a part is written one part at a
+-- time, a /step/, each committed alone: the memory of a step, the pause
+-- of the follower during it, and the room that the drive needs beside
+-- the set are those of one part, however large the set. An input file
+-- whose range lies below the parts written so far is dropped at once,
+-- so the old base leaves the drive as the new one grows: the peak on the
+-- drive is the set, the fresh runs, and one part. A merge into one file
+-- is done in one step. At most one merge of several steps runs at a
+-- time; merges of one step go on beside it.
+--
+-- The rules that keep every key:
+--
+-- * A file is never changed: a merge writes new files.
+-- * A step drops an input file only once the files written cover its
+--   whole range: every fingerprint of the files that a state names is
+--   in the files that the next state names.
+-- * A check reads every file whose range holds the fingerprint, inputs
+--   and outputs of a merge alike: a fingerprint in both is found twice.
+--
+-- == Runs that the writer must not merge
+--
+-- A new first sync in the background links the files of the live set
+-- into the folder of a new generation, so that it starts with every key
+-- of the live set and no copy. From then on, neither writer merges them:
+-- a merge would only cost the drive, as the links keep the old files.
+-- A run with a file in the given set of frozen names is not an input of
+-- any merge, and a merge whose runs are frozen waits ('plan'). The names of both
+-- generations' new files differ by their /lineage/, the first number of
+-- a name, which a link raises: so the frozen names are those that both
+-- states name ('sharedNames'), with no list of its own to keep.
+--
+-- == The manifest
+--
+-- Text, in ASCII, one line for each fact, as the manifest of the whole
+-- index ("Haskoin.Indexer.Files.Manifest"):
+--
+-- > haskoin-indexer-seen 1
+-- > width 56
+-- > lineage 0
+-- > next-run 9
+-- > next-file 12
+-- > run 4 base
+-- > file seen-0-5 1 0 813404 669
+-- > file seen-0-6 1 1 812911 668
+-- > run 8 fresh 0
+-- > file seen-0-11 0 0 1002 1
+-- > merge 4 1 1 2 3
+-- > end
+--
+-- @width@ is the width of the fingerprints in bits. @next-run@ and
+-- @next-file@ are the numbers that the next run and the next file take.
+-- A @run@ line gives the number of a run and its tier, @base@ or
+-- @fresh@ and its number, and the @file@ lines after it give its files,
+-- in the order of their ranges: the name, the part as its count of
+-- first bits and their value, the count of fingerprints, and the count
+-- of blocks. A @merge@ line names a merge of several steps that has not
+-- ended: the run that it writes, the bits of its parts, the part that it
+-- writes next, and the runs that it reads. The last line is @end@, so
+-- that a manifest cut short is refused.
+module Haskoin.Indexer.Wallet.Seen.State
+  ( -- * Parts of the range of fingerprints
+    Part (..),
+    wholeRange,
+    partLow,
+    partHigh,
+    valueOf,
+    bytesOf,
+
+    -- * Files and runs
+    RunFile (..),
+    fileBytes,
+    Tier (..),
+    Run (..),
+    runBytes,
+    Merging (..),
+
+    -- * The state
+    SeenState (..),
+    emptyState,
+    stateNames,
+    stateBytes,
+    fileCount,
+    sharedNames,
+    linkedState,
+    nameAt,
+    isFileName,
+
+    -- * The manifest
+    encodeState,
+    decodeState,
+
+    -- * Folds and merges
+    afterFold,
+    Policy (..),
+    defaultPolicy,
+    Step (..),
+    plan,
+    afterStep,
+  )
+where
+
+import Control.Applicative ((<|>))
+import Control.Monad (guard, unless)
+import Data.Bits (shiftL, shiftR, (.|.))
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
+import Data.Char (isDigit)
+import Data.List (nub, sort)
+import Data.Maybe (isNothing, listToMaybe, maybeToList)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Haskoin.Indexer.Files.Manifest (FileName, fileName, fileNameText)
+import Haskoin.Indexer.Wallet.Seen.Coder (Width, blockBytes, maxPerBlock, widthBits, widthBytes, widthOfBits)
+import Text.Read (readMaybe)
+
+-- | The fingerprints whose first so many bits are this value: a range of
+-- the fingerprints of a width. A part of 0 bits is the whole range.
+data Part = Part
+  { bits :: !Int,
+    index :: !Integer
+  }
+  deriving (Eq, Ord, Show)
+
+-- | Every fingerprint: the part of a fresh run.
+wholeRange :: Part
+wholeRange = Part {bits = 0, index = 0}
+
+-- | The lowest fingerprint of a part.
+partLow :: Width -> Part -> Integer
+partLow width part = part.index `shiftL` (widthBits width - part.bits)
+
+-- | The fingerprint after the highest of a part.
+partHigh :: Width -> Part -> Integer
+partHigh width part = (part.index + 1) `shiftL` (widthBits width - part.bits)
+
+-- | A fingerprint as a number, from its bytes, the most significant
+-- first.
+valueOf :: ByteString -> Integer
+valueOf = BS.foldl' (\n byte -> n `shiftL` 8 .|. fromIntegral byte) 0
+
+-- | The bytes of a fingerprint of a width, from its number.
+bytesOf :: Width -> Integer -> ByteString
+bytesOf width value = BS.pack [fromIntegral (value `shiftR` (8 * i)) | i <- [widthBytes width - 1, widthBytes width - 2 .. 0]]
+
+-- | A file of a run: its blocks, then the first fingerprint of each
+-- block, at the end of the file. A file holds one fingerprint at least.
+data RunFile = RunFile
+  { name :: !FileName,
+    -- | the fingerprints that it may hold
+    part :: !Part,
+    -- | its fingerprints, each once
+    count :: !Int,
+    blocks :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The bytes of a file: its blocks, and its table of first
+-- fingerprints.
+fileBytes :: Width -> RunFile -> Int
+fileBytes width file = file.blocks * (blockBytes + widthBytes width)
+
+-- | Where a run is in the tree of merges.
+data Tier
+  = -- | made by a fold (0), or by merges of runs of the tier before
+    Fresh !Int
+  | -- | the base, which a flush makes from the base before and the fresh
+    -- runs
+    Base
+  deriving (Eq, Ord, Show)
+
+-- | A run: sorted fingerprints, each once, in files whose ranges do not
+-- overlap, in the order of their ranges. A run that a merge writes holds
+-- the files of the steps so far.
+data Run = Run
+  { number :: !Int,
+    tier :: !Tier,
+    files :: ![RunFile]
+  }
+  deriving (Eq, Show)
+
+-- | The bytes of the files of a run.
+runBytes :: Width -> Run -> Int
+runBytes width run = sum (map (fileBytes width) run.files)
+
+-- | A merge of several steps that has not ended: it writes the parts of
+-- so many bits of a run, from the runs that it reads, and has written
+-- the parts below the next one.
+data Merging = Merging
+  { output :: !Int,
+    bits :: !Int,
+    next :: !Integer,
+    inputs :: ![Int]
+  }
+  deriving (Eq, Show)
+
+-- | The seen set as its manifest names it.
+data SeenState = SeenState
+  { width :: !Width,
+    -- | the first number of the names of new files: see the head of the
+    -- module
+    lineage :: !Int,
+    -- | the number of the next run
+    nextRun :: !Int,
+    -- | the second number of the name of the next file
+    nextFile :: !Int,
+    -- | in the order of their numbers
+    runs :: ![Run],
+    merging :: !(Maybe Merging)
+  }
+  deriving (Eq, Show)
+
+-- | A set with no run.
+emptyState :: Width -> SeenState
+emptyState width = SeenState {width, lineage = 0, nextRun = 0, nextFile = 0, runs = [], merging = Nothing}
+
+-- | The names of the files of a state.
+stateNames :: SeenState -> [FileName]
+stateNames state = [file.name | run <- state.runs, file <- run.files]
+
+-- | The bytes of the files of a state.
+stateBytes :: SeenState -> Int
+stateBytes state = sum (map (runBytes state.width) state.runs)
+
+-- | The count of the files of a state: the files that a snapshot holds
+-- open, and that a check may read.
+fileCount :: SeenState -> Int
+fileCount state = length (stateNames state)
+
+-- | The names that two states share: the files that a new first sync
+-- linked from one folder into the other, which neither writer merges.
+sharedNames :: SeenState -> SeenState -> Set FileName
+sharedNames a b = Set.intersection (Set.fromList (stateNames a)) (Set.fromList (stateNames b))
+
+-- | The state of a folder whose files were linked from a state: the same
+-- runs, and a lineage of its own for the names of its new files.
+linkedState :: SeenState -> SeenState
+linkedState state = state {lineage = state.lineage + 1}
+
+-- | The name of a file: @seen-@, the lineage, @-@, and its number.
+nameAt :: Int -> Int -> FileName
+nameAt lineage number = case fileName ("seen-" <> show lineage <> "-" <> show number) of
+  Just name -> name
+  -- Never: digits, letters and dashes make a name
+  Nothing -> error "a name of a file of the seen set"
+
+-- | Whether a name of a folder is one that 'nameAt' gives: a file of a
+-- seen set, which a start deletes when its manifest does not name it.
+isFileName :: String -> Bool
+isFileName name = case BC.split '-' (BC.pack name) of
+  ["seen", lineage, number] -> all digits [lineage, number]
+  _ -> False
+  where
+    digits part = not (BC.null part) && BC.all isDigit part
+
+-- | The first line of the manifest.
+firstLine :: ByteString
+firstLine = "haskoin-indexer-seen 1"
+
+-- | The bytes of the manifest of a state: see the head of the module.
+encodeState :: SeenState -> ByteString
+encodeState state =
+  BC.unlines $
+    [firstLine, "width " <> decimal (widthBits state.width), "lineage " <> decimal state.lineage, "next-run " <> decimal state.nextRun, "next-file " <> decimal state.nextFile]
+      <> concatMap runLines state.runs
+      <> maybe [] (pure . mergeLine) state.merging
+      <> ["end"]
+  where
+    decimal :: (Show a) => a -> ByteString
+    decimal = BC.pack . show
+    runLines run = BC.unwords ["run", decimal run.number, tierText run.tier] : map fileLine run.files
+    tierText = \case
+      Base -> "base"
+      Fresh t -> "fresh " <> decimal t
+    fileLine file = BC.unwords ["file", BC.pack (fileNameText file.name), decimal file.part.bits, decimal file.part.index, decimal file.count, decimal file.blocks]
+    mergeLine merging = BC.unwords (["merge", decimal merging.output, decimal merging.bits, decimal merging.next] <> map decimal merging.inputs)
+
+-- | A state from the bytes of its manifest. Refused, with the reason: a
+-- manifest of another format, cut short, with a line that this version
+-- does not know, a width that is not one, a file whose part or counts
+-- cannot be, files of a run whose ranges overlap or are out of order, a
+-- name or a number of a run given twice, and a merge of runs that the
+-- manifest does not name.
+decodeState :: ByteString -> Either String SeenState
+decodeState bytes = do
+  body <- case BC.lines bytes of
+    first : rest | first == firstLine -> Right rest
+    _ -> Left "not a manifest of a seen set of this version"
+  lines' <- case reverse body of
+    "end" : before | BC.last bytes == '\n' -> Right (map BC.words (reverse before))
+    _ -> Left "the manifest of the seen set is cut short"
+  (widthLine, lineageLine, nextRunLine, nextFileLine, rest) <- case lines' of
+    a : b : c : d : more -> Right (a, b, c, d, more)
+    _ -> Left "the manifest of the seen set is cut short"
+  widthBitsValue <- headerValue "width" widthLine
+  lineage <- headerValue "lineage" lineageLine
+  nextRun <- headerValue "next-run" nextRunLine
+  nextFile <- headerValue "next-file" nextFileLine
+  width <- maybe (Left ("a seen set of " <> show widthBitsValue <> " bits")) Right (widthOfBits widthBitsValue)
+  (runs, merging) <- bodyOf rest [] Nothing
+  let state = SeenState {width, lineage, nextRun, nextFile, runs, merging}
+  checkState state
+  pure state
+  where
+    headerValue label = \case
+      [l, value] | l == label, Just n <- number value -> Right n
+      _ -> Left ("the manifest of the seen set has no line " <> BC.unpack label)
+    -- A number as 'encodeState' writes it: digits, with no 0 before
+    -- them, short enough for its type
+    number :: ByteString -> Maybe Int
+    number = decimalOf 18
+    integer :: ByteString -> Maybe Integer
+    integer = decimalOf 40
+    decimalOf :: (Read a) => Int -> ByteString -> Maybe a
+    decimalOf most digits = do
+      guard (not (BC.null digits) && BC.all isDigit digits && BC.length digits <= most)
+      guard (BC.length digits == 1 || BC.head digits /= '0')
+      readMaybe (BC.unpack digits)
+    -- The runs, newest last as read, and the merge
+    bodyOf lines' runs merging = case lines' of
+      [] -> Right (reverse (map (\run -> run {files = reverse run.files}) runs), merging)
+      ["run", n, "base"] : more | Just numberValue <- number n -> bodyOf more (Run numberValue Base [] : runs) merging
+      ["run", n, "fresh", t] : more | Just numberValue <- number n, Just tierValue <- number t -> bodyOf more (Run numberValue (Fresh tierValue) [] : runs) merging
+      ["file", name, b, i, c, k] : more
+        | run : older <- runs,
+          Just parsed <- fileName (BC.unpack name),
+          Just partBits <- number b,
+          Just index <- integer i,
+          Just count <- number c,
+          Just blocks <- number k ->
+            bodyOf more (run {files = RunFile parsed (Part partBits index) count blocks : run.files} : older) merging
+      ("merge" : o : b : n : inputs) : more
+        | isNothing merging,
+          Just output <- number o,
+          Just partBits <- number b,
+          Just next <- integer n,
+          Just numbers <- traverse number inputs ->
+            bodyOf more runs (Just (Merging output partBits next numbers))
+      line : _ -> Left ("the manifest of the seen set has a wrong line: " <> BC.unpack (BC.unwords line))
+
+-- | The checks of 'decodeState' on a whole state.
+checkState :: SeenState -> Either String ()
+checkState state = do
+  let numbers = map (.number) state.runs
+      names = stateNames state
+      bits = widthBits state.width
+  unless (length (nub numbers) == length numbers && all (< state.nextRun) numbers) $
+    Left "the manifest of the seen set gives a number of a run twice, or one not below next-run"
+  unless (length (nub names) == length names) (Left "the manifest of the seen set names a file twice")
+  forM_' state.runs $ \run -> do
+    forM_' run.files $ \file -> do
+      unless (file.part.bits >= 0 && file.part.bits <= bits && file.part.index >= 0 && file.part.index < 1 `shiftL` file.part.bits) $
+        Left ("the file " <> fileNameText file.name <> " of the seen set has a part that is not one")
+      unless (file.blocks >= 1 && file.count >= file.blocks && file.count <= file.blocks * maxPerBlock) $
+        Left ("the file " <> fileNameText file.name <> " of the seen set has counts that cannot be")
+    let ranges = [(partLow state.width file.part, partHigh state.width file.part) | file <- run.files]
+    unless (and (zipWith (\(_, high) (low, _) -> high <= low) ranges (drop 1 ranges))) $
+      Left ("the files of run " <> show run.number <> " of the seen set overlap or are out of order")
+  unless (and [not (null run.files) || Just run.number == fmap (.output) state.merging | run <- state.runs]) $
+    Left "the manifest of the seen set has a run with no file that no merge writes"
+  forM_' (maybeToList state.merging) $ \merging -> do
+    let runs = merging.output : merging.inputs
+    unless (all (`elem` numbers) runs && length (nub runs) == length runs && not (null merging.inputs)) $
+      Left "the merge of the manifest of the seen set reads or writes a run that it does not name"
+    unless (merging.bits >= 1 && merging.bits <= bits && merging.next >= 1 && merging.next < 1 `shiftL` merging.bits) $
+      Left "the merge of the manifest of the seen set has parts that cannot be"
+  where
+    forM_' xs f = mapM_ f xs
+
+-- | The state after a fold that wrote these files, each a new run of
+-- tier 0, in order: none when its blocks paid no address, several when
+-- they paid more keys than a run of a fold holds ('foldKeys'). The files
+-- are named @'nameAt' lineage nextFile@ and the names after it.
+afterFold :: [RunFile] -> SeenState -> SeenState
+afterFold written state =
+  state
+    { nextRun = state.nextRun + length written,
+      nextFile = state.nextFile + length written,
+      runs = state.runs <> [Run {number = state.nextRun + i, tier = Fresh 0, files = [file]} | (i, file) <- zip [0 ..] written]
+    }
+
+-- | When runs merge, and how large a part is.
+data Policy = Policy
+  { -- | The count of runs of one tier that merge into one of the next
+    -- tier. More runs make fewer rewrites of each fingerprint, and more
+    -- reads for each check.
+    fanIn :: !Int,
+    -- | The fresh runs flush into the base when their bytes pass the
+    -- bytes of the base divided by this. A larger divisor makes a
+    -- smaller peak on the drive, and more rewrites of the base.
+    flushShare :: !Int,
+    -- | The most bytes of a part of a merge of several steps, and the
+    -- least bytes of fresh runs that flush: the memory and the pause of a
+    -- step, and the room on the drive beside the set, grow with it.
+    partBytes :: !Int,
+    -- | The most keys of a run of a fold: a fold of more keys writes a
+    -- run for each so many. The memory of a fold grows with it, and not
+    -- with the size of its blocks: about 24 bytes for each key and the
+    -- width and 3.4 bytes for each fingerprint, one run at a time. Fewer
+    -- make more runs of tier 0, and more merges of them.
+    foldKeys :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The policy of the indexer: four runs of a tier merge, the fresh runs
+-- flush at half of the base, a part has 64 MiB, and a run of a fold 2^20
+-- keys, which the folds of Bitcoin pass now and then. Measured on the
+-- blocks of mainnet (@architecture.md@, "The seen set"), a flush at half
+-- of the base writes a third fewer bytes than at an eighth, in a fifth
+-- to a quarter less time, for a peak on the drive 1% higher and the
+-- same memory; a check then reads about as many runs. A policy holds for
+-- one opening of a set: a set opened again under another policy goes on
+-- under it.
+defaultPolicy :: Policy
+defaultPolicy = Policy {fanIn = 4, flushShare = 2, partBytes = 64 * 1024 * 1024, foldKeys = 1024 * 1024}
+
+-- | One step of a merge: one file of a run, written from the files of
+-- other runs.
+data Step = Step
+  { -- | the run that the step writes a file of
+    output :: !Int,
+    -- | its tier
+    tier :: !Tier,
+    -- | the name of the file that it writes
+    name :: !FileName,
+    -- | the runs that it reads
+    inputs :: ![Run],
+    -- | the fingerprints that the file may hold
+    part :: !Part,
+    -- | whether this step starts the merge, which then makes a new run
+    starts :: !Bool,
+    -- | whether this step ends the merge, which then drops its inputs
+    ends :: !Bool
+  }
+  deriving (Eq, Show)
+
+-- | The next step of a merge that is due, if any: a merge of one step
+-- of 'fanIn' runs of a tier, smallest tier first; else the next step of
+-- the merge of several steps that runs; else the first step of a flush
+-- that is due, or of a merge of a tier too large for one part. Runs that
+-- hold a frozen name are no input, and a merge of several steps that
+-- reads or writes one waits.
+plan :: Policy -> Set FileName -> SeenState -> Maybe Step
+plan policy frozen state = small <|> continued <|> started
+  where
+    width = state.width
+    busy = maybe [] (\merging -> merging.output : merging.inputs) state.merging
+    thawed run = not (any ((`Set.member` frozen) . (.name)) run.files)
+    available run = run.number `notElem` busy && thawed run
+    bytesOf' = sum . map (runBytes width)
+    tiers = sort (nub [t | Run {tier = Fresh t} <- state.runs])
+    freshOf t = [run | run <- state.runs, run.tier == Fresh t, available run]
+    due t = let runs = freshOf t in [runs | length runs >= policy.fanIn]
+    small = listToMaybe [begin (Fresh (t + 1)) 0 runs | t <- tiers, runs <- due t, bytesOf' runs <= policy.partBytes]
+    continued = do
+      merging <- state.merging
+      let runOf n = listToMaybe [run | run <- state.runs, run.number == n]
+      output <- runOf merging.output
+      inputs <- traverse runOf merging.inputs
+      guard (all thawed (output : inputs))
+      pure
+        Step
+          { output = merging.output,
+            tier = output.tier,
+            name = nameAt state.lineage state.nextFile,
+            inputs,
+            part = Part merging.bits merging.next,
+            starts = False,
+            ends = merging.next + 1 == 1 `shiftL` merging.bits
+          }
+    started = do
+      guard (isNothing state.merging)
+      flush <|> listToMaybe [begin (Fresh (t + 1)) (bitsFor runs) runs | t <- tiers, runs <- due t]
+    flush = do
+      let bases = [run | run <- state.runs, run.tier == Base]
+          fresh = [run | run <- state.runs, run.tier /= Base, available run]
+          freshBytes = bytesOf' fresh
+      guard (all available bases && not (null fresh))
+      guard (freshBytes > max (bytesOf' bases `div` policy.flushShare) policy.partBytes)
+      pure (begin Base (bitsFor (bases <> fresh)) (bases <> fresh))
+    -- The bits of the parts of a merge: parts of 'partBytes' at most,
+    -- and no fewer than those of an input, so that no input file spans
+    -- two parts but whole ones
+    bitsFor runs =
+      maximum (length (takeWhile (\b -> bytesOf' runs > policy.partBytes `shiftL` b) [0 .. widthBits width - 1]) : [file.part.bits | run <- runs, file <- run.files])
+    begin tier bits runs =
+      Step
+        { output = state.nextRun,
+          tier,
+          name = nameAt state.lineage state.nextFile,
+          inputs = runs,
+          part = Part bits 0,
+          starts = True,
+          ends = bits == 0
+        }
+
+-- | The state after a step that wrote this file, or none when its part
+-- holds no fingerprint, and the names of the files that it drops: every
+-- input file when the step ends its merge, and otherwise the input files
+-- whose range ends at or below the end of its part.
+--
+-- A merge also ends when its inputs have no file left above the parts
+-- written: the parts after would be empty. A run with no file is kept
+-- only as the output of a merge that goes on, whose first parts were
+-- empty.
+afterStep :: Step -> Maybe RunFile -> SeenState -> (SeenState, [FileName])
+afterStep step written state = (state {nextRun, nextFile = state.nextFile + 1, runs, merging}, dropped)
+  where
+    inputNumbers = map (.number) step.inputs
+    end = partHigh state.width step.part
+    goes file = step.ends || partHigh state.width file.part <= end
+    dropped = [file.name | run <- state.runs, run.number `elem` inputNumbers, file <- run.files, goes file]
+    changed run
+      | run.number `elem` inputNumbers = run {files = filter (not . goes) run.files}
+      | run.number == step.output = run {files = run.files <> maybeToList written}
+      | otherwise = run
+    -- A new run has the highest number: the runs stay in their order
+    newRun = [Run {number = step.output, tier = step.tier, files = maybeToList written} | step.starts]
+    everyRun = map changed state.runs <> newRun
+    inputsLeft = [run.number | run <- everyRun, run.number `elem` inputNumbers, not (null run.files)]
+    continues = not step.ends && not (null inputsLeft)
+    merging
+      | not continues = Nothing
+      | step.starts = Just Merging {output = step.output, bits = step.part.bits, next = 1, inputs = inputsLeft}
+      | otherwise = (\m -> m {next = m.next + 1, inputs = inputsLeft}) <$> state.merging
+    runs = filter (\run -> not (null run.files) || (continues && run.number == step.output)) everyRun
+    nextRun = if step.starts then state.nextRun + 1 else state.nextRun

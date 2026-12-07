@@ -142,6 +142,7 @@ library:
     - cbits/haskoin_indexer_room.c
     - cbits/haskoin_indexer_route.c
     - cbits/haskoin_indexer_scan.c
+    - cbits/haskoin_indexer_seen.c
     - cbits/haskoin_indexer_sha256.c
     - cbits/haskoin_indexer_sort.c
     - cbits/haskoin_indexer_spawn.c
@@ -218,6 +219,21 @@ benchmarks:
   # against those of an index built directly: bench/Follow.hs
   follow:
     main: Follow.hs
+    source-dirs: bench
+    other-modules:
+      - Measure
+    # As scan-chain: the options of the program, and -T
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - '"-with-rtsopts=-N -T -C0.001"'
+    dependencies:
+      - haskoin-indexer
+  # The seen set of wallet mode built fold by fold from the outputs of a
+  # chain, its drive, writes, time and memory, and its checks:
+  # bench/SeenSet.hs
+  seen-set:
+    main: SeenSet.hs
     source-dirs: bench
     other-modules:
       - Measure
