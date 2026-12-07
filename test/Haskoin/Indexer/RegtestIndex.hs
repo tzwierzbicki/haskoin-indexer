@@ -4,9 +4,11 @@
 -- | The index of the regtest chain, for the specs that read an index:
 -- made by the whole first build and opened on the regtest folder; a copy
 -- of it with a change, for a spec of a defect; an index whose reads are
--- noted, for a spec of the cost of a question; and the settings of a
+-- noted, for a spec of the cost of a question; the settings of a
 -- build that settles fewer blocks and of a follower that folds often,
--- for the specs of the follower.
+-- for the specs of the follower; and the digests of the files of an
+-- index, which the specs pin, so that a change of the code that changes
+-- a byte of the index fails a test.
 module Haskoin.Indexer.RegtestIndex
   ( Regtest (..),
     withRegtestIndex,
@@ -18,13 +20,16 @@ module Haskoin.Indexer.RegtestIndex
     settledAt,
     followerSettings,
     flatFiles,
+    fileDigests,
+    sameBytes,
   )
 where
 
 import Control.Monad (forM_)
+import Crypto.Hash (SHA256 (..), hashWith)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Haskoin.Indexer.Build.FirstBuild qualified as FirstBuild
-import Haskoin.Indexer.Build.Runs (builtIndexAs)
+import Haskoin.Indexer.Build.Runs (builtIndexAs, writtenFiles)
 import Haskoin.Indexer.CountedFile (countedReads)
 import Haskoin.Indexer.Follow (FollowSettings (..), followSettings)
 import Haskoin.Indexer.Node.BlockFiles (Place)
@@ -35,6 +40,7 @@ import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (copyFile, listDirectory)
 import System.FilePath ((</>))
+import Test.Hspec (SpecWith, it, shouldBe)
 
 -- | The index of the regtest chain, open, with what a spec compares it
 -- with.
@@ -162,3 +168,26 @@ followerSettings folder = (followSettings (settingsFor folder)) {keep = 10, fold
 -- byte, with those of a first build.
 flatFiles :: [FilePath]
 flatFiles = ["blocks.dat", "txs.dat", "ids.dat", "spenders.dat", "undo-groups.dat"]
+
+-- | The SHA-256 of each file under a folder, as hex, by its path from
+-- the folder. It is the SHA-256 of @crypton@, and not the kernel of the
+-- indexer, which is code under test.
+fileDigests :: FilePath -> IO [(FilePath, String)]
+fileDigests folder = map (fmap (show . hashWith SHA256)) <$> writtenFiles folder
+
+-- | A test for each file of a list and its SHA-256, as hex, that the
+-- digests of a folder ('fileDigests') give the file this SHA-256: the
+-- guard that a change of the code keeps the bytes of the index.
+--
+-- The list holds the digests of the files that the indexer wrote at one
+-- commit. They change only with a change of the format of a file that
+-- was decided on purpose. Then the name of each test that fails names
+-- its file, and its message gives the new SHA-256 after \"but got\": put
+-- it in the list, and say in the commit which files changed and why.
+-- Any other failure is a change of the bytes of the index that nobody
+-- asked for.
+sameBytes :: [(FilePath, String)] -> SpecWith [(FilePath, String)]
+sameBytes pinned =
+  forM_ pinned $ \(name, digest) ->
+    it (name <> " has the same bytes as before") $ \digests ->
+      lookup name digests `shouldBe` Just digest

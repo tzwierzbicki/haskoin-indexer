@@ -31,7 +31,7 @@ import Haskoin.Indexer.MempoolTxs (Pooled (..), doomed, doomedChild, fromChain, 
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
-import Haskoin.Indexer.RegtestIndex (flatFiles, followerSettings, settledAt, withIndexCopy)
+import Haskoin.Indexer.RegtestIndex (fileDigests, flatFiles, followerSettings, sameBytes, settledAt, withIndexCopy)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), describeOpenFailure, runLookup, settingsFor, withIndex)
 import Haskoin.Indexer.Settled.Txs (idsOf)
@@ -109,6 +109,9 @@ spec = aroundAll withBuilds $ do
     it "changes nothing when the node's files hold no new block" $ \builds -> do
       again <- onWholeChain builds (\_ follower -> followChain follower Nothing)
       again `shouldBe` Right (Right Followed {disconnected = [], connected = [], folded = []})
+
+  beforeAllWith foldedDigests . describe "the files of a follower that folded to 224, byte for byte" $
+    sameBytes folded224Digests
 
   beforeAllWith reorganised . describe "a follower of a node that reorganises" $ do
     it "starts at the block with the most work that the node connected" $ \run ->
@@ -208,6 +211,8 @@ spec = aroundAll withBuilds $ do
         _ <- withFollower ((followerSettings indexCopy) {joinAt = 1, partBytes = 1}) node Nothing joinBeside
         mapM (BS.readFile . (indexCopy </>)) ["addresses-base-224", "addresses-base-224.keys"]
       written `shouldBe` run.addresses224
+    describe "byte for byte" $
+      mapSubject (.digests) (sameBytes joined224Digests)
 
   describe "a join that is not made" $ do
     it "is not due while the recent files hold fewer bytes than the setting" $ \builds -> do
@@ -312,7 +317,9 @@ data JoinRun = JoinRun
     -- and asked after it
     heldAnswers :: [(String, String)],
     -- | the names of the files of the index that are open after the join
-    open :: [FilePath]
+    open :: [FilePath],
+    -- | the SHA-256 of each file of the folder after the join
+    digests :: [(FilePath, String)]
   }
 
 -- | See t'JoinRun'.
@@ -336,8 +343,57 @@ joinedRun builds = do
     flatAfter <- readAll indexCopy flatFiles
     manifest <- BS.readFile (indexCopy </> "manifest")
     open <- sort . map takeFileName <$> filesOpenIn indexCopy
-    pure JoinRun {builds, joining, ids, ids224, addresses, addresses224, flatBefore, flatAfter, flat224, manifest, manifest224, names, answers, heldAnswers, open}
+    digests <- fileDigests indexCopy
+    pure JoinRun {builds, joining, ids, ids224, addresses, addresses224, flatBefore, flatAfter, flat224, manifest, manifest224, names, answers, heldAnswers, open, digests}
   either (fail . describeFollowFailure) pure run
+
+-- | The SHA-256 of each file of the folder of a follower that started
+-- on the whole chain from the index settled at 200, and folded to 224.
+foldedDigests :: Builds -> IO [(FilePath, String)]
+foldedDigests builds = either (fail . describeFollowFailure) pure =<< onWholeChain builds (\folder _ -> fileDigests folder)
+
+-- | The SHA-256 of each file of the index of a follower that started on
+-- the whole chain from the index settled at 200, and folded to 224, as
+-- the indexer of commit e3365d9 wrote them: the base files of the first
+-- build at 200, the flat files that the folds appended to, the recent
+-- files that they wrote, and the manifest. The same bytes came with 1
+-- or 24 processors for the first build, and summaries of 1, 5 or 16
+-- blocks, parts of 1 byte or 64 MiB and 1 or 64 walks at once for the
+-- follower. 'sameBytes' says when they change.
+--
+-- The folder @follower@ is not pinned: what the follower remembers holds
+-- the stamps of the node's files, which differ with each copy of them.
+folded224Digests :: [(FilePath, String)]
+folded224Digests =
+  [ ("addresses", "b18ea0e10928b7b84e929cd97eac83f497e26c59658fcf12b66652ea62a01a47"),
+    ("addresses-recent-224", "d5277e7de722e3ec29e423f653e44def7bab9fd549ecb7c20e97db0cdbff586e"),
+    ("addresses-recent-224.keys", "a62c5d681720c301e9f4d685cc74d35ef872c3098282fe8a24271038bcec0478"),
+    ("addresses.keys", "c93416df1abbedc251fcd7ed8d3afe577eb66399df48079592c58bdee037804b"),
+    ("blocks.dat", "9ff1a12d4530339451c86d0b55ed1f3ec5227cd1f96ea226510a8b05f8977271"),
+    ("ids.dat", "1761cef480257bfd3f896aee3fb0a2013727c019b97445beaf8e5eb8b9644358"),
+    ("manifest", "636daf0a9516d8b2d8fdc136868313978f5b485f627f7039434687861bb7419c"),
+    ("spenders.dat", "28a529d728de3c9faf4aecf68bb15f3f4259651894be4299405951062722d2f9"),
+    ("txids", "59090bf5b6bc2a3ec7856654e9b4dfa31bdcbd0305647717401e6923464e0d9c"),
+    ("txids-recent-224", "b9b5813289fb1ed3e4790b0d469f9d84a506ef38395f171cafd3704704096f21"),
+    ("txids-recent-224.keys", "32eab653c3b9d22c9da884555534b50c2ae545dc00b1fd07c9b2684b6940e876"),
+    ("txids.keys", "d7785f8b865a005b7669f1bd9d97eb9e19ca0269d4013222fb1ed4a7564dccaa"),
+    ("txs.dat", "ba447d7c78e2be9aae9b8f8ab28828b9d328f9dba14f491eba76f23b90b53db5"),
+    ("undo-groups.dat", "17463bb692bb15f8055f555abe260703327eff34877b720c1adde1faf4540010")
+  ]
+
+-- | The SHA-256 of the files that a join of the index of 'folded224Digests'
+-- writes, as the indexer of commit e3365d9 wrote them: the new base
+-- files and the manifest. The flat files stay those of the folds. The
+-- same bytes came as for 'folded224Digests'; 'sameBytes' says when they
+-- change.
+joined224Digests :: [(FilePath, String)]
+joined224Digests =
+  [ ("addresses-base-224", "dd97a54efdcb035aa974b17ced53152fc28eb5047051714a24badcadcfb632ea"),
+    ("addresses-base-224.keys", "0c9ebc4bbaa7f6c71102bbbb155e58abc51116f985a9a1b199c46f43d61ff112"),
+    ("manifest", "8fbc97de086a036f28e3973452d7ef8404e3f13e9c40fb08b0a14a5dd884a9de"),
+    ("txids-base-224", "b0c7ce2554dd6f95dcfd69c1616fdd6a552e6a036f4a9b3ac19fb2f0cc799ce1"),
+    ("txids-base-224.keys", "fd103a599de427bd58079ea07a7e8bbf6a5487f9ff460ea81e523814ca12ad92")
+  ]
 
 -- | Starts a follower on a copy of the index settled at 200, which folds
 -- to 224, and joins its base and recent files, stopped after a step of

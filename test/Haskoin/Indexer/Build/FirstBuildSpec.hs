@@ -4,7 +4,9 @@
 
 -- | The whole first build on the regtest folder, into a temporary
 -- folder: its index, its temporary files, a build that is stopped at
--- each step and starts again, and the memory that it may use.
+-- each step and starts again, and the memory that it may use. The bytes
+-- of each file of the index are pinned, on the regtest folder and on
+-- the one of Bitcoin Cash Node, by their SHA-256.
 --
 -- The chain has 241 blocks, 530 transactions and 1,343 outputs. Its
 -- files have the sizes that the specs of the steps check against
@@ -27,6 +29,7 @@ import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Node.BlocksFolder (SurveyError (..))
 import Haskoin.Indexer.Node.ChainMap (MapError (..))
 import Haskoin.Indexer.RegtestData
+import Haskoin.Indexer.RegtestIndex (fileDigests, sameBytes)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -34,6 +37,7 @@ import Test.Hspec
 spec :: Spec
 spec = do
   indexSpec
+  bytesSpec
   temporarySpec
   stopSpec
   chainSpec
@@ -110,6 +114,53 @@ indexSpec = describe "firstBuild" $ do
       map fst <$> sizes out `shouldReturn` ["addresses", "addresses.keys", "blocks.dat", "ids.dat", "manifest", "spenders.dat", "txids", "txids.keys", "txs.dat", "undo-groups.dat"]
   where
     sizes folder = mapM (\name -> (name,) . BS.length <$> BS.readFile (folder </> name)) . sort =<< listDirectory folder
+
+-- | The bytes of each file of the index that a whole build writes from
+-- the files of each node, to the last block of its chain.
+bytesSpec :: Spec
+bytesSpec = describe "firstBuild, byte for byte" $ do
+  beforeAll (indexDigests bitcoinRegtest) . describe "on the files of Bitcoin Core, to block 240" $
+    sameBytes index240Digests
+  beforeAll (indexDigests cashRegtest) . describe "on the files of Bitcoin Cash Node, to block 130" $
+    sameBytes cashIndex130Digests
+  where
+    indexDigests fixture = builtIndexAs fixture.network id (blocksFolderOf fixture) (\out _ -> fileDigests (out </> "index"))
+
+-- | The SHA-256 of each file of the index of block 240 of the regtest
+-- folder, as the indexer of commit e3365d9 wrote it. Its builds wrote the
+-- same bytes with 1 to 24 processors, with 8 MiB to 2 GiB of memory or
+-- what the machine had, and with the temporary folder in memory or on a
+-- drive. 'sameBytes' says when these digests change, and how to take
+-- them again.
+index240Digests :: [(FilePath, String)]
+index240Digests =
+  [ ("addresses", "12c24194cede057760376dc7f2dae1be0bc97e3a1162f4268fc63ee99e301090"),
+    ("addresses.keys", "7e626e18895cdb3a4d4a3e4314f89b330c0a6e9f9a2d1437ea783e305014798c"),
+    ("blocks.dat", "97c930c18fbf67822a2bd99a51bd23c83c33468de910ff2798e70d213467227e"),
+    ("ids.dat", "aea2a83025c57b4b039eed5f966955e0fc06884d22ffc355a7cb737b3ef7c155"),
+    ("manifest", "5d39a7a50ff5c17145ad500878fd62d88602fabc2bde32dbc54a25daa397c7d9"),
+    ("spenders.dat", "e337bfe189d06184bcc4bdfb7ce45baf5ca1a578cb1fb18c2622311b121837ee"),
+    ("txids", "1dfb192a8ce531d4e65967a5c2e83de5fd1de175fcefcd05fd2fee4947f55e24"),
+    ("txids.keys", "508dea597fcba27f6d25c0f5cfb76d99bbe49d10a3b7d28953b3362bc92a7c01"),
+    ("txs.dat", "395c57daa264e3904207ed75099878dc93768b594acd1f871212e96fba936919"),
+    ("undo-groups.dat", "17463bb692bb15f8055f555abe260703327eff34877b720c1adde1faf4540010")
+  ]
+
+-- | The same for the index of block 130 of the folder of Bitcoin Cash
+-- Node, @test\/data\/bch-regtest@, its whole chain of 131 blocks.
+cashIndex130Digests :: [(FilePath, String)]
+cashIndex130Digests =
+  [ ("addresses", "62bbaed9c2d8172febdfc98f19be7b0d2b1ad78be7c0a8ccb5914ab2ac900991"),
+    ("addresses.keys", "08d59b3390632998bd48a8904b8b6b5e40c8d1a9fbf8003f56e340028bc52f6b"),
+    ("blocks.dat", "7c736d312f9ac04051103d8590836272049560d925f0f33efe6f7dd2aa16da37"),
+    ("ids.dat", "5aa4e59cead9955cd7f0c500bb438a7d0bd2bff35ca2fb09f20141f45ce261bf"),
+    ("manifest", "5ac4c586fb06cc1fff31fd86ab0c7318beabb6c3620db729137e3e685d4cbe4b"),
+    ("spenders.dat", "a2d672103c8b6ff4131f1cf7cf061d71c527cc4062899e809ac462297af96f64"),
+    ("txids", "71bdc125de2b62222b5f12b7953ae63b9b6e6cdc099b4e7c22563348f3b098ac"),
+    ("txids.keys", "669f778b7eeffaa83d0ccfb9b7188b5a1a4c9b88c8b981fcf9020a42b0ae8f9d"),
+    ("txs.dat", "c8681115ef35bee29e5d739a06013b6f71c262eac41d50564161870950187810"),
+    ("undo-groups.dat", "5b96740e202ff77853c753d37bfe5e51ced0263c9adf7c2804b6565b49299ae0")
+  ]
 
 -- | The memory that a build may use, from its setting.
 memorySpec :: Spec

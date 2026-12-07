@@ -70,6 +70,10 @@ What to know before work on a file of the index or on the modules of
 
 ## Tests
 
+- The SHA-256 of each file of the index is pinned (`RegtestIndex.sameBytes`):
+  `FirstBuildSpec` for Bitcoin and Bitcoin Cash, `FollowSpec` after folds
+  and a join. A failure is a regression unless a change of format was
+  decided: then do as `sameBytes` says. A new file adds its digest there.
 - Hand-written address records are in `test/.../Files/Address/Cases.hs`.
 - `test/Haskoin/Indexer/CountedFile.hs` is a file that counts its reads:
   use it to pin the cost of a lookup.
