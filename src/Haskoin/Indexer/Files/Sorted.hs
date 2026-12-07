@@ -94,7 +94,7 @@ module Haskoin.Indexer.Files.Sorted
     concatKeys,
 
     -- * A table built part by part
-    Seam,
+    Seam (..),
     fileStart,
     seamEnd,
     partKeys,

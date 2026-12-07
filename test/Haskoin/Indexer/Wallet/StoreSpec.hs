@@ -1,0 +1,117 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The files of a generation of wallet mode: what each holds, and that
+-- each reads back as it was written.
+module Haskoin.Indexer.Wallet.StoreSpec (spec) where
+
+import Control.Monad (foldM)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Haskoin.Indexer.Files.Address.Fold (Changes (..))
+import Haskoin.Indexer.Files.Address.Record (Output (..))
+import Haskoin.Indexer.Hex (blockHash)
+import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
+import Data.Word (Word32)
+import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeInput (..), NodeTx (..), bitcoinRegtest, withFolderOf)
+import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
+import Haskoin.Indexer.RestNode (RestChain (..), loadRestChain)
+import Haskoin.Indexer.Wallet.Index
+import Haskoin.Indexer.Wallet.Journal (JournalEntry (..), decodeJournal, encodeJournal)
+import Haskoin.Indexer.Wallet.MadeChain (keyOfName)
+import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), decodeRecord, encodeRecord)
+import Haskoin.Indexer.Wallet.Rest.Block (checkBlock)
+import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
+import Haskoin.Indexer.Wallet.Store (allRecords, storeFolder, storeHeight)
+import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
+import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), nodeAddresses)
+import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..), decodeStoreManifest, emptyManifest, encodeStoreManifest)
+import Haskoin.Indexer.Wallet.Store.Small
+import Haskoin.Indexer.Wallet.WalletRun
+import Haskoin.Network.Constants (btcRegTest)
+import System.FilePath ((</>))
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  describe "the manifest" $ do
+    it "of a store that folded no block names the files of commit 0, then the seen set" $
+      BC.lines (encodeStoreManifest (emptyManifest defaultWidth)) `shouldStartWith` ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0 0", "txids 0 0", "spenders 0 0", "addresses 0 0", "journal 0 0", "seen", "haskoin-indexer-seen 1"]
+    it "reads back as it was written" $
+      let m = (emptyManifest defaultWidth) {commit = 12, blocks = 241, recordsEnd = 18215, keysEnd = 30, lastBlock = 17980, txidsFile = 12, txidsCount = 26} :: StoreManifest
+       in decodeStoreManifest (encodeStoreManifest m) `shouldBe` Right m
+    it "refuses a manifest whose field of records has two counts" $
+      decodeStoreManifest (BC.unlines ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0", "txids 0 0", "spenders 0 0", "addresses 0 0", "journal 0 0", "seen"])
+        `shouldBe` Left "the field records of the manifest of the wallet store is not 3 counts"
+
+  describe "blocks.dat" $ aroundAll withFoldedChain $ do
+    it "has the line of the whole index for each block, but the place of the block in the node's files, which is zero, and of its undo data, which is none" $ \(regtest, wallet) -> do
+      whole <- BS.readFile (regtest.folder </> "index" </> "blocks.dat")
+      mine <- BS.readFile (storeFolder (walletStore wallet) </> "blocks.dat")
+      -- Each line of 180 bytes: the header (80), the file and the offset
+      -- of the block (8), its size (4), the place of its undo data (12)
+      let placeless line = BS.take 80 line <> BS.replicate 8 0 <> BS.take 4 (BS.drop 88 line) <> BS.replicate 12 0 <> BS.drop 104 line
+      mine `shouldBe` BS.concat (map placeless (linesOf whole))
+    it "has the 241 blocks of the chain" $ \(_, wallet) ->
+      storeHeight (walletStore wallet) `shouldBe` 240
+
+  describe "records.dat" $ aroundAll withFoldedChain $ do
+    it "reads each record back as it was written" $ \(_, wallet) -> do
+      records <- allRecords (walletStore wallet) >>= orFail
+      mapM (decodeRecord . encodeRecord) records `shouldBe` Right records
+    it "keeps as wallet transactions those that pay or spend from an address of the chain, as the node's blocks give them" $ \(regtest, wallet) -> do
+      records <- allRecords (walletStore wallet) >>= orFail
+      Set.fromList [record.number | record <- records, record.kind == WalletTx] `shouldBe` Set.fromList (concatMap (\address -> address.history) (nodeAddresses regtest.chain))
+    it "keeps as the other records the transactions that spend an output of a wallet transaction and are not one" $ \(regtest, wallet) -> do
+      records <- allRecords (walletStore wallet) >>= orFail
+      let numbered = zip [0 :: Word32 ..] (concatMap (\node -> node.transactions) regtest.chain)
+          walletTxs = Set.fromList (concatMap (\address -> address.history) (nodeAddresses regtest.chain))
+          walletIds = Set.fromList [tx.txid | (n, tx) <- numbered, Set.member n walletTxs]
+          spenders = Set.fromList [n | (n, tx) <- numbered, Set.notMember n walletTxs, any (\input -> maybe False (`Set.member` walletIds) input.txid) tx.inputs]
+      Set.fromList [record.number | record <- records, record.kind == SpenderRecord] `shouldBe` spenders
+
+  describe "the journal" $
+    it "reads back as it was written" $
+      let entries =
+            [ JournalEntry {height = 7, recordsEnd = 100, keysEnd = 18, lastBlock = 0, changes = []},
+              JournalEntry {height = 8, recordsEnd = 312, keysEnd = 18, lastBlock = 0, changes = [Changes {key = keyOfName kinds "w1", funded = [Output {tx = 9, position = 3, amount = 5000}], spent = [(Output {tx = 4, position = 1, amount = 70}, 9)]}]}
+            ]
+       in decodeJournal (encodeJournal entries) `shouldBe` Right entries
+
+  describe "the files of the window, the unknown addresses and the ids" $ do
+    it "read back as they were written" $ withFolderOf [] $ \folder -> do
+      let lines' = [ChainLine {label = "receiving", used = 4, end = 100004}, ChainLine {label = "change", used = -1, end = 99999}]
+          unknown = Map.fromList [(keyOfName kinds "w4", SeenWhenEntered)]
+      writeWindow folder lines'
+      writeUnknown folder unknown
+      writeIds folder "left-ids" Set.empty
+      (,,) <$> readWindow folder <*> readUnknown folder <*> readIds folder "left-ids" `shouldReturn` (Right (Just lines'), Right unknown, Right Set.empty)
+    it "a start cuts the keys of a chain past the end that the window gives" $ withFolderOf [] $ \folder -> do
+      appendKeys folder 0 0 (map (\n -> keyOfName kinds ("w" <> show n)) [0 .. 9 :: Int])
+      _ <- readKeys folder 0 4
+      BS.length <$> BS.readFile (folder </> "window-0.dat") `shouldReturn` 60
+  where
+    kinds = addressKinds btcRegTest
+
+-- | The lines of 180 bytes of a file of blocks.
+linesOf :: BS.ByteString -> [BS.ByteString]
+linesOf bytes
+  | BS.null bytes = []
+  | otherwise = BS.take 180 bytes : linesOf (BS.drop 180 bytes)
+
+-- | The whole index of the regtest chain of Bitcoin Core, and a wallet
+-- that followed its main chain with a fold at each block: every block
+-- is in its store.
+withFoldedChain :: ((Regtest, Wallet) -> IO ()) -> IO ()
+withFoldedChain action = withRegtestIndex $ \regtest -> withFolderOf [] $ \folder -> do
+  rest <- loadRestChain bitcoinRegtest
+  let kinds = addressKinds rest.fixture.network
+      checked node = either (error . show) id (checkBlock kinds (blockHash node.hash) (rest.blocks Map.! blockHash node.hash) (rest.spent Map.! blockHash node.hash))
+      -- Every address of the chain, watched from the start
+      settings = (walletSettings kinds) {window = WindowSettings {lookahead = 1000, gap = 1000, growth = 1000}, keep = 0, foldSize = 1, journalKeep = Newest 288, cores = 1}
+  wallet <- openedWallet settings folder [listedChain "all" (map (\address -> address.key) (nodeAddresses rest.chain))] quietHooks
+  followed <- foldM (\w node -> stepWallet quietHooks (\_ -> pure (Left "no read again")) w (Connect (checked node))) wallet rest.chain
+  action (regtest, followed)

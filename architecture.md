@@ -6095,6 +6095,260 @@ GB, for 132 MB of live data in place of 49; a run of a fold now holds
 2^20 keys at most, and a larger bound buys this with memory. The steps of a flush write parts
 that do not overlap, and could run on several cores.
 
+### The wallet index
+
+**The problem.** Wallet mode reads every block of the chain once,
+through the REST interface of its node, and keeps the transactions that
+concern the accounts of the wallet. Its node deletes each block once it
+is read, so what an answer needs must be in the files of the indexer:
+the transactions themselves, the outputs that they spend, the address
+records. For every watched address the answers must be those of the
+whole index, number for number, and the files must survive a stop at
+any moment and a reorganisation below what was folded.
+
+**The parts.** The wallet index of one generation
+(`Haskoin.Indexer.Wallet.Index`) is three things: the watched window,
+the keys that it looks for (`Haskoin.Indexer.Wallet.Window`); the tip
+layer, the blocks above the last fold, in memory
+(`Haskoin.Indexer.Wallet.Tip`); and the wallet store, the folded blocks,
+on the drive (`Haskoin.Indexer.Wallet.Store`). The answers join the
+record of an address in the store with the changes of the tip layer,
+as a fold would (`Haskoin.Indexer.Wallet.View`). Everything of a
+generation is in its folder.
+
+#### The watched window
+
+Each chain of an account (receiving, change) has `u`, its highest used
+index that the uses reach from −1 by steps of at most 1,000, the
+largest gap of `hw`. The window watches the indexes 0 to `u` + 100,000
+of each chain. A use is an output of a wallet transaction to a watched
+address, for each chain that derives it. A use farther than 1,000 past
+`u` is kept in memory, not counted, until the uses between reach it; a
+start finds it again in the address records of the store. `u` never
+goes down, also when its block leaves the chain. The window grows by
+whole steps of 1,000 keys, so its end is `u` + 100,000 or up to 999
+past it; a key enters the window once, when the first chain watches it.
+
+The keys of all chains are in one table of 12-byte keys
+(`Haskoin.Indexer.Wallet.KeyTable`): the three words of each key by its
+rank (12 bytes), and a table of slots of 8 bytes, a power of two of
+them and at least twice the keys, each the second word of a key and its
+rank (open addressing). A lookup reads the slot of the first word of
+the key and the slots after it until an empty one; it is made on the
+bytes of the outputs of a block where the scan wrote them, and makes no
+value of the heap. Rejected: a map of keys (80 bytes a key on the heap,
+and a value made by each lookup), slots of 16 bytes that hold the whole
+key, and a sorted array (17 reads a lookup for 100,001 keys).
+
+The keys of a chain are also on the drive, so that a start does not
+derive them again: `window-N.dat`, 12 bytes a key by rising index, and
+`window`, a line for each chain with its label, `u` and its end:
+
+```
+haskoin-indexer-wallet-window 1
+chain 4 100999 receiving
+chain -1 99999 change
+```
+
+A growth appends its keys to `window-N.dat` and has them on the drive
+before it writes `window`; keys past the end that `window` gives are
+cut at a start. When a key enters the window, the index checks it
+against the seen set: a key that a folded block paid is _unknown_. Its
+history is in blocks that the store did not keep for it, so the answers
+refuse it alone, and it is not a use. The file `unknown` holds these
+keys, 13 bytes each: the key and the reason (0: the seen set held it).
+
+#### The tip layer
+
+A block of the tip layer holds its line of `blocks.dat`, the kind of
+each transaction that the wallet keeps, their records, what it changes
+for each watched address (its _effects_), and its _key sets_: the keys
+of its outputs and of the outputs that it spends, sorted, 12 bytes
+each. A transaction is a _wallet transaction_ when an output, or an
+output that an input spends, has a watched key: the REST interface
+gives the spent outputs, so a spend is known by its key. It is a
+_spender record_ when it spends an output of a wallet transaction and
+is not one: the answer of a wallet transaction gives the spender of
+each of its outputs. A spender record's own outputs are not followed.
+
+A block is read in passes until a pass keeps nothing new and moves no
+`u`: a child before its parent, which Bitcoin Cash allows, is kept at
+the second pass. When a pass makes keys enter the window, before the
+next pass: every block of the layer from the earliest whose key sets
+hold one of them is read again, in passes, through the node; then the
+caller's pass over its mempool; then the keys that the seen set holds
+become unknown. Uses that these find make more keys enter: one more
+round for them.
+
+The tip layer folds when it holds 244 blocks: the oldest 144 go to the
+store, and 100 stay, as in the whole index.
+
+#### The wallet store
+
+The folder of a generation holds, besides the files of the window:
+
+| File | What it holds |
+|---|---|
+| `manifest` | which files hold the store and how much of each; written last, its rename commits a fold |
+| `blocks.dat` | a line of 180 bytes for each block up to the folded height, the format of the whole index |
+| `records.dat` | each transaction that the wallet keeps, whole, by its number |
+| `records-keys.dat` | the table of first keys of `records.dat` (`Haskoin.Indexer.Files.Sorted`) |
+| `txids-N.dat` | for each record by its id: the id (32), its number (4, most significant first), the position of its first output in its block (4) and its kind (1) |
+| `spenders-N.dat` | for each output of a wallet transaction that a folded block spends: the number of the transaction, the index of the output, the number of the spender and the index of its input, 4 bytes each, most significant first, sorted |
+| `addresses-N.dat` | the record of each watched key that a folded block paid, the format of the base address file of the whole index |
+| `journal-N.dat` | what the fold of each block that may be undone changed |
+| `recent-ids`, `left-ids` | ids of 32 bytes, sorted: those that the store does not hold yet, and those of blocks that left the chain |
+| `seen-*` | the seen set ("The seen set"), whose manifest is in `manifest` |
+
+`N` is the number of the commit that wrote the file. The files with a
+number are small and written whole at each fold, the others appended
+to; a start cuts `blocks.dat` and `records.dat` to the counts of the
+manifest and deletes every file of a store that it does not name. The
+manifest is text:
+
+```
+haskoin-indexer-wallet-store 1
+commit 12
+blocks 241
+records 18215 30 17980
+txids 12 26
+spenders 12 9
+addresses 11 2013
+journal 12 4410
+seen
+haskoin-indexer-seen 1
+...
+```
+
+`blocks` counts the lines of `blocks.dat`. `records` gives the bytes of
+`records.dat`, of its table, and where the last block of the table
+starts, which the next fold goes on from. Each of `txids`, `spenders`,
+`addresses` and `journal` gives the number of its file and its count of
+records, or of bytes for the last two.
+
+**The lines of `blocks.dat`.** A line is the one of the whole index
+for the block, numbers of transactions and outputs, fees, weight and
+work included, but for its places in the node's files, which mean
+nothing to a pruned node: the file and the offset of the block are 0,
+its size is kept, as the answer of a block gives it, and the place of
+its undo data is all zero, which the reader of the file takes for no
+undo data. The spec of the store
+checks this, line by line, against the whole index of the regtest
+chain.
+
+**A record.** Its number (4 bytes, most significant first, so that the
+file is sorted by number), the count of the bytes that follow (4), its
+kind (1: 0 a wallet transaction, 1 a spender record), its index in its
+block, the position of its first output among the outputs of its block
+and the size of its bytes (4 each), its bytes, the count of the outputs
+that it spends (4) and, for each in the order of its inputs, its amount
+(8), the size of its script (4) and its script. Numbers but the first
+are least significant byte first. The id is the hash of the bytes. A
+transaction has the number that the whole index gives it, its rank in
+the chain, so the address records hold the numbers of the whole index.
+
+**Memory.** An open store holds the number of the first transaction of
+each folded block (4 bytes a block), the tables of first keys of its
+sorted files, its journal, the first 12 bytes of the id of each of its
+wallet transactions in a key table, and the tables of the seen set. The
+lines of `blocks.dat` are read when asked.
+
+#### The fold and the journal
+
+A fold takes the 144 oldest blocks of the tip layer. It appends their
+lines to `blocks.dat` and their records to `records.dat` and its table,
+writes new files of ids, spenders, addresses and journal, adds the keys
+of all their outputs to the seen set, then writes the manifest that
+names all of it: its rename commits the fold. The files of the commit
+before are deleted after. The changes of an unknown key lose the spends
+of outputs that its record does not hold, so that the journal undoes
+exactly what the fold did.
+
+The journal holds, for each folded block that may still be undone, its
+height, where `records.dat` and its table ended before its records,
+and, for each key whose record it changed, the outputs that it paid and
+those that it spent, each with its spender: 16 bytes an output, 4 a
+spender. That is enough to undo the block: every transaction of a block
+has a number from its first one on, which no transaction before it has.
+Rejected: the old bytes of each record that the block changed, which
+for a busy address would be hundreds of kilobytes, 288 times. The
+journal keeps the folds of the newest 288 blocks on a node that keeps
+its blocks, and those of the blocks from the prune height on a pruned
+node.
+
+When the node disconnects a block, its ids go to `left-ids`, then it
+leaves: from the tip layer, or, when the layer is empty, from the store,
+by its journal entry, committed as a fold. The seen set keeps its keys.
+A disconnect below the journal is refused: the caller answers it with a
+new first sync.
+
+**The order of the writes.** An id that `hw` may hold must be, after a
+stop at any moment, in a record, in `left-ids` or in `recent-ids`. And a
+start must not take an unknown key for a whole one. So:
+
+1. A new block: `unknown`, then the keys of the window, then `window`,
+   then `recent-ids` with the ids of its records, before the follower
+   publishes it.
+2. A fold: its files, the run of the seen set, the manifest; the
+   follower publishes; then the folded ids leave `recent-ids`. A start
+   also drops from `recent-ids` the ids that the store holds.
+3. The node prunes only up to the folded height, after the fold.
+4. A disconnect: `left-ids` first, then the block leaves, then its ids
+   leave `recent-ids`.
+
+The head of `Haskoin.Indexer.Wallet.Index` gives this order for the
+follower. The spec of the cases stops a run at each of its writes, on a
+chain with folds, an unknown key, a spender and a reorganisation below
+the fold: each start finds the store as before the step or after it,
+and goes on to the same files as a run that did not stop.
+
+#### What the wallet index gives that the whole index does not
+
+For a watched address that is not unknown, the balance, the
+transactions in their order, the coins in their order and each wallet
+transaction are those of the whole index. The spec of the wallet index
+checks this on the regtest chains of both programs, with the node's
+branches connected and left, and folds in four places: the record of
+each watched address at every height of the main chain, against the
+history that the node's own description of the chain gives, and the
+answers at the last block against the whole index. A spender record
+differs in one way: its outputs have no spender, as the wallet does not
+follow them.
+
+#### Measured
+
+Measured on 2026-12-08 with the benchmark `wallet-index`, in a release
+build, at a load of 1.5 to 2.2, A B B A:
+
+- **The window.** 100,001 keys a chain: 3.3 MB of memory for one chain
+  (1.2 MB of keys and 2.1 MB of slots), 13.2 MB for 4 and 57.6 MB for
+  20, 2.9 MB a chain, as 2 million keys fill more of their slots, a
+  power of two; the live heap held the same, within 34 kB. On the
+  drive, 12 bytes a key: 1.2 MB a chain, 24.0 MB for 20.
+- **The derivation.** The first window of a chain of an extended public
+  key, 100,000 keys: 2.05 s on one core, 20 µs a key, and 0.72 to 0.75 s
+  on four, each with as many threads of the runtime (`-N1`, `-N4`). With
+  `-N` on a machine of 24 cores, as the program runs, 3.0 s and 1.6 to
+  1.8 s; on four cores with one thread that collects (`-N -qg`), 1.3 s.
+  The derivation allocates, and its collections stop all 24 threads.
+- **A lookup.** In the outputs of a block as the scan writes them: 12 to
+  13 ns, a hit or a miss, in a window of one chain; 16 ns a hit and 24
+  ns a miss in a window of 20 chains, whose 58 MB do not fit the cache.
+  No byte allocated.
+- **A block.** 3,001 transactions, 6,001 outputs and 6,000 spent
+  outputs, to a wallet of two chains: 1.3 ms and 2.1 MB allocated when
+  no output pays a watched key; with 10 outputs that pay one, 5 wallet
+  transactions, 37 to 43 ms on an ext4 drive and 8.3 to 8.7 ms in a
+  folder in memory: the files written with a flush to the drive (the
+  window, which the uses grew, and the recent ids) take the rest. Its
+  key sets are 144 kB, so 243 such blocks in the tip layer hold 35 MB
+  of them (computed).
+- **A fold.** 144 blocks of one transaction each: 67 to 82 ms, and 41
+  kB written, with 0 or 5 blocks that pay a watched key; with 10,000
+  wallet transactions in the store, 68 to 75 ms and 841 kB written, as
+  the files of ids and of addresses are written whole. The cost of the
+  seen set for blocks of the size of Bitcoin's is in "The seen set".
+
 ## Build order
 
 1. **Read the node's files and scan.** Chain map, block and undo readers,
@@ -6170,8 +6424,12 @@ that do not overlap, and could run on several cores.
    the rules of pruning and of the ceiling, and the kind of a node of the
    user's. The follower of the node takes what it keeps as a record of
    functions ("The mempool and the node"), so that wallet mode can
-   follow the node with the same code. The program refuses a folder of
-   wallet mode, and has no option of it yet.
+   follow the node with the same code. The wallet index is written as a
+   library ("The wallet index"): the watched window, the tip layer, the
+   wallet store, its folds and its journal, checked against the whole
+   index on regtest of both programs. Its follower, its routes and its
+   mempool are not. The program refuses a folder of wallet mode, and has
+   no option of it yet.
 
 ## Why these choices
 

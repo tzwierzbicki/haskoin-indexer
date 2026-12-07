@@ -1,0 +1,131 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- | A wallet index of wallet mode, driven as its follower drives it: a
+-- block connects, then the folds that are due run, each followed by the
+-- merges of the seen set that it made due; or the newest block
+-- disconnects. For the specs of the wallet index, on blocks of the
+-- regtest fixtures or made in the test.
+module Haskoin.Indexer.Wallet.WalletRun
+  ( -- * Chains of keys
+    namedChain,
+    listedChain,
+
+    -- * Settings
+    smallSettings,
+
+    -- * Steps
+    Step (..),
+    openedWallet,
+    stepWallet,
+    stepsOf,
+    foldWhileDue,
+    sourceOf,
+    orFail,
+
+    -- * What a wallet holds
+    storeContents,
+    smallContents,
+  )
+where
+
+import Control.Monad (foldM)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
+import Data.ByteString.Short qualified as SBS
+import Data.List (isPrefixOf, isSuffixOf, sort)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Serialize (putWord32be, putWord64be, runPut)
+import Data.Vector qualified as V
+import Haskoin.Block.Common (BlockHash)
+import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
+import Haskoin.Indexer.Wallet.Index
+import Haskoin.Indexer.Wallet.MadeChain (keyOfName)
+import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
+import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
+import Haskoin.Indexer.Wallet.Store (storeFiles, storeFolder, storeManifest)
+import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
+import System.Directory (listDirectory)
+import System.FilePath ((</>))
+
+-- | A chain whose key at index i is the key of the name of a prefix and
+-- i: @w0@, @w1@...
+namedChain :: AddressKinds -> String -> ChainSetting
+namedChain kinds prefix = ChainSetting {label = BC.pack prefix, source = \from count -> [(i, keyOfName kinds (prefix <> show i)) | i <- [from .. from + count - 1]]}
+
+-- | A chain with a label whose keys are given, in their order, and keys
+-- that no script has past them: it stands for the public key of an
+-- account, for addresses that do not come from one.
+listedChain :: ByteString -> [AddressKey] -> ChainSetting
+listedChain label keys = ChainSetting {label, source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]]}
+  where
+    given = V.fromList keys
+    keyAt i = maybe (filler i) id (given V.!? i)
+    -- 0xee four times, then the index: 12 bytes that no SHA-256 of a
+    -- script starts with, in practice
+    filler i = AddressKey (SBS.toShort (runPut (putWord32be 0xeeeeeeee >> putWord64be (fromIntegral i))))
+
+-- | Settings small enough for cases worked by hand: a lookahead of 3,
+-- a step of 3 and a growth of 1, a tip layer of 3 blocks after a fold
+-- of 3, and a journal of the 7 newest blocks, which the node keeps.
+smallSettings :: AddressKinds -> WalletSettings
+smallSettings kinds = (walletSettings kinds) {window = WindowSettings {lookahead = 3, gap = 3, growth = 1}, keep = 3, foldSize = 3, journalKeep = Newest 7, cores = 1}
+
+-- | What the node does next.
+data Step
+  = Connect CheckedBlock
+  | Disconnect
+
+-- | A wallet in a folder, with chains, with the seen set of the default
+-- width.
+openedWallet :: WalletSettings -> FilePath -> [ChainSetting] -> Hooks -> IO Wallet
+openedWallet settings folder chains hooks = openWallet settings defaultWidth folder chains hooks >>= orFail
+
+-- | The wallet after a step: after a block, the folds that are due.
+stepWallet :: Hooks -> BlockSource -> Wallet -> Step -> IO Wallet
+stepWallet hooks source wallet = \case
+  Connect block -> connectBlock hooks source wallet block >>= orFail >>= foldWhileDue hooks
+  Disconnect -> disconnectBlock hooks wallet >>= orFail
+
+-- | The wallet after steps, one after the other.
+stepsOf :: Hooks -> BlockSource -> Wallet -> [Step] -> IO Wallet
+stepsOf hooks source = foldM (stepWallet hooks source)
+
+-- | Folds while a fold is due, each followed by the drop of its ids
+-- from the recent ids and the merges of the seen set.
+foldWhileDue :: Hooks -> Wallet -> IO Wallet
+foldWhileDue hooks wallet
+  | not (foldDue wallet) = pure wallet
+  | otherwise = do
+      (folded, ids) <- foldTip hooks wallet >>= orFail
+      forgotten <- forgetFolded hooks ids folded
+      mergeSeenSteps hooks forgotten >>= orFail >>= foldWhileDue hooks
+
+-- | The blocks of a map, by hash: the reads again of 'enterKeys'.
+sourceOf :: Map BlockHash CheckedBlock -> BlockSource
+sourceOf blocks hash = pure (maybe (Left "no such block") Right (Map.lookup hash blocks))
+
+-- | The value of a step, or the failure of the test with its reason.
+orFail :: Either String a -> IO a
+orFail = either fail pure
+
+-- | The files of the store of a wallet, but its manifest and its seen
+-- set, by kind (@txids@ for @txids-12.dat@), with their bytes: two
+-- stores that hold the same blocks have the same.
+storeContents :: Wallet -> IO [(String, ByteString)]
+storeContents wallet = do
+  let store = walletStore wallet
+  mapM (\name -> (kindOf name,) <$> BS.readFile (storeFolder store </> name)) (drop 1 (storeFiles (storeManifest store)))
+  where
+    kindOf name = takeWhile (\c -> c /= '-' || "records-keys" `isPrefixOf` name) name
+
+-- | The files of a wallet that are not of its store: its window, the
+-- keys of its chains and its unknown addresses, with their bytes.
+smallContents :: Wallet -> IO [(String, ByteString)]
+smallContents wallet = do
+  let folder = storeFolder (walletStore wallet)
+  names <- sort . filter (\name -> name `elem` ["window", "unknown"] || ("window-" `isPrefixOf` name && ".dat" `isSuffixOf` name)) <$> listDirectory folder
+  mapM (\name -> (name,) <$> BS.readFile (folder </> name)) names

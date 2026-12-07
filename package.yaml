@@ -244,6 +244,26 @@ benchmarks:
       - '"-with-rtsopts=-N -T -C0.001"'
     dependencies:
       - haskoin-indexer
+  # The wallet index of wallet mode: the memory and the drive of its
+  # window, the derivation of a chain, a lookup of a key, a block of the
+  # size of Bitcoin's, and a fold: bench/WalletIndex.hs
+  wallet-index:
+    main: WalletIndex.hs
+    # The blocks are made by the helper of the specs
+    source-dirs:
+      - bench
+      - test
+    other-modules:
+      - Measure
+      - Haskoin.Indexer.Wallet.MadeChain
+    # As scan-chain: the options of the program, and -T
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - '"-with-rtsopts=-N -T -C0.001"'
+    dependencies:
+      - haskoin-indexer
+      - QuickCheck ^>= 2.17.1.0
 tests:
   spec:
     main: Spec.hs

@@ -1,0 +1,205 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Wallet.Store.Small
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The files of a generation of wallet mode that are not part of a fold:
+-- the window of each chain, the unknown addresses, the recent ids and
+-- the left ids. Each is written before any answer shows what it holds,
+-- whole, under another name and renamed
+-- ('Haskoin.Indexer.Build.Drive.writeDurably'), but the keys of the
+-- window, which only grow.
+--
+-- == The files
+--
+-- * @window@: for each chain, in the order that the caller gives them:
+--   its label (the text that names it, which a start compares), its @u@
+--   and its end. Text: a first line, then a line @chain U END LABEL@ for
+--   each.
+-- * @window-N.dat@: the keys of chain N, 12 bytes each, by rising index
+--   from 0, as the window derived them. A growth appends its keys; bytes
+--   past the end that @window@ gives are what a growth that did not
+--   finish left, and a start cuts them. A start reads the keys here
+--   rather than deriving them again: 20 µs a key on one core, 2 s a
+--   chain of 100,000.
+-- * @unknown@: the watched keys that the seen set held when they entered
+--   the window, each with the reason (one byte: 0, a folded block paid
+--   it), sorted: 13 bytes each.
+-- * @recent-ids@ and @left-ids@: ids of 32 bytes, as a block holds them,
+--   sorted.
+module Haskoin.Indexer.Wallet.Store.Small
+  ( -- * The window
+    ChainLine (..),
+    writeWindow,
+    readWindow,
+    appendKeys,
+    readKeys,
+    keysName,
+
+    -- * The unknown addresses
+    Unknown (..),
+    writeUnknown,
+    readUnknown,
+
+    -- * Ids
+    writeIds,
+    readIds,
+  )
+where
+
+import Control.Exception (bracket)
+import Control.Monad (forM, when)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
+import Data.ByteString.Short qualified as SBS
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Serialize (decode, encode)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Foreign.Ptr (castPtr)
+import Haskoin.Indexer.Build.Drive (syncFile, writeAt, writeDurably)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
+import Haskoin.Transaction.Common (TxHash)
+import System.Directory (doesFileExist)
+import System.FilePath ((</>))
+import System.Posix.Files (fileSize, getFileStatus, setFileSize)
+import System.Posix.IO (OpenMode (..), closeFd, defaultFileFlags, openFd)
+import System.Posix.Unistd (fileSynchronise)
+import Text.Read (readMaybe)
+
+-- | A chain as the file @window@ gives it.
+data ChainLine = ChainLine
+  { label :: !BS.ByteString,
+    used :: !Int,
+    end :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The first line of @window@.
+windowLine :: BS.ByteString
+windowLine = BC.pack "haskoin-indexer-wallet-window 1"
+
+-- | Writes @window@. A label holds no space and no line break.
+writeWindow :: FilePath -> [ChainLine] -> IO ()
+writeWindow folder chains =
+  writeDurably (folder </> "window") . BC.unlines $
+    windowLine : [BC.unwords [BC.pack "chain", BC.pack (show chain.used), BC.pack (show chain.end), chain.label] | chain <- chains]
+
+-- | The chains of @window@: 'Nothing' when there is no such file.
+-- Refused: a file that does not parse.
+readWindow :: FilePath -> IO (Either String (Maybe [ChainLine]))
+readWindow folder = do
+  let path = folder </> "window"
+  there <- doesFileExist path
+  if not there
+    then pure (Right Nothing)
+    else do
+      bytes <- BS.readFile path
+      pure $ case BC.lines bytes of
+        first : rest | first == windowLine -> Just <$> mapM chainOf rest
+        _ -> Left "the file window of the wallet is not one of this version"
+  where
+    chainOf line = case BC.words line of
+      word : u : e : _
+        | word == BC.pack "chain",
+          Just used <- readMaybe (BC.unpack u),
+          Just end <- readMaybe (BC.unpack e) ->
+            Right ChainLine {label = BC.unwords (drop 3 (BC.words line)), used, end}
+      _ -> Left "a line of the file window of the wallet does not parse"
+
+-- | The name of the file of the keys of a chain.
+keysName :: Int -> FilePath
+keysName chain = "window-" <> show chain <> ".dat"
+
+-- | The path of the keys of a chain.
+keysPath :: FilePath -> Int -> FilePath
+keysPath folder chain = folder </> keysName chain
+
+-- | Writes keys of a chain from an index on, and has them written to the
+-- drive: the keys of indexes 0 to that index must be there.
+appendKeys :: FilePath -> Int -> Int -> [AddressKey] -> IO ()
+appendKeys folder chain from keys = do
+  let path = keysPath folder chain
+      bytes = BS.concat [SBS.fromShort key | AddressKey key <- keys]
+  there <- doesFileExist path
+  when (not there) (BS.writeFile path BS.empty)
+  bracket (openFd path WriteOnly defaultFileFlags) closeFd $ \fd -> do
+    unsafeUseAsCStringLen bytes (\(p, n) -> writeAt path fd (from * addressKeySize) (castPtr p) n)
+    fileSynchronise fd
+
+-- | The keys of indexes 0 to an end of a chain, after its file is cut to
+-- them. Refused: a file with fewer.
+readKeys :: FilePath -> Int -> Int -> IO (Either String [AddressKey])
+readKeys folder chain end = do
+  let path = keysPath folder chain
+      size = (end + 1) * addressKeySize
+  there <- doesFileExist path
+  if not there
+    then pure (Left (path <> " is missing"))
+    else do
+      now <- fromIntegral . fileSize <$> getFileStatus path
+      if now < size
+        then pure (Left (path <> " holds fewer keys than the file window says"))
+        else do
+          when (now > size) (setFileSize path (fromIntegral size) >> syncFile path)
+          bytes <- BS.readFile path
+          pure (Right [AddressKey (SBS.toShort (BS.take addressKeySize (BS.drop (n * addressKeySize) bytes))) | n <- [0 .. end]])
+
+-- | Why an address is refused.
+data Unknown
+  = -- | the seen set held its key when it entered the window: a folded
+    -- block paid it, and its past is not in the wallet store
+    SeenWhenEntered
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | Writes @unknown@.
+writeUnknown :: FilePath -> Map AddressKey Unknown -> IO ()
+writeUnknown folder unknown = writeDurably (folder </> "unknown") (BS.concat [SBS.fromShort key <> BS.singleton (fromIntegral (fromEnum reason)) | (AddressKey key, reason) <- Map.toAscList unknown])
+
+-- | The unknown addresses: none when there is no file. Refused: a file
+-- that is not whole lines.
+readUnknown :: FilePath -> IO (Either String (Map AddressKey Unknown))
+readUnknown folder = do
+  let path = folder </> "unknown"
+      size = addressKeySize + 1
+  there <- doesFileExist path
+  if not there
+    then pure (Right Map.empty)
+    else do
+      bytes <- BS.readFile path
+      pure $
+        if BS.length bytes `mod` size /= 0
+          then Left "the file unknown of the wallet is not whole"
+          else
+            Map.fromList <$> forM [0 .. BS.length bytes `div` size - 1] (\n -> let line = BS.take size (BS.drop (n * size) bytes) in reasonOf (BS.last line) >>= \reason -> Right (AddressKey (SBS.toShort (BS.take addressKeySize line)), reason))
+  where
+    reasonOf byte
+      | fromIntegral byte <= fromEnum (maxBound :: Unknown) = Right (toEnum (fromIntegral byte))
+      | otherwise = Left "a reason of the file unknown of the wallet is not one of this version"
+
+-- | Writes a file of ids: @recent-ids@ or @left-ids@.
+writeIds :: FilePath -> FilePath -> Set TxHash -> IO ()
+writeIds folder name ids = writeDurably (folder </> name) (BS.concat (map encode (Set.toAscList ids)))
+
+-- | The ids of a file: none when there is no file. Refused: a file that
+-- is not whole ids.
+readIds :: FilePath -> FilePath -> IO (Either String (Set TxHash))
+readIds folder name = do
+  let path = folder </> name
+  there <- doesFileExist path
+  if not there
+    then pure (Right Set.empty)
+    else do
+      bytes <- BS.readFile path
+      pure $
+        if BS.length bytes `mod` 32 /= 0
+          then Left (name <> " of the wallet is not whole")
+          else Set.fromList <$> mapM (\n -> decode (BS.take 32 (BS.drop (n * 32) bytes))) [0 .. BS.length bytes `div` 32 - 1]

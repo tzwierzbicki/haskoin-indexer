@@ -1,0 +1,238 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Wallet.KeyTable
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- A set of keys of 12 bytes in memory, which answers "is this key in the
+-- set" in tens of nanoseconds and makes no value of the heap: the watched
+-- address keys of wallet mode ("Haskoin.Indexer.Wallet.Window"), and the
+-- ids of its wallet transactions, by their first 12 bytes.
+--
+-- == The problem
+--
+-- Wallet mode looks up the key of every output of every block, and of
+-- every output that an input spends: billions of lookups over the whole
+-- chain of Bitcoin, nearly all of them misses. A lookup that made a value
+-- of the heap for each key, as a 'Data.Map.Map' of t'AddressKey' does,
+-- would cost more than the read of the block. The window of a wallet of
+-- 20 chains has 2 million keys, so the set must also be small.
+--
+-- == The design
+--
+-- A key is three words of 32 bits, read from its bytes least significant
+-- byte first, wherever the bytes are: in an t'AddressKey', in a block, or
+-- in the array of outputs of "Haskoin.Indexer.Wallet.Rest.Block". The set
+-- gives each key a __rank__, the order in which it was added, and keeps:
+--
+-- * the words of each key by rank: 12 bytes a key;
+-- * a table of slots, a power of two of them, at least twice as many as
+--   the keys: a slot is 0 when empty, or the second word of a key in its
+--   high 32 bits and its rank plus one in its low 32 bits. A key starts
+--   at the slot of its first word, masked, and goes to the next slot until
+--   an empty one (open addressing, linear probing).
+--
+-- A lookup reads the slots from the one of the first word until a slot
+-- whose high word is the second word of the key, then the first and the
+-- third words of that rank: a miss compares one word for each full slot
+-- that it passes, about 1.5 of them at a load of one half, mostly in one
+-- line of the cache. A key that was added twice has two ranks, both on
+-- the path of the key: 'ranksOf' gives every one, which the window needs
+-- when two chains derive the same address.
+--
+-- The words of the keys are sound for a table because the keys are the
+-- first bytes of a SHA-256: their first word is as good as a hash.
+--
+-- == The rejected designs
+--
+-- * A @HashMap@ or a 'Data.Map.Map' of keys: a node and a key on the
+--   heap for each, about 80 bytes, and a value made by each lookup.
+-- * Slots of 16 bytes holding the whole key: 4.2 MB for a window of
+--   100,001 keys at a load of 0.38, against 3.3 MB here (2 MB of slots and
+--   1.2 MB of keys), with the same one line of the cache for a miss.
+-- * A sorted array searched by halves: 17 reads of memory for each
+--   lookup in a window of 100,001 keys, and a copy of the array to add
+--   one key.
+-- * A kernel in C: the loop in Haskell makes no value of the heap and
+--   reads the same memory. On 2026-12-08 a lookup in the outputs of a
+--   block took 12 to 13 ns in a window of one chain, hit or miss, and 16
+--   ns a hit and 24 ns a miss in one of 20 chains, whose 58 MB do not
+--   fit the cache (the benchmark @wallet-index@).
+module Haskoin.Indexer.Wallet.KeyTable
+  ( KeyTable,
+    emptyTable,
+    insertKeys,
+    tableCount,
+    tableBytes,
+    rankKey,
+
+    -- * The words of a key
+    keyWords,
+    wordsKey,
+    bytesWords,
+    vectorWords,
+
+    -- * Lookups
+    firstRank,
+    ranksOf,
+    memberKey,
+  )
+where
+
+import Control.Monad (forM_)
+import Control.Monad.ST (ST, runST)
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.ByteString (ByteString)
+import Data.ByteString.Short qualified as SBS
+import Data.ByteString.Unsafe qualified as BS (unsafeIndex)
+import Data.Vector.Storable qualified as VS
+import Data.Vector.Storable.Mutable qualified as VSM
+import Data.Word (Word32, Word64, Word8)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
+
+-- | The set: see the head of the module.
+data KeyTable = KeyTable
+  { count :: !Int,
+    -- | three words for each rank
+    keys :: !(VS.Vector Word32),
+    -- | a power of two of slots
+    slots :: !(VS.Vector Word64)
+  }
+
+-- | A set with no key.
+emptyTable :: KeyTable
+emptyTable = KeyTable {count = 0, keys = VS.empty, slots = VS.replicate 8 0}
+
+-- | How many keys a set holds, counting a key added twice twice.
+tableCount :: KeyTable -> Int
+tableCount table = table.count
+
+-- | The bytes of memory of the arrays of a set.
+tableBytes :: KeyTable -> Int
+tableBytes table = 4 * VS.length table.keys + 8 * VS.length table.slots
+
+-- | The words of the key of a rank of a set.
+rankKey :: KeyTable -> Int -> (Word32, Word32, Word32)
+rankKey table rank = (table.keys VS.! (3 * rank), table.keys VS.! (3 * rank + 1), table.keys VS.! (3 * rank + 2))
+
+-- | The slots for so many keys: a power of two, at least twice as many,
+-- and at least 8.
+slotsFor :: Int -> Int
+slotsFor n = until (>= 2 * n) (* 2) 8
+
+-- | The set with these keys added, each with the next rank, in the order
+-- of the list. A key that the set holds gets a second rank. The table
+-- of slots is copied, or made anew when it must grow: a growth of the
+-- window adds a thousand keys at a time, and a fold rebuilds the set of
+-- the ids of the wallet.
+insertKeys :: KeyTable -> [(Word32, Word32, Word32)] -> KeyTable
+insertKeys table new
+  | null new = table
+  | otherwise = runST $ do
+      keys <- appendWords table.keys new
+      let count = VS.length keys `div` 3
+          size = slotsFor count
+          kept = size == VS.length table.slots
+      slots <- if kept then VS.thaw table.slots else VSM.replicate size 0
+      forM_ [if kept then table.count else 0 .. count - 1] (place slots (size - 1) keys)
+      KeyTable count keys <$> VS.unsafeFreeze slots
+
+-- | The words of keys after those of an array, in a new array of their
+-- exact size. Rejected: @old VS.++ VS.fromList ...@, which the rules of
+-- @vector@ fuse into one array of a size not known in advance, grown by
+-- doubling: it kept up to as many bytes again (21 MB for 20 chains,
+-- measured).
+appendWords :: VS.Vector Word32 -> [(Word32, Word32, Word32)] -> ST s (VS.Vector Word32)
+appendWords old new = do
+  array <- VSM.new (VS.length old + 3 * length new)
+  VS.copy (VSM.take (VS.length old) array) old
+  forM_ (zip [VS.length old, VS.length old + 3 ..] new) $ \(i, (a, b, c)) ->
+    VSM.unsafeWrite array i a >> VSM.unsafeWrite array (i + 1) b >> VSM.unsafeWrite array (i + 2) c
+  VS.unsafeFreeze array
+
+-- | Puts a rank in the first empty slot of the path of its key.
+place :: VSM.MVector s Word64 -> Int -> VS.Vector Word32 -> Int -> ST s ()
+place slots mask keys rank = go (fromIntegral (keys VS.! (3 * rank)) .&. mask)
+  where
+    slot = (fromIntegral (keys VS.! (3 * rank + 1)) `shiftL` 32) .|. fromIntegral (rank + 1)
+    go !i =
+      VSM.unsafeRead slots i >>= \case
+        0 -> VSM.unsafeWrite slots i slot
+        _ -> go ((i + 1) .&. mask)
+
+-- | The words of an address key.
+keyWords :: AddressKey -> (Word32, Word32, Word32)
+keyWords (AddressKey key) = (at 0, at 4, at 8)
+  where
+    byte i = fromIntegral (SBS.index key i) :: Word32
+    at i = byte i .|. (byte (i + 1) `shiftL` 8) .|. (byte (i + 2) `shiftL` 16) .|. (byte (i + 3) `shiftL` 24)
+
+-- | The address key of its words.
+wordsKey :: (Word32, Word32, Word32) -> AddressKey
+wordsKey (a, b, c) = AddressKey (SBS.pack (concatMap bytesOf [a, b, c]))
+  where
+    bytesOf w = [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]]
+
+-- | The words of the 12 bytes of a string from an offset, which must
+-- hold them: not checked.
+bytesWords :: ByteString -> Int -> (Word32, Word32, Word32)
+bytesWords bytes from = (at from, at (from + 4), at (from + 8))
+  where
+    byte i = fromIntegral (BS.unsafeIndex bytes i) :: Word32
+    at i = byte i .|. (byte (i + 1) `shiftL` 8) .|. (byte (i + 2) `shiftL` 16) .|. (byte (i + 3) `shiftL` 24)
+{-# INLINE bytesWords #-}
+
+-- | The words of the 12 bytes of an array of bytes from an offset, which
+-- must hold them: not checked.
+vectorWords :: VS.Vector Word8 -> Int -> (Word32, Word32, Word32)
+vectorWords bytes from = (at from, at (from + 4), at (from + 8))
+  where
+    byte i = fromIntegral (VS.unsafeIndex bytes i) :: Word32
+    at i = byte i .|. (byte (i + 1) `shiftL` 8) .|. (byte (i + 2) `shiftL` 16) .|. (byte (i + 3) `shiftL` 24)
+{-# INLINE vectorWords #-}
+
+-- | The first rank of a key in a set, or -1 when the set does not hold
+-- it. No value of the heap is made.
+firstRank :: KeyTable -> Word32 -> Word32 -> Word32 -> Int
+firstRank table w0 w1 w2 = nextRank table w0 w1 w2 (fromIntegral w0 .&. (VS.length table.slots - 1))
+{-# INLINE firstRank #-}
+
+-- | The rank of a key at a slot of its path or after it, and -1 when an
+-- empty slot comes first.
+nextRank :: KeyTable -> Word32 -> Word32 -> Word32 -> Int -> Int
+nextRank table = probe table.slots table.keys (VS.length table.slots - 1)
+{-# INLINE nextRank #-}
+
+-- | The loop of 'nextRank', at the top level and with every value that
+-- it reads an argument: a local loop that its caller does not call in
+-- tail position is a closure, made at each lookup (40 bytes, measured).
+probe :: VS.Vector Word64 -> VS.Vector Word32 -> Int -> Word32 -> Word32 -> Word32 -> Int -> Int
+probe !slots !keys !mask !w0 !w1 !w2 !i
+  | slot == 0 = -1
+  | fromIntegral (slot `shiftR` 32) == w1 && VS.unsafeIndex keys (3 * rank) == w0 && VS.unsafeIndex keys (3 * rank + 2) == w2 = rank
+  | otherwise = probe slots keys mask w0 w1 w2 ((i + 1) .&. mask)
+  where
+    slot = VS.unsafeIndex slots i
+    rank = fromIntegral (slot .&. 0xffffffff) - 1
+
+-- | Every rank of a key in a set, rising.
+ranksOf :: KeyTable -> (Word32, Word32, Word32) -> [Int]
+ranksOf table (w0, w1, w2) = go (fromIntegral w0 .&. mask) []
+  where
+    mask = VS.length table.slots - 1
+    go i found
+      | slot == 0 = reverse found
+      | fromIntegral (slot `shiftR` 32) == w1 && VS.unsafeIndex table.keys (3 * rank) == w0 && VS.unsafeIndex table.keys (3 * rank + 2) == w2 = go ((i + 1) .&. mask) (rank : found)
+      | otherwise = go ((i + 1) .&. mask) found
+      where
+        slot = VS.unsafeIndex table.slots i
+        rank = fromIntegral (slot .&. 0xffffffff) - 1
+
+-- | Whether a set holds an address key.
+memberKey :: KeyTable -> AddressKey -> Bool
+memberKey table key = let (a, b, c) = keyWords key in firstRank table a b c >= 0

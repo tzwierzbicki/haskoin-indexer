@@ -1,0 +1,761 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Wallet.Store
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The wallet store: the folded blocks of wallet mode, in the folder of a
+-- generation, and its reads.
+--
+-- == The problem
+--
+-- Wallet mode keeps the blocks of its tip layer in memory and folds the
+-- older ones into files, as the whole index does. But its node is
+-- pruned: the files must hold everything that an answer about a watched
+-- address needs, with no read of the node, and nothing about the other
+-- addresses. A fold must also be undone when the node disconnects a
+-- folded block, and a stop at any moment must leave the files as they
+-- were before a fold or after it.
+--
+-- == The files
+--
+-- * @manifest@: which files hold the store, and how much of each
+--   ("Haskoin.Indexer.Wallet.Store.Manifest"). Written last: its rename
+--   commits a fold.
+-- * @blocks.dat@: a line of 180 bytes for each block of the main chain
+--   up to the folded height, the format of the whole index
+--   ("Haskoin.Indexer.Files.Blocks"), with its numbers of transactions
+--   and of outputs, its sums and its work. Its places in the node's
+--   files mean nothing here: the block file and its offset are 0, the
+--   size of the block is kept (the answer of a block gives it), and the
+--   place of the undo data is all zero, which reads as none
+--   ('Haskoin.Indexer.Wallet.Tip.blockEntryOf'). A fold appends its lines.
+-- * @records.dat@: each transaction that the wallet keeps, whole
+--   ("Haskoin.Indexer.Wallet.Record"), by its number; and its table of
+--   first keys, @records-keys.dat@ ("Haskoin.Indexer.Files.Sorted"). A
+--   fold appends to both: its numbers are above all others.
+-- * @txids-N.dat@: for each record, by its id: the id (32 bytes, as a
+--   block holds it), its number (4, most significant first), the
+--   position of its first output in its block (4) and its kind (1): 41
+--   bytes.
+-- * @spenders-N.dat@: for each output of a wallet transaction that a
+--   folded block spends: the number of the transaction and the index of
+--   the output, the number of the spender and the index of its input, 4
+--   bytes each, most significant first, sorted; the first 4 bytes are
+--   the key of the table, so that the spenders of one transaction are in
+--   one block of the file.
+-- * @addresses-N.dat@: the record of each watched address key that a
+--   folded block paid, in the format of the base address file of the
+--   whole index ("Haskoin.Indexer.Files.Address.Record"), by key: the
+--   same history, unspent outputs, received total and balance, with the
+--   same numbers.
+-- * @journal-N.dat@: what the fold of each block that may be undone
+--   changed ("Haskoin.Indexer.Wallet.Journal").
+-- * The files of the seen set ("Haskoin.Indexer.Wallet.Seen.Writer"),
+--   whose state the manifest holds.
+--
+-- The tables of the files whose name has a number are built when the
+-- store opens, from the files: they are small. Their files are written
+-- anew at each fold, under the number of its commit, and the files of
+-- the commit before are deleted once the manifest names the new ones.
+--
+-- Everything of a generation is in its folder: a new first sync makes
+-- its own, and links the files of the seen set of the live one into it
+-- ('Haskoin.Indexer.Wallet.Seen.Writer.linkInto'); it copies the lines
+-- of @blocks.dat@ that it needs, since the live store cuts its own file
+-- when it undoes a fold.
+--
+-- == Memory
+--
+-- An open store holds the number of the first transaction of each
+-- folded block (4 bytes a block: 3.7 MB for the 930,000 blocks of
+-- Bitcoin), the tables of first keys of its sorted files, its journal,
+-- the first 12 bytes of the id of each of its wallet transactions in a
+-- 'KeyTable' (about 30 bytes each), and the tables of the seen set. Not
+-- the lines of @blocks.dat@: they are read when asked.
+module Haskoin.Indexer.Wallet.Store
+  ( -- * An open store
+    Store,
+    openStore,
+    closeStore,
+    storeFolder,
+    storeManifest,
+    storeHeight,
+    storeLastEntry,
+    storeWalletIds,
+    storeSeen,
+    storeJournal,
+    storeFiles,
+
+    -- * Reads
+    entryAt,
+    heightOfNumber,
+    lookupFundings,
+    recordAt,
+    addressOf,
+    spendingsOf,
+    allAddresses,
+    allRecords,
+    lastFoldedRecords,
+
+    -- * Writes
+    StorePoint (..),
+    FoldBlock (..),
+    foldBlocks,
+    undoLastBlock,
+    mergeSeen,
+  )
+where
+
+import Control.Exception (bracket)
+import Control.Monad (forM_, when)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Internal qualified as BI
+import Data.ByteString.Short qualified as SBS
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.List (sort, sortOn)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
+import Data.Serialize (encode, putWord32be, runPut)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word32)
+import Foreign.Ptr (castPtr)
+import Haskoin.Indexer.Build.Drive (readAt, removeIfThere, syncFile, writeAt, writeDurably)
+import Haskoin.Indexer.Files.Address.Fold (Changes (..), changedData)
+import Haskoin.Indexer.Files.Address.Lookup (Found (..), findAddress)
+import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Start (..))
+import Haskoin.Indexer.Files.Address.Record qualified as Address
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), decodeEntry, encodeEntry)
+import Haskoin.Indexer.Files.Blocks qualified as Blocks
+import Haskoin.Indexer.Files.Sorted (Edit (..), FirstKeys, Seam (..), Span (..), blockOf, editPart, fileStart, fixedKeys, loadKeys, mergeFixed, partKeys, recordsBelow)
+import Haskoin.Indexer.Node.BlockFiles (File (..))
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
+import Haskoin.Indexer.Settled.Index (positionedFile)
+import Haskoin.Indexer.Wallet.Journal (JournalEntry (..), decodeJournal, encodeJournal, undoChanges)
+import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, emptyTable, insertKeys)
+import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), numberBytes)
+import Haskoin.Indexer.Wallet.Record qualified as Record
+import Haskoin.Indexer.Wallet.Seen.Coder (Width)
+import Haskoin.Indexer.Wallet.Seen.State (defaultPolicy)
+import Haskoin.Indexer.Wallet.Seen.Writer (Change (..), SeenPoint, Writer, applyChange, openWriter, piecesOf, writeFold, writeStep)
+import Haskoin.Indexer.Wallet.Store.Manifest
+import Haskoin.Indexer.Wallet.Tip (Funding (..), Spending (..))
+import Haskoin.Transaction.Common (TxHash)
+import System.Directory (doesFileExist, listDirectory)
+import System.FilePath ((</>))
+import System.Posix.Files (fileSize, getFileStatus, setFileSize)
+import System.Posix.IO (OpenMode (..), closeFd, defaultFileFlags, openFd)
+import System.Posix.Types (Fd)
+import System.Posix.Unistd (fileSynchronise)
+
+-- | A sorted file of a store, open: its table and its bytes.
+data Sorted = Sorted
+  { keys :: !FirstKeys,
+    file :: !(File IO),
+    fd :: !Fd
+  }
+
+-- | An open wallet store: see the head of the module.
+data Store = Store
+  { folder :: !FilePath,
+    manifest :: !StoreManifest,
+    -- | the number of the first transaction of each folded block, and
+    -- the line of the last one
+    firstTxs :: !(VU.Vector Word32),
+    lastEntry :: !(Maybe BlockEntry),
+    blocksFd :: !Fd,
+    recordsFd :: !Fd,
+    records :: !Sorted,
+    txids :: !Sorted,
+    spenders :: !Sorted,
+    addresses :: !Sorted,
+    journal :: ![JournalEntry],
+    walletIds :: !KeyTable,
+    seen :: !Writer
+  }
+
+-- | The folder of a store.
+storeFolder :: Store -> FilePath
+storeFolder store = store.folder
+
+-- | The manifest of a store.
+storeManifest :: Store -> StoreManifest
+storeManifest store = store.manifest
+
+-- | The height of the last folded block: -1 when none is.
+storeHeight :: Store -> Int
+storeHeight store = store.manifest.blocks - 1
+
+-- | The line of @blocks.dat@ of the last folded block.
+storeLastEntry :: Store -> Maybe BlockEntry
+storeLastEntry store = store.lastEntry
+
+-- | The first 12 bytes of the ids of the wallet transactions of a store.
+storeWalletIds :: Store -> KeyTable
+storeWalletIds store = store.walletIds
+
+-- | The writer of the seen set of a store.
+storeSeen :: Store -> Writer
+storeSeen store = store.seen
+
+-- | The journal of a store, by rising height.
+storeJournal :: Store -> [JournalEntry]
+storeJournal store = store.journal
+
+-- | The files of a store that its manifest names, but those of its seen
+-- set.
+storeFiles :: StoreManifest -> [FilePath]
+storeFiles m =
+  [ "manifest",
+    "blocks.dat",
+    "records.dat",
+    "records-keys.dat",
+    numberedName "txids" m.txidsFile,
+    numberedName "spenders" m.spendersFile,
+    numberedName "addresses" m.addressesFile,
+    numberedName "journal" m.journalFile
+  ]
+
+-- | Bytes of a line of the file of ids, and of the file of spenders.
+txidSize, spendingSize :: Int
+txidSize = 41
+spendingSize = 16
+
+-- | Opens the store of a folder, or makes an empty one there with a
+-- seen set of a width. First puts the folder in the state that its
+-- manifest names: cuts @blocks.dat@ and the file of records to their
+-- counts, and deletes every file of a store or of a seen set that the
+-- manifest does not name, what a fold or an undo that stopped left.
+-- Refused, with the reason: a manifest that does not decode, a file that
+-- it names that is missing or shorter, or that does not read.
+openStore :: Width -> FilePath -> IO (Either String Store)
+openStore width folder = do
+  there <- doesFileExist (storeManifestPath folder)
+  manifest <-
+    if there
+      then decodeStoreManifest <$> BS.readFile (storeManifestPath folder)
+      else do
+        let empty = emptyManifest width
+        forM_ (drop 1 (storeFiles empty)) (\name -> BS.writeFile (folder </> name) BS.empty >> syncFile (folder </> name))
+        writeDurably (storeManifestPath folder) (encodeStoreManifest empty)
+        pure (Right empty)
+  either (pure . Left) (openManifest folder) manifest
+
+-- | Opens the store that a manifest names.
+openManifest :: FilePath -> StoreManifest -> IO (Either String Store)
+openManifest folder m = do
+  cutTo (folder </> "blocks.dat") (m.blocks * Blocks.entrySize)
+  cutTo (folder </> "records.dat") m.recordsEnd
+  cutTo (folder </> "records-keys.dat") m.keysEnd
+  names <- listDirectory folder
+  let named = Set.fromList (storeFiles m)
+      ours name = name `elem` ["blocks.dat", "records.dat", "records-keys.dat"] || any (\kind -> (kind <> "-") `isPrefix` name) ["txids", "spenders", "addresses", "journal"] || ".new" `isSuffix` name
+  forM_ [name | name <- names, ours name, Set.notMember name named] (removeIfThere . (folder </>))
+  seenOpened <- openWriter defaultPolicy folder m.seen Set.empty
+  case seenOpened of
+    Left why -> pure (Left why)
+    Right seen -> do
+      blocksBytes <- BS.readFile (folder </> "blocks.dat")
+      let firstTxs = VU.generate m.blocks (\h -> littleEndian (BS.take 4 (BS.drop (h * Blocks.entrySize + 104) blocksBytes)))
+          lastLine = if m.blocks == 0 then Right Nothing else Just <$> decodeEntry (BS.take Blocks.entrySize (BS.drop ((m.blocks - 1) * Blocks.entrySize) blocksBytes))
+      case lastLine of
+        Left why -> pure (Left ("blocks.dat of the wallet store: " <> why))
+        Right lastEntry
+          | BS.length blocksBytes < m.blocks * Blocks.entrySize -> pure (Left "blocks.dat of the wallet store has fewer lines than its manifest says")
+          | otherwise -> do
+              blocksFd <- openFd (folder </> "blocks.dat") ReadWrite defaultFileFlags
+              recordsFd <- openFd (folder </> "records.dat") ReadWrite defaultFileFlags
+              keysBytes <- BS.readFile (folder </> "records-keys.dat")
+              result <- buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen
+              case result of
+                Left why -> closeFd blocksFd >> closeFd recordsFd >> pure (Left why)
+                Right store -> pure (Right store)
+  where
+    isPrefix prefix name = take (length prefix) name == prefix
+    isSuffix suffix name = reverse (take (length suffix) (reverse name)) == suffix
+
+-- | The store of an opened manifest, from its files.
+buildStore :: FilePath -> StoreManifest -> VU.Vector Word32 -> Maybe BlockEntry -> Fd -> Fd -> ByteString -> Writer -> IO (Either String Store)
+buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen = do
+  journalBytes <- BS.readFile (folder </> numberedName "journal" m.journalFile)
+  txidsBytes <- BS.readFile (folder </> numberedName "txids" m.txidsFile)
+  spendersBytes <- BS.readFile (folder </> numberedName "spenders" m.spendersFile)
+  addressBytes <- BS.readFile (folder </> numberedName "addresses" m.addressesFile)
+  let sizes = [(numberedName "txids" m.txidsFile, BS.length txidsBytes, m.txidsCount * txidSize), (numberedName "spenders" m.spendersFile, BS.length spendersBytes, m.spendersCount * spendingSize), (numberedName "addresses" m.addressesFile, BS.length addressBytes, m.addressesBytes), (numberedName "journal" m.journalFile, BS.length journalBytes, m.journalBytes)]
+  case [name | (name, got, want) <- sizes, got /= want] of
+    name : _ -> pure (Left (name <> " of the wallet store has another size than its manifest says"))
+    [] -> do
+      let tables = do
+            recordKeys <- loadKeys 4 m.recordsEnd keysBytes
+            txidKeys <- fixedKeys 32 txidSize txidsBytes
+            spenderKeys <- fixedKeys 4 spendingSize spendersBytes
+            addressKeys <- addressTable addressBytes
+            journal <- decodeJournal journalBytes
+            pure (recordKeys, txidKeys, spenderKeys, addressKeys, journal)
+      case tables of
+        Left why -> pure (Left ("the wallet store: " <> why))
+        Right (recordKeys, txidKeys, spenderKeys, addressKeys, journal) -> do
+          txids <- openSorted (folder </> numberedName "txids" m.txidsFile) txidKeys
+          spenders <- openSorted (folder </> numberedName "spenders" m.spendersFile) spenderKeys
+          addresses <- openSorted (folder </> numberedName "addresses" m.addressesFile) addressKeys
+          pure . Right $
+            Store
+              { folder,
+                manifest = m,
+                firstTxs,
+                lastEntry,
+                blocksFd,
+                recordsFd,
+                records = Sorted {keys = recordKeys, file = positionedFile (folder </> "records.dat") m.recordsEnd recordsFd, fd = recordsFd},
+                txids,
+                spenders,
+                addresses,
+                journal,
+                walletIds = walletIdsOf txidsBytes,
+                seen
+              }
+
+-- | Opens a sorted file of a store with its table.
+openSorted :: FilePath -> FirstKeys -> IO Sorted
+openSorted path keys = do
+  fd <- openFd path ReadOnly defaultFileFlags
+  size <- fromIntegral . fileSize <$> getFileStatus path
+  pure Sorted {keys, file = positionedFile path size fd, fd}
+
+-- | The table of first keys of an address file of a store.
+addressTable :: ByteString -> Either String FirstKeys
+addressTable bytes = do
+  (entries, _) <- partKeys addressKeySize Address.recordSizeAt fileStart bytes
+  loadKeys addressKeySize (BS.length bytes) entries
+
+-- | The first 12 bytes of the ids of the wallet transactions of a file
+-- of ids.
+walletIdsOf :: ByteString -> KeyTable
+walletIdsOf bytes = insertKeys emptyTable [bytesWords bytes (n * txidSize) | n <- [0 .. BS.length bytes `div` txidSize - 1], BS.index bytes (n * txidSize + 40) == 0]
+
+-- | Closes the files of a store. No read may run on it after.
+closeStore :: Store -> IO ()
+closeStore store = mapM_ closeFd [store.blocksFd, store.recordsFd, store.txids.fd, store.spenders.fd, store.addresses.fd]
+
+-- | Cuts a file to a size, if it is longer, and has it written to the
+-- drive.
+cutTo :: FilePath -> Int -> IO ()
+cutTo path size = do
+  there <- doesFileExist path
+  when there $ do
+    now <- fromIntegral . fileSize <$> getFileStatus path
+    when (now > size) (setFileSize path (fromIntegral size) >> syncFile path)
+
+-- | The line of @blocks.dat@ of a folded height.
+entryAt :: Store -> Int -> IO (Either String BlockEntry)
+entryAt store height
+  | height < 0 || height >= store.manifest.blocks = pure (Left ("the wallet store has no block at height " <> show height))
+  | otherwise = decodeEntry <$> readBytes "blocks.dat" store.blocksFd (height * Blocks.entrySize) Blocks.entrySize
+
+-- | Reads bytes at a place of a file, which must hold them.
+readBytes :: FilePath -> Fd -> Int -> Int -> IO ByteString
+readBytes name fd at size = BI.create size (\p -> readAt name fd at p size)
+
+-- | The height of the folded block of a transaction number: 'Nothing'
+-- past the folded blocks.
+heightOfNumber :: Store -> Word32 -> Maybe Int
+heightOfNumber store number
+  | VU.null store.firstTxs || number < VU.head store.firstTxs = Nothing
+  | maybe True (\line -> number >= line.firstTx + line.txCount) store.lastEntry = Nothing
+  | otherwise = Just (go 0 (VU.length store.firstTxs))
+  where
+    -- The last height whose first number is not above it, from low to
+    -- before high
+    go low high
+      | high - low <= 1 = low
+      | store.firstTxs VU.! middle <= number = go middle high
+      | otherwise = go low middle
+      where
+        middle = (low + high) `div` 2
+
+-- | The block of a sorted file that may hold a key, read whole.
+blockBytes :: Sorted -> ByteString -> IO (Maybe ByteString)
+blockBytes sorted key = case blockOf sorted.keys key of
+  Nothing -> pure Nothing
+  Just span' -> Just <$> sorted.file.range span'.offset span'.size
+
+-- | Where the wallet store keeps each of these transactions: those that
+-- it does not keep are left out.
+lookupFundings :: Store -> [TxHash] -> IO (Map TxHash Funding)
+lookupFundings store txids = Map.fromList . catMaybes <$> mapM one txids
+  where
+    one txid = do
+      let key = encode txid
+      found <- blockBytes store.txids key
+      pure $ do
+        bytes <- found
+        let at = recordsBelow txidSize key bytes
+            line = BS.take txidSize (BS.drop (at * txidSize) bytes)
+        if BS.take 32 line == key && BS.length line == txidSize
+          then Just (txid, Funding {number = bigEndian (BS.take 4 (BS.drop 32 line)), firstOutput = bigEndian (BS.take 4 (BS.drop 36 line)), kind = if BS.index line 40 == 0 then WalletTx else SpenderRecord})
+          else Nothing
+
+-- | A number of 4 bytes, least significant first.
+littleEndian :: ByteString -> Word32
+littleEndian = BS.foldr' (\byte n -> n * 256 + fromIntegral byte) 0
+
+-- | A number of 4 bytes, most significant first.
+bigEndian :: ByteString -> Word32
+bigEndian = BS.foldl' (\n byte -> n * 256 + fromIntegral byte) 0
+
+-- | The record of a number, if the store keeps one.
+recordAt :: Store -> Word32 -> IO (Either String (Maybe Record))
+recordAt store number = do
+  let key = numberBytes number
+  found <- blockBytes store.records key
+  pure $ case found of
+    Nothing -> Right Nothing
+    Just bytes -> walk bytes 0
+      where
+        walk block at
+          | at >= BS.length block = Right Nothing
+          | size == 0 || at + size > BS.length block = Left "the file of records of the wallet store is not whole"
+          | BS.take 4 (BS.drop at block) == key = Just <$> Record.decodeRecord (BS.take size (BS.drop at block))
+          | otherwise = walk block (at + size)
+          where
+            size = Record.recordSizeAt block at
+
+-- | The record of an address key in the store, if a folded block paid it.
+addressOf :: Store -> AddressKey -> IO (Either String (Maybe AddressData))
+addressOf store key =
+  findAddress Base store.addresses.keys store.addresses.file key >>= \case
+    Left why -> pure (Left why)
+    Right Nothing -> pure (Right Nothing)
+    Right (Just found) -> do
+      bytes <- if BS.length found.loaded >= found.start.size then pure found.loaded else store.addresses.file.range found.place found.start.size
+      pure (Just . fst <$> Address.decodeRecord Base bytes)
+
+-- | Every address record of a store, by key: for a start, which finds the
+-- uses of each chain again in them.
+allAddresses :: Store -> IO (Either String [AddressData])
+allAddresses store = do
+  bytes <- store.addresses.file.range 0 store.manifest.addressesBytes
+  pure (go bytes)
+  where
+    go bytes
+      | BS.null bytes = Right []
+      | otherwise = Address.decodeRecord Base bytes >>= \(address, rest) -> (address :) <$> go rest
+
+-- | The records of the last folded block of a store, which its journal
+-- entry places in the file of records. Refused: a store whose journal
+-- does not hold its last folded block.
+lastFoldedRecords :: Store -> IO (Either String [Record])
+lastFoldedRecords store = case reverse store.journal of
+  entry : _ | entry.height == storeHeight store -> recordsFrom store entry.recordsEnd
+  _ -> pure (Left "the journal of the wallet store has no entry for its last folded block")
+
+-- | Every record of a store, by number: what a new first sync or an
+-- export reads whole.
+allRecords :: Store -> IO (Either String [Record])
+allRecords store = recordsFrom store 0
+
+-- | The records of a store from an offset of its file of records to its
+-- end.
+recordsFrom :: Store -> Int -> IO (Either String [Record])
+recordsFrom store at = walk <$> store.records.file.range at (store.manifest.recordsEnd - at)
+  where
+    walk bytes
+      | BS.null bytes = Right []
+      | size == 0 || size > BS.length bytes = Left "the file of records of the wallet store is not whole"
+      | otherwise = (:) <$> Record.decodeRecord (BS.take size bytes) <*> walk (BS.drop size bytes)
+      where
+        size = Record.recordSizeAt bytes 0
+
+-- | The spenders of the outputs of a transaction of the store, by rising
+-- index of the output.
+spendingsOf :: Store -> Word32 -> IO [Spending]
+spendingsOf store number = do
+  found <- blockBytes store.spenders (numberBytes number)
+  pure $ case found of
+    Nothing -> []
+    Just bytes ->
+      [ spending
+      | n <- [0 .. BS.length bytes `div` spendingSize - 1],
+        let spending = spendingAt (BS.take spendingSize (BS.drop (n * spendingSize) bytes)),
+        spending.funding == number
+      ]
+
+-- | A spender from its 16 bytes.
+spendingAt :: ByteString -> Spending
+spendingAt bytes = Spending {funding = word 0, output = word 4, spender = word 8, input = word 12}
+  where
+    word at = bigEndian (BS.take 4 (BS.drop at bytes))
+
+-- | The 16 bytes of a spender.
+spendingBytes :: Spending -> ByteString
+spendingBytes s = runPut (mapM_ putWord32be [s.funding, s.output, s.spender, s.input])
+
+-- | The 41 bytes of the line of a record in the file of ids.
+txidLine :: Record -> ByteString
+txidLine record = encode record.txid <> numberBytes record.number <> numberBytes record.firstOutput <> BS.singleton (if record.kind == WalletTx then 0 else 1)
+
+-- | The points of a write of the store, which a test stops at to play a
+-- crash there: a file written or appended to, and on the drive; the
+-- commit of the manifest; a file cut to the counts of the manifest; a
+-- file of a commit before deleted; and the points of the seen set.
+data StorePoint
+  = Wrote !FilePath
+  | Committed
+  | Cut !FilePath
+  | Dropped !FilePath
+  | SeenAt !SeenPoint
+  deriving (Eq, Show)
+
+-- | A block that a fold takes from the tip layer: its height, its line,
+-- its records, by number, the changes of the address records of its
+-- watched keys and the spenders that it sets, as
+-- "Haskoin.Indexer.Wallet.Tip" gives them, and the keys of its outputs.
+data FoldBlock = FoldBlock
+  { height :: !Int,
+    entry :: !BlockEntry,
+    records :: ![Record],
+    changes :: ![Changes],
+    spendings :: ![Spending],
+    outputKeys :: !ByteString
+  }
+
+-- | Appends bytes to a file at an offset, and has them written to the
+-- drive.
+appendAt :: FilePath -> Int -> ByteString -> IO ()
+appendAt path at bytes =
+  bracket (openFd path WriteOnly defaultFileFlags) closeFd $ \fd -> do
+    unsafeUseAsCStringLen bytes (\(p, n) -> writeAt path fd at (castPtr p) n)
+    fileSynchronise fd
+
+-- | Folds blocks into a store: the next blocks after its folded height,
+-- in order. The changes of a key that is unknown ('Set') lose the
+-- outputs that its record does not have; any other key whose changes do
+-- not fit its record is a defect. The journal keeps the entries of the
+-- blocks above a height, and of the new ones. See the head of
+-- "Haskoin.Indexer.Wallet.Index" for what must be durable before.
+--
+-- The writes, each followed by its point: the lines of @blocks.dat@, the
+-- records and their table (appended past the counts of the manifest);
+-- the new files of ids, spenders, addresses and journal; the run of the
+-- seen set of the keys of the outputs of the blocks; the manifest, which
+-- commits all of it; then the files of the commit before are deleted.
+foldBlocks :: Store -> Set AddressKey -> Int -> [FoldBlock] -> (StorePoint -> IO ()) -> IO (Either String Store)
+foldBlocks store unknown journalAbove given hook
+  | null given = pure (Right store)
+  | [b.height | b <- given] /= [storeHeight store + 1 .. storeHeight store + length given] = pure (Left "a fold of blocks that do not follow the folded height")
+  | otherwise =
+      trimmedFor store unknown given >>= \case
+        Left why -> pure (Left why)
+        Right blocks -> foldTrimmed store journalAbove blocks hook
+
+-- | The blocks of a fold, with the spends of each unknown key cut to the
+-- outputs that its record holds, or that the fold pays it: an unknown key
+-- was paid before it entered the window, and its record lacks those
+-- outputs. The journal then undoes exactly what the fold did.
+trimmedFor :: Store -> Set AddressKey -> [FoldBlock] -> IO (Either String [FoldBlock])
+trimmedFor store unknown blocks = do
+  let keys = Set.toList (Set.intersection unknown (Set.fromList [c.key | b <- blocks, c <- b.changes, not (null c.spent)]))
+  found <- mapM (\key -> fmap (\record -> (key, maybe [] (\a -> VU.toList a.unspent) record)) <$> addressOf store key) keys
+  pure $ do
+    held <- Map.fromList <$> sequence found
+    let funded = Map.fromListWith (<>) [(c.key, c.funded) | b <- blocks, c <- b.changes]
+        points key = Set.fromList [(o.tx, o.position) | o <- Map.findWithDefault [] key held <> Map.findWithDefault [] key funded]
+        trim c
+          | Map.member c.key held = Changes {key = c.key, funded = c.funded, spent = [s | s@(o, _) <- c.spent, Set.member (o.tx, o.position) (points c.key)]}
+          | otherwise = c
+    pure [FoldBlock {height = b.height, entry = b.entry, records = b.records, changes = map trim b.changes, spendings = b.spendings, outputKeys = b.outputKeys} | b <- blocks]
+
+-- | 'foldBlocks' after 'trimmedFor'.
+foldTrimmed :: Store -> Int -> [FoldBlock] -> (StorePoint -> IO ()) -> IO (Either String Store)
+foldTrimmed store journalAbove blocks hook = do
+      let m = store.manifest
+          commit = m.commit + 1
+      -- The lines of blocks.dat
+      case mapM (\b -> encodeEntry b.entry) blocks of
+        Left why -> pure (Left why)
+        Right lines' -> do
+          appendAt (store.folder </> "blocks.dat") (m.blocks * Blocks.entrySize) (BS.concat lines')
+          hook (Wrote "blocks.dat")
+          -- The records and their table, block by block, for the journal
+          let step (recordsEnd, keysEnd, seam, out) b = do
+                let bytes = BS.concat (map Record.encodeRecord b.records)
+                (entries, seam') <- partKeys 4 Record.recordSizeAt seam bytes
+                pure (recordsEnd + BS.length bytes, keysEnd + BS.length entries, seam', out <> [(b, bytes, entries, (recordsEnd, keysEnd, seam.lastBlock))])
+          case foldlM' step (m.recordsEnd, m.keysEnd, Seam {recordsEnd = m.recordsEnd, lastBlock = m.lastBlock}, []) blocks of
+            Left why -> pure (Left why)
+            Right (recordsEnd, keysEnd, seam, placed) -> do
+              appendAt (store.folder </> "records.dat") m.recordsEnd (BS.concat [bytes | (_, bytes, _, _) <- placed])
+              appendAt (store.folder </> "records-keys.dat") m.keysEnd (BS.concat [entries | (_, _, entries, _) <- placed])
+              hook (Wrote "records.dat")
+              oldTxids <- store.txids.file.range 0 (m.txidsCount * txidSize)
+              let txids = mergeFixed txidSize oldTxids (BS.concat (sort [txidLine r | b <- blocks, r <- b.records]))
+              writeDurably (store.folder </> numberedName "txids" commit) txids
+              hook (Wrote (numberedName "txids" commit))
+              oldSpenders <- store.spenders.file.range 0 (m.spendersCount * spendingSize)
+              let spenders = mergeFixed spendingSize oldSpenders (BS.concat (map spendingBytes (sort [s | b <- blocks, s <- b.spendings])))
+              writeDurably (store.folder </> numberedName "spenders" commit) spenders
+              hook (Wrote (numberedName "spenders" commit))
+              oldAddresses <- store.addresses.file.range 0 m.addressesBytes
+              let first = minimum [b.entry.firstTx | b <- blocks]
+                  merged = Map.toAscList (Map.fromListWith (\new old -> Changes {key = old.key, funded = old.funded <> new.funded, spent = old.spent <> new.spent}) [(c.key, c) | b <- blocks, c <- b.changes])
+                  edit (key, changes) = Right Edit {key = keyBytes key, make = \old -> folded first changes =<< traverse (fmap fst . Address.decodeRecord Base) old}
+              case editPart addressKeySize Address.recordSizeAt (const 0) oldAddresses (map edit merged) of
+                Left why -> pure (Left why)
+                Right addresses -> do
+                  writeDurably (store.folder </> numberedName "addresses" commit) addresses
+                  hook (Wrote (numberedName "addresses" commit))
+                  let entries = [JournalEntry {height = b.height, recordsEnd = re, keysEnd = ke, lastBlock = lb, changes = b.changes} | (b, _, _, (re, ke, lb)) <- placed]
+                      journal = filter (\e -> e.height > journalAbove) store.journal <> filter (\e -> e.height > journalAbove) entries
+                      journalBytes = encodeJournal journal
+                  writeDurably (store.folder </> numberedName "journal" commit) journalBytes
+                  hook (Wrote (numberedName "journal" commit))
+                  folded' <- writeFold store.seen (piecesOf [b.outputKeys | b <- blocks]) (hook . SeenAt)
+                  case folded' of
+                    Left why -> pure (Left why)
+                    Right change -> do
+                      let m' =
+                            m
+                              { commit,
+                                blocks = m.blocks + length blocks,
+                                recordsEnd,
+                                keysEnd,
+                                lastBlock = seam.lastBlock,
+                                txidsFile = commit,
+                                txidsCount = BS.length txids `div` txidSize,
+                                spendersFile = commit,
+                                spendersCount = BS.length spenders `div` spendingSize,
+                                addressesFile = commit,
+                                addressesBytes = BS.length addresses,
+                                journalFile = commit,
+                                journalBytes = BS.length journalBytes,
+                                seen = change.state
+                              } ::
+                              StoreManifest
+                      commitManifest store m' hook
+                      seen <- applyChange store.seen change (hook . SeenAt)
+                      -- concat makes an array of the exact size; ++ with a
+                      -- list fuses into one grown by doubling
+                      reopened store m' seen (VU.concat [store.firstTxs, VU.fromList [b.entry.firstTx | b <- blocks]]) (Just (last blocks).entry)
+  where
+    keyBytes (AddressKey short) = SBS.fromShort short
+
+-- | A left fold that stops at the first refusal.
+foldlM' :: (b -> a -> Either String b) -> b -> [a] -> Either String b
+foldlM' f = go
+  where
+    go acc [] = Right acc
+    go acc (x : xs) = f acc x >>= \acc' -> go acc' xs
+
+-- | The bytes of the record of an address after a fold, from its record
+-- before. Refused: a spend of an output that the record does not have.
+folded :: Word32 -> Changes -> Maybe AddressData -> Either String ByteString
+folded first changes before
+  | not (VU.null after.spent) = Left "a fold spends an output of a watched address that its record does not have"
+  | otherwise = Address.encodeRecord Base AddressData {key = after.key, received = after.received, history = after.history, unspent = after.unspent, spent = VU.empty}
+  where
+    after = changedData first before changes
+
+-- | Writes a manifest that commits, then deletes the files of the
+-- commit before that the new one does not name.
+commitManifest :: Store -> StoreManifest -> (StorePoint -> IO ()) -> IO ()
+commitManifest store m' hook = do
+  writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
+  hook Committed
+  forM_ [name | name <- storeFiles store.manifest, name `notElem` storeFiles m'] $ \name ->
+    removeIfThere (store.folder </> name) >> hook (Dropped name)
+
+-- | The store after a commit, with the first numbers of its blocks and
+-- its last line: the new sorted files opened, those of the commit before
+-- closed.
+reopened :: Store -> StoreManifest -> Writer -> VU.Vector Word32 -> Maybe BlockEntry -> IO (Either String Store)
+reopened store m' seen firstTxs lastEntry = do
+  mapM_ closeFd [store.txids.fd, store.spenders.fd, store.addresses.fd]
+  keysBytes <- BS.readFile (store.folder </> "records-keys.dat")
+  buildStore store.folder m' firstTxs lastEntry store.blocksFd store.recordsFd (BS.take m'.keysEnd keysBytes) seen
+
+-- | Undoes the last folded block of a store with its journal: its
+-- records, ids and spenders leave the files, each address record that it
+-- changed gets its value before it back, and its line of @blocks.dat@
+-- goes, all committed as a fold. The seen set keeps its keys. Refused
+-- when the journal has no entry for the block. The ids of its records
+-- must be in the left ids before (see "Haskoin.Indexer.Wallet.Index").
+--
+-- The writes: the new files of ids, spenders, addresses and journal, the
+-- manifest, then the cuts of @blocks.dat@ and of the file of records and
+-- its table, and the deletion of the files of the commit before.
+undoLastBlock :: Store -> (StorePoint -> IO ()) -> IO (Either String Store)
+undoLastBlock store hook = case (reverse store.journal, store.lastEntry) of
+  (entry : _, Just line) | entry.height == storeHeight store -> do
+    let m = store.manifest
+        commit = m.commit + 1
+        first = line.firstTx
+        keepLines size bytes test = BS.concat [one | n <- [0 .. BS.length bytes `div` size - 1], let one = BS.take size (BS.drop (n * size) bytes), test one]
+    oldTxids <- store.txids.file.range 0 (m.txidsCount * txidSize)
+    let txids = keepLines txidSize oldTxids (\one -> bigEndian (BS.take 4 (BS.drop 32 one)) < first)
+    writeDurably (store.folder </> numberedName "txids" commit) txids
+    hook (Wrote (numberedName "txids" commit))
+    oldSpenders <- store.spenders.file.range 0 (m.spendersCount * spendingSize)
+    let spenders = keepLines spendingSize oldSpenders (\one -> (spendingAt one).spender < first)
+    writeDurably (store.folder </> numberedName "spenders" commit) spenders
+    hook (Wrote (numberedName "spenders" commit))
+    oldAddresses <- store.addresses.file.range 0 m.addressesBytes
+    let edit changes = Right Edit {key = case changes.key of AddressKey short -> SBS.fromShort short, make = maybe (Left "an undo changes an address that has no record") (undone changes)}
+        undone changes old = do
+          (after, _) <- Address.decodeRecord Base old
+          maybe (Right BS.empty) (Address.encodeRecord Base) (undoChanges first after changes)
+    case editPart addressKeySize Address.recordSizeAt (const 0) oldAddresses (map edit (sortOn (\c -> c.key) entry.changes)) of
+      Left why -> pure (Left why)
+      Right addresses -> do
+        writeDurably (store.folder </> numberedName "addresses" commit) addresses
+        hook (Wrote (numberedName "addresses" commit))
+        let journalBytes = encodeJournal (init store.journal)
+        writeDurably (store.folder </> numberedName "journal" commit) journalBytes
+        hook (Wrote (numberedName "journal" commit))
+        let m' =
+              m
+                { commit,
+                  blocks = m.blocks - 1,
+                  recordsEnd = entry.recordsEnd,
+                  keysEnd = entry.keysEnd,
+                  lastBlock = entry.lastBlock,
+                  txidsFile = commit,
+                  txidsCount = BS.length txids `div` txidSize,
+                  spendersFile = commit,
+                  spendersCount = BS.length spenders `div` spendingSize,
+                  addressesFile = commit,
+                  addressesBytes = BS.length addresses,
+                  journalFile = commit,
+                  journalBytes = BS.length journalBytes
+                } ::
+                StoreManifest
+        writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
+        hook Committed
+        forM_ [("blocks.dat", m'.blocks * Blocks.entrySize), ("records.dat", m'.recordsEnd), ("records-keys.dat", m'.keysEnd)] $ \(name, size) ->
+          cutTo (store.folder </> name) size >> hook (Cut name)
+        forM_ [name | name <- storeFiles m, name `notElem` storeFiles m'] $ \name -> removeIfThere (store.folder </> name) >> hook (Dropped name)
+        lastEntry <- if m'.blocks == 0 then pure (Right Nothing) else fmap Just <$> entryAt store {manifest = m'} (m'.blocks - 1)
+        either (pure . Left) (reopened store m' store.seen (VU.take m'.blocks store.firstTxs)) lastEntry
+  _ -> pure (Left "the journal of the wallet store has no entry for its last folded block")
+
+-- | Runs the next step of a merge of the seen set of a store that is
+-- due, and commits it: 'Nothing' when none is due.
+mergeSeen :: Store -> (StorePoint -> IO ()) -> IO (Either String (Maybe Store))
+mergeSeen store hook =
+  writeStep store.seen (hook . SeenAt) >>= \case
+    Left why -> pure (Left why)
+    Right Nothing -> pure (Right Nothing)
+    Right (Just change) -> do
+      let m' = (store.manifest {commit = store.manifest.commit + 1, seen = change.state} :: StoreManifest)
+      writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
+      hook Committed
+      seen <- applyChange store.seen change (hook . SeenAt)
+      pure (Right (Just store {manifest = m', seen}))

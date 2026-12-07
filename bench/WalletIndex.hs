@@ -1,0 +1,221 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The costs of the wallet index of wallet mode
+-- ("Haskoin.Indexer.Wallet.Index"), on keys and blocks made here: a tool
+-- of the developers. It prints one fact a line, as @name: value@.
+--
+-- > wallet-index window CHAINS FOLDER
+-- > wallet-index derive CORES
+-- > wallet-index lookup CHAINS
+-- > wallet-index block WATCHED FOLDER
+-- > wallet-index block-one WATCHED FOLDER
+-- > wallet-index fold RECORDS CHANGED FOLDER
+--
+-- @window@ builds the window of CHAINS chains of 100,001 keys each: the
+-- bytes of its arrays, the live bytes of the heap that it holds, and the
+-- bytes of its files in FOLDER, which must be empty.
+--
+-- @derive@ derives the first window of a chain of an extended public key,
+-- 100,000 keys, on CORES cores at once: the time.
+--
+-- @lookup@ looks up the keys of 10 million outputs in a window of CHAINS
+-- chains: half of them watched, half not, each kind apart: the time and
+-- the bytes allocated for each lookup.
+--
+-- @block@ connects a block of 3,000 transactions of 2 inputs and 2
+-- outputs, about the size of a block of Bitcoin, to a wallet of 2 chains
+-- of 100,001 keys, whose WATCHED outputs pay a watched key: the time and
+-- the bytes allocated by the connection, the bytes of the key sets that
+-- the tip layer keeps of it, and the largest resident memory. With
+-- @block@ the watched outputs pay the indexes 0, 1, 2 and on of the
+-- receiving chain, which moves its @u@ and grows the window; with
+-- @block-one@ they all pay index 0, which grows nothing.
+--
+-- @fold@ folds 144 blocks into a store that holds RECORDS transactions
+-- of 1,000 watched addresses already, CHANGED of the 144 blocks paying a
+-- watched address: the time of the fold and the bytes it writes.
+module Main (main) where
+
+import Control.Exception (evaluate)
+import Control.Monad (foldM, forM_, when)
+import Data.ByteString qualified as BS
+import Data.ByteString.Short qualified as SBS
+import Data.Map.Strict qualified as Map
+import Data.Serialize (putWord32be, putWord64be, runPut)
+import Data.Text qualified as T
+import Data.Vector.Storable qualified as VS
+import Data.Word (Word8)
+import GHC.Conc (getAllocationCounter)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
+import Haskoin.Crypto.Hash (sha256)
+import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
+import Haskoin.Indexer.Wallet.Derive (addressKeys)
+import Haskoin.Indexer.Wallet.Descriptor (Descriptor (..), parseDescriptor)
+import Haskoin.Indexer.Wallet.Index
+import Haskoin.Indexer.Wallet.MadeChain
+import Haskoin.Indexer.Wallet.KeyTable (tableCount)
+import Haskoin.Indexer.Wallet.Rest.Block (BlockOutput (..), CheckedBlock (..))
+import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
+import Haskoin.Indexer.Wallet.Store (storeFolder, storeHeight, storeWalletIds)
+import Haskoin.Indexer.Wallet.Store.Small (appendKeys)
+import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
+import Haskoin.Indexer.Wallet.Window
+import Haskoin.Network.Constants (btc)
+import Haskoin.Transaction.Common (OutPoint (..), TxOut (..), txHash)
+import Measure (line, seconds, statusBytes, timed)
+import Data.Serialize (encode)
+import System.Directory (getDirectoryContents)
+import System.Environment (getArgs)
+import System.Exit (die)
+import System.FilePath ((</>))
+import System.Mem (performMajorGC)
+import System.Posix.Files (fileSize, getFileStatus)
+import Text.Read (readMaybe)
+
+main :: IO ()
+main =
+  getArgs >>= \case
+    ["window", chains, folder] | Just n <- readMaybe chains -> windowCost n folder
+    ["derive", cores] | Just n <- readMaybe cores -> deriveCost n
+    ["lookup", chains] | Just n <- readMaybe chains -> lookupCost n
+    ["block", watched, folder] | Just n <- readMaybe watched -> blockCost True n folder
+    ["block-one", watched, folder] | Just n <- readMaybe watched -> blockCost False n folder
+    ["fold", records, changed, folder] | Just r <- readMaybe records, Just c <- readMaybe changed -> foldCost r c folder
+    _ -> die "wallet-index window CHAINS FOLDER | derive CORES | lookup CHAINS | block WATCHED FOLDER | block-one WATCHED FOLDER | fold RECORDS CHANGED FOLDER"
+
+-- | A key of a chain and an index that no script has: the first 12
+-- bytes of a SHA-256, as an address key is.
+syntheticKey :: Int -> Int -> AddressKey
+syntheticKey chain index = AddressKey (SBS.toShort (BS.take 12 (encode (sha256 (runPut (putWord32be (fromIntegral chain) >> putWord64be (fromIntegral index)))))))
+
+-- | The source of synthetic keys of a chain.
+syntheticSource :: Int -> KeySource
+syntheticSource chain from count = [(i, syntheticKey chain i) | i <- [from .. from + count - 1]]
+
+-- | A window of chains of 100,001 keys of a source each.
+windowOf :: (Int -> KeySource) -> Int -> Window
+windowOf source chains = newWindow windowSettings [ChainStart {source = source n, used = 0, keys = source n 0 100001} | n <- [0 .. chains - 1]]
+
+-- | The live bytes of the heap after a major collection.
+liveBytes :: IO Int
+liveBytes = performMajorGC >> (\stats -> fromIntegral (gcdetails_live_bytes (gc stats))) <$> getRTSStats
+
+windowCost :: Int -> FilePath -> IO ()
+windowCost chains folder = do
+  before <- liveBytes
+  window <- evaluate (windowOf syntheticSource chains)
+  _ <- evaluate (isWatched window (syntheticKey 0 0))
+  after <- liveBytes
+  line "chains" chains
+  line "keys" (tableCount (windowTable window))
+  line "array bytes" (windowBytes window)
+  line "live heap bytes held" (after - before)
+  forM_ [0 .. chains - 1] $ \n -> appendKeys folder n 0 (map snd (chainKeys window n))
+  names <- filter (`notElem` [".", ".."]) <$> getDirectoryContents folder
+  sizes <- mapM (\name -> fromIntegral . fileSize <$> getFileStatus (folder </> name)) names
+  line "drive bytes" (sum sizes :: Int)
+  _ <- evaluate (isWatched window (syntheticKey 0 1))
+  pure ()
+
+deriveCost :: Int -> IO ()
+deriveCost cores = do
+  descriptor <- either (die . show) pure (parseDescriptor btc (T.pack "pkh(xpub6DXtddSPcqiwFhHFBzGcff2cj6atTq1TkjcNcXqMYYeSjDjHDAyZYWSWzHyCmm5wL73gtEtgSiuvucthV2LuUVZzot2dWPoJZDBdtDMJ4DJ/<0;1>/*)"))
+  chain <- case descriptor.chains of
+    first : _ -> pure first
+    [] -> die "no chain"
+  let source from count = [(fromIntegral i, key) | (i, key) <- addressKeys btc chain (fromIntegral from) (fromIntegral (from + count - 1))]
+  (keys, time) <- timed (deriveKeys cores source 0 100000)
+  line "cores" cores
+  line "keys" (length keys)
+  seconds "seconds" time
+  printf' "microseconds of the cores a key" (time * fromIntegral cores / 100000 * 1e6)
+  where
+    printf' name value = putStrLn (name <> ": " <> show (fromIntegral (round (value * 10) :: Int) / 10 :: Double))
+
+lookupCost :: Int -> IO ()
+lookupCost chains = do
+  window <- evaluate (windowOf syntheticSource chains)
+  let count = 10000000
+      -- Watched keys: indexes of chain 0; not watched: keys of chain 999
+      outputsOf chain = VS.generate count (\i -> BlockOutput {value = 0, key = Just (syntheticKey chain (i `mod` 100001)), tokens = False, scriptAt = 0, scriptSize = 0})
+  forM_ [("hit", 0), ("miss", 999)] $ \(name, chain) -> do
+    outputs <- evaluate (outputsOf chain)
+    let bytes = VS.unsafeCast outputs :: VS.Vector Word8
+        countWatched = go 0 0
+          where
+            go :: Int -> Int -> Int
+            go !i !found
+              | i >= count = found
+              | otherwise = go (i + 1) (if watchedOutput window bytes i then found + 1 else found)
+    start <- getAllocationCounter
+    (found, time) <- timed (evaluate countWatched)
+    end <- getAllocationCounter
+    line (name <> " watched") found
+    putStrLn (name <> " nanoseconds a lookup: " <> show (fromIntegral (round (time / fromIntegral count * 1e10) :: Int) / 10 :: Double))
+    line (name <> " bytes allocated a lookup") ((start - end) `div` fromIntegral count)
+
+blockCost :: Bool -> Int -> FilePath -> IO ()
+blockCost spread watched folder = do
+  let kinds = addressKinds btc
+      settings = walletSettings kinds
+      chains = [ChainSetting {label = "receiving", source = nameSource "w"}, ChainSetting {label = "change", source = nameSource "v"}]
+      nameSource prefix from count = [(i, keyOfName kinds (prefix <> show i)) | i <- [from .. from + count - 1]]
+      -- 6,000 coins to spend, outside the block
+      funding = [(OutPoint {hash = txHash (coinbaseOf n 7 "x" 5000000000), index = 0}, TxOut {value = 5000000000, script = scriptOf ("x" <> show n)}) | n <- [0 .. 5999]]
+      txs = coinbaseOf 0 0 "x" 5000000000 : [spending [fst (funding !! (2 * t)), fst (funding !! (2 * t + 1))] [(payee t 0, 4000000000), (payee t 1, 5999990000)] | t <- [0 .. 2999]]
+      payee t o
+        | 2 * t + o >= watched = "x" <> show (2 * t + o)
+        | spread = "w" <> show (2 * t + o)
+        | otherwise = "w0"
+  wallet <- openWallet settings defaultWidth folder chains quietHooks >>= either die pure
+  -- The block is checked whole before the connection is timed: its
+  -- fields are strict
+  checked <- evaluate (madeBlock kinds (Map.fromList funding) genesisPrev 0 txs).checked
+  allocBefore <- getAllocationCounter
+  (connected, connectTime) <- timed (connectBlock quietHooks (\_ -> pure (Left "no read again")) wallet checked >>= either die pure)
+  allocAfter <- getAllocationCounter
+  line "transactions" (length txs)
+  line "block bytes" (BS.length checked.bytes)
+  line "watched outputs" watched
+  putStrLn ("milliseconds to connect: " <> show (fromIntegral (round (connectTime * 1e4) :: Int) / 10 :: Double))
+  line "bytes allocated by the connection" (allocBefore - allocAfter)
+  line "records" (sum [length block.records | block <- walletTip connected])
+  line "bytes of the key sets of the block" (sum [BS.length block.outputKeys + BS.length block.spentKeys | block <- walletTip connected])
+  peak <- statusBytes "VmHWM"
+  line "largest resident bytes" peak
+
+foldCost :: Int -> Int -> FilePath -> IO ()
+foldCost records changed folder = do
+  let kinds = addressKinds btc
+      settings = (walletSettings kinds) {keep = 0, foldSize = 144, journalKeep = Newest 288}
+      chains = [ChainSetting {label = "receiving", source = \from count -> [(i, keyOfName kinds ("w" <> show i)) | i <- [from .. from + count - 1]]}]
+      -- The first fold: one block of so many transactions to 1,000
+      -- addresses, spending coins outside the chain
+      funding = [(OutPoint {hash = txHash (coinbaseOf n 7 "x" 5000000000), index = 0}, TxOut {value = 5000000000, script = scriptOf "x"}) | n <- [0 .. records - 1]]
+      big = coinbaseOf 0 0 "x" 5000000000 : [spending [fst (funding !! t)] [("w" <> show (t `mod` 1000), 4999990000)] | t <- [0 .. records - 1]]
+      firstFold = big : [[coinbaseOf h 0 "x" 5000000000] | h <- [1 .. 143]]
+      secondFold = [[coinbaseOf h 0 (if h - 144 < changed then "w" <> show (h - 144) else "x") 5000000000] | h <- [144 .. 287]]
+      made = madeChain kinds (Map.fromList funding) genesisPrev 0 0 (firstFold <> secondFold)
+  wallet <- openWallet settings defaultWidth folder chains quietHooks >>= either die pure
+  connect <- foldM (\w one -> connectBlock quietHooks (\_ -> pure (Left "no read again")) w one.checked >>= either die pure) wallet (take 144 made)
+  (first, _) <- foldTip quietHooks connect >>= either die pure
+  ready <- foldM (\w one -> connectBlock quietHooks (\_ -> pure (Left "no read again")) w one.checked >>= either die pure) first (drop 144 made)
+  written <- writtenBytes
+  ((second, _), time) <- timed (foldTip quietHooks ready >>= either die pure)
+  written' <- writtenBytes
+  line "records before the fold" records
+  line "changed blocks" changed
+  line "folded height" (storeHeight (walletStore second))
+  putStrLn ("milliseconds of the fold: " <> show (fromIntegral (round (time * 1e4) :: Int) / 10 :: Double))
+  line "bytes written by the fold" (written' - written)
+  line "wallet ids" (tableCount (storeWalletIds (walletStore second)))
+  when (storeFolder (walletStore second) /= folder) (die "another folder")
+  where
+    writtenBytes = do
+      content <- readFile "/proc/self/io"
+      case [value | ["wchar:", value] <- map words (lines content)] of
+        value : _ | Just bytes <- readMaybe value -> pure (bytes :: Int)
+        _ -> die "/proc/self/io has no wchar"
