@@ -507,6 +507,12 @@ data Failure
     NodeDefect !Place !String
   | -- | the system refused a read of a file of the index, with its error
     Unreadable !String
+  | -- | An index that holds only a part of the chain refuses a question
+    -- that it cannot answer exactly, with the sentence that says why to
+    -- the client: not a defect, and not a line of the log, which never
+    -- names what a client asks ("Haskoin.Indexer.Wallet.Web.Refusals").
+    -- The whole index never refuses.
+    Refusal !String
   deriving (Eq, Show)
 
 -- | The files of the index, as a t'Failure' names them.
@@ -526,6 +532,7 @@ describeFailure = \case
   IndexDefect file why -> "The " <> name file <> " of the index is damaged: " <> why
   NodeDefect place why -> "The node's files do not hold what the index says, in file " <> show place.file <> " at byte " <> show place.offset <> ": " <> why
   Unreadable why -> "A file of the index cannot be read: " <> why
+  Refusal why -> why
   where
     name = \case
       TableOfBlocks -> "table of blocks"

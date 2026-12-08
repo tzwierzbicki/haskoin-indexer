@@ -1,0 +1,322 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | What the routes of wallet mode refuse, and what they answer in its
+-- place, each rule with its status and its JSON; what @\/health@ says
+-- of the addresses that it refuses; and that a question reads one moment
+-- of the follower.
+--
+-- Most cases are on blocks made in the test, at a small scale: names w0,
+-- w1 ... of one chain with a lookahead of 3, and folds of 3 blocks that
+-- leave 3. Block 1 pays w4 while the window is w0 to w3; block 8 pays w1,
+-- and w4 enters the window when the seen set holds it: an unknown
+-- address. Each other block pays its name x2, x3 ... with its coinbase.
+-- After block 14, blocks 0 to 11 are folded, and 12 to 14 are in the tip
+-- layer. The cases of transactions are on the regtest chain of Bitcoin
+-- Core.
+module Haskoin.Indexer.Wallet.RefusalsSpec (spec) where
+
+import Data.Aeson (Value (..), decode, object, toJSON, (.=))
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString.Short (toShort)
+import Data.Foldable (toList)
+import Data.ByteString.Lazy qualified as L
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text.Encoding qualified as T
+import Data.Word (Word64)
+import Haskoin.Block.Common (BlockHash, BlockHeight)
+import Haskoin.Indexer.Follow.Node (NodeState (..), Stage (..))
+import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
+import Haskoin.Indexer.Layers.Mempool (Coin (..), Mempool, emptyMempool)
+import Haskoin.Indexer.MempoolTxs (mempoolOn, pooledTx)
+import Haskoin.Indexer.Node.Rest.Client qualified as Rest
+import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
+import Haskoin.Indexer.RegtestData (Fixture (..), bitcoinRegtest, withFolderOf)
+import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
+import Haskoin.Indexer.RestNode (loadRestChain)
+import Haskoin.Indexer.Wallet.Followed (checkedOf, followedWhere)
+import Haskoin.Indexer.Wallet.Index (Wallet, giveReaders, newReaders, newestHash, quietHooks)
+import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, genesisPrev, madeChain, scriptOf, spending)
+import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
+import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
+import Haskoin.Indexer.Wallet.WalletRun (Step (..), namedChain, openedWallet, smallSettings, sourceOf, stepsOf)
+import Haskoin.Indexer.Wallet.Web.Answers (fixedWalletSource, walletSource)
+import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..))
+import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (NoNode), noNode, withAnswers)
+import Haskoin.Store.Data (Balance (..))
+import Haskoin.Indexer.Web.Health (defaultHealthLimits, healthOf)
+import Haskoin.Indexer.Web.Limits (defaultLimits)
+import Haskoin.Indexer.WebCalls (Reply (..), get, serveLayers, serveSource)
+import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Network)
+import Haskoin.Transaction.Common (OutPoint (..), Tx, txHash, txHashToHex)
+import Network.Wai (Application)
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  describe "on blocks made in the test" $ aroundAll (withMade madeBlocks) $ do
+    addressSpec
+    blockSpec
+    healthSpec
+  describe "on blocks made in the test where a block spends the output of a spender record" $ aroundAll (withMade spentBlocks) spenderSpec
+  describe "on the regtest chain of Bitcoin Core" $ aroundAll withRegtest transactionSpec
+  describe "a question while the follower goes on" questionSpec
+
+addressSpec :: SpecWith Small
+addressSpec = describe "an address" $ do
+  it "answers a watched address from its records: w0 has the 50 coins of block 0" $ \made -> do
+    app <- served made
+    get app "/address/balances?addresses=mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM"
+      `shouldReturn` ok "[{\"address\":\"mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM\",\"confirmed\":5000000000,\"unconfirmed\":0,\"utxo\":1,\"txs\":1,\"received\":5000000000}]"
+  it "refuses a watched address that a folded block paid before it was watched, w4, and says the way out" $ \made -> do
+    app <- served made
+    get app "/address/balances?addresses=mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"
+      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: a block that the node has deleted paid it. A new first sync makes it exact again: start the indexer with --new-sync."
+  it "refuses an address that it does not watch and that a folded block paid, x2, which the seen set holds" $ \made -> do
+    app <- served made
+    get app "/address/balances?addresses=msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx" `shouldReturn` notWatched "msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx"
+  it "refuses an address that it does not watch and that a block of its tip layer paid, x13" $ \made -> do
+    app <- served made
+    get app "/address/balances?addresses=mkiTNeLtkpe2GWNZwn9GYioUkxN1EKacqr" `shouldReturn` notWatched "mkiTNeLtkpe2GWNZwn9GYioUkxN1EKacqr"
+  it "refuses an address that it does not watch and that a transaction of the mempool pays, y1" $ \made -> do
+    app <- servedWith made (mempoolPaying "y1") made.blocks
+    get app "/address/balances?addresses=mfsTDcXGUjRcugQ972toMaBNy4buWnjCtM" `shouldReturn` notWatched "mfsTDcXGUjRcugQ972toMaBNy4buWnjCtM"
+  it "answers an address that it does not watch and that nothing ever paid, y9, as an address never used" $ \made -> do
+    app <- served made
+    mapM (fmap (\reply -> (reply.status, reply.body)) . get app) ["/address/balances?addresses=mwFhAGSvuchJ44bNmjVtwamPgTNbG1Pie3", "/address/mwFhAGSvuchJ44bNmjVtwamPgTNbG1Pie3/transactions", "/address/unspent?addresses=mwFhAGSvuchJ44bNmjVtwamPgTNbG1Pie3"]
+      `shouldReturn` [(200, "[{\"address\":\"mwFhAGSvuchJ44bNmjVtwamPgTNbG1Pie3\",\"confirmed\":0,\"unconfirmed\":0,\"utxo\":0,\"txs\":0,\"received\":0}]"), (200, "[]"), (200, "[]")]
+  it "refuses a whole question about several addresses when one is refused, by the first refused in its order: w0, x2, w4" $ \made -> do
+    app <- served made
+    get app "/address/balances?addresses=mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM,msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx,mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"
+      `shouldReturn` notWatched "msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx"
+  it "refuses the transactions and the unspent outputs of a refused address, x2, as its balance" $ \made -> do
+    app <- served made
+    mapM (get app) ["/address/msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx/transactions", "/address/unspent?addresses=msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx"]
+      `shouldReturn` replicate 2 (notWatched "msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx")
+  it "writes no line in the log for a refusal, which would name the address" $ \made -> do
+    (app, logged) <- servedLogged (noNode defaultHealthLimits btcRegTest "0.1.0") made.blocks made (emptyMempool btcRegTest) Nothing
+    _ <- get app "/address/balances?addresses=mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"
+    logged `shouldReturn` []
+
+blockSpec :: SpecWith Small
+blockSpec = describe "a block" $ do
+  it "refuses the ids of all the transactions of a block, which it does not keep" $ \made -> do
+    app <- served made
+    get app "/block/best" `shouldReturn` refused "The ids of the transactions of a block are refused: the indexer keeps only the header and the totals of a block. Ask with notx=true."
+  it "refuses the transactions of a block that its tip layer does not hold: block 5" $ \made -> do
+    app <- served made
+    get app "/transactions/block/b88dc5111e7d86ac1602e3edd9e606c6c57e430c96240c4e0983b56c421f422e"
+      `shouldReturn` refused "The block b88dc5111e7d86ac1602e3edd9e606c6c57e430c96240c4e0983b56c421f422e is refused: the indexer gives the transactions of its newest blocks only."
+  it "refuses the transactions of a block of its tip layer that the node no longer holds, block 14, with the node's words" $ \made -> do
+    app <- servedWith made (emptyMempool btcRegTest) Map.empty
+    get app "/transactions/block/303869efab76e02efa2e1466f109e6156620b134102c7d32637d05eba2502192"
+      `shouldReturn` refused "The block 303869efab76e02efa2e1466f109e6156620b134102c7d32637d05eba2502192 is refused: the node no longer holds it (Block not available (pruned data))."
+  it "refuses the start of a list at a hash that it cannot place: block 5" $ \made -> do
+    app <- served made
+    get app "/address/mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM/transactions?height=b88dc5111e7d86ac1602e3edd9e606c6c57e430c96240c4e0983b56c421f422e"
+      `shouldReturn` refused "The start b88dc5111e7d86ac1602e3edd9e606c6c57e430c96240c4e0983b56c421f422e is refused: the indexer does not know where it is in the chain."
+  it "starts a list at a block of its tip layer, block 13: the transactions of w0 at or below it, the coinbase of block 0" $ \made -> do
+    app <- served made
+    (.body) <$> get app "/address/mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM/transactions?height=133f45550d6b702e13e3ea68f01fe2fabc6ab6bd0b49662bf194aae9c95702a1"
+      `shouldReturn` "[{\"txid\":\"18dbe33ff607a212398e9a99e7578f84aea60932ce160e28829f6b467f6423ce\",\"block\":{\"height\":0,\"position\":0}}]"
+
+healthSpec :: SpecWith Small
+healthSpec = describe "/health" $ do
+  it "stays well, with status 200, with an unknown address, and says so in a warning and in its field" $ \made -> do
+    -- The node follows, its best header is block 14, and block 14 came
+    -- 600 seconds ago: 1,700,014,000 + 600
+    app <- servedWithNode made Nothing (following btcRegTest 1700014600 14)
+    reply <- get app "/health"
+    (reply.status, fieldsOf ["ok", "warnings", "wallet"] reply.body)
+      `shouldBe` ( 200,
+                   [ Bool True,
+                     toJSON ["1 address is refused: a block that the node has deleted paid it; see the log" :: Text],
+                     object ["refused-addresses" .= (1 :: Int), "first-sync" .= Null]
+                   ]
+                 )
+  it "says that a first sync runs, and how far, in a warning and in its field, and is not well while the node is 6 blocks ahead" $ \made -> do
+    app <- servedWithNode made (Just FirstSync {height = 14, nodeHeight = 20}) (following btcRegTest 1700014600 20)
+    reply <- get app "/health"
+    (reply.status, fieldsOf ["ok", "warnings", "wallet"] reply.body)
+      `shouldBe` ( 503,
+                   [ Bool False,
+                     toJSON ["1 address is refused: a block that the node has deleted paid it; see the log", "A first sync runs: it has reached block 14 of 20" :: Text],
+                     object ["refused-addresses" .= (1 :: Int), "first-sync" .= object ["height" .= (14 :: Int), "node-height" .= (20 :: Int)]]
+                   ]
+                 )
+
+transactionSpec :: SpecWith (Regtest, Application)
+transactionSpec = describe "a transaction" $ do
+  it "refuses an id that it does not keep: the coinbase of block 3, which pays no watched address" $ \(_, app) ->
+    mapM (get app) ["/transactions?txids=c7fe01b91e0c8c25a36f623ce4028de76149f00c5c7743777f273bf96e69aad4", "/transactions/raw?txids=c7fe01b91e0c8c25a36f623ce4028de76149f00c5c7743777f273bf96e69aad4"]
+      `shouldReturn` replicate 2 (refused "The transaction c7fe01b91e0c8c25a36f623ce4028de76149f00c5c7743777f273bf96e69aad4 is refused: the indexer keeps only the transactions of the addresses that it watches, and those of the mempool.")
+  it "leaves out an id that left the chain, 1d5a09e1…, of a branch, as haskoin-store leaves out what it does not hold" $ \(_, app) ->
+    mapM (fmap (\reply -> (reply.status, reply.body)) . get app) ["/transactions?txids=1d5a09e1e65686774c0fda5d60a0818a820de6a5fd7992ca49f048983e859b28", "/transactions/raw?txids=1d5a09e1e65686774c0fda5d60a0818a820de6a5fd7992ca49f048983e859b28"]
+      `shouldReturn` [(200, "[]"), (200, "[]")]
+  it "answers an id that left the chain with a branch and came back in block 206, 831a3f85…, as the whole index" $ \(regtest, app) -> do
+    whole <- serveLayers defaultLimits regtest.layers
+    let target = "/transactions?txids=831a3f856241cce39a5ee1f7c21c23692f68d158bf709066e8f56c5d1b8e8e6b"
+    get app target `shouldReturnSame` get whole target
+  it "gives the best block with no transaction listed and a sum of outputs of 0, as it keeps no coinbase" $ \(_, app) ->
+    -- The answer of the whole index for block 240 ("Haskoin.Indexer.WebSpec"),
+    -- but "tx", which lists its coinbase there; its outputs but the
+    -- coinbase's sum to 0 there too: block 240 holds its coinbase only
+    (.body) <$> get app "/block/best?notx=true"
+      `shouldReturn` "{\"hash\":\"612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\",\"height\":240,\"mainchain\":true,\"previous\":\"11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2\",\"time\":1750149400,\"version\":805306368,\"bits\":545259519,\"nonce\":0,\"size\":252,\"tx\":[],\"merkle\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"subsidy\":2500000000,\"fees\":0,\"outputs\":0,\"work\":482,\"weight\":900}"
+
+spenderSpec :: SpecWith Small
+spenderSpec = it "gives no spender on the output of a spender record, which it does not follow, though block 3 spends it" $ \made -> do
+  app <- served made
+  reply <- get app ("/transactions?txids=" <> T.encodeUtf8 (txHashToHex (txHash toZ2)))
+  (reply.status, spendersOf reply.body) `shouldBe` (200, [Null])
+
+questionSpec :: Spec
+questionSpec =
+  it "answers a question as at the moment it began, though the follower folds and gives a newer wallet meanwhile: w0 has 50 coins in it, 200 in the next" $
+    withMade madeBlocks $ \made -> do
+      -- Blocks 15 to 17 pay w0 50 coins each; the tip layer then holds 12
+      -- to 17, and 12 to 14 fold: the store commits new files
+      let paying = madeChain (addressKinds btcRegTest) Map.empty (fromMaybe genesisPrev (newestHash made.wallet)) 15 0 [[coinbase h "w0"] | h <- [15 .. 17]]
+          moment wallet = Published {wallet, mempool = emptyMempool btcRegTest, firstSync = Nothing, warnings = []}
+          confirmedOf answers = fmap (map (\balance -> balance.confirmed)) <$> answers.balances [addressOfName btcRegTest "w0"]
+      readers <- newReaders (\published -> published.wallet) (moment made.wallet)
+      newer <- stepsOf quietHooks (sourceOf made.blocks) made.wallet [Connect one.checked | one <- paying]
+      let source = walletSource (servingOf (noNode defaultHealthLimits btcRegTest "0.1.0") made.blocks) readers id
+      during <- withAnswers source (\answers -> giveReaders readers (moment newer) >> confirmedOf answers)
+      next <- withAnswers source confirmedOf
+      -- 1 × 50 coins, then 4 × 50 coins
+      (during, next) `shouldBe` (Right [5000000000], Right [20000000000])
+
+-- | The wallet of blocks made in the test, and its blocks.
+data Small = Small
+  { wallet :: Wallet,
+    blocks :: Map.Map BlockHash CheckedBlock
+  }
+
+-- | The wallet of blocks made in the test, from height 0, which watches
+-- the names w0, w1 ... with the small settings of
+-- "Haskoin.Indexer.Wallet.WalletRun".
+withMade :: [[Tx]] -> (Small -> IO ()) -> IO ()
+withMade txs action = withFolderOf [] $ \folder -> do
+  let kinds = addressKinds btcRegTest
+      made = madeChain kinds Map.empty genesisPrev 0 0 txs
+      blocks = Map.fromList [(one.hash, one.checked) | one <- made]
+  opened <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+  wallet <- stepsOf quietHooks (sourceOf blocks) opened [Connect one.checked | one <- made]
+  action Small {wallet, blocks}
+
+-- | The blocks of the head of the module.
+madeBlocks :: [[Tx]]
+madeBlocks = [[coinbase 0 "w0"], [coinbase 1 "w4"]] <> [[coinbase h ("x" <> show h)] | h <- [2 .. 7]] <> [[coinbase 8 "w1"]] <> [[coinbase h ("x" <> show h)] | h <- [9 .. 14]]
+
+-- | Block 0 pays w0; block 1 spends that coinbase to z1, a wallet
+-- transaction since it spends an output of w0; block 2 spends the output
+-- of z1 to z2, a spender record ('toZ2'); block 3 spends the output of z2
+-- to z3, which the wallet keeps nothing of.
+spentBlocks :: [[Tx]]
+spentBlocks = [[coinbase 0 "w0"], [coinbase 1 "x1", toZ1], [coinbase 2 "x2", toZ2], [coinbase 3 "x3", spending [OutPoint (txHash toZ2) 0] [("z3", 4999970000)]]]
+
+-- | The wallet transaction of 'spentBlocks', and its spender record.
+toZ1, toZ2 :: Tx
+toZ1 = spending [OutPoint (txHash (coinbase 0 "w0")) 0] [("z1", 4999990000)]
+toZ2 = spending [OutPoint (txHash toZ1) 0] [("z2", 4999980000)]
+
+-- | The coinbase of 50 coins of a block of a height to a name.
+coinbase :: Int -> String -> Tx
+coinbase height name = coinbaseOf height 0 name 5000000000
+
+-- | The routes of a case, with a node, the blocks that it holds, a
+-- mempool and a first sync; and the lines of their log.
+servedLogged :: NodeAnswers -> Map.Map BlockHash CheckedBlock -> Small -> Mempool -> Maybe FirstSync -> IO (Application, IO [String])
+servedLogged node blocks made mempool firstSync =
+  serveSource defaultLimits =<< fixedWalletSource (servingOf node blocks) Published {wallet = made.wallet, mempool, firstSync, warnings = []}
+
+-- | What the program gives the answers of a case: a node, and the blocks
+-- that it holds.
+servingOf :: NodeAnswers -> Map.Map BlockHash CheckedBlock -> Serving
+servingOf node blocks =
+  Serving
+    { network = btcRegTest,
+      node,
+      readBlock = \hash -> pure (maybe (Left (Failed (Rest.NotFound "Block not available (pruned data)"))) Right (Map.lookup hash blocks))
+    }
+
+-- | The routes of a case, with an empty mempool and no node.
+served :: Small -> IO Application
+served made = servedWith made (emptyMempool btcRegTest) made.blocks
+
+-- | The routes of a case, with a mempool and the blocks that the node
+-- holds, and no node.
+servedWith :: Small -> Mempool -> Map.Map BlockHash CheckedBlock -> IO Application
+servedWith made mempool blocks = fst <$> servedLogged (noNode defaultHealthLimits btcRegTest "0.1.0") blocks made mempool Nothing
+
+-- | The routes of a case, with a first sync and a node.
+servedWithNode :: Small -> Maybe FirstSync -> NodeAnswers -> IO Application
+servedWithNode made firstSync node = fst <$> servedLogged node made.blocks made (emptyMempool btcRegTest) firstSync
+
+-- | A mempool of one transaction that spends the 50 coins that block 0
+-- pays w0, and pays them to a name, less a fee of 10,000.
+mempoolPaying :: String -> Mempool
+mempoolPaying name =
+  mempoolOn btcRegTest [pooledTx tx 1700020000 [Coin {value = 5000000000, script = scriptBytes "w0"}]]
+  where
+    tx = spending [OutPoint (txHash (coinbase 0 "w0")) 0] [(name, 4999990000)]
+    scriptBytes = toShort . scriptOf
+
+-- | A node that the indexer follows, at a second, with 8 peers and its
+-- best header at a height.
+following :: Network -> Word64 -> BlockHeight -> NodeAnswers
+following network now headers =
+  NodeAnswers
+    { report = \tips -> pure (healthOf defaultHealthLimits network "0.1.0" now NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers}, held = 0} tips),
+      send = \_ -> pure (NoNode "the test has no node")
+    }
+
+-- | The wallet of the regtest chain of Bitcoin Core at its last block, and
+-- its routes, with an empty mempool and no node; with the whole index.
+withRegtest :: ((Regtest, Application) -> IO ()) -> IO ()
+withRegtest action = withRegtestIndex $ \regtest -> withFolderOf [] $ \folder -> do
+  rest <- loadRestChain bitcoinRegtest
+  (_, wallet) <- followedWhere bitcoinRegtest rest 10 12 (\_ _ -> False) folder
+  let serving =
+        Serving
+          { network = bitcoinRegtest.network,
+            node = noNode defaultHealthLimits bitcoinRegtest.network "0.1.0",
+            readBlock = \hash -> pure (Right (checkedOf rest hash))
+          }
+  (app, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool = emptyMempool bitcoinRegtest.network, firstSync = Nothing, warnings = []}
+  action (regtest, app)
+
+-- | An answer of 200 in JSON.
+ok :: L.ByteString -> Reply
+ok = Reply 200 [("Content-Type", "application/json")]
+
+-- | A refusal of wallet mode: 400 and the error of haskoin-store for an
+-- error of the user, with a reason.
+refused :: L.ByteString -> Reply
+refused why = Reply 400 [("Content-Type", "application/json")] ("{\"error\":\"user-error\",\"message\":\"" <> why <> "\"}")
+
+-- | The refusal of an address that the index does not watch.
+notWatched :: L.ByteString -> Reply
+notWatched address = refused ("The address " <> address <> " is refused: the indexer does not watch it, and cannot prove that it was never used. Add the account that holds it.")
+
+-- | Fields of a JSON object, in an order, 'Null' for each that it lacks.
+fieldsOf :: [String] -> L.ByteString -> [Value]
+fieldsOf names body = case decode body of
+  Just (Object fields) -> [maybe Null id (KeyMap.lookup (Key.fromString name) fields) | name <- names]
+  _ -> []
+
+-- | The spender of each output of the one transaction of a JSON answer.
+spendersOf :: L.ByteString -> [Value]
+spendersOf body = case decode body of
+  Just [Object tx] | Just (Array outputs) <- KeyMap.lookup "outputs" tx -> [maybe Null id (KeyMap.lookup "spender" output) | Object output <- toList outputs]
+  _ -> []
+
+-- | Both actions give the same reply.
+shouldReturnSame :: IO Reply -> IO Reply -> Expectation
+shouldReturnSame mine whole = (,) <$> mine <*> whole >>= uncurry shouldBe

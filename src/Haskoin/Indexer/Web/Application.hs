@@ -51,7 +51,12 @@
 -- * __Failures stay in the log.__ An answer that ends with a
 --   'Failure', or with any other error, is a server error for the
 --   client, which says nothing of the files of the machine; the log
---   gets the request and what went wrong.
+--   gets the request and what went wrong. A 'Refusal' is the one failure
+--   that the client reads: an index that holds a part of the chain
+--   refuses a question that it cannot answer exactly, with 400 and the
+--   reason, as haskoin-store answers an error of the user. The log gets
+--   no line of it: the request names what the client asks, such as its
+--   addresses (@failureResponse@).
 --
 -- The program compresses the answers around this application, for a
 -- client of another machine that asks for gzip
@@ -73,6 +78,7 @@ import Control.Exception (SomeAsyncException, SomeException, catch, evaluate, fr
 import Control.Monad ((<=<))
 import Data.Aeson (ToJSON (..), encode)
 import Data.Aeson qualified as A
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Encoding (encodingToLazyByteString, fromEncoding)
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString (ByteString)
@@ -80,14 +86,14 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Haskoin.Indexer.Answers (Limits (..))
-import Haskoin.Indexer.Settled.Index (Failure, describeFailure)
-import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Source (..), sourceHealth, withAnswers)
+import Haskoin.Indexer.Settled.Index (Failure (..), describeFailure)
+import Haskoin.Indexer.Web.Answers (Answers (..), HealthReport (..), Publication (..), Source (..), plainReport, sourceHealth, withAnswers)
 import Haskoin.Indexer.Web.Gate (Gate, inTurn, weightOf)
 import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, rawTxsJson, transactionsJson, txRefsJson, unspentsJson)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), askedOf, isPublish, question)
 import Haskoin.Network.Data (Network)
-import Haskoin.Store.Data (Except (..), HealthCheck, Healthy (..), TxId (..))
+import Haskoin.Store.Data (Except (..), Healthy (..), TxId (..))
 import Haskoin.Transaction.Common (txHash, txHashToHex)
 import Haskoin.Transaction.Judge (maxTxSize)
 import Network.HTTP.Types (ResponseHeaders, Status, hContentType, status200, status202, status413, status429, status500, status503)
@@ -107,16 +113,23 @@ application logLine limits gate source request respond =
       Left refusal -> respond (errorResponse refusal)
       Right Health -> sourceHealth source >>= respond . healthResponse
       Right asked ->
-        inTurn limits gate (weightOf asked) (safely (withAnswers source (\answers -> reply source.network answers asked))) >>= \case
+        inTurn limits gate (weightOf asked) (safely (either failureResponse Right <$> withAnswers source (\answers -> reply source.network answers asked))) >>= \case
           Nothing -> respond busyResponse
           Just (Right (response, note)) -> mapM_ (logLine . ((described <> ": ") <>)) note >> respond response
           Just (Left why) -> logLine (described <> ": " <> why) >> respond (errorResponse ServerError)
   where
     described = C.unpack (requestMethod request <> " " <> rawPathInfo request <> rawQueryString request)
     safely action =
-      (either (Left . describeFailure) Right <$> action) `catch` \(e :: SomeException) -> case fromException e of
+      action `catch` \(e :: SomeException) -> case fromException e of
         Just (async :: SomeAsyncException) -> throwIO async
         Nothing -> pure (Left (show e))
+
+-- | The response to a question that ended with a failure, as 'reply'
+-- gives one, or what goes wrong for the log: see the head of the module.
+failureResponse :: Failure -> Either String (Response, Maybe String)
+failureResponse = \case
+  Refusal why -> Right (errorResponse (UserError why), Nothing)
+  failure -> Left (describeFailure failure)
 
 -- | The most bytes of the body of a transaction to publish: twice the
 -- longest transaction, in hex, and some room for white space, as
@@ -154,7 +167,7 @@ reply network answers = \case
   AddressTxs address paging -> withLimits paging (traverse (ok . txRefsJson) <=< answers.addressTxs address)
   Unspents addresses paging -> withLimits paging (traverse (ok . unspentsJson network) <=< answers.unspents addresses)
   Publish tx -> traverse (published tx) =<< answers.publish tx
-  Health -> Right . (,Nothing) . healthResponse <$> answers.health
+  Health -> Right . (,Nothing) . healthResponse . plainReport <$> answers.health
   where
     -- The answers of haskoin-store with a node to hand transactions to
     published tx = \case
@@ -197,11 +210,17 @@ busyResponse :: Response
 busyResponse = jsonResponse status429 [("Retry-After", "1")] "{\"error\":\"server-busy\"}"
 
 -- | The answer of @\/health@, as haskoin-store: 503 when the report is
--- not well, with a time to come back.
-healthResponse :: HealthCheck -> Response
-healthResponse health
-  | isOK health = jsonResponse status200 [] (encode health)
-  | otherwise = jsonResponse status503 [("Retry-After", "5")] (encode health)
+-- not well, with a time to come back. The fields of the indexer's own go
+-- in the object of the report, beside its fields, which they never
+-- replace; with none, the bytes are those of the report.
+healthResponse :: HealthReport -> Response
+healthResponse report
+  | isOK report.check = jsonResponse status200 [] body
+  | otherwise = jsonResponse status503 [("Retry-After", "5")] body
+  where
+    body = case (report.fields, toJSON report.check) of
+      (fields@(_ : _), A.Object object) -> encode (A.Object (object <> KeyMap.fromList fields))
+      _ -> encode report.check
 
 -- | A response in JSON.
 jsonResponse :: Status -> ResponseHeaders -> L.ByteString -> Response

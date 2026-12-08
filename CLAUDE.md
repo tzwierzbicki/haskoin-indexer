@@ -154,6 +154,8 @@ Read a file before any work on what its line names.
 - `claude-notes/wallet-seen.md`: before work on the seen set of wallet
   mode, the modules of `Haskoin.Indexer.Wallet.Seen`, its coder in C, or
   the benchmark `seen-set`.
+- `claude-notes/wallet-web.md`: before work on the answers of wallet
+  mode, the modules of `Haskoin.Indexer.Wallet.Web`, or their specs.
 
 ## Working notes
 
@@ -188,6 +190,8 @@ Read a file before any work on what its line names.
   MemoryMax=40G -p MemorySwapMax=0`: a leak outside it stops the session too.
 - Timings that read or write the drive drift slower run after run, also
   from a cool drive (whole builds: 475 to 777 s in 2 hours): run A B B A.
+- On a processor of performance and efficiency cores, a run's threads land
+  on either (a call: 28 or 33 ms): `taskset -c` to `/sys/devices/cpu_core/cpus`.
 - The program and the benchmarks run with a time slice of 1 ms (`-C0.001`);
   measures before 2026-12-06 ran with 20 ms: compare under `+RTS -C0.02`.
   A running program's tick: `it_interval` of its timerfd, `/proc/PID/fdinfo`.
@@ -208,10 +212,9 @@ Read a file before any work on what its line names.
 - `OverloadedStrings`, `DerivingVia`, `TypeFamilies` and `PatternSynonyms`
   are not part of GHC2024: a module that needs one names it in a pragma.
 - `haskell-dev docs` refuses an instance that names a constructor which its
-  module does not export. Export the constructor with `pattern`.
-- `haskell-dev docs` also refuses `(t'Name')` after a parenthesis, a slash,
-  for emphasis or alone (write `Mbit\/s`), a `t'Name'` link in a grid table,
-  and one capitalised word in double quotes ("Requirements"): a module link.
+  module does not export (export it with `pattern`); `(t'Name')` after a
+  parenthesis, a slash, for emphasis or alone (write `Mbit\/s`); a `t'Name'`
+  link in a grid table; one capitalised word in double quotes: a module link.
 - Two benchmarks in one `source-dirs` need explicit `other-modules` in
   `package.yaml`, or hpack makes each main a module of the other.
 - Stack does not compile a file again after `touch`: prove "no warning" in
@@ -220,9 +223,8 @@ Read a file before any work on what its line names.
   is not generalised under GHC2024: give it a signature.
 - `pkill -f` and `pgrep -f` match the shell that runs them: stop a program
   by the pid of `$!`, kept in a file. `(cd X && cmd) &` gives the subshell's.
-- `+RTS -hT` gives a census of the heap by type without a profiling build.
-- What a piece of code allocates: `GHC.Conc.getAllocationCounter` of the
-  thread, exact. `getRTSStats` counts `allocated_bytes` only at collections.
+- What code allocates: `GHC.Conc.getAllocationCounter` of the thread, exact
+  (`getRTSStats` counts at collections only); the heap by type: `+RTS -hT`.
 - A strict `Map` whose values look up the map loops: use `Data.Map.Lazy`.
   Under `-threaded` the spec then hangs with an idle processor, silently.
 - An `IORef` that every request changes with `atomicModifyIORef'` blocks them

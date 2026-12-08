@@ -1,0 +1,42 @@
+# The answers of wallet mode
+
+What to know before work on the routes of wallet mode, the modules of
+`Haskoin.Indexer.Wallet.Web`, or their specs. The design is in
+`architecture.md`, "The answers of wallet mode"; the routes of the whole
+index: `web.md`.
+
+## The code
+
+- The answers are the whole index's `Answers` record, filled from a
+  wallet (`Wallet.Web.Answers`). What the mempool adds comes from the
+  exports of `Haskoin.Indexer.Answers` ("The mempool over a chain"):
+  call them, never copy them, or the bytes drift from the whole index.
+- `Wallet.Web.Published` is what one question reads; the follower keeps
+  its own value in `Readers` of `Wallet.Index`, and `walletSource` picks
+  a `Published` in it. `Web.Answers` also exports a constructor
+  `Published` of `Publication`: import `Publication (NoNode)` alone.
+- A test that a question holds its files must make the follower commit
+  (a fold) while the question runs: with no commit, a source that only
+  peeks answers alike ("a question while the follower goes on").
+- A transaction that spends an output of a watched address is a wallet
+  transaction, not a spender record. A spender record spends an output
+  of a wallet transaction and is not one: a test of one needs three
+  blocks (pay w0, spend w0, spend that).
+
+## The specs
+
+- `Wallet/WebSpec` compares every route with the whole index, byte for
+  byte, and `Wallet/RefusalsSpec` pins each refusal. A wallet at a chosen
+  state: `followedWhere` of `test/.../Wallet/Followed.hs`, with a
+  condition on the height and the wallet; the whole index at the same
+  height: `withIndexAt` of `RegtestIndex`.
+- "Before a fold": the tip layer holds `keep + foldSize - 1` blocks (21
+  with 10 and 12). A mempool of the next transactions of the chain:
+  `fromChainOf` with `mempoolOn`; one made in a test: `pooledTx`.
+- Check that a state with a mempool tests it: drop the mempool from the
+  balances and see the spec fail. Before a fold, the transactions of the
+  next two blocks changed no balance; the next 8 transactions of the
+  chain do (`nextTxs`). No spender record of the regtest chains has a
+  spent output.
+- Made blocks (`MadeChain`) are dated 1,700,000,000 + 1,000 × height:
+  block 14 is at 1,700,014,000.

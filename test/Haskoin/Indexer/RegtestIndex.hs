@@ -13,6 +13,7 @@ module Haskoin.Indexer.RegtestIndex
   ( Regtest (..),
     withRegtestIndex,
     withCashRegtestIndex,
+    withIndexAt,
     withChangedCopy,
     withIndexCopy,
     Reads (..),
@@ -68,8 +69,20 @@ withCashRegtestIndex = withIndexOf cashRegtest
 
 -- | 'withRegtestIndex' on the data of the node of a fixture.
 withIndexOf :: Fixture -> (Regtest -> IO a) -> IO a
-withIndexOf fixture action =
-  builtIndexAs fixture.network id (blocksFolderOf fixture) $ \out _ -> do
+withIndexOf fixture = withBuiltIndex fixture id
+
+-- | The index of the chain of a fixture whose last settled block is at a
+-- height, with no block above it in its layers: the whole index as it
+-- was when the node's best block was at that height.
+withIndexAt :: Fixture -> Int -> (Regtest -> IO a) -> IO a
+withIndexAt fixture height action = do
+  chain <- loadChainFrom fixture
+  withBuiltIndex fixture (\settings -> settings {FirstBuild.unsettledBlocks = length chain - 1 - height}) action
+
+-- | 'withIndexOf' with the settings of the build changed.
+withBuiltIndex :: Fixture -> (FirstBuild.Settings -> FirstBuild.Settings) -> (Regtest -> IO a) -> IO a
+withBuiltIndex fixture changed action =
+  builtIndexAs fixture.network changed (blocksFolderOf fixture) $ \out _ -> do
     node <- openBlocksFolder fixture.network (blocksFolderOf fixture)
     chain <- loadChainFrom fixture
     withIndex (settingsFor (out </> "index")) node (\index -> action Regtest {folder = out, index, layers = settledLayers index, chain}) >>= either (fail . describeOpenFailure) pure

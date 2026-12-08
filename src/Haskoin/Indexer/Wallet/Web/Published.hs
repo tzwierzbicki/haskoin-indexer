@@ -1,0 +1,177 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Wallet.Web.Published
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- What the answers of wallet mode read at one moment, t'Published', which
+-- the follower builds; what the program gives them once, t'Serving'; and
+-- the report of @\/health@ that follows from both.
+--
+-- == The problem
+--
+-- The answers of the whole index read one value of its layers
+-- ("Haskoin.Indexer.Web.Answers"). Wallet mode has its own parts: a
+-- t'Wallet' (its store with the seen set of its commit, its tip layer,
+-- its window), the mempool layer of the whole index, and what it says of
+-- itself in @\/health@: the addresses that it refuses, and a first sync
+-- that runs. A question must read all of them as they were at one
+-- moment, or its answer could join two states of the chain. It also asks
+-- the node: for @\/health@, to publish a transaction, and for the blocks
+-- of its tip layer, through REST.
+--
+-- == The design
+--
+-- t'Published' holds the parts of one moment, each a value that its own
+-- module gives, with strict fields. The follower does not keep it: it
+-- keeps a value of its own in the readers of the wallet index, a
+-- t'Haskoin.Indexer.Wallet.Index.Readers', and gives the function that
+-- picks a t'Published' in that value
+-- ('Haskoin.Indexer.Wallet.Web.Answers.walletSource'). Each question
+-- picks one inside 'Haskoin.Indexer.Wallet.Index.withReader': the files
+-- of its wallet's store, with the seen set of their commit
+-- ('Haskoin.Indexer.Wallet.Index.walletSeen'), then stay open, with the
+-- answers of their moment, until the question ends, whatever the
+-- follower does meanwhile. That covers the whole answer: the routes
+-- encode its bytes whole before the question ends
+-- ("Haskoin.Indexer.Web.Application"), and no route streams.
+--
+-- What does not change while the program runs is apart, in t'Serving':
+-- the network, and what the answers ask of the node. So the follower
+-- builds only what it owns.
+--
+-- The report of @\/health@ ('walletHealth') reads no file of the store:
+-- it takes its moment with 'Haskoin.Indexer.Wallet.Index.peekReaders',
+-- and holds nothing.
+--
+-- == What @\/health@ adds
+--
+-- The checks are those of the whole index ("Haskoin.Indexer.Web.Health"),
+-- on the newest block of the wallet: while a first sync runs, the best
+-- block is below the node's headers, @blocks@ fails, and haskoin-wallet
+-- refuses to sync with its own message. The addresses that the index
+-- refuses, and a first sync, change neither @ok@ nor the status: each is
+-- a sentence in the warnings, and they are also in a field of the
+-- indexer's own, @wallet@, for programs. haskoin-wallet reads neither
+-- (@storeIsWell@ reads @ok@ and @redis@), so it goes on syncing, and
+-- stops only on a refusal of an address that it asks.
+module Haskoin.Indexer.Wallet.Web.Published
+  ( Published (..),
+    FirstSync (..),
+    Serving (..),
+    walletHealth,
+  )
+where
+
+import Data.Aeson (Value, object, (.=))
+import Data.Map.Strict qualified as Map
+import Data.Text (Text)
+import Data.Text qualified as T
+import Haskoin.Block.Common (BlockHash, BlockHeader (..))
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Layers.Mempool (Mempool, newestTime)
+import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight, walletStore, walletTip, walletUnknown)
+import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
+import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure)
+import Haskoin.Indexer.Wallet.Store (storeLastEntry)
+import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
+import Haskoin.Indexer.Web.Answers (HealthReport (..), NodeAnswers (..))
+import Haskoin.Indexer.Web.Health (Tips (..))
+import Haskoin.Network.Data (Network)
+import Haskoin.Store.Data (HealthCheck (..))
+import Haskoin.Store.Data qualified as Store
+
+-- | What the answers of wallet mode read at one moment: see the head of
+-- the module. The follower builds it from its own value.
+data Published = Published
+  { -- | the wallet of the value given to the readers
+    wallet :: !Wallet,
+    -- | the mempool of the node, as the whole index keeps it
+    mempool :: !Mempool,
+    -- | a first sync that runs, if one does
+    firstSync :: !(Maybe FirstSync),
+    -- | the warnings of the follower, a sentence each without its last
+    -- period, as "Haskoin.Indexer.Web.Health" writes them
+    warnings :: ![Text]
+  }
+
+-- | How far a first sync is: the height that it reached, and the height
+-- of the node's best block.
+data FirstSync = FirstSync
+  { height :: !Int,
+    nodeHeight :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | What the program gives the answers of wallet mode once, for as long
+-- as it serves them: see the head of the module.
+data Serving = Serving
+  { network :: !Network,
+    -- | the report of @\/health@ and the hand-over of a transaction, as in
+    -- the whole index
+    node :: !NodeAnswers,
+    -- | A block of the tip layer and the outputs that it spends, read and
+    -- checked through the node's REST interface
+    -- ('Haskoin.Indexer.Wallet.Rest.Range.readBlock'): for
+    -- @\/transactions\/block@.
+    readBlock :: !(BlockHash -> IO (Either ReadFailure CheckedBlock))
+  }
+
+-- | The report of @\/health@ at one moment, with the node's report: see
+-- the head of the module.
+walletHealth :: NodeAnswers -> Published -> IO HealthReport
+walletHealth node published = do
+  check <- node.report (tipsOf published)
+  pure
+    HealthReport
+      { check = check {Store.warnings = check.warnings <> published.warnings <> walletWarnings published},
+        fields = [("wallet", walletField published)]
+      }
+
+-- | The tips that the checks read: the newest block of the wallet, at
+-- height 0 and the time 0 for a wallet that has none yet, and the newest
+-- transaction of the mempool.
+tipsOf :: Published -> Tips
+tipsOf published =
+  Tips
+    { height = fromIntegral (max 0 (newestHeight published.wallet)),
+      blockTime = maybe 0 (\entry -> entry.header.timestamp) newest,
+      txTime = newestTime published.mempool
+    }
+  where
+    newest = case reverse (walletTip published.wallet) of
+      block : _ -> Just block.entry
+      [] -> storeLastEntry (walletStore published.wallet)
+
+-- | The warnings of wallet mode: the addresses that it refuses, and a
+-- first sync that runs.
+walletWarnings :: Published -> [Text]
+walletWarnings published = [refusedWarning count | count > 0] <> maybe [] (pure . syncWarning) published.firstSync
+  where
+    count = Map.size (walletUnknown published.wallet)
+
+-- | The warning of the addresses that the index refuses because blocks
+-- that it did not keep paid them.
+refusedWarning :: Int -> Text
+refusedWarning = \case
+  1 -> "1 address is refused: a block that the node has deleted paid it; see the log"
+  count -> T.pack (show count) <> " addresses are refused: blocks that the node has deleted paid them; see the log"
+
+-- | The warning of a first sync that runs.
+syncWarning :: FirstSync -> Text
+syncWarning sync = "A first sync runs: it has reached block " <> T.pack (show sync.height) <> " of " <> T.pack (show sync.nodeHeight)
+
+-- | The field @wallet@ of the report: the count of the addresses that the
+-- index refuses, and a first sync that runs.
+walletField :: Published -> Value
+walletField published =
+  object
+    [ "refused-addresses" .= Map.size (walletUnknown published.wallet),
+      "first-sync" .= fmap (\sync -> object ["height" .= sync.height, "node-height" .= sync.nodeHeight]) published.firstSync
+    ]

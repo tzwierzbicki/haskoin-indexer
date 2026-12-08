@@ -23,7 +23,7 @@ index".
   The names of the runs come from the points `SeenAt FileWritten`.
 - haskoin-core 3.0.0's `buildMerkleRoot` gives an `Either`.
 - The node's history with its connected branches: `historyOf` in
-  `Wallet/IndexSpec.hs`. Watching every paid address of Bitcoin Core's
+  `Wallet/Followed.hs`. Watching every paid address of Bitcoin Core's
   fixture leaves no spender record: the spec deals a third to no chain.
 - The whole index's answers: `Haskoin.Indexer.Answers`; its `Limits`
   comes from there, not from haskoin-store-data.

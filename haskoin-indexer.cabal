@@ -229,6 +229,9 @@ library
       Haskoin.Indexer.Wallet.Store.Small
       Haskoin.Indexer.Wallet.Tip
       Haskoin.Indexer.Wallet.View
+      Haskoin.Indexer.Wallet.Web.Answers
+      Haskoin.Indexer.Wallet.Web.Published
+      Haskoin.Indexer.Wallet.Web.Refusals
       Haskoin.Indexer.Wallet.Window
       Haskoin.Indexer.Web.AddressText
       Haskoin.Indexer.Web.Answers
@@ -471,6 +474,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.Descriptor.RefusalSpec
       Haskoin.Indexer.Wallet.DescriptorSpec
       Haskoin.Indexer.Wallet.ExportSpec
+      Haskoin.Indexer.Wallet.Followed
       Haskoin.Indexer.Wallet.IndexSpec
       Haskoin.Indexer.Wallet.InputSpec
       Haskoin.Indexer.Wallet.KeyTableSpec
@@ -483,6 +487,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.Node.CeilingSpec
       Haskoin.Indexer.Wallet.Node.KindSpec
       Haskoin.Indexer.Wallet.Node.PruneSpec
+      Haskoin.Indexer.Wallet.RefusalsSpec
       Haskoin.Indexer.Wallet.Rest.BlockSpec
       Haskoin.Indexer.Wallet.Rest.RangeSpec
       Haskoin.Indexer.Wallet.Seen.CoderSpec
@@ -491,6 +496,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.StoreSpec
       Haskoin.Indexer.Wallet.TestKeys
       Haskoin.Indexer.Wallet.WalletRun
+      Haskoin.Indexer.Wallet.WebSpec
       Haskoin.Indexer.Wallet.WindowSpec
       Haskoin.Indexer.Web.AddressTextSpec
       Haskoin.Indexer.Web.CompressSpec

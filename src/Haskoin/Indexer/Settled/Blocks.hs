@@ -55,6 +55,7 @@ module Haskoin.Indexer.Settled.Blocks
   ( TxList (..),
     blockData,
     settledBlockData,
+    blockDataOf,
     blockTxs,
     wholeBlock,
   )
@@ -68,7 +69,7 @@ import Data.List (mapAccumL)
 import Data.Serialize (encode)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
 import Haskoin.Block.Headers (computeSubsidy)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
@@ -123,19 +124,27 @@ settledBlockData network height entry coinbase txs = do
   let minted = sum [output.value | output <- coinbase.outputs]
   when (minted > entry.outputValue) $
     Left (printf "the outputs of the block at height %d sum to %d, less than the %d of its coinbase" height entry.outputValue minted)
-  pure
-    BlockData
-      { height,
-        main = True,
-        work = entry.work,
-        header = entry.header,
-        size = fromIntegral entry.block.size,
-        weight = if network.segWit then entry.weight else 0,
-        txs,
-        outputs = entry.outputValue - minted,
-        fee = entry.fees,
-        subsidy = computeSubsidy network height
-      }
+  pure (blockDataOf network height entry txs (entry.outputValue - minted))
+
+-- | A block as haskoin-store describes it, from its entry of the table of
+-- blocks, the ids that it lists and the sum of its outputs but those of
+-- the coinbase: see 'settledBlockData', which reads the last two from the
+-- coinbase. Wallet mode, which keeps no coinbase, gives the rest of a
+-- block from its entry alone.
+blockDataOf :: Network -> BlockHeight -> BlockEntry -> [TxHash] -> Word64 -> BlockData
+blockDataOf network height entry txs outputs =
+  BlockData
+    { height,
+      main = True,
+      work = entry.work,
+      header = entry.header,
+      size = fromIntegral entry.block.size,
+      weight = if network.segWit then entry.weight else 0,
+      txs,
+      outputs,
+      fee = entry.fees,
+      subsidy = computeSubsidy network height
+    }
 
 -- | The coinbase of a block, with the header of the block checked: the
 -- block file is read from the first byte of the block to the end of the

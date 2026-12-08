@@ -3,48 +3,29 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The wallet index on the regtest chains of Bitcoin Core and of Bitcoin
--- Cash Node, against the blocks of the node and the whole index.
---
--- The addresses of the fixtures come from fixed keys, not from an
--- account: a chain of keys given in a list stands for the public key of
--- an account ('listedChain'). The addresses paid on the main chain are
--- put in the order of their first payment, and dealt to two chains, as
--- receiving and change addresses, and to none: each watched address is
--- then in the window before its first payment, with a lookahead of 3.
---
--- The wallet follows the node as it went: the main chain, and each
--- branch that the node connected then left, connected after the block of
--- the main chain at its first height, which leaves first and comes back
--- after the branch.
+-- Cash Node, against the blocks of the node and the whole index: the
+-- wallet follows the node as it went ("Haskoin.Indexer.Wallet.Followed").
 module Haskoin.Indexer.Wallet.IndexSpec (spec) where
 
 import Control.Monad (foldM, forM)
-import Data.List (sortOn)
-import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
-import Haskoin.Address (Address)
-import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Answers (Limits (..), addressTxs, balances, transactions, unspents)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Output (..))
-import Haskoin.Indexer.Hex (blockHash, hex)
-import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
-import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), addressAs, nodeAddresses, scriptAs)
+import Haskoin.Indexer.Hex (hex)
+import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), nodeAddresses)
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeOutput (..), NodeTx (..), bitcoinRegtest, cashRegtest, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withCashRegtestIndex, withRegtestIndex)
 import Haskoin.Indexer.RestNode (RestChain (..), loadRestChain)
 import Haskoin.Indexer.Scan.AddressKey (scriptKey)
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
+import Haskoin.Indexer.Wallet.Followed
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
-import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock, checkBlock, describeBlockFailure)
 import Haskoin.Indexer.Wallet.View
 import Haskoin.Indexer.Wallet.WalletRun
-import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
-import Haskoin.Store.Data (StoreOutput (..), Transaction (..))
-import Haskoin.Store.Data qualified as Store (Transaction (..))
 import Test.Hspec
 
 spec :: Spec
@@ -114,79 +95,6 @@ fixtureSpec fixture withIndex = do
       records <- recordsOfKind SpenderRecord wallet
       records `shouldNotBe` []
 
--- | The wallet of a fixture after the whole history of its node, with the
--- whole index and the node's answers.
-withFollowed :: Fixture -> ((Regtest -> IO ()) -> IO ()) -> ((Regtest, RestChain, Wallet) -> IO ()) -> IO ()
-withFollowed fixture withIndex action = withIndex $ \regtest -> do
-  rest <- loadRestChain fixture
-  withFolderOf [] $ \folder -> do
-    wallet <- openedWallet (settingsOf fixture 10 12) folder (chainsOf fixture rest) quietHooks
-    followed <- foldM (\w (step, _) -> stepWallet quietHooks (sourceOfRest rest) w step) wallet (historyOf rest)
-    action (regtest, rest, followed)
-
--- | The settings of a wallet of a fixture: a lookahead of 3, a step of 3
--- and a growth of 2; a journal of 288 blocks.
-settingsOf :: Fixture -> Int -> Int -> WalletSettings
-settingsOf fixture keep foldSize =
-  (walletSettings (addressKinds fixture.network)) {window = WindowSettings {lookahead = 3, gap = 3, growth = 2}, keep, foldSize, journalKeep = Newest 288, cores = 2}
-
--- | The addresses paid on the main chain, in the order of their first
--- payment, then of their key.
-paidInOrder :: RestChain -> [NodeAddress]
-paidInOrder rest = sortOn (\address -> (minimum address.history, address.key)) (nodeAddresses rest.chain)
-
--- | The addresses paid on the main chain, in the order of their first
--- payment, dealt in turn to the receiving chain, to the change chain and
--- to no chain: the wallet then pays addresses that it does not watch,
--- and some transactions only spend from its transactions.
-dealt :: RestChain -> Int -> [NodeAddress]
-dealt rest group = [address | (n, address) <- zip [0 :: Int ..] (paidInOrder rest), n `mod` 3 == group]
-
--- | The two chains of the wallet.
-chainsOf :: Fixture -> RestChain -> [ChainSetting]
-chainsOf fixture rest = [listedChain "receiving" (scriptsOf 0), listedChain "change" (scriptsOf 1)]
-  where
-    scriptsOf group = map (scriptAs fixture.network) (dealt rest group)
-
--- | The watched addresses of a fixture.
-watchedOf :: RestChain -> [NodeAddress]
-watchedOf rest = dealt rest 0 <> dealt rest 1
-
--- | The watched addresses of a fixture, as addresses.
-watched :: Fixture -> RestChain -> [Address]
-watched fixture rest = map (addressAs fixture.network) (watchedOf rest)
-
--- | The steps of the node, each with the height of the main chain that
--- the wallet is at after it, when it is on the main chain.
-historyOf :: RestChain -> [(Step, Maybe Int)]
-historyOf rest = concatMap stepsAt rest.chain
-  where
-    connect node = Connect (checkedOf rest (blockHash node.hash))
-    branches = branchesOf [node | node <- rest.stale, node.connected == Just True]
-    stepsAt node = case [branch | branch@(first : _) <- branches, first.height == node.height] of
-      [] -> [(connect node, Just node.height)]
-      found ->
-        [(connect node, Just node.height), (Disconnect, Just (node.height - 1))]
-          <> concat [[(connect one, Nothing) | one <- branch] <> [(Disconnect, Nothing) | _ <- drop 1 branch] <> [(Disconnect, Just (node.height - 1))] | branch <- found]
-          <> [(connect node, Just node.height)]
-
--- | Stale blocks in branches: each block on the one before it.
-branchesOf :: [NodeBlock] -> [[NodeBlock]]
-branchesOf = foldr place [] . sortOn (\node -> node.height)
-  where
-    place node (branch@(next : _) : others) | next.previous == Just node.hash = (node : branch) : others
-    place node branches = [node] : branches
-
--- | A block of the node, checked as wallet mode checks it.
-checkedOf :: RestChain -> BlockHash -> CheckedBlock
-checkedOf rest hash =
-  either (error . describeBlockFailure) id $
-    checkBlock (addressKinds rest.fixture.network) hash (rest.blocks Map.! hash) (Map.findWithDefault (error "no spent outputs") hash rest.spent)
-
--- | The blocks of the node, for the reads again.
-sourceOfRest :: RestChain -> BlockSource
-sourceOfRest rest = sourceOf (Map.fromList [(hash, checkedOf rest hash) | hash <- Map.keys rest.spent])
-
 -- | One step, then the addresses compared at the height of the main
 -- chain that it reaches: the differences so far.
 stepAndCompare :: RestChain -> (Wallet, [(Int, String)]) -> (Step, Maybe Int) -> IO (Wallet, [(Int, String)])
@@ -208,14 +116,6 @@ differencesAt rest wallet height = do
     let held = (\a -> (a.received, VU.toList a.history, [(o.tx, o.position, withoutMark o.amount) | o <- VU.toList a.unspent])) <$> record
     pure [(height, address.name <> ": " <> show held) | held /= Just (address.received, address.history, address.unspent)]
   pure (concat found)
-
--- | The records of a kind, in the store and in the tip layer.
-recordsOfKind :: RecordKind -> Wallet -> IO [Record]
-recordsOfKind kind wallet = filter (\record -> record.kind == kind) <$> walletRecords wallet
-
--- | A transaction with no spender on its outputs.
-withoutSpenders :: Transaction -> Transaction
-withoutSpenders tx = tx {Store.outputs = [StoreOutput {value = o.value, script = o.script, spender = Nothing, address = o.address} | o <- tx.outputs]} :: Transaction
 
 -- | No limit, from the newest.
 allOf :: Limits

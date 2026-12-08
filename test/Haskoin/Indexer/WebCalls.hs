@@ -20,6 +20,7 @@ module Haskoin.Indexer.WebCalls
     serveLayersOn,
     serveFollower,
     serveLogged,
+    serveSource,
     call,
     callFrom,
     get,

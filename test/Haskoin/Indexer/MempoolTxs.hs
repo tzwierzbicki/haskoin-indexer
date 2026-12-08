@@ -45,8 +45,10 @@ module Haskoin.Indexer.MempoolTxs
     fanD,
     fromChain,
     fromChainOf,
+    pooledTx,
     outputsAmong,
     mempoolOf,
+    mempoolOn,
     mqxiScript,
     mh5cScript,
     mh5c,
@@ -67,7 +69,9 @@ import Haskoin.Indexer.RegtestAddresses (named)
 import Data.Foldable (fold)
 import Haskoin.Indexer.RegtestData (Fixture, NodeBlock (..), NodeInput (..), NodePrevout (..), NodeTx (..), bitcoinRegtest, loadBlockAtFrom, loadChainFrom)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, decodeTx)
+import Haskoin.Transaction.Common qualified
 
 -- | An unconfirmed transaction: its id, the transaction, and what the
 -- mempool layer keeps of it.
@@ -166,6 +170,10 @@ fromChainOf fixture height place time = do
       coins = [Coin {value = prevout.amount, script = toShort (hex (fold prevout.tokenPrefix <> prevout.script))} | NodeInput {prevout = Just prevout} <- node.inputs]
   pure Pooled {txid = txHash node.txid, tx, member = pooledMember (encode tx) (fromIntegral time) coins}
 
+-- | A transaction made in a test, that came at a second and spends coins.
+pooledTx :: Tx -> Word64 -> [Coin] -> Pooled
+pooledTx tx time coins = Pooled {txid = Haskoin.Transaction.Common.txHash tx, tx, member = pooledMember (encode tx) time coins}
+
 -- | A transaction of an id and bytes in hex, that came at a second and
 -- spends coins.
 pooled :: Text -> Text -> Word -> [Coin] -> Pooled
@@ -191,7 +199,11 @@ outputsAmong txs outpoint = case [one.member | one <- txs, one.txid == outpoint.
 
 -- | A mempool of regtest with transactions, added in their order.
 mempoolOf :: [Pooled] -> Mempool
-mempoolOf = foldl (\mempool one -> addTx one.txid one.tx one.member mempool) (emptyMempool btcRegTest)
+mempoolOf = mempoolOn btcRegTest
+
+-- | 'mempoolOf' on a network.
+mempoolOn :: Network -> [Pooled] -> Mempool
+mempoolOn network = foldl (\mempool one -> addTx one.txid one.tx one.member mempool) (emptyMempool network)
 
 -- | The scripts of mqxi and of mh5C, the address of the hash 11…11.
 mqxiScript, mh5cScript :: ByteString

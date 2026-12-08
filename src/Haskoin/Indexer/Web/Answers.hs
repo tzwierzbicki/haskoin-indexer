@@ -58,9 +58,12 @@ module Haskoin.Indexer.Web.Answers
     layerAnswers,
     layerStart,
     lastBlockAtOrBefore,
+    searchLastAtOrBefore,
 
     -- * Where a question takes them
     Source (..),
+    HealthReport (..),
+    plainReport,
     withAnswers,
     sourceHealth,
     followedSource,
@@ -68,9 +71,12 @@ module Haskoin.Indexer.Web.Answers
   )
 where
 
+import Data.Aeson (Value)
+import Data.Aeson.Key (Key)
 import Data.ByteString (ByteString)
+import Data.Functor.Identity (Identity (..))
 import Data.Text (Text)
-import Data.Word (Word64)
+import Data.Word (Word32, Word64)
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..), BlockHeight)
 import Haskoin.Indexer.Answers (Limits, Start (..), TxList)
@@ -238,18 +244,31 @@ layerStart layers = \case
 -- search by halves between the first block and the best one, step for
 -- step, so that both give the same block for any time.
 lastBlockAtOrBefore :: Confirmed -> Word64 -> Maybe BlockHeight
-lastBlockAtOrBefore chain time = go 0 chain.best
+lastBlockAtOrBefore chain = runIdentity . searchLastAtOrBefore (\height -> Identity ((\entry -> entry.header.timestamp) <$> chain.entryAt height)) chain.best
+
+-- | The search of 'lastBlockAtOrBefore', given the time of the block at a
+-- height ('Nothing' for no block there) through an action, and the height
+-- of the best block: for a chain whose blocks are read from a file, as in
+-- wallet mode. Each step reads the times that the search of haskoin-core
+-- compares, in its order.
+searchLastAtOrBefore :: (Monad m) => (BlockHeight -> m (Maybe Word32)) -> BlockHeight -> Word64 -> m (Maybe BlockHeight)
+searchLastAtOrBefore timeAt best time = go 0 best
   where
-    order height = maybe GT (\entry -> compare (fromIntegral entry.header.timestamp) time) (chain.entryAt height)
-    go low high
-      | order low == GT = Nothing
-      | order high /= GT = Just high
-      | high - low <= 1 = Just low
-      | order low /= GT && order middle /= LT = go low middle
-      | order middle /= GT && order high /= LT = go middle high
-      | otherwise = Nothing
+    order height = maybe GT (\at -> compare (fromIntegral at) time) <$> timeAt height
+    go low high = do
+      atLow <- order low
+      if atLow == GT then pure Nothing else do
+        atHigh <- order high
+        if atHigh /= GT then pure (Just high) else
+          if high - low <= 1 then pure (Just low) else do
+            atMiddle <- order middle
+            stepTo atLow atHigh atMiddle
       where
         middle = low + (high - low) `div` 2
+        stepTo atLow atHigh atMiddle
+          | atLow /= GT && atMiddle /= LT = go low middle
+          | atMiddle /= GT && atHigh /= LT = go middle high
+          | otherwise = pure Nothing
 
 -- | Where each question takes its answers: see the head of the module.
 data Source = Source
@@ -260,8 +279,22 @@ data Source = Source
     -- stays whole until the question ends ('withAnswers').
     answering :: forall a. (Answers -> IO a) -> IO a,
     -- | the report of @\/health@ of now ('sourceHealth')
-    healthNow :: IO HealthCheck
+    healthNow :: IO HealthReport
   }
+
+-- | The answer of @\/health@: the report of haskoin-store, and the fields
+-- that a mode of the indexer adds to its object. The report is a record
+-- of haskoin-store-data, closed to fields of the indexer's own; a client
+-- that does not know a field passes over it, as haskoin-wallet does.
+data HealthReport = HealthReport
+  { check :: !HealthCheck,
+    -- | none for the whole index
+    fields :: ![(Key, Value)]
+  }
+
+-- | A report with no field of the indexer's own: the whole index's.
+plainReport :: HealthCheck -> HealthReport
+plainReport check = HealthReport {check, fields = []}
 
 -- | Runs a question on the answers of one state of the chain: see the
 -- head of the module.
@@ -270,7 +303,7 @@ withAnswers Source {answering} = answering
 
 -- | The report of @\/health@ of now. It reads no file, so it does not
 -- hold the layers that it takes ('Haskoin.Indexer.Follow.readLayers').
-sourceHealth :: Source -> IO HealthCheck
+sourceHealth :: Source -> IO HealthReport
 sourceHealth Source {healthNow} = healthNow
 
 -- | The answers of the layers that a follower keeps up to date, for a
@@ -281,10 +314,10 @@ followedSource network node follower =
   Source
     { network,
       answering = \question -> withLayers follower (question . layerAnswers node),
-      healthNow = readLayers follower >>= \layers -> (layerAnswers node layers).health
+      healthNow = readLayers follower >>= \layers -> plainReport <$> (layerAnswers node layers).health
     }
 
 -- | The same answers for every question, of a network: for a test, or
 -- for layers that never change.
 fixedSource :: Network -> Answers -> Source
-fixedSource network answers = Source {network, answering = \question -> question answers, healthNow = answers.health}
+fixedSource network answers = Source {network, answering = \question -> question answers, healthNow = plainReport <$> answers.health}

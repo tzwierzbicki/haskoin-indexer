@@ -6490,6 +6490,98 @@ build, at a load of 1.5 to 2.2, A B B A:
   the files of ids and of addresses are written whole. The cost of the
   seen set for blocks of the size of Bitcoin's is in "The seen set".
 
+### The answers of wallet mode
+
+**The problem.** `hw` asks wallet mode the questions that it asks
+haskoin-store, and takes an empty answer for an address as an address
+that was never used: it gives that address out again, and counts no
+coin on it. A wallet index holds the past of its watched addresses only.
+An index that answered "nothing" for an address that it does not know
+would hide a user's coins, silently. So each answer is the whole index's,
+byte for byte, or a refusal that says why.
+
+**The design.** The answers are the `Answers` of the whole index, read
+from a wallet index (`Haskoin.Indexer.Wallet.Web.Answers`), and the
+routes, the gate, the limits and the JSON are the whole index's. The
+mempool goes over the chain with the functions of the whole index, so
+the unconfirmed balance, the order of a list and the spenders from the
+mempool are the same. The lists of a wallet are whole, so a page is cut
+from the whole list, where the whole index reads only the page.
+
+| Route | Wallet mode answers | Refuses |
+|---|---|---|
+| `/block/best`, `/block/heights`, `/block/latest` with `notx` | every height, from the lines of `blocks.dat`; `tx` is empty and `outputs` is 0: the store keeps no coinbase, and `hw` reads neither | the same without `notx`, which asks for every id |
+| `/transactions/block/HASH` | a block of the tip layer, read again through the node: each transaction whole, the spenders of the outputs of the wallet transactions | a block below the tip layer, and one that the node no longer holds |
+| `/transactions`, `/transactions/raw` | the mempool, then the records; a left id is left out, as haskoin-store leaves out what it does not hold | any other id |
+| `/address/balances`, `/address/ADDRESS/transactions`, `/address/unspent` | a watched address, and an address that was never used | an unknown address, and an address that is not watched and may have been used |
+| a start at a hash | a transaction of the mempool or of the records, a block of the tip layer; no start for a left id | any other hash |
+| `POST /transactions` | a transaction of the records is in a block, as the whole index answers; any other goes to the node | |
+| `/health` | the checks of the whole index on the newest block of the wallet, and the refused addresses and a first sync | |
+
+A refusal is the error of haskoin-store for an error of the user: status
+400, `{"error":"user-error","message":...}`, and a sentence that names
+the address, the id or the hash. The command of `hw` fails with that
+sentence in its message, so the user learns why. The log of the server
+gets no line for a refusal: it would name an address of the user. A question about several addresses
+is refused whole, by the first refused one: a part of an answer would
+look like the whole.
+
+**The rule for an address.** A watched address that is not unknown is
+answered. An unknown address is refused, with the way out: a new first
+sync. An address that is not watched is answered as never used when its
+key is in none of the seen set, the key sets of the tip layer and the
+addresses of the mempool: the seen set may hold a key that no block paid,
+never miss one that a block did. Otherwise it is refused. An address
+with no key, which no script can pay, is never used, as in the whole
+index.
+
+**What differs from haskoin-store.** A spender record has no spender
+on its outputs. In the transactions of a block, the outputs of a
+transaction that is not a wallet transaction have no spender, from the
+blocks or from the mempool. A transaction that the wallet does not keep
+and that is already in a block goes to the node, which answers that it
+has it: wallet mode answers 202, where the whole index answers 200 with
+its id. The spec of the answers checks every other answer against the
+whole index, byte for byte, on the regtest chains of both programs, at
+the last block and at a block before a fold, with and without
+transactions in the mempool; and each refusal with its status and JSON.
+
+**`/health`.** The checks are those of the whole index on the newest
+block of the wallet: during a first sync the best block is below the
+node's headers, so `ok` is false and `hw` waits. The refused addresses
+and a first sync change neither `ok` nor the status: each is a sentence
+of the warnings, and a field of the indexer's own, `wallet`, holds them
+for programs: `{"refused-addresses": N, "first-sync": null}` or, during
+a first sync, `{"height": H, "node-height": N}` in its place. `hw`
+judges the checks and the state of Redis only, so it goes on syncing,
+and stops at the refusal of an address that it asks.
+
+**One state a question.** A question reads one value from its first
+read to the last byte of its answer: the value that the follower gave
+the readers of the wallet index last ("Readers" in "The wallet index"),
+held for the question, from which it takes the wallet, with the seen
+set of its store's commit, and the mempool. The follower keeps its own
+value; the routes take a function that picks in it what they read, and
+the program gives them the network and the node once. The routes encode
+an answer whole before the question ends, and none streams. A slow
+question holds alive the files of its wallet's store and of its seen
+set, which a later fold or merge deletes from the folder but the system
+keeps open; and it holds back the first fold after an undo, which waits
+for the questions on a wallet from before the undo. `/health` reads no
+file of the store, and holds nothing.
+
+**Measured** on 2026-12-08, release build, `-N4`, through the routes, on
+2,000 made blocks of 1 to 3 transactions that pay 50 watched addresses
+(1,871 blocks folded, 128 in the tip layer), the median of 200 answers:
+the best block 3 µs; 100 blocks by height 141 µs; the transactions of a
+block of the tip layer 22 µs; one transaction 7 µs, 100 transactions
+0.8 ms, 100 raw 81 µs; the balances of the 50 addresses 1.1 ms; the 100
+newest transactions of one address 0.23 ms, all of them (22 kB of JSON)
+0.64 ms; its unspent outputs 0.21 ms; an address never used, which reads
+the seen set, 71 µs. The unspent outputs of the 50 addresses at once,
+765 kB of JSON, took 11.7 ms and allocated 92 MB: the view reads and
+decodes the record of an output's transaction once for each output.
+
 ## Build order
 
 1. **Read the node's files and scan.** Chain map, block and undo readers,
@@ -6568,9 +6660,12 @@ build, at a load of 1.5 to 2.2, A B B A:
    follow the node with the same code. The wallet index is written as a
    library ("The wallet index"): the watched window, the tip layer, the
    wallet store, its folds and its journal, checked against the whole
-   index on regtest of both programs. Its follower, its routes and its
-   mempool are not. The program refuses a folder of wallet mode, and has
-   no option of it yet.
+   index on regtest of both programs. Its answers are written as a
+   library ("The answers of wallet mode"): the routes of the whole index,
+   given by a wallet index and its mempool, with the refusals and
+   `/health`. Its follower and the publishing of its state to the routes
+   are not. The program refuses a folder of wallet mode, and has no
+   option of it yet.
 
 ## Why these choices
 
