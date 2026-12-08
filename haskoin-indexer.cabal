@@ -458,6 +458,7 @@ test-suite spec
       Haskoin.Indexer.Settled.ConfirmedSpec
       Haskoin.Indexer.Settled.IndexSpec
       Haskoin.Indexer.Settled.TxsSpec
+      Haskoin.Indexer.StopSpec
       Haskoin.Indexer.StoreValues
       Haskoin.Indexer.TokensSpec
       Haskoin.Indexer.Wallet.AccountSpec

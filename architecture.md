@@ -2502,6 +2502,31 @@ number of process that the system may have given to another program. A
 test saw it once under load, when a second indexer had taken the node
 and stopped it.
 
+The stop never depends on a line that the indexer could not write. On a
+standard output whose reader has ended, as `| tee` that the same Ctrl-C
+stopped, each line fails with a broken pipe: GHC ignores SIGPIPE, so the
+write throws. Before, the line "Stopping." threw in the thread of the
+signal before the server was closed: the indexer went on serving, a
+second signal found the stop used, and after SIGKILL the node ran on,
+taken again at the next start. Now the server closes and the node gets
+SIGTERM, with its wait, whatever its line does, and GHC ends the program
+with the code 0, as it ends a program whose standard output has no
+reader. On an output that nothing reads, as a full pipe whose reader
+sleeps, a line of the stop is given up after one second: the node
+stops, and only the end of the process waits for the reader, to write
+the lines that wait in the buffer.
+
+While the indexer serves, its log goes to the standard error, and a line
+there that fails is not a stop: it ends the thread that writes it. On a
+broken standard error, the follower fails at its first line, and the
+line of that failure fails too, before it closes the server: the
+indexer serves the blocks that it has, and no longer follows the node.
+The watch of the node ends in the same way at its first line, and does
+not start a node that ended again. A signal then stops the server and
+the node as above, and the program ends with the code 1. This is kept as
+it is until it is decided whether such a log is dropped or stops the
+indexer.
+
 **A node that outlived the indexer.** An indexer of the whole index that
 is killed leaves its node running, which is the safe outcome for the
 node's files. (A node of wallet mode ends with its indexer instead:

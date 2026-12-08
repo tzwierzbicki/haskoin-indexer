@@ -9,6 +9,7 @@
 -- the @PATH@ on regtest, when the machine has one.
 module Haskoin.Indexer.Managed.NodeSpec (spec) where
 
+import Control.Exception (IOException, try)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
@@ -107,6 +108,19 @@ runSpec = describe "the node of the indexer" $ do
   it "ends the indexer when the program cannot be run" $
     withNode "/nowhere/bitcoind" Silent $ \_ _ run ->
       run (\_ -> pure ()) >>= (`shouldSatisfy` \case Left (NoProgram "/nowhere/bitcoind" _) -> True; _ -> False)
+  it "is stopped when the line that says that it stops cannot be written" $
+    withFolderOf [] $ \scratch -> do
+      folder <- canonicalizePath scratch
+      binary <- canonicalizePath "test/data/managed/fake-node.sh"
+      let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
+          -- As on a standard output whose reader has ended
+          tell = \case
+            Stopping -> ioError (userError "the standard output is closed")
+            _ -> pure ()
+      ended <- try @IOException (withManagedNode tell folder settings (const (pure Ready)) (\_ -> pure ()))
+      Just noted <- parseNodeFile <$> readFile (folder </> "indexer-node")
+      running <- runsNode folder noted.pid
+      (either (const "the error of the line") (const "no error") ended :: String, running) `shouldBe` ("the error of the line", False)
 
 bitcoindSpec :: Spec
 bitcoindSpec = describe "a bitcoind that the indexer runs" $

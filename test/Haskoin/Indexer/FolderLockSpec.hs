@@ -13,7 +13,7 @@ import Data.Either (isRight)
 import Haskoin.Indexer.FolderLock
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
 import Haskoin.Indexer.Managed.Node (NodeFile (..), Readiness (..), parseNodeFile, withManagedNode)
-import Haskoin.Indexer.Programs (Started (..), builtIndexer, eventually, runsNode, startIndexer, stopStarted)
+import Haskoin.Indexer.Programs (Started (..), eventually, runsNode, startIndexer, stopNodeIn, stopStarted, withProgram)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (canonicalizePath, createDirectory, doesFileExist, findExecutable, listDirectory)
@@ -268,20 +268,9 @@ withRunning check =
     let start word index more = startIndexer program (scratch </> "home") scratch word (["--net", "btcreg", "--dir", scratch </> index, "--bitcoind", fake] <> more)
         node = scratch </> "index" </> "node"
     first <- start "first" "index" []
-    flip finally (stopStarted first >> stopNode node) $ do
+    flip finally (stopStarted first >> stopNodeIn node) $ do
       eventually 20 (doesFileExist (node </> "indexer-node"))
       check Running {start, first, node}
-  where
-    -- A node that outlived its indexer
-    stopNode node =
-      doesFileExist (node </> "indexer-node") >>= \case
-        False -> pure ()
-        True ->
-          (parseNodeFile <$> readFile' (node </> "indexer-node")) >>= \case
-            Nothing -> pure ()
-            Just noted -> do
-              alive <- runsNode node noted.pid
-              when alive (signalProcess sigTERM noted.pid >> eventually 10 (not <$> runsNode node noted.pid))
 
 -- | Runs a case on a new scratch folder with the folder of the locks of
 -- the home folder, and the folder to lock, neither made.
@@ -296,10 +285,3 @@ takeAndRelease locks folder =
     Left _ -> pure False
     Right locked -> True <$ releaseFolder locked
 
--- | Runs a case with the built program and a new scratch folder, in which
--- the case makes its folders: pending when Stack built no program.
-withProgram :: (FilePath -> FilePath -> IO ()) -> IO ()
-withProgram action =
-  builtIndexer >>= \case
-    Nothing -> pendingWith "the program haskoin-indexer is not built beside the specs"
-    Just program -> withFolderOf [] $ \scratch -> canonicalizePath scratch >>= action program

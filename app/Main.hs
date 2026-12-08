@@ -82,11 +82,23 @@
 -- the server stops taking connections, gives the requests that run five
 -- seconds to end, and the follower stops where it is, in a fold too, and
 -- closes the index. The next start undoes what a fold that stopped left.
+--
+-- A stop never waits for its lines ('stopLine'). On a standard output
+-- whose reader has ended, as after @| tee@ that the same Ctrl-C stopped,
+-- a line fails: the stop goes on, its node included, and the program
+-- ends with the code 0, as GHC ends a program on such an output. The
+-- line "Stopping." fails in the thread of the signal, whose error GHC
+-- writes on the standard error. On an output that
+-- nothing reads, as a full pipe whose reader sleeps, a line is given up
+-- after a second, and waits in the buffer of the output: the stop goes
+-- on, and only the end of the process waits for the reader. The message
+-- of a failure that ends the program is given up the same way
+-- ('failWith'), so that the node stops then too.
 module Main (main) where
 
 import Control.Concurrent (MVar, forkOnWithUnmask, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, threadDelay, throwTo, withMVar)
 import Control.Concurrent.Async (withAsync)
-import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, fromException, throwIO, try)
+import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, finally, fromException, throwIO, try)
 import Control.Monad (forM, forever, join, unless, void, when, (>=>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isJust)
@@ -170,7 +182,7 @@ main = do
   thread <- myThreadId
   stop <- newIORef (pure ())
   let onSignal action = writeIORef stop (writeIORef stop (pure ()) >> action)
-  onSignal (stopping >> throwTo thread UserInterrupt)
+  onSignal (stoppingThen (throwTo thread UserInterrupt))
   mapM_ (\signal -> installHandler signal (Catch (join (readIORef stop))) Nothing) [sigINT, sigTERM]
   stopped <- try $ case choice of
     TheirNode folder -> do
@@ -179,9 +191,9 @@ main = do
       run options logLock home folder index rpc rpcAddress RunByUser onSignal
     OwnNode -> ownNode options logLock home index onSignal
   case stopped of
-    Left UserInterrupt -> putStrLn "Stopped."
+    Left UserInterrupt -> stopLine "Stopped."
     Left other -> throwIO other
-    Right () -> putStrLn "Stopped."
+    Right () -> stopLine "Stopped."
 
 -- | Builds the index if it is not there, then serves it, beside a node
 -- that runs: the home folder, the data folder of the node, its RPC, where
@@ -291,6 +303,8 @@ tellNode logLock event = case event of
   Ended {} -> logLine logLock line
   NotStarted {} -> logLine logLock line
   Again -> logLine logLock line
+  Stopping -> stopLine line
+  Stopped -> stopLine line
   _ -> putStrLn line
   where
     line = describeNodeEvent event
@@ -460,7 +474,7 @@ serveFollower options logLock cores linking follower onSignal = do
         Warp.setHost (fromString options.host)
           . Warp.setPort options.port
           . Warp.setBeforeMainLoop ready
-          . Warp.setInstallShutdownHandler (\close -> putMVar closer close >> onSignal (stopping >> close))
+          . Warp.setInstallShutdownHandler (\close -> putMVar closer close >> onSignal (stoppingThen close))
           . Warp.setGracefulShutdownTimeout (Just 5)
           . Warp.setFork (connectionsInTurn turn)
           $ Warp.defaultSettings
@@ -540,9 +554,21 @@ connectionsInTurn started connection = do
 freeReceiveBuffers :: IO ()
 freeReceiveBuffers = forever (threadDelay 10_000_000 >> performMajorGC)
 
--- | Says that a signal stops the program.
-stopping :: IO ()
-stopping = putStrLn "Stopping."
+-- | Says that a signal stops the program, then stops it with an action,
+-- even when the line cannot be written: on a standard output whose reader
+-- has ended, the program went on serving, and no signal was left to stop
+-- it.
+stoppingThen :: IO () -> IO ()
+stoppingThen action = stopLine "Stopping." `finally` action
+
+-- | Writes a line of a stop on the standard output, and goes on after a
+-- second when the output takes nothing, as a full pipe whose reader
+-- sleeps: the stop and the wait for the node do not depend on a reader.
+-- The line then waits in the buffer of the output, which the end of the
+-- program writes when the reader reads. A line that fails, as on a pipe
+-- whose reader has ended, throws: the caller runs the stop all the same.
+stopLine :: String -> IO ()
+stopLine line = void (timeout 1000000 (putStrLn line))
 
 -- | The line of a failure of the follower, from its sentence.
 followFailure :: String -> String
@@ -566,6 +592,8 @@ firstBlockOf network opened = maybe False (\entry -> headerHash entry.header == 
 logLine :: MVar () -> String -> IO ()
 logLine lock line = withMVar lock (\() -> hPutStrLn stderr line)
 
--- | Ends the program with a message on the standard error.
+-- | Ends the program with a message on the standard error. As a line of a
+-- stop, the message is given up after a second when nothing reads the
+-- standard error: the node, if any, then stops all the same.
 failWith :: String -> IO a
-failWith message = hPutStrLn stderr message >> exitFailure
+failWith message = void (timeout 1000000 (hPutStrLn stderr message)) >> exitFailure

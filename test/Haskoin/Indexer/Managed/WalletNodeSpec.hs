@@ -14,7 +14,8 @@
 -- process whose environment names its folder.
 module Haskoin.Indexer.Managed.WalletNodeSpec (spec) where
 
-import Control.Concurrent (readMVar, threadDelay)
+import Control.Concurrent (readMVar, threadDelay, tryReadMVar)
+import Control.Exception (IOException, try)
 import Control.Monad (forever)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -127,6 +128,24 @@ runSpec = describe "the node of wallet mode" $ do
         (,) (noted.pid /= left.pid, nodePorts started) <$> runsNode folder left.pid
       inside `shouldBe` Right ((True, Ports {rpc = 44210, notifications = 44211}), False)
       readIORef events `shouldReturn` [LeftBefore folder, Stopping, Stopped, Starting folder, Stopping, Stopped]
+  it "stops a node that it left from before when the line that says that it stops cannot be written" $
+    withFolderOf [] $ \scratch -> do
+      folder <- canonicalizePath scratch
+      ownIndex <- folderIdentity (folder </> "index")
+      binary <- canonicalizePath fakeNode
+      left <- startChild Program {path = binary, arguments = ["-datadir=" <> folder], errors = folder </> "left", deathSignal = Nothing}
+      writeFile (folder </> "indexer-node") (renderOwnedNodeFile (WalletIndex ownIndex) NodeFile {pid = left.pid, ports = Ports {rpc = 44218, notifications = 44219}})
+      Right cleared <- checkNodeFolder ownIndex btcRegTest folder
+      let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
+          -- As on a standard output whose reader has ended
+          tell = \case
+            Stopping -> ioError (userError "the standard output is closed")
+            _ -> pure ()
+      started <- try @IOException (withWalletNode tell cleared settings (const (pure Ready)) (\_ -> pure ()))
+      running <- runsNode folder left.pid
+      -- A node that runs on when the case fails
+      tryReadMVar left.ended >>= maybe (signalProcess sigTERM left.pid >> readMVar left.ended) pure
+      (either (const "the error of the line") (const "no error") started :: String, running) `shouldBe` ("the error of the line", False)
   it "takes, after a yes, the folder of a whole index whose node does not run, and notes its own node there" $
     withFolderOf [] $ \scratch -> do
       folder <- canonicalizePath scratch

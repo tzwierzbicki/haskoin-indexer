@@ -63,7 +63,8 @@
 -- they start, and waits
 -- for the process to end, with no limit: a node writes its cache to the
 -- drive first, which can take minutes. A second signal to the indexer
--- does not end the wait. The indexer never sends SIGKILL. A node that
+-- does not end the wait, and a line of the stop that cannot be written
+-- does not skip it. The indexer never sends SIGKILL. A node that
 -- has ended already, by itself or by the stop of another indexer, is not
 -- stopped again: the indexer asks @\/proc@ whether its process still
 -- runs, since the thread that waits for the process can learn of its end
@@ -143,7 +144,7 @@ where
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, threadDelay, tryReadMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, writeTVar)
-import Control.Exception (IOException, SomeException, bracket, displayException, mask_, try, uninterruptibleMask_)
+import Control.Exception (IOException, SomeException, bracket, displayException, finally, mask_, try, uninterruptibleMask_)
 import Control.Monad (unless, when)
 import Data.ByteString.Char8 qualified as C
 import Data.Maybe (isJust, listToMaybe)
@@ -443,21 +444,25 @@ withNodeOf owner tell folder settingsWith ready action = do
         there <- alive folder file.pid
         when there $ do
           tell (LeftBefore folder)
-          tell Stopping
-          _ <- try (signalProcess sigTERM file.pid) :: IO (Either IOException ())
-          let wait = alive folder file.pid >>= \still -> when still (threadDelay 500000 >> wait)
-          wait
+          -- As in the stop below, the line does not hold the stop
+          tell Stopping `finally` do
+            _ <- try (signalProcess sigTERM file.pid) :: IO (Either IOException ())
+            let wait = alive folder file.pid >>= \still -> when still (threadDelay 500000 >> wait)
+            wait
           tell Stopped)
     stop node = do
       running <- readTVarIO node.running
       over <- hasEnded node.settings.folder running
       unless over $ do
-        tell Stopping
-        -- Gone between the two lines: nothing to stop
-        _ <- try (signalProcess sigTERM running.pid) :: IO (Either IOException ())
-        -- A second signal to the indexer does not end the wait: the
-        -- indexer would leave a node that still writes its files
-        uninterruptibleMask_ (readMVar running.ended)
+        -- The node stops even when the line cannot be written, as on a
+        -- standard output whose reader has ended: the line throws, and
+        -- the node would run on with nothing to stop it
+        tell Stopping `finally` do
+          -- Gone between the two lines: nothing to stop
+          _ <- try (signalProcess sigTERM running.pid) :: IO (Either IOException ())
+          -- A second signal to the indexer does not end the wait: the
+          -- indexer would leave a node that still writes its files
+          uninterruptibleMask_ (readMVar running.ended)
         tell Stopped
 
 -- | Whether a node has ended: the thread that waits for its process has

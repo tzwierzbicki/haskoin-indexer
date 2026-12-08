@@ -11,10 +11,14 @@ tried are in `architecture.md`, "The node that the indexer runs".
   fake-node.sh` in the place of `bitcoind`: `withNode` of
   `Managed/NodeSpec`. One case needs a `bitcoind` on the `PATH`, and is
   pending without one.
-- A spec that runs the program itself: `builtIndexer` and `startIndexer`
-  of `test/Haskoin/Indexer/Programs.hs`. With `--bitcoind` of
+- A spec that runs the program itself: `withProgram`, `startIndexer` and
+  `stopNodeIn` of `test/Haskoin/Indexer/Programs.hs`. With `--bitcoind` of
   `fake-node.sh` it waits for an RPC that never answers, its locks held,
   until SIGTERM: `withRunning` of `FolderLockSpec`.
+- Its standard output in a pipe: `startPiped`, whose read end is
+  close-on-exec. With `createPipe` of `System.Process` the program holds a
+  copy of the read end, and the pipe never breaks: the spec passed on the
+  code it was to catch.
 - A program that ends at once still runs at the first look of
   `withManagedNode`: a case on such a program gives the readiness
   `Silent`, as a dead RPC does, never `Ready`.
@@ -61,6 +65,8 @@ tried are in `architecture.md`, "The node that the indexer runs".
   1 s after its start; a date 10 days ahead gives the warning at once.
 - The pid of a program started with `setsid`: `pgrep -x haskoin-indexer
   -a | grep DIR`.
+- A full pipe whose reader sleeps, in Python: `fcntl(write_end, 1031,
+  4096)` (F_SETPIPE_SZ), then write to it non-blocking until it refuses.
 - A regtest node killed with SIGKILL loses the blocks that it had not
   written: `Blocks 1 to 120 left the chain.` after its restart is right.
 - The node of the whole index before and after a change of the start:
@@ -81,6 +87,9 @@ tried are in `architecture.md`, "The node that the indexer runs".
   process: `startChild` of `Managed.Spawn` forks in a `forkOS` thread
   that then waits for the child. Only the kill case of `WalletNodeSpec`
   sees a fork or a wait moved to another thread.
+- A write to a standard output whose reader has ended throws: GHC
+  ignores SIGPIPE. Its top handler then ends the program with the code 0
+  and no message (GHC issue 2699); the thread of a signal writes the error.
 - A node's `SigIgn` of 0x1000 is SIGPIPE, which `bitcoind` ignores
   itself: the start resets every signal (`cat /proc/self/status` shows 0).
 - A wait in the release of a `bracket` can be interrupted: a second
