@@ -121,9 +121,11 @@ import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Build.Drive (freeBytes)
 import Haskoin.Indexer.Managed.Answer (saysYes, saysYesOrNothing)
 import Haskoin.Indexer.Managed.Choice (Facts (..), FirstStart (..), NodeChoice (..), Sign, cannotAsk, filesSign, firstStart, nodeChoice, programSign, question, refusal)
-import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
+import Haskoin.Indexer.Managed.Command (NodeSettings (..))
 import Haskoin.Indexer.Managed.Fetch (askIdentity, cannotAskDownload, describeFetchFailure, downloadQuestion, downloadRefused, fetchBitcoind, findDownloaded, findGiven, findOnPath, noArchive, ownBitcoind)
-import Haskoin.Indexer.Managed.Node (NodeEvent (..), describeNodeEvent, describeStartFailure, nodePorts, withManagedNode)
+import Haskoin.Indexer.Managed.Node (NodeEvent (..), describeNodeEvent, describeStartFailure, withManagedNode)
+import Haskoin.Indexer.Managed.Nodes (LinkedNode (..), catchSignals, newSignals, withLinkedNode)
+import Haskoin.Indexer.Managed.Nodes qualified as Nodes
 import Haskoin.Indexer.Managed.Program (Bitcoind (..), Place (..), choose, describeBitcoind)
 import Haskoin.Indexer.Managed.Release (Archive (..), Download (..), archiveFor, downloadOf, megabytes)
 import Haskoin.Indexer.Managed.Room (Drives (..), shortOf)
@@ -133,6 +135,7 @@ import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Index (..), describeOpenFailure)
 import Haskoin.Indexer.Settled.Index qualified as Index
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), describeRpcAddress, newRpc, nodeVersion)
+import Haskoin.Indexer.Node.Rpc qualified as Rpc
 import Haskoin.Indexer.Node.Splits (chainMismatch, describeMismatch)
 import Haskoin.Indexer.Node.Version (NodeVersion, versionWarning, wrongClient)
 import Haskoin.Indexer.Networks (Client (..), NetworkFacts (..), factsOf)
@@ -158,7 +161,6 @@ import System.IO.Error (catchIOError)
 import System.Info (arch)
 import System.Mem (performMajorGC)
 import System.Posix.Files (deviceID, getFileStatus)
-import System.Posix.Signals (Handler (..), installHandler, sigINT, sigTERM)
 import System.Timeout (timeout)
 
 main :: IO ()
@@ -178,12 +180,11 @@ main = do
   -- A signal stops the build where it is, and the server when it serves.
   -- What it does changes once the server runs. Only the first signal
   -- counts: a second one finds a program that stops already, which waits
-  -- for its node.
+  -- for its node ("Haskoin.Indexer.Managed.Nodes").
   thread <- myThreadId
-  stop <- newIORef (pure ())
-  let onSignal action = writeIORef stop (writeIORef stop (pure ()) >> action)
-  onSignal (stoppingThen (throwTo thread UserInterrupt))
-  mapM_ (\signal -> installHandler signal (Catch (join (readIORef stop))) Nothing) [sigINT, sigTERM]
+  signals <- newSignals (stoppingThen (throwTo thread UserInterrupt))
+  catchSignals signals
+  let onSignal = Nodes.onSignal signals
   stopped <- try $ case choice of
     TheirNode folder -> do
       rpcAddress <- either failWith pure (rpcAddressOf options)
@@ -244,20 +245,10 @@ ownNode options logLock home index onSignal = do
     mapM_ failWith (shortOf network folder index drives)
   mapM_ putStrLn passed
   program <- bitcoindFor network download kept chosen
-  -- One RPC for the ports of the node, which are known once it starts
-  linked <- newIORef Nothing
-  let address ports = RpcAddress {host = "127.0.0.1", port = ports.rpc, user = Nothing}
-      rpcOf ports =
-        readIORef linked >>= \case
-          Just rpc -> pure rpc
-          Nothing -> do
-            rpc <- newRpc (address ports) (cookiePath network folder)
-            rpc <$ writeIORef linked (Just rpc)
-      settings ports = NodeSettings {binary = program, folder, network, ports}
+  let settings ports = NodeSettings {binary = program, folder, network, ports}
   -- Before the node is found or started
   _ <- maybe (holdLock home NodeFolder folder) pure early
-  ran <- withManagedNode (tellNode logLock) folder settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
-    rpc <- rpcOf (nodePorts node)
+  ran <- withLinkedNode readiness settings (withManagedNode (tellNode logLock) folder) $ \node -> do
     built <- doesFileExist (manifestPath index)
     unless built $ do
       -- The first line of the wait says what the wait is
@@ -267,9 +258,9 @@ ownNode options logLock home index onSignal = do
             when new (writeIORef first' False >> putStrLn "The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.")
             putStrLn line
       -- The node stops before the program ends, as on any failure here
-      (waited, state) <- maybe (failWith expiredAtFirstStart) pure =<< awaitChain network rpc tell
+      (waited, state) <- maybe (failWith expiredAtFirstStart) pure =<< awaitChain network node.rpc tell
       when waited (putStrLn ("The node has the chain: blocks 0 to " <> show state.blocks <> "."))
-    run options logLock home folder index rpc (address (nodePorts node)) RunByIndexer onSignal
+    run options logLock home folder index node.rpc (Rpc.rpcAddress node.rpc) RunByIndexer onSignal
   either (failWith . describeStartFailure) pure ran
 
 -- | The folder of the indexer in the home folder, given the home folder:

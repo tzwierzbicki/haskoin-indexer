@@ -162,6 +162,7 @@ library
       Haskoin.Indexer.Managed.Command
       Haskoin.Indexer.Managed.Fetch
       Haskoin.Indexer.Managed.Node
+      Haskoin.Indexer.Managed.Nodes
       Haskoin.Indexer.Managed.Program
       Haskoin.Indexer.Managed.Release
       Haskoin.Indexer.Managed.Room
@@ -410,6 +411,7 @@ test-suite spec
       Haskoin.Indexer.Managed.CommandSpec
       Haskoin.Indexer.Managed.FetchSpec
       Haskoin.Indexer.Managed.NodeSpec
+      Haskoin.Indexer.Managed.NodesSpec
       Haskoin.Indexer.Managed.ProgramSpec
       Haskoin.Indexer.Managed.ReleaseSpec
       Haskoin.Indexer.Managed.RoomSpec

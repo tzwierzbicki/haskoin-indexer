@@ -12,13 +12,13 @@ module Haskoin.Indexer.Managed.NodeSpec (spec) where
 import Control.Exception (IOException, try)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, newIORef, readIORef)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
 import Haskoin.Indexer.Managed.Node
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Programs (eventually, runsNode)
+import Haskoin.Indexer.Programs (eventually, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable)
@@ -147,6 +147,4 @@ withNode program ready check = withFolderOf [] $ \scratch -> do
   binary <- if program == "/nowhere/bitcoind" then pure program else canonicalizePath program
   events <- newIORef []
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
-      -- The watch of the node tells its events from a thread of its own
-      tell event = atomicModifyIORef' events (\told -> (told <> [event], ()))
-  check folder events (withManagedNode tell folder settings (const (pure ready)))
+  check folder events (withManagedNode (tellInto events) folder settings (const (pure ready)))

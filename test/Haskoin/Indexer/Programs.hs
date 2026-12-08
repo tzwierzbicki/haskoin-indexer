@@ -6,6 +6,8 @@ module Haskoin.Indexer.Programs
   ( eventually,
     runsNode,
     stopNodeIn,
+    fakeNode,
+    tellInto,
     builtIndexer,
     withProgram,
     Started (..),
@@ -19,6 +21,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
 import Control.Monad (unless, void, when)
 import Data.ByteString.Char8 qualified as C
+import Data.IORef (IORef, atomicModifyIORef')
 import Haskoin.Indexer.Managed.Node (NodeFile (..), parseNodeFile, runsOn)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import System.Directory (canonicalizePath, doesFileExist)
@@ -44,6 +47,16 @@ runsNode :: FilePath -> ProcessID -> IO Bool
 runsNode folder pid = do
   there <- doesFileExist ("/proc" </> show pid </> "cmdline")
   if there then runsOn folder <$> C.readFile ("/proc" </> show pid </> "cmdline") else pure False
+
+-- | The program in the place of @bitcoind@, which runs until SIGTERM
+-- (@test\/data\/managed\/README.md@).
+fakeNode :: FilePath
+fakeNode = "test/data/managed/fake-node.sh"
+
+-- | Keeps what the indexer tells, such as the events of a node, in their
+-- order: the watch of a node tells them from a thread of its own.
+tellInto :: IORef [a] -> a -> IO ()
+tellInto told event = atomicModifyIORef' told (\before -> (before <> [event], ()))
 
 -- | Stops a node that outlived its indexer, in a data folder, with
 -- SIGTERM, as its indexer would: the end of a case that failed.

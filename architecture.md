@@ -2527,6 +2527,25 @@ the node as above, and the program ends with the code 1. This is kept as
 it is until it is decided whether such a log is dropped or stops the
 indexer.
 
+**Several nodes at once.** Wallet mode is to run a second node beside
+the first, for the time of a new first sync, and the program is ready
+for it (`Haskoin.Indexer.Managed.Nodes`). Each node has an RPC of its
+own, on its port and with the cookie of its folder (`withLinkedNode`).
+A node stops at the end of the scope of its start, and a node that runs
+beside the server runs in a thread that the scope of the server holds
+(`withBeside`). One signal so stops everything from the inside out, in
+the order of the code: the server, with its five seconds; the threads
+beside the server, the last started first, each with the stop of its
+node and its wait; the follower, which closes the index; the node of
+the index, with its wait. The end of a scope runs whatever its inside
+threw, so a stop that throws does not skip the stops outside it. A list
+of stops that the signal runs was rejected: its thread would stop the
+nodes that the brackets of their starts stop too, the program could end
+before that thread had waited, and an end that is not a signal would
+stop nothing. A node that never ends holds the stops outside it, until
+`kill -9`, which stops the nodes started with the death signal; the
+next start takes the node of the whole index again.
+
 **A node that outlived the indexer.** An indexer of the whole index that
 is killed leaves its node running, which is the safe outcome for the
 node's files. (A node of wallet mode ends with its indexer instead:
@@ -5590,7 +5609,8 @@ node of the whole index with three changes (`walletArguments`):
 
 The second node of a new first sync takes `-blocksonly=1` too, and
 publishes no notification (`secondNodeArguments`); nothing starts it
-yet. The budget and the ceiling below are facts of each network
+yet, and its stop with the first is described in "Several nodes at
+once" above. The budget and the ceiling below are facts of each network
 (`walletNode` of `Haskoin.Indexer.Networks`): 2 GB and 8 GB on every
 network.
 

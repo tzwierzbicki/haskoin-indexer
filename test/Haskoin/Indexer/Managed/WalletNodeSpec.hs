@@ -19,7 +19,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (forever)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, newIORef, readIORef)
 import Haskoin.Indexer.FolderLock (FolderIdentity (..), folderIdentity)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
 import Haskoin.Indexer.Managed.Node
@@ -27,7 +27,7 @@ import Haskoin.Indexer.Managed.Spawn (Child (..), Program (..), startChild)
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Programs (eventually, runsNode)
+import Haskoin.Indexer.Programs (eventually, fakeNode, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer (..), nodeBlocks, pruneTo, setNetworkActive)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
@@ -218,14 +218,6 @@ withWalletFolder check = withFolderOf [] $ \scratch -> do
   Right cleared <- checkNodeFolder ownIndex btcRegTest folder
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
   check folder ownIndex events (withWalletNode (tellInto events) cleared settings (const (pure Ready)))
-
--- | Keeps the events that the indexer tells, in their order.
-tellInto :: IORef [NodeEvent] -> NodeEvent -> IO ()
-tellInto events event = atomicModifyIORef' events (\told -> (told <> [event], ()))
-
--- | The program in the place of @bitcoind@.
-fakeNode :: FilePath
-fakeNode = "test/data/managed/fake-node.sh"
 
 -- | The variable of the environment that names, in a process of the
 -- specs that stands for an indexer, its mode and its folder.

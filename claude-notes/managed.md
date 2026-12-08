@@ -10,7 +10,7 @@ tried are in `architecture.md`, "The node that the indexer runs".
 - The start, the watch and the stop run with `test/data/managed/
   fake-node.sh` in the place of `bitcoind`: `withNode` of
   `Managed/NodeSpec`. One case needs a `bitcoind` on the `PATH`, and is
-  pending without one.
+  pending without one. Two nodes at once: `withTwo` of `Managed/NodesSpec`.
 - A spec that runs the program itself: `withProgram`, `startIndexer` and
   `stopNodeIn` of `test/Haskoin/Indexer/Programs.hs`. With `--bitcoind` of
   `fake-node.sh` it waits for an RPC that never answers, its locks held,
@@ -94,8 +94,8 @@ tried are in `architecture.md`, "The node that the indexer runs".
   itself: the start resets every signal (`cat /proc/self/status` shows 0).
 - A wait in the release of a `bracket` can be interrupted: a second
   signal ended the wait for the node, and a later one killed the program
-  after its `try`. Hence `uninterruptibleMask_` in `stop`, and the
-  handler of `main` that counts the first signal only.
+  after its `try`. Hence `uninterruptibleMask_` in `stop`, and `Signals`
+  of `Managed.Nodes`, which runs the action of the first signal only.
 - A race of the start, the watch or the stop: delay the thread that waits
   for the process (`startChild` of `Managed.Spawn`) by 1 s in a throwaway
   edit, and the case fails
