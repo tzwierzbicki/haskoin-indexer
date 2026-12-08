@@ -47,6 +47,7 @@
 -- the bytes ('txidOf'), computed when the record is read.
 module Haskoin.Indexer.Wallet.Record
   ( RecordKind (..),
+    higherKind,
     Record (..),
     recordTx,
     encodeRecord,
@@ -65,13 +66,22 @@ import Haskoin.Indexer.Settled.Txs (txidOf)
 import Haskoin.Store.Data (Prev (..))
 import Haskoin.Transaction.Common (Tx, TxHash)
 
--- | Why a transaction is kept.
+-- | Why a transaction is kept. No 'Ord': the order of the constructors
+-- is the byte of the kind in the file of records, not a rank; the kind
+-- that wins when a transaction is both is 'higherKind'.
 data RecordKind
   = -- | it pays a watched address or spends an output of one
     WalletTx
   | -- | it spends an output of a wallet transaction, and is not one
     SpenderRecord
-  deriving (Eq, Ord, Show, Enum, Bounded)
+  deriving (Eq, Show, Enum, Bounded)
+
+-- | The kind of a transaction that a pass found of one kind and another
+-- pass of another: a wallet transaction, if either says so. A spender
+-- record becomes a wallet transaction when the key that it pays enters
+-- the window.
+higherKind :: RecordKind -> RecordKind -> RecordKind
+higherKind a b = if a == WalletTx || b == WalletTx then WalletTx else SpenderRecord
 
 -- | A transaction that wallet mode keeps: see the head of the module.
 data Record = Record

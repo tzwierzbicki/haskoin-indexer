@@ -44,7 +44,8 @@
 -- file (@txids-12.dat@) and its count of records, or of bytes for the
 -- address file and the journal. Bytes of @blocks.dat@, @records.dat@ and
 -- @records-keys.dat@ past their counts are what a fold that did not
--- commit appended, or what an undo that committed did not cut yet.
+-- commit appended, or the blocks that an undo left there for the readers
+-- of the store before it.
 module Haskoin.Indexer.Wallet.Store.Manifest
   ( StoreManifest (..),
     emptyManifest,

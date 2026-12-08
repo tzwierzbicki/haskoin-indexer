@@ -27,7 +27,8 @@
 --
 -- An entry for each folded block, in the order of the heights: the
 -- height; where the file of records and its table ended before the
--- block's records, where "Haskoin.Indexer.Wallet.Store" cuts them; and,
+-- block's records, where the manifest of "Haskoin.Indexer.Wallet.Store"
+-- ends them after an undo; and,
 -- for each address key whose record the block changed, the outputs that
 -- the block paid it and those of it that the block spent, each with its
 -- spender: the t'Haskoin.Indexer.Files.Address.Fold.Changes' of the

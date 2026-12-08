@@ -12,8 +12,9 @@
 -- The wallet index of one generation: its watched window, its tip layer
 -- and its store, and the steps of the algorithm of wallet mode that
 -- change them as blocks come and go. The follower of wallet mode calls
--- these, one thread at a time, and publishes the t'Wallet' that each step
--- gives for the answers ("Haskoin.Indexer.Wallet.View").
+-- these, one thread at a time, and gives the t'Wallet' that each step
+-- gives to the answers ("Haskoin.Indexer.Wallet.View"), by the contract
+-- of the readers below.
 --
 -- == The steps
 --
@@ -28,7 +29,11 @@
 --   through the caller's 'BlockSource', each in passes; then the
 --   caller's pass over its mempool, in t'Hooks'; then the keys that the
 --   seen set holds become unknown, refused alone. Uses that the reads
---   find make more keys enter: one more round for them.
+--   find make more keys enter: one more round for them. The effects of
+--   the blocks read are computed after the last round: a key of a later
+--   round may have been paid in a block before the earliest of this one
+--   and spent after it, and its payment is kept only when that round
+--   reads the block.
 -- * 'foldTip': when the layer holds 'keep' + 'foldSize'
 --   blocks, the oldest 'foldSize' go to the store
 --   ("Haskoin.Indexer.Wallet.Store"), committed by one rename.
@@ -66,6 +71,51 @@
 --
 -- 'mergeSeenSteps' runs the merges of the seen set that a fold made due;
 -- each commits alone, and may run between two blocks.
+--
+-- == The mempool
+--
+-- The mempool is the caller's, which keeps the same order with three
+-- more steps: 'useKeys' for the uses that transactions of the mempool
+-- count, which writes the window and the unknown addresses before it
+-- returns, as 'connectBlock' does; 'noteRecent' for the ids of the
+-- transactions of the mempool that an answer may show, before it shows
+-- them; and 'noteLeft' for those that left the mempool with no block, to
+-- the left ids before they leave the recent ids.
+--
+-- == Readers
+--
+-- The answers read a wallet from many threads while the follower goes
+-- on. A t'Wallet' is a value, but its store reads files that a fold
+-- replaces, that an undo leaves to be written over, and that a merge of
+-- the seen set deletes. The contract, as the whole index shares its
+-- layers ("Haskoin.Indexer.Follow"):
+--
+-- * __What is shared.__ One t'Readers' holds what the answers read at
+--   one moment: the caller's own value, of which a wallet is part (with
+--   its mempool, say). 'newReaders' makes it with the first wallet; the
+--   caller gives the function that finds the wallet in its value.
+-- * __A reader__ runs in 'withReader': it gets the value given last,
+--   and the store of its wallet, with the seen set of its commit
+--   ('walletSeen'), answers as at that moment until the action ends,
+--   whatever the follower does meanwhile. It holds the value for one
+--   question: a reader that waits keeps old files open, and makes the
+--   follower wait after an undo. It keeps nothing of it after the
+--   action. 'peekReaders' gives the value without holding it, for what
+--   reads no file of the store (@\/health@).
+-- * __The follower__ alone runs the steps, one at a time, and gives the
+--   readers the value of each step's wallet with 'giveReaders' before the
+--   next step that commits the store: 'foldTip', 'disconnectBlock' and
+--   'mergeSeenSteps'. Other steps commit nothing, and their wallets may
+--   be given or not. 'giveReaders' after an undo returns once no reader
+--   holds a value from before it: the next fold writes over the lines
+--   that those read.
+-- * __When a wallet stops being readable.__ Once a newer one was given,
+--   when the last reader that holds it is done. A wallet that was never
+--   given stops being readable at the next commit: the follower must not
+--   give it after that, nor read it.
+-- * __At the end__, after the last reader and the follower:
+--   'closeWallet' on the newest wallet closes the files of every wallet
+--   of its store.
 module Haskoin.Indexer.Wallet.Index
   ( -- * Settings
     WalletSettings (..),
@@ -87,6 +137,14 @@ module Haskoin.Indexer.Wallet.Index
     newestHeight,
     newestHash,
 
+    -- * Readers
+    Readers,
+    newReaders,
+    giveReaders,
+    withReader,
+    peekReaders,
+    walletSeen,
+
     -- * The steps
     BlockSource,
     Point (..),
@@ -100,9 +158,18 @@ module Haskoin.Indexer.Wallet.Index
     disconnectBlock,
     mergeSeenSteps,
     setPrunedBelow,
+    setJournalKeep,
+
+    -- * The steps of the mempool
+    useKeys,
+    noteRecent,
+    noteLeft,
   )
 where
 
+import Control.Applicative ((<|>))
+import Control.Concurrent.STM (TVar, atomically, newTVar, readTVar, readTVarIO, writeTVar)
+import Control.Exception (bracket)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
@@ -124,7 +191,7 @@ import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, emptyTable, insert
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
-import Haskoin.Indexer.Wallet.Seen.Snapshot (closeSnapshot, openSnapshot, seenAmong)
+import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot, seenAmong)
 import Haskoin.Indexer.Wallet.Store
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Tip
@@ -303,9 +370,104 @@ openWallet settings width folder chains hooks = runExceptT $ do
 writeWindowOf :: FilePath -> [ByteString] -> Window -> IO ()
 writeWindowOf folder labels window = writeWindow folder [ChainLine {label, used = chainUsed window n, end = chainEnd window n} | (n, label) <- zip [0 ..] labels]
 
--- | Closes the files of a wallet.
+-- | Closes the files of a wallet, those that older wallets of its store
+-- read too: after the last reader.
 closeWallet :: Wallet -> IO ()
 closeWallet wallet = closeStore wallet.store
+
+-- | What the readers are given: the caller's value of one moment, of
+-- which a wallet is part, and the function that finds the wallet in it.
+-- See the readers in the head of the module. Not a value of a wallet
+-- alone: the answers read the mempool, or the state of the follower, of
+-- the same moment, and one variable holds them all.
+data Readers a = Readers
+  { current :: !(TVar a),
+    walletOf :: a -> Wallet
+  }
+
+-- | What the readers are given first, with the function that finds the
+-- wallet in it.
+newReaders :: (a -> Wallet) -> a -> IO (Readers a)
+newReaders walletOf value = atomically $ do
+  showStore (walletOf value).store
+  current <- newTVar value
+  pure Readers {current, walletOf}
+
+-- | Gives new readers a value, of the newest wallet that the follower
+-- has. The files of older wallets close when their last readers are
+-- done. After an undo, waits until no reader holds a wallet from before
+-- it.
+giveReaders :: Readers a -> a -> IO ()
+giveReaders readers value = do
+  let store = (readers.walletOf value).store
+  atomically (showStore store >> writeTVar readers.current value)
+  retireOlder store
+
+-- | Runs a reader on the value given last, whose wallet answers as at
+-- that moment until the reader ends.
+withReader :: Readers a -> (a -> IO b) -> IO b
+withReader readers = bracket acquire (\value -> letGoStore (readers.walletOf value).store)
+  where
+    acquire = atomically $ do
+      value <- readTVar readers.current
+      holdStore (readers.walletOf value).store
+      pure value
+
+-- | The value given last, not held: for what reads no file of its
+-- wallet's store.
+peekReaders :: Readers a -> IO a
+peekReaders readers = readTVarIO readers.current
+
+-- | The seen set of the commit of a wallet's store: for an address that
+-- the wallet does not watch, whether a folded block paid it. Readable as
+-- long as the wallet is.
+walletSeen :: Wallet -> Snapshot
+walletSeen wallet = storeSnapshot wallet.store
+
+-- | How deep the journal of the next folds reaches, which the kind of the
+-- node decides at each start: it may differ from the start before, when
+-- the user changed the node's setting.
+setJournalKeep :: JournalKeep -> Wallet -> Wallet
+setJournalKeep journalKeep wallet = wallet {settings = wallet.settings {journalKeep}}
+
+-- | Uses that transactions of the mempool count, at watched keys: @u@
+-- moves, and the keys that enter the window go through 'enterKeys' (the
+-- caller's pass over the mempool included); then the window and the
+-- unknown addresses are written, before the caller gives the wallet to
+-- the readers.
+useKeys :: Hooks -> BlockSource -> Wallet -> [AddressKey] -> IO (Either String Wallet)
+useKeys hooks source wallet keys = runExceptT $ do
+  let grown = noteUses wallet.watched keys
+      moved = wallet {watched = grown.window}
+  after <- if null grown.entered then pure moved else ExceptT (enterKeys hooks source moved Nothing grown.entered)
+  lift (saveSmall hooks wallet after)
+  pure after
+
+-- | Ids that an answer may show from now on, of transactions of the
+-- mempool, among the recent ids: written before the caller gives the
+-- wallet to the readers.
+noteRecent :: Hooks -> Set TxHash -> Wallet -> IO Wallet
+noteRecent hooks ids wallet
+  | ids `Set.isSubsetOf` wallet.recent = pure wallet
+  | otherwise = do
+      let recent = Set.union wallet.recent ids
+      writeIds (storeFolder wallet.store) "recent-ids" recent
+      hooks.point (WroteFile "recent-ids")
+      pure wallet {recent}
+
+-- | Ids of transactions that left the mempool with no block, and that an
+-- answer may have shown (recent ids): to the left ids, then out of the
+-- recent ids, but those that a block of the tip layer records.
+noteLeft :: Hooks -> Set TxHash -> Wallet -> IO Wallet
+noteLeft hooks ids wallet = do
+  let gone = Set.intersection ids wallet.recent
+      recorded = Set.fromList [record.txid | block <- toList wallet.tip, record <- block.records]
+      left = Set.union wallet.left gone
+      recent = Set.difference wallet.recent (Set.difference gone recorded)
+      folder = storeFolder wallet.store
+  when (left /= wallet.left) $ writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids")
+  when (recent /= wallet.recent) $ writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
+  pure wallet {left, recent}
 
 -- | The prune height that the node gave back after a prune: the journal
 -- of a pruned node keeps the folds of the blocks from there on.
@@ -331,6 +493,15 @@ saveSmall hooks before after = do
 -- again: its passes go on after this.
 enterKeys :: Hooks -> BlockSource -> Wallet -> Maybe Int -> [AddressKey] -> IO (Either String Wallet)
 enterKeys hooks source wallet current keys = runExceptT $ do
+  (entered, from) <- enterRounds hooks source wallet current keys
+  -- The effects of the blocks read again, now that every round kept
+  -- what it pays and the unknown keys are known
+  ExceptT (refreshFrom entered (maybe (Seq.length entered.tip) id from) current)
+
+-- | The rounds of 'enterKeys', without the effects: the wallet, and the
+-- earliest block of the tip layer that a round read again.
+enterRounds :: Hooks -> BlockSource -> Wallet -> Maybe Int -> [AddressKey] -> ExceptT String IO (Wallet, Maybe Int)
+enterRounds hooks source wallet current keys = do
   let earliest = Seq.findIndexL (\block -> Just block.height /= current && holdsAny block keys) wallet.tip
   -- 1. The tip layer, again from the earliest block that holds a key
   (afterTip, moreTip, found) <- case earliest of
@@ -345,13 +516,13 @@ enterKeys hooks source wallet current keys = runExceptT $ do
   seen <- ExceptT (seenAmong snapshot keys <* closeSnapshot snapshot)
   let marked = afterPool {unknown = foldr (\key -> Map.insertWith (\_ old -> old) key SeenWhenEntered) afterPool.unknown seen}
       more = moreTip <> grown.entered
-  -- The effects of the blocks read again, now that the unknown keys are
-  -- known
-  refreshed <- ExceptT (refreshFrom marked (maybe (Seq.length marked.tip) id earliest) current)
-  if null more then pure refreshed else ExceptT (enterKeys hooks source refreshed current more)
+  if null more
+    then pure (marked, earliest)
+    else fmap (\later -> (min <$> earliest <*> later) <|> earliest <|> later) <$> enterRounds hooks source marked current more
 
 -- | Reads a block of the tip layer again, in passes: the wallet, the
--- keys that entered meanwhile, and whether it keeps more than before.
+-- keys that entered meanwhile, and whether it keeps more than before: a
+-- new record, or a spender record that became a wallet transaction.
 rereadAt :: BlockSource -> Maybe Int -> (Wallet, [AddressKey], Bool) -> Int -> ExceptT String IO (Wallet, [AddressKey], Bool)
 rereadAt source current (wallet, entered, found) at = do
   let block = Seq.index wallet.tip at
@@ -363,7 +534,7 @@ rereadAt source current (wallet, entered, found) at = do
       let records = recordsOf block.entry checked kinds
           block' = block {kinds, records} :: TipBlock
           wallet'' = withTipIds wallet' {tip = Seq.update at block' wallet'.tip}
-      pure (wallet'', entered <> more, found || IntMap.size kinds > IntMap.size block.kinds)
+      pure (wallet'', entered <> more, found || kinds /= block.kinds)
 
 -- | Passes over a block until one keeps nothing new and moves no @u@,
 -- with no 'enterKeys' between them: the wallet with the window after its
@@ -469,7 +640,9 @@ forgetFolded hooks ids wallet
       hooks.point (WroteFile "recent-ids")
       pure wallet {recent}
 
--- | Runs the merges of the seen set that are due, each committed alone.
+-- | Runs the merges of the seen set that are due, each committed alone:
+-- the wallet that it gives reads a new snapshot of the seen set, and
+-- those before stay readable for the readers that hold them.
 mergeSeenSteps :: Hooks -> Wallet -> IO (Either String Wallet)
 mergeSeenSteps hooks wallet =
   mergeSeen wallet.store (hooks.point . StoreAt) >>= \case

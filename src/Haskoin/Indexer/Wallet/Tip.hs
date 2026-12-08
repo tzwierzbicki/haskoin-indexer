@@ -42,7 +42,8 @@
 -- 'effectsOf' finds by the whole id.
 --
 -- A kind only rises from pass to pass (none, spender record, wallet
--- transaction): the watched keys and the wallet transactions only grow.
+-- transaction, 'Haskoin.Indexer.Wallet.Record.higherKind'): the watched
+-- keys and the wallet transactions only grow.
 -- The caller runs passes until one changes no kind and moves no @u@: on
 -- Bitcoin a parent comes before its child in a block and the second pass
 -- finds nothing, on Bitcoin Cash a block is in the order of the ids, and
@@ -113,7 +114,7 @@ import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.Record (BlockScan (..), TxRecord (..))
 import Haskoin.Indexer.Scan.Tokens (marked)
 import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, firstRank, vectorWords, wordsKey)
-import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), recordTx)
+import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), higherKind, recordTx)
 import Haskoin.Indexer.Wallet.Rest.Block (BlockInput (..), BlockOutput (..), CheckedBlock (..), inputsOf, spentScript, txBytes, txCount)
 import Haskoin.Indexer.Wallet.Window (Window, isWatched, watchedOutput, watchedSpent)
 import Haskoin.Store.Data (Prev (..))
@@ -221,7 +222,7 @@ passBlock window tables block before = go 0 (Set.fromList [idBytes at | (at, Wal
                 | wallet = Just WalletTx
                 | any spendsWallet [p0 .. p1 - 1] = Just SpenderRecord
                 | otherwise = Nothing
-              kinds' = maybe kinds (\kind -> IntMap.insertWith max at kind kinds) found
+              kinds' = maybe kinds (\kind -> IntMap.insertWith higherKind at kind kinds) found
               own' = if IntMap.lookup at kinds' == Just WalletTx then Set.insert (idBytes at) own else own
            in go (at + 1) own' kinds'
 

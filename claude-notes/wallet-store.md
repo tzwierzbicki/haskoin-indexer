@@ -32,9 +32,18 @@ index".
   that took an unknown key for a whole one.
 - The spends of an unknown key are cut before the journal
   (`trimmedFor` in `Store`), or an undo gives its record outputs that
-  it never held.
+  it never held. A key left with no change must lose its entry: an
+  address record of no transaction is refused.
+- `IndexSpec` watches every address from the first block: no key enters
+  the window late, so it cannot see a kind that rises or an unknown key.
+  Write such chains by hand in `CasesSpec`.
+- A test of readers holds a wallet in `withReader` with an `MVar`, then
+  steps and gives the readers the new one (`CasesSpec`, "a wallet that a
+  reader holds"). A wallet never given to readers and read after a
+  commit reads closed descriptors.
 - The files of a commit change name at each one: compare them by kind
-  (`storeContents`), the seen set apart.
+  (`storeContents`), the seen set apart, and only the bytes that the
+  manifest counts: an undo leaves lines past them for older readers.
 - The bench `wallet-index` takes `MadeChain` from `test`: both folders
   are its `source-dirs`, and `other-modules` names the two modules.
 - An array kept for long and built by `old VS.++ VS.fromList xs` keeps

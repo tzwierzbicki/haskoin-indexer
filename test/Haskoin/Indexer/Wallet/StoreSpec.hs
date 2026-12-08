@@ -6,7 +6,8 @@
 -- each reads back as it was written.
 module Haskoin.Indexer.Wallet.StoreSpec (spec) where
 
-import Control.Monad (foldM)
+import Control.Concurrent.Async (forConcurrently)
+import Control.Monad (foldM, forM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Map.Strict qualified as Map
@@ -25,12 +26,14 @@ import Haskoin.Indexer.Wallet.MadeChain (keyOfName)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), decodeRecord, encodeRecord)
 import Haskoin.Indexer.Wallet.Rest.Block (checkBlock)
 import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
-import Haskoin.Indexer.Wallet.Store (allRecords, storeFolder, storeHeight)
+import Haskoin.Indexer.Wallet.Store (allRecords, entryAt, storeFolder, storeHeight)
 import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
 import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), nodeAddresses)
 import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..), decodeStoreManifest, emptyManifest, encodeStoreManifest)
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.WalletRun
+import Haskoin.Block.Common (headerHash)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Network.Constants (btcRegTest)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -57,6 +60,15 @@ spec = do
       mine `shouldBe` BS.concat (map placeless (linesOf whole))
     it "has the 241 blocks of the chain" $ \(_, wallet) ->
       storeHeight (walletStore wallet) `shouldBe` 240
+    it "gives each height the header of the node's block there, when 8 threads read at once" $ \(regtest, wallet) -> do
+      let hashes = Map.fromList [(node.height, blockHash node.hash) | node <- regtest.chain]
+          -- Each thread reads every height 20 times, from its own start
+          heightsOf n = [(n * 31 + i) `mod` 241 | i <- [0 .. 241 * 20 - 1]]
+          readAll n = forM (heightsOf n) $ \height -> do
+            entry <- entryAt (walletStore wallet) height >>= orFail
+            pure [height | Just (headerHash entry.header) /= Map.lookup height hashes]
+      wrong <- concat . concat <$> forConcurrently [0 .. 7 :: Int] readAll
+      take 5 wrong `shouldBe` []
 
   describe "records.dat" $ aroundAll withFoldedChain $ do
     it "reads each record back as it was written" $ \(_, wallet) -> do

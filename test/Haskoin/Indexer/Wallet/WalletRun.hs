@@ -40,6 +40,7 @@ import Data.Map.Strict qualified as Map
 import Data.Serialize (putWord32be, putWord64be, runPut)
 import Data.Vector qualified as V
 import Haskoin.Block.Common (BlockHash)
+import Haskoin.Indexer.Files.Blocks qualified as Blocks
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Wallet.Index
@@ -47,6 +48,7 @@ import Haskoin.Indexer.Wallet.MadeChain (keyOfName)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
 import Haskoin.Indexer.Wallet.Store (storeFiles, storeFolder, storeManifest)
+import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..))
 import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
@@ -113,12 +115,20 @@ orFail :: Either String a -> IO a
 orFail = either fail pure
 
 -- | The files of the store of a wallet, but its manifest and its seen
--- set, by kind (@txids@ for @txids-12.dat@), with their bytes: two
--- stores that hold the same blocks have the same.
+-- set, by kind (@txids@ for @txids-12.dat@), with the bytes that the
+-- manifest counts: two stores that hold the same blocks have the same.
+-- An undo leaves lines past the counts in the files that grow, for the
+-- readers of the wallet before it.
 storeContents :: Wallet -> IO [(String, ByteString)]
 storeContents wallet = do
   let store = walletStore wallet
-  mapM (\name -> (kindOf name,) <$> BS.readFile (storeFolder store </> name)) (drop 1 (storeFiles (storeManifest store)))
+      m = storeManifest store
+      counted name = case name of
+        "blocks.dat" -> BS.take (m.blocks * Blocks.entrySize)
+        "records.dat" -> BS.take m.recordsEnd
+        "records-keys.dat" -> BS.take m.keysEnd
+        _ -> id
+  mapM (\name -> (kindOf name,) . counted name <$> BS.readFile (storeFolder store </> name)) (drop 1 (storeFiles m))
   where
     kindOf name = takeWhile (\c -> c /= '-' || "records-keys" `isPrefixOf` name) name
 

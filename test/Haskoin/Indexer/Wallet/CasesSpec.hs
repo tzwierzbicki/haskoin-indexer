@@ -8,21 +8,26 @@
 -- the fold and of its undo, and a stop at each write.
 module Haskoin.Indexer.Wallet.CasesSpec (spec) where
 
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (async, mapConcurrently, poll, wait)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (Exception, throwIO, try)
 import Control.Monad (forM_, when)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
+import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Store (storeHeight)
 import Haskoin.Indexer.Wallet.View
 import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Indexer.Wallet.Window (WindowSettings (..), chainUsed)
 import Haskoin.Network.Constants (bchRegTest, btcRegTest)
 import Haskoin.Network.Data (Network)
-import Haskoin.Store.Data (Balance (..), BlockRef (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Data (Balance (..), BlockRef (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx, txHash)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -63,6 +68,97 @@ spec = do
       coins <- addressUnspent btcRegTest ran.wallet (named "w1") >>= orFail
       [(coin.block.height, coin.outpoint.index, coin.value) | coin <- coins] `shouldBe` [(8, 0, 5000000000)]
 
+  describe "a key that enters the window after a payment by a transaction that spends an output of a wallet transaction" $
+    aroundAll (ranOn paidBySpender) $ do
+      it "gives w5 the payment: one transaction, at height 2, position 1" $ \ran -> do
+        refs <- addressTxRefs ran.wallet (named "w5") >>= orFail
+        [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(2, 1)]
+      it "gives w5 its coin of 1999990000 satoshis" $ \ran -> do
+        coins <- addressUnspent btcRegTest ran.wallet (named "w5") >>= orFail
+        [(coin.block.height, coin.outpoint.index, coin.value) | coin <- coins] `shouldBe` [(2, 0, 1999990000)]
+
+  describe "a spend of the coin of an unknown address that has no record" $
+    it "folds the block of the spend like any other: the store holds the blocks up to height 11" $
+      withFolderOf [] $ \folder -> do
+        ran <- spentUnknown folder
+        storeHeight (walletStore ran.wallet) `shouldBe` 11
+
+  describe "keys that enter during the read again of the tip, paid before the block read again and spent in it" $
+    aroundAll (ranOn enteredDuringReread) $ do
+      it "gives w6 its payment at height 1 and its spend at height 2" $ \ran -> do
+        refs <- addressTxRefs ran.wallet (named "w6") >>= orFail
+        [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(2, 1), (1, 0)]
+      it "leaves w6 no coin" $ \ran ->
+        addressUnspent btcRegTest ran.wallet (named "w6") `shouldReturn` Right []
+
+  describe "a reader that still holds the wallet before a fold" $
+    it "gets the answer of that wallet after the fold: w0 has its coinbases of heights 4 and 0" $
+      withFolderOf [] $ \folder -> do
+        let made = madeChain kinds Map.empty genesisPrev 0 0 ([[cb 0 "w0"]] <> settled [1 .. 3] <> [[cb 4 "w0"]] <> settled [5 .. 8])
+            source = sourceOfMade made
+            settings = smallSettings kinds
+        wallet <- openedWallet settings folder [namedChain kinds "w"] quietHooks
+        -- Blocks 0 to 7: the first fold took blocks 0 to 2
+        upTo7 <- stepsOf quietHooks source wallet (map (Connect . (.checked)) (take 8 made))
+        -- Block 8: the tip layer holds blocks 3 to 8, and a fold is due
+        held <- connectBlock quietHooks source upTo7 (made !! 8).checked >>= orFail
+        readers <- newReaders id held
+        (refs, folded) <- withReader readers $ \reader -> do
+          (folded, _) <- foldTip quietHooks held >>= orFail
+          giveReaders readers folded
+          (,folded) <$> addressTxRefs reader (named "w0")
+        closeWallet folded
+        fmap (map (\ref -> (ref.block.height, ref.block.position))) refs `shouldBe` Right [(4, 0), (0, 0)]
+
+  describe "answers at once" $
+    it "gives threads that ask at once for the transactions of folded blocks the time of each block" $
+      withFolderOf [] $ \folder -> do
+        -- Each block of height h pays w0 with its coinbase; a made block
+        -- has the time 1700000000 + 1000 h
+        let made = madeChain kinds Map.empty genesisPrev 0 0 [[cb h "w0"] | h <- [0 .. 29]]
+        wallet <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+        done <- stepsOf quietHooks (sourceOfMade made) wallet (map (Connect . (.checked)) made)
+        -- Heights 0 to 26 are folded: the last fold, after block 29,
+        -- leaves blocks 27 to 29 in the tip layer
+        let asked = [(t * 7 + i) `mod` 27 | t <- [0 .. 15 :: Int], i <- [0 .. 99]]
+        answers <- mapConcurrently (\h -> fmap (fmap (\tx -> (tx.block, tx.timestamp))) <$> walletTransaction btcRegTest done (txHash (cb h "w0"))) asked
+        closeWallet done
+        let wrong = [(h, answer) | (h, answer) <- zip asked answers, answer /= Right (Just (BlockRef {height = fromIntegral h, position = 0}, 1700000000 + 1000 * fromIntegral h))]
+        take 3 wrong `shouldBe` []
+
+  describe "a transaction that spends from a wallet transaction, whose payee enters the window later" $ aroundAll (ranOn spenderThenWallet) $ do
+    -- t2 spends an output of t1 to x1, which no chain watches, and pays
+    -- w5, outside the window w0 to w3; then w3 is used and w5 enters
+    it "gives w5 the coin of t2: height 2, output 0, 20 coins less the fee of 10,000" $ \ran -> do
+      coins <- addressUnspent btcRegTest ran.wallet (named "w5") >>= orFail
+      [(coin.block.height, coin.outpoint.index, coin.value) | coin <- coins] `shouldBe` [(2, 0, 1999990000)]
+    it "gives w5 a balance of 1999990000 received and confirmed, in 1 transaction" $ \ran -> do
+      balance <- addressBalance ran.wallet (named "w5") >>= orFail
+      (balance.confirmed, balance.received, balance.txs, balance.utxo) `shouldBe` (1999990000, 1999990000, 1, 1)
+
+  describe "a key that enters the window in the second round of a block, paid before the first round's earliest block and spent after it" $ aroundAll (ranOn twoRounds) $ do
+    -- w2 is used at height 4: w3 to w5 enter, height 2 pays w5, w6 to
+    -- w8 enter, height 1 paid w8 and height 3 spends its coin
+    it "gives w8 the transaction that paid it and the one that spent it" $ \ran -> do
+      refs <- addressTxRefs ran.wallet (named "w8") >>= orFail
+      [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(3, 1), (1, 1)]
+    it "gives w8 a balance of 0, 4999990000 received in 2 transactions" $ \ran -> do
+      balance <- addressBalance ran.wallet (named "w8") >>= orFail
+      (balance.confirmed, balance.received, balance.txs, balance.utxo) `shouldBe` (0, 4999990000, 2, 0)
+    it "uses w8: the chain's used index is 8, reached by steps of 3 from -1" $ \ran ->
+      chainUsed (walletWindow ran.wallet) 0 `shouldBe` 8
+
+  describe "a coin of a key that a folded block paid before it entered the window, spent later" $ aroundAll (ranOn unknownCoinSpent) $ do
+    -- w4 is unknown; its coin comes from a wallet transaction of the
+    -- store, and a block of the tip layer spends it
+    it "folds the block of the spend: the store holds the 9 blocks 0 to 8" $ \ran ->
+      storeHeight (walletStore ran.wallet) `shouldBe` 8
+    it "keeps w4 unknown" $ \ran ->
+      Map.keys (walletUnknown ran.wallet) `shouldBe` [keyOfName (addressKinds btcRegTest) "w4"]
+    it "gives w0 its coinbase and the transaction that spends it" $ \ran -> do
+      refs <- addressTxRefs ran.wallet (named "w0") >>= orFail
+      [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(1, 1), (0, 0)]
+
   describe "a chain with every kind of write: folds, a key made unknown, a spender, a reorganisation below the fold" $ do
     aroundAll (ranOn everyWrite) $ do
       it "gives w3 the spend of the rival block: its coinbase of height 4, then the spend at height 6" $ \ran -> do
@@ -74,6 +170,39 @@ spec = do
       it "keeps every id of the branch that left in the left ids" $ \ran ->
         all (`elem` walletLeft ran.wallet) [txHash t4, txHash (coinbaseOf 7 0 "w2" 5000000000)] `shouldBe` True
     it "starts after a stop at any write as before or after the step, and ends with the same files" stopsAtEachWrite
+
+  describe "a wallet that a reader holds" $ do
+    -- w1 is paid at heights 1 and 3; the reader holds the wallet whose
+    -- store holds blocks 0 to 2, and the next fold folds block 3
+    it "keeps the answers of its moment after a fold and the publication of the wallet after it" $ withFolderOf [] $ \folder -> do
+      let made = madeChain kinds Map.empty genesisPrev 0 0 ([[cb 0 "w0"], [cb 1 "w1"], [cb 2 "x2"], [cb 3 "w1"]] <> settled [4 .. 8])
+      wallet <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+      older <- stepsOf quietHooks (sourceOfMade made) wallet [Connect one.checked | one <- take 6 made]
+      readers <- newReaders id older
+      refs <- withReader readers $ \held -> do
+        newer <- stepsOf quietHooks (sourceOfMade made) older [Connect one.checked | one <- drop 6 made]
+        giveReaders readers newer
+        addressTxRefs held (named "w1") >>= orFail
+      [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(3, 0), (1, 0)]
+    it "checks keys against the seen set of its moment after the merges of the seen set that the folds after it made due" $ withFolderOf [] $ \folder -> do
+      -- The store of the wallet held holds blocks 0 to 2, and its seen set
+      -- w0; the folds after it, up to block 17, add runs that a merge joins
+      let made = madeChain kinds Map.empty genesisPrev 0 0 ([[cb 0 "w0"]] <> settled [1 .. 20])
+      wallet <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+      older <- stepsOf quietHooks (sourceOfMade made) wallet [Connect one.checked | one <- take 6 made]
+      readers <- newReaders id older
+      seen <- withReader readers $ \held -> do
+        newer <- stepsOf quietHooks (sourceOfMade made) older [Connect one.checked | one <- drop 6 made]
+        giveReaders readers newer
+        seenAmong (walletSeen held) [keyOfName kinds "w0"]
+      seen `shouldBe` Right [keyOfName kinds "w0"]
+    aroundAll (ranOn heldThroughUndo) $ do
+      -- The coinbase of height 2 pays w0; the store holds blocks 0 to 2,
+      -- and 4 disconnects undo block 2
+      it "keeps the answers of its moment through an undo below the fold: the coinbase of w0 at height 2" $ \held ->
+        held.answer `shouldBe` Just BlockRef {height = 2, position = 0}
+      it "makes the publication of the wallet after the undo wait for it" $ \held ->
+        held.waited `shouldBe` True
 
   describe "folds" $ do
     modifyMaxSuccess (const 20) $
@@ -108,8 +237,9 @@ spec = do
 -- | A wallet that followed a case.
 newtype Ran = Ran {wallet :: Wallet}
 
--- | Runs an action with the wallet of a case, in a new folder.
-ranOn :: (FilePath -> IO Ran) -> (Ran -> IO ()) -> IO ()
+-- | Runs an action with what a case gives, the wallet that followed it
+-- for most, in a new folder.
+ranOn :: (FilePath -> IO a) -> (a -> IO ()) -> IO ()
 ranOn run action = withFolderOf [] $ \folder -> run folder >>= action
 
 -- | The wallet that followed blocks made from the first block.
@@ -170,6 +300,96 @@ reorganisingBranch = madeChain (addressKinds btcRegTest) Map.empty (reorganisedM
 -- then w1 is paid, and w4 enters.
 pastTheWindow :: FilePath -> IO Ran
 pastTheWindow folder = ranMade btcRegTest folder (smallSettings (addressKinds btcRegTest)) ([[cb 0 "w0"], [cb 1 "w4"]] <> settled [2 .. 7] <> [[cb 8 "w1"]] <> settled [9 .. 14])
+
+-- | t1 spends w0's coin to x1 and x2; t2 spends the output to x1 and
+-- pays w5, outside the window; then w3 is used, and w4 to w6 enter.
+spenderThenWallet :: FilePath -> IO Ran
+spenderThenWallet folder = ranMade btcRegTest folder (smallSettings (addressKinds btcRegTest)) blocks
+  where
+    t1 = spending [OutPoint (txHash (cb 0 "w0")) 0] [("x1", 2000000000), ("x2", 2999990000)]
+    t2 = spending [OutPoint (txHash t1) 0] [("w5", 1999990000)]
+    blocks = [[cb 0 "w0"], [cb 1 "x1", t1], [cb 2 "x2", t2], [cb 3 "w3"]] <> settled [4 .. 11]
+
+-- | Height 1 pays w8 and height 3 spends its coin; the coinbase of
+-- height 2 pays w5, and the coinbase of height 4 pays w2, in the first
+-- window w0 to w2.
+twoRounds :: FilePath -> IO Ran
+twoRounds folder = ranMade btcRegTest folder (smallSettings (addressKinds btcRegTest)) blocks
+  where
+    paid = spending [OutPoint (txHash (cb 0 "x0")) 0] [("w8", 4999990000)]
+    spend = spending [OutPoint (txHash paid) 0] [("x3", 4999980000)]
+    blocks = [[cb 0 "x0"], [cb 1 "x1", paid], [cb 2 "w5"], [cb 3 "x3", spend], [cb 4 "w2"]] <> settled [5 .. 11]
+
+-- | paid spends w0's coin and pays w4, outside the window w0 to w3; the
+-- block folds; w1 is used and w4 enters, unknown; then a block spends
+-- w4's coin, and folds.
+unknownCoinSpent :: FilePath -> IO Ran
+unknownCoinSpent folder = ranMade btcRegTest folder (smallSettings (addressKinds btcRegTest)) blocks
+  where
+    paid = spending [OutPoint (txHash (cb 0 "w0")) 0] [("x1", 1000000000), ("w4", 3999990000)]
+    spend = spending [OutPoint (txHash paid) 1] [("x8", 3999980000)]
+    blocks = [[cb 0 "w0"], [cb 1 "x1", paid]] <> settled [2 .. 5] <> [[cb 6 "w1"], [cb 7 "x7", spend]] <> settled [8 .. 11]
+
+-- | What a reader that held a wallet through an undo saw: the block of
+-- a transaction, and whether the publication after the undo was still
+-- waiting for the reader 0.1 s after it started.
+data Held = Held {answer :: Maybe BlockRef, waited :: Bool}
+
+-- | A reader holds the wallet whose store holds blocks 0 to 2; the
+-- follower disconnects 4 blocks, which undoes block 2, and publishes;
+-- then the reader asks for the coinbase of height 2.
+heldThroughUndo :: FilePath -> IO Held
+heldThroughUndo folder = do
+  let kinds = addressKinds btcRegTest
+      made = madeChain kinds Map.empty genesisPrev 0 0 ([[cb 0 "x0"], [cb 1 "x1"], [cb 2 "w0"]] <> settled [3 .. 5])
+  wallet <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+  older <- stepsOf quietHooks (sourceOfMade made) wallet [Connect one.checked | one <- made]
+  readers <- newReaders id older
+  holding <- newEmptyMVar
+  go <- newEmptyMVar
+  reader <- async . withReader readers $ \held -> do
+    putMVar holding ()
+    takeMVar go
+    walletTransaction btcRegTest held (txHash (cb 2 "w0")) >>= orFail
+  takeMVar holding
+  undone <- stepsOf quietHooks (sourceOfMade made) older (replicate 4 Disconnect)
+  publishing <- async (giveReaders readers undone)
+  threadDelay 100000
+  waited <- isNothing <$> poll publishing
+  putMVar go ()
+  answer <- fmap (\t -> t.block) <$> wait reader
+  wait publishing
+  closeWallet undone
+  pure Held {answer, waited}
+
+-- | w0 pays two strangers; one of them pays w5, past the window w0 to
+-- w3; then w2 is used, and w4 and w5 enter while that payment is in the
+-- tip layer.
+paidBySpender :: FilePath -> IO Ran
+paidBySpender folder = ranMade btcRegTest folder (smallSettings (addressKinds btcRegTest)) blocks
+  where
+    paid = spending [OutPoint (txHash (cb 0 "w0")) 0] [("x3", 2000000000), ("x4", 2999990000)]
+    blocks = [[cb 0 "w0"], [cb 1 "x1", paid], [cb 2 "x2", spending [OutPoint (txHash paid) 0] [("w5", 1999990000)]], [cb 3 "w2"]] <> settled [4 .. 11]
+
+-- | As 'pastTheWindow', but w4 is paid by a wallet transaction, which
+-- spends w0's coin: w4 is paid past the window, folded, then enters and
+-- is unknown; then a block spends w4's coin, and folds.
+spentUnknown :: FilePath -> IO Ran
+spentUnknown folder = ranMade btcRegTest folder (smallSettings (addressKinds btcRegTest)) blocks
+  where
+    paid = spending [OutPoint (txHash (cb 0 "w0")) 0] [("w4", 2000000000), ("x5", 2999990000)]
+    spend = spending [OutPoint (txHash paid) 0] [("x10", 1999990000)]
+    blocks = [[cb 0 "w0"], [cb 1 "x1", paid]] <> settled [2 .. 7] <> [[cb 8 "w1"], [cb 9 "x9", spend]] <> settled [10 .. 14]
+
+-- | The window is w0 to w3; w6 is paid at height 1; at height 2, w4 is
+-- paid and w6's coin pays w0; at height 3, w1 is used: w4 enters, the
+-- read again of height 2 finds its payment, a use that makes w5 to w7
+-- enter.
+enteredDuringReread :: FilePath -> IO Ran
+enteredDuringReread folder = ranMade btcRegTest folder (smallSettings (addressKinds btcRegTest)) blocks
+  where
+    spend = spending [OutPoint (txHash (cb 1 "w6")) 0] [("w0", 4999990000)]
+    blocks = [[cb 0 "w0"], [cb 1 "w6"], [cb 2 "w4", spend], [cb 3 "w1"]] <> settled [4 .. 11]
 
 -- | The payment of w3's coin to w4, which the reorganisation replaces.
 t4 :: Tx

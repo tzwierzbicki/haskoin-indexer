@@ -67,8 +67,30 @@
 -- Everything of a generation is in its folder: a new first sync makes
 -- its own, and links the files of the seen set of the live one into it
 -- ('Haskoin.Indexer.Wallet.Seen.Writer.linkInto'); it copies the lines
--- of @blocks.dat@ that it needs, since the live store cuts its own file
--- when it undoes a fold.
+-- of @blocks.dat@ that it needs, since the live store writes over the
+-- lines of the blocks that it undoes.
+--
+-- == Readers
+--
+-- The answers read a store from several threads while the follower
+-- folds and undoes (the readers in "Haskoin.Indexer.Wallet.Index"). Every
+-- read gives its place (@pread@), so threads share the descriptors. A
+-- store value stays readable, with the answers of its commit, until its
+-- last reader is done, as the open index of the whole index does:
+--
+-- * Each commit opens the files whose name has a number anew, and a
+--   snapshot of the seen set ('storeSnapshot'): a __generation__ of the
+--   store, which counts its readers ('holdStore', 'letGoStore'). The
+--   commit after it does not close them, and deletes the files, which
+--   the system keeps while they are open. They close when a newer
+--   generation is shown to the readers and the last reader of theirs is
+--   done ('retireOlder'); a generation that no reader was shown closes
+--   at the next commit. A merge of the seen set is a commit too.
+-- * @blocks.dat@ and the file of records grow at each fold, past what
+--   older generations read. An undo cuts neither: its manifest counts
+--   less, a start cuts the rest, and the next fold writes over it. That
+--   fold must not run while a reader holds a generation from before the
+--   undo: 'retireOlder' waits for those readers.
 --
 -- == Memory
 --
@@ -92,6 +114,13 @@ module Haskoin.Indexer.Wallet.Store
     storeJournal,
     storeFiles,
 
+    -- * Readers
+    storeSnapshot,
+    holdStore,
+    letGoStore,
+    showStore,
+    retireOlder,
+
     -- * Reads
     entryAt,
     heightOfNumber,
@@ -112,11 +141,13 @@ module Haskoin.Indexer.Wallet.Store
   )
 where
 
+import Control.Concurrent.STM (STM, TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (bracket)
-import Control.Monad (forM_, when)
+import Control.Monad (forM, forM_, unless, when)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Short qualified as SBS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.List (sort, sortOn)
@@ -129,7 +160,7 @@ import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Foreign.Ptr (castPtr)
-import Haskoin.Indexer.Build.Drive (readAt, removeIfThere, syncFile, writeAt, writeDurably)
+import Haskoin.Indexer.Build.Drive (removeIfThere, syncFile, writeAt, writeDurably)
 import Haskoin.Indexer.Files.Address.Fold (Changes (..), changedData)
 import Haskoin.Indexer.Files.Address.Lookup (Found (..), findAddress)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Start (..))
@@ -145,6 +176,7 @@ import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, emptyTable, insert
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), numberBytes)
 import Haskoin.Indexer.Wallet.Record qualified as Record
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
+import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot)
 import Haskoin.Indexer.Wallet.Seen.State (defaultPolicy)
 import Haskoin.Indexer.Wallet.Seen.Writer (Change (..), SeenPoint, Writer, applyChange, openWriter, piecesOf, writeFold, writeStep)
 import Haskoin.Indexer.Wallet.Store.Manifest
@@ -164,6 +196,23 @@ data Sorted = Sorted
     fd :: !Fd
   }
 
+-- | The files of one commit of a store that its answers read, and their
+-- readers: see the readers in the head of the module.
+data Generation = Generation
+  { -- | rising with each commit that opens files
+    number :: !Int,
+    -- | the undos of the open store before this generation
+    undos :: !Int,
+    users :: !(TVar Int),
+    -- | whether a reader was given a wallet of this generation
+    shown :: !(TVar Bool),
+    -- | replaced by a newer generation that readers are shown
+    retired :: !(TVar Bool),
+    -- | the seen set of the commit
+    snapshot :: !Snapshot,
+    close :: IO ()
+  }
+
 -- | An open wallet store: see the head of the module.
 data Store = Store
   { folder :: !FilePath,
@@ -180,7 +229,10 @@ data Store = Store
     addresses :: !Sorted,
     journal :: ![JournalEntry],
     walletIds :: !KeyTable,
-    seen :: !Writer
+    seen :: !Writer,
+    generation :: !Generation,
+    -- | the generations of the open store whose files are open, by number
+    generations :: !(TVar (IntMap Generation))
   }
 
 -- | The folder of a store.
@@ -275,7 +327,8 @@ openManifest folder m = do
               blocksFd <- openFd (folder </> "blocks.dat") ReadWrite defaultFileFlags
               recordsFd <- openFd (folder </> "records.dat") ReadWrite defaultFileFlags
               keysBytes <- BS.readFile (folder </> "records-keys.dat")
-              result <- buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen
+              generations <- newTVarIO IntMap.empty
+              result <- buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen generations 0 0
               case result of
                 Left why -> closeFd blocksFd >> closeFd recordsFd >> pure (Left why)
                 Right store -> pure (Right store)
@@ -283,9 +336,11 @@ openManifest folder m = do
     isPrefix prefix name = take (length prefix) name == prefix
     isSuffix suffix name = reverse (take (length suffix) (reverse name)) == suffix
 
--- | The store of an opened manifest, from its files.
-buildStore :: FilePath -> StoreManifest -> VU.Vector Word32 -> Maybe BlockEntry -> Fd -> Fd -> ByteString -> Writer -> IO (Either String Store)
-buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen = do
+-- | The store of an opened manifest, from its files: a new generation,
+-- with its number and the undos before it, among the generations of the
+-- open store.
+buildStore :: FilePath -> StoreManifest -> VU.Vector Word32 -> Maybe BlockEntry -> Fd -> Fd -> ByteString -> Writer -> TVar (IntMap Generation) -> Int -> Int -> IO (Either String Store)
+buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen generations number undos = do
   journalBytes <- BS.readFile (folder </> numberedName "journal" m.journalFile)
   txidsBytes <- BS.readFile (folder </> numberedName "txids" m.txidsFile)
   spendersBytes <- BS.readFile (folder </> numberedName "spenders" m.spendersFile)
@@ -307,6 +362,9 @@ buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen = do
           txids <- openSorted (folder </> numberedName "txids" m.txidsFile) txidKeys
           spenders <- openSorted (folder </> numberedName "spenders" m.spendersFile) spenderKeys
           addresses <- openSorted (folder </> numberedName "addresses" m.addressesFile) addressKeys
+          snapshot <- openSnapshot seen
+          generation <- Generation number undos <$> newTVarIO 0 <*> newTVarIO False <*> newTVarIO False <*> pure snapshot <*> pure (mapM_ closeFd [txids.fd, spenders.fd, addresses.fd] >> closeSnapshot snapshot)
+          atomically (modifyTVar' generations (IntMap.insert number generation))
           pure . Right $
             Store
               { folder,
@@ -321,7 +379,9 @@ buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen = do
                 addresses,
                 journal,
                 walletIds = walletIdsOf txidsBytes,
-                seen
+                seen,
+                generation,
+                generations
               }
 
 -- | Opens a sorted file of a store with its table.
@@ -342,9 +402,60 @@ addressTable bytes = do
 walletIdsOf :: ByteString -> KeyTable
 walletIdsOf bytes = insertKeys emptyTable [bytesWords bytes (n * txidSize) | n <- [0 .. BS.length bytes `div` txidSize - 1], BS.index bytes (n * txidSize + 40) == 0]
 
--- | Closes the files of a store. No read may run on it after.
+-- | Closes the files of a store, of every generation. No read may run on
+-- it after.
 closeStore :: Store -> IO ()
-closeStore store = mapM_ closeFd [store.blocksFd, store.recordsFd, store.txids.fd, store.spenders.fd, store.addresses.fd]
+closeStore store = do
+  open <- atomically (readTVar store.generations <* writeTVar store.generations IntMap.empty)
+  mapM_ (\g -> g.close) open
+  mapM_ closeFd [store.blocksFd, store.recordsFd]
+
+-- | The seen set of the commit of a store, open as long as the store is
+-- readable: for the keys that the store does not watch.
+storeSnapshot :: Store -> Snapshot
+storeSnapshot store = store.generation.snapshot
+
+-- | Counts a reader of a store, which may read it until 'letGoStore'.
+holdStore :: Store -> STM ()
+holdStore store = modifyTVar' store.generation.users (+ 1)
+
+-- | Ends a reader of a store: the files of its generation close when it
+-- was the last and a newer generation was shown.
+letGoStore :: Store -> IO ()
+letGoStore store = do
+  let g = store.generation
+  closing <- atomically $ do
+    modifyTVar' g.users (subtract 1)
+    (&&) . (== 0) <$> readTVar g.users <*> readTVar g.retired
+  when closing (closeGeneration store g)
+
+-- | Notes that readers may be given a store: its files then stay open
+-- after the next commit, until 'retireOlder' and their last reader.
+showStore :: Store -> STM ()
+showStore store = writeTVar store.generation.shown True
+
+-- | Retires every generation older than the one of a store, once readers
+-- are shown this one: each closes when its last reader is done. Then
+-- waits until no reader holds a generation from before an undo of this
+-- store: the next fold writes over lines that those read.
+retireOlder :: Store -> IO ()
+retireOlder store = do
+  let now = store.generation
+  closing <- atomically $ do
+    older <- filter (\g -> g.number < now.number) . IntMap.elems <$> readTVar store.generations
+    fmap catMaybes . forM older $ \g -> do
+      already <- readTVar g.retired
+      writeTVar g.retired True
+      idle <- (== 0) <$> readTVar g.users
+      pure (if idle && not already then Just g else Nothing)
+  mapM_ (closeGeneration store) closing
+  atomically $ do
+    open <- IntMap.elems <$> readTVar store.generations
+    check (all (\g -> g.number >= now.number || g.undos == now.undos) open)
+
+-- | Closes the files of a generation, which leaves the open ones.
+closeGeneration :: Store -> Generation -> IO ()
+closeGeneration store g = atomically (modifyTVar' store.generations (IntMap.delete g.number)) >> g.close
 
 -- | Cuts a file to a size, if it is longer, and has it written to the
 -- drive.
@@ -355,15 +466,16 @@ cutTo path size = do
     now <- fromIntegral . fileSize <$> getFileStatus path
     when (now > size) (setFileSize path (fromIntegral size) >> syncFile path)
 
--- | The line of @blocks.dat@ of a folded height.
+-- | The line of @blocks.dat@ of a folded height. The answers read it
+-- from several threads on one descriptor, so the read gives its place
+-- ('positionedFile', @pread@): a seek then a read would let another
+-- thread move the place between the two.
 entryAt :: Store -> Int -> IO (Either String BlockEntry)
 entryAt store height
   | height < 0 || height >= store.manifest.blocks = pure (Left ("the wallet store has no block at height " <> show height))
-  | otherwise = decodeEntry <$> readBytes "blocks.dat" store.blocksFd (height * Blocks.entrySize) Blocks.entrySize
-
--- | Reads bytes at a place of a file, which must hold them.
-readBytes :: FilePath -> Fd -> Int -> Int -> IO ByteString
-readBytes name fd at size = BI.create size (\p -> readAt name fd at p size)
+  | otherwise = decodeEntry <$> blocksFile.range (height * Blocks.entrySize) Blocks.entrySize
+  where
+    blocksFile = positionedFile "blocks.dat" (store.manifest.blocks * Blocks.entrySize) store.blocksFd
 
 -- | The height of the folded block of a transaction number: 'Nothing'
 -- past the folded blocks.
@@ -505,12 +617,11 @@ txidLine record = encode record.txid <> numberBytes record.number <> numberBytes
 
 -- | The points of a write of the store, which a test stops at to play a
 -- crash there: a file written or appended to, and on the drive; the
--- commit of the manifest; a file cut to the counts of the manifest; a
--- file of a commit before deleted; and the points of the seen set.
+-- commit of the manifest; a file of a commit before deleted; and the
+-- points of the seen set.
 data StorePoint
   = Wrote !FilePath
   | Committed
-  | Cut !FilePath
   | Dropped !FilePath
   | SeenAt !SeenPoint
   deriving (Eq, Show)
@@ -560,7 +671,10 @@ foldBlocks store unknown journalAbove given hook
 -- | The blocks of a fold, with the spends of each unknown key cut to the
 -- outputs that its record holds, or that the fold pays it: an unknown key
 -- was paid before it entered the window, and its record lacks those
--- outputs. The journal then undoes exactly what the fold did.
+-- outputs. The journal then undoes exactly what the fold did. A key left
+-- with no change loses its entry: an unknown key that has no record, and
+-- whose outputs from before it entered are all that a block spends, gets
+-- no record (an address record holds one transaction at least).
 trimmedFor :: Store -> Set AddressKey -> [FoldBlock] -> IO (Either String [FoldBlock])
 trimmedFor store unknown blocks = do
   let keys = Set.toList (Set.intersection unknown (Set.fromList [c.key | b <- blocks, c <- b.changes, not (null c.spent)]))
@@ -572,7 +686,8 @@ trimmedFor store unknown blocks = do
         trim c
           | Map.member c.key held = Changes {key = c.key, funded = c.funded, spent = [s | s@(o, _) <- c.spent, Set.member (o.tx, o.position) (points c.key)]}
           | otherwise = c
-    pure [FoldBlock {height = b.height, entry = b.entry, records = b.records, changes = map trim b.changes, spendings = b.spendings, outputKeys = b.outputKeys} | b <- blocks]
+        changed c = not (null c.funded && null c.spent)
+    pure [FoldBlock {height = b.height, entry = b.entry, records = b.records, changes = filter changed (map trim b.changes), spendings = b.spendings, outputKeys = b.outputKeys} | b <- blocks]
 
 -- | 'foldBlocks' after 'trimmedFor'.
 foldTrimmed :: Store -> Int -> [FoldBlock] -> (StorePoint -> IO ()) -> IO (Either String Store)
@@ -644,7 +759,7 @@ foldTrimmed store journalAbove blocks hook = do
                       seen <- applyChange store.seen change (hook . SeenAt)
                       -- concat makes an array of the exact size; ++ with a
                       -- list fuses into one grown by doubling
-                      reopened store m' seen (VU.concat [store.firstTxs, VU.fromList [b.entry.firstTx | b <- blocks]]) (Just (last blocks).entry)
+                      reopened store m' seen (VU.concat [store.firstTxs, VU.fromList [b.entry.firstTx | b <- blocks]]) (Just (last blocks).entry) store.generation.undos
   where
     keyBytes (AddressKey short) = SBS.fromShort short
 
@@ -673,14 +788,16 @@ commitManifest store m' hook = do
   forM_ [name | name <- storeFiles store.manifest, name `notElem` storeFiles m'] $ \name ->
     removeIfThere (store.folder </> name) >> hook (Dropped name)
 
--- | The store after a commit, with the first numbers of its blocks and
--- its last line: the new sorted files opened, those of the commit before
--- closed.
-reopened :: Store -> StoreManifest -> Writer -> VU.Vector Word32 -> Maybe BlockEntry -> IO (Either String Store)
-reopened store m' seen firstTxs lastEntry = do
-  mapM_ closeFd [store.txids.fd, store.spenders.fd, store.addresses.fd]
+-- | The store after a commit, with the first numbers of its blocks, its
+-- last line and the count of its undos: the new sorted files opened, a
+-- new generation. Those of the commit before stay open if a reader was
+-- shown them ('retireOlder' closes them), and close now if not.
+reopened :: Store -> StoreManifest -> Writer -> VU.Vector Word32 -> Maybe BlockEntry -> Int -> IO (Either String Store)
+reopened store m' seen firstTxs lastEntry undos = do
+  shown <- readTVarIO store.generation.shown
+  unless shown (closeGeneration store store.generation)
   keysBytes <- BS.readFile (store.folder </> "records-keys.dat")
-  buildStore store.folder m' firstTxs lastEntry store.blocksFd store.recordsFd (BS.take m'.keysEnd keysBytes) seen
+  buildStore store.folder m' firstTxs lastEntry store.blocksFd store.recordsFd (BS.take m'.keysEnd keysBytes) seen store.generations (store.generation.number + 1) undos
 
 -- | Undoes the last folded block of a store with its journal: its
 -- records, ids and spenders leave the files, each address record that it
@@ -690,8 +807,10 @@ reopened store m' seen firstTxs lastEntry = do
 -- must be in the left ids before (see "Haskoin.Indexer.Wallet.Index").
 --
 -- The writes: the new files of ids, spenders, addresses and journal, the
--- manifest, then the cuts of @blocks.dat@ and of the file of records and
--- its table, and the deletion of the files of the commit before.
+-- manifest, then the deletion of the files of the commit before. The
+-- lines of @blocks.dat@ and of the file of records past the counts of the
+-- manifest stay, for the readers of the store before (see the readers in
+-- the head of the module).
 undoLastBlock :: Store -> (StorePoint -> IO ()) -> IO (Either String Store)
 undoLastBlock store hook = case (reverse store.journal, store.lastEntry) of
   (entry : _, Just line) | entry.height == storeHeight store -> do
@@ -739,15 +858,15 @@ undoLastBlock store hook = case (reverse store.journal, store.lastEntry) of
                 StoreManifest
         writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
         hook Committed
-        forM_ [("blocks.dat", m'.blocks * Blocks.entrySize), ("records.dat", m'.recordsEnd), ("records-keys.dat", m'.keysEnd)] $ \(name, size) ->
-          cutTo (store.folder </> name) size >> hook (Cut name)
         forM_ [name | name <- storeFiles m, name `notElem` storeFiles m'] $ \name -> removeIfThere (store.folder </> name) >> hook (Dropped name)
         lastEntry <- if m'.blocks == 0 then pure (Right Nothing) else fmap Just <$> entryAt store {manifest = m'} (m'.blocks - 1)
-        either (pure . Left) (reopened store m' store.seen (VU.take m'.blocks store.firstTxs)) lastEntry
+        either (pure . Left) (\line' -> reopened store m' store.seen (VU.take m'.blocks store.firstTxs) line' (store.generation.undos + 1)) lastEntry
   _ -> pure (Left "the journal of the wallet store has no entry for its last folded block")
 
 -- | Runs the next step of a merge of the seen set of a store that is
--- due, and commits it: 'Nothing' when none is due.
+-- due, and commits it: 'Nothing' when none is due. The store after it is
+-- a new generation, whose snapshot holds the merged runs: the runs that
+-- the merge deletes stay open for the readers of the store before.
 mergeSeen :: Store -> (StorePoint -> IO ()) -> IO (Either String (Maybe Store))
 mergeSeen store hook =
   writeStep store.seen (hook . SeenAt) >>= \case
@@ -758,4 +877,5 @@ mergeSeen store hook =
       writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
       hook Committed
       seen <- applyChange store.seen change (hook . SeenAt)
-      pure (Right (Just store {manifest = m', seen}))
+      -- A new generation, whose snapshot holds the merged runs
+      fmap Just <$> reopened store m' seen store.firstTxs store.lastEntry store.generation.undos

@@ -6229,7 +6229,9 @@ output that an input spends, has a watched key: the REST interface
 gives the spent outputs, so a spend is known by its key. It is a
 _spender record_ when it spends an output of a wallet transaction and
 is not one: the answer of a wallet transaction gives the spender of
-each of its outputs. A spender record's own outputs are not followed.
+each of its outputs. A spender record's own outputs are not followed,
+until a key that it pays enters the window: the block is read again, and
+the spender record becomes a wallet transaction.
 
 A block is read in passes until a pass keeps nothing new and moves no
 `u`: a child before its parent, which Bitcoin Cash allows, is kept at
@@ -6238,7 +6240,9 @@ next pass: every block of the layer from the earliest whose key sets
 hold one of them is read again, in passes, through the node; then the
 caller's pass over its mempool; then the keys that the seen set holds
 become unknown. Uses that these find make more keys enter: one more
-round for them.
+round for them. What the blocks read again change for each address is
+computed after the last round: a key of a later round may have been paid
+before the earliest block of the first, and spent after it.
 
 The tip layer folds when it holds 244 blocks: the oldest 144 go to the
 store, and 100 stay, as in the whole index.
@@ -6313,6 +6317,24 @@ sorted files, its journal, the first 12 bytes of the id of each of its
 wallet transactions in a key table, and the tables of the seen set. The
 lines of `blocks.dat` are read when asked.
 
+**Readers.** The answers read the wallet from many threads while the
+follower folds, undoes and merges the seen set, so a wallet that the
+follower published keeps the answers of its moment until its last
+reader is done, as the open index of the whole index does. Every read
+of the store gives its place (`pread`), and threads share its
+descriptors. Each commit opens the files with a number anew, and a
+snapshot of the seen set, and counts their readers; the commit after it
+deletes the files, and they close when a newer wallet is published and
+their last reader is done. `blocks.dat` and `records.dat` only grow
+under the readers: an undo does not cut them, its manifest counts less,
+a start cuts the rest, and the next fold writes over it. That fold waits
+until no reader holds a wallet from before the undo: the publication
+after an undo returns only then. One variable holds what the answers
+read at one moment, the wallet with the mempool and the state of the
+follower, and the readers' counts are those of the store. The head of
+`Haskoin.Indexer.Wallet.Index` gives the contract for the follower and
+the routes.
+
 #### The fold and the journal
 
 A fold takes the 144 oldest blocks of the tip layer. It appends their
@@ -6322,7 +6344,8 @@ of all their outputs to the seen set, then writes the manifest that
 names all of it: its rename commits the fold. The files of the commit
 before are deleted after. The changes of an unknown key lose the spends
 of outputs that its record does not hold, so that the journal undoes
-exactly what the fold did.
+exactly what the fold did; an unknown key with no record whose spends
+are all such outputs gets no record.
 
 The journal holds, for each folded block that may still be undone, its
 height, where `records.dat` and its table ended before its records,
@@ -6338,7 +6361,9 @@ node.
 
 When the node disconnects a block, its ids go to `left-ids`, then it
 leaves: from the tip layer, or, when the layer is empty, from the store,
-by its journal entry, committed as a fold. The seen set keeps its keys.
+by its journal entry, committed as a fold, that leaves its lines in
+`blocks.dat` and `records.dat` past the counts of the manifest
+("Readers"). The seen set keeps its keys.
 A disconnect below the journal is refused: the caller answers it with a
 new first sync.
 
@@ -6373,7 +6398,9 @@ each watched address at every height of the main chain, against the
 history that the node's own description of the chain gives, and the
 answers at the last block against the whole index. A spender record
 differs in one way: its outputs have no spender, as the wallet does not
-follow them.
+follow them. Its fixtures watch every address from the first block, so
+no key enters the window after a block paid it: the spec of the cases
+has such chains, made by hand.
 
 #### Measured
 
