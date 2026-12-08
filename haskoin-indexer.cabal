@@ -405,6 +405,7 @@ test-suite spec
       Haskoin.Indexer.Kernel.SpendSpec
       Haskoin.Indexer.Layers.MempoolSpec
       Haskoin.Indexer.Layers.OutputsSpec
+      Haskoin.Indexer.LogSpec
       Haskoin.Indexer.Managed.AnswerSpec
       Haskoin.Indexer.Managed.ArchiveSpec
       Haskoin.Indexer.Managed.ChoiceSpec

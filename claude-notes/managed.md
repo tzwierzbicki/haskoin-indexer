@@ -15,10 +15,13 @@ tried are in `architecture.md`, "The node that the indexer runs".
   `stopNodeIn` of `test/Haskoin/Indexer/Programs.hs`. With `--bitcoind` of
   `fake-node.sh` it waits for an RPC that never answers, its locks held,
   until SIGTERM: `withRunning` of `FolderLockSpec`.
-- Its standard output in a pipe: `startPiped`, whose read end is
-  close-on-exec. With `createPipe` of `System.Process` the program holds a
-  copy of the read end, and the pipe never breaks: the spec passed on the
-  code it was to catch.
+- Its outputs in pipes, the standard error broken or full: `withPiped`
+  and `Errors`, whose read ends are close-on-exec. With `createPipe` of
+  `System.Process` the program holds a copy of the read end, and the pipe
+  never breaks: the spec passed on the code it was to catch.
+- The program beside a node of the user's: `withUserNode`, `mine`,
+  `bestServed`. A failure of its follower: 102 blocks before the start,
+  then `invalidateblock` of block 1, under the settled blocks (`LogSpec`).
 - A program that ends at once still runs at the first look of
   `withManagedNode`: a case on such a program gives the readiness
   `Silent`, as a dead RPC does, never `Ready`.
@@ -66,7 +69,8 @@ tried are in `architecture.md`, "The node that the indexer runs".
 - The pid of a program started with `setsid`: `pgrep -x haskoin-indexer
   -a | grep DIR`.
 - A full pipe whose reader sleeps, in Python: `fcntl(write_end, 1031,
-  4096)` (F_SETPIPE_SZ), then write to it non-blocking until it refuses.
+  4096)` (F_SETPIPE_SZ), then write to it non-blocking until it refuses
+  (`fill` of `Programs` in a spec).
 - A regtest node killed with SIGKILL loses the blocks that it had not
   written: `Blocks 1 to 120 left the chain.` after its restart is right.
 - The node of the whole index before and after a change of the start:
@@ -90,6 +94,10 @@ tried are in `architecture.md`, "The node that the indexer runs".
 - A write to a standard output whose reader has ended throws: GHC
   ignores SIGPIPE. Its top handler then ends the program with the code 0
   and no message (GHC issue 2699); the thread of a signal writes the error.
+  So every line of `Main` goes through `say`, `warn` or `logLine`, never
+  `putStrLn`, and a callback given to the library writes through them.
+- A line that `timeout` gives up on a full pipe: on regtest, a line of the
+  log was lost, lines of a stop came out later; the exit waited for the reader.
 - A node's `SigIgn` of 0x1000 is SIGPIPE, which `bitcoind` ignores
   itself: the start resets every signal (`cat /proc/self/status` shows 0).
 - A wait in the release of a `bracket` can be interrupted: a second

@@ -83,23 +83,28 @@
 -- seconds to end, and the follower stops where it is, in a fold too, and
 -- closes the index. The next start undoes what a fold that stopped left.
 --
--- A stop never waits for its lines ('stopLine'). On a standard output
+-- __Its lines.__ No line of the program ever stops what the program does
+-- ('written'): a line that its output refuses is lost, and one that its
+-- output does not take within a second is given up. The lines of the
+-- start, the build, the download and the stop go to the standard output
+-- ('say'), the warnings and the message of a failure to the standard
+-- error ('warn', 'failWith'), and what happens while the indexer serves
+-- to the log, on the standard error too ('logLine'). So on an output
 -- whose reader has ended, as after @| tee@ that the same Ctrl-C stopped,
--- a line fails: the stop goes on, its node included, and the program
--- ends with the code 0, as GHC ends a program on such an output. The
--- line "Stopping." fails in the thread of the signal, whose error GHC
--- writes on the standard error. On an output that
--- nothing reads, as a full pipe whose reader sleeps, a line is given up
--- after a second, and waits in the buffer of the output: the stop goes
--- on, and only the end of the process waits for the reader. The message
--- of a failure that ends the program is given up the same way
--- ('failWith'), so that the node stops then too.
+-- the stop goes on, its node included, prints no error, and the program
+-- ends with the code 0. With a log that nobody reads, the indexer follows
+-- its node, starts it again when it ends, and answers the requests that
+-- write a line; a failure of the follower still stops the server, with
+-- the code 1. On an output that a reader does not read, as a full pipe,
+-- a line is given up after a second, and the end of the process waits
+-- for the reader, after the node has stopped.
 module Main (main) where
 
-import Control.Concurrent (MVar, forkOnWithUnmask, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, threadDelay, throwTo, withMVar)
+import Control.Concurrent (MVar, forkOnWithUnmask, modifyMVar_, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, threadDelay, throwTo)
 import Control.Concurrent.Async (withAsync)
-import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, finally, fromException, throwIO, try)
+import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, fromException, throwIO, try)
 import Control.Monad (forM, forever, join, unless, void, when, (>=>))
+import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isJust)
 import Data.String (fromString)
@@ -166,6 +171,9 @@ import System.Timeout (timeout)
 main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
+  -- A line of the log in one write, which a full pipe takes whole or not
+  -- at all ('logLine'): unbuffered, it is written a character at a time
+  hSetBuffering stderr LineBuffering
   options <- readOptions
   home <- getHomeDirectory
   choice <- either failWith pure (nodeChoice options)
@@ -176,7 +184,7 @@ main = do
   -- Before the node is chosen: the node of the whole index keeps every
   -- block
   wholeIndexOnly options index
-  logLock <- newMVar ()
+  logs <- newLog
   -- A signal stops the build where it is, and the server when it serves.
   -- What it does changes once the server runs. Only the first signal
   -- counts: a second one finds a program that stops already, which waits
@@ -189,29 +197,29 @@ main = do
     TheirNode folder -> do
       rpcAddress <- either failWith pure (rpcAddressOf options)
       rpc <- newRpc rpcAddress (cookiePath options.network folder)
-      run options logLock home folder index rpc rpcAddress RunByUser onSignal
-    OwnNode -> ownNode options logLock home index onSignal
+      run options logs home folder index rpc rpcAddress RunByUser onSignal
+    OwnNode -> ownNode options logs home index onSignal
   case stopped of
-    Left UserInterrupt -> stopLine "Stopped."
+    Left UserInterrupt -> say "Stopped."
     Left other -> throwIO other
-    Right () -> stopLine "Stopped."
+    Right () -> say "Stopped."
 
 -- | Builds the index if it is not there, then serves it, beside a node
 -- that runs: the home folder, the data folder of the node, its RPC, where
 -- the RPC is and who runs the node. Returns when a signal stopped the
 -- server.
-run :: Options -> MVar () -> FilePath -> FilePath -> FilePath -> Rpc -> RpcAddress -> RunBy -> (IO () -> IO ()) -> IO ()
-run options logLock home folder index rpc rpcAddress runBy onSignal = do
+run :: Options -> Log -> FilePath -> FilePath -> FilePath -> Rpc -> RpcAddress -> RunBy -> (IO () -> IO ()) -> IO ()
+run options logs home folder index rpc rpcAddress runBy onSignal = do
   let node = blocksPath options.network folder
       described = describeRpcAddress rpcAddress
   started <- startVersion options.network described rpc
   build options home node index
-  serve options logLock node index (Linking rpc described started runBy) onSignal
+  serve options logs node index (Linking rpc described started runBy) onSignal
 
 -- | Runs a node of the indexer, and the indexer beside it: see the head
 -- of the module.
-ownNode :: Options -> MVar () -> FilePath -> FilePath -> (IO () -> IO ()) -> IO ()
-ownNode options logLock home index onSignal = do
+ownNode :: Options -> Log -> FilePath -> FilePath -> (IO () -> IO ()) -> IO ()
+ownNode options logs home index onSignal = do
   -- One spelling of the path, from the root, with no link: bitcoind
   -- needs a path from the root, and the indexer finds its node again by
   -- this path among the arguments of the process
@@ -243,24 +251,24 @@ ownNode options logLock home index onSignal = do
   when first $ do
     drives <- drivesOf folder index
     mapM_ failWith (shortOf network folder index drives)
-  mapM_ putStrLn passed
+  mapM_ say passed
   program <- bitcoindFor network download kept chosen
   let settings ports = NodeSettings {binary = program, folder, network, ports}
   -- Before the node is found or started
   _ <- maybe (holdLock home NodeFolder folder) pure early
-  ran <- withLinkedNode readiness settings (withManagedNode (tellNode logLock) folder) $ \node -> do
+  ran <- withLinkedNode readiness settings (withManagedNode (tellNode logs) folder) $ \node -> do
     built <- doesFileExist (manifestPath index)
     unless built $ do
       -- The first line of the wait says what the wait is
       first' <- newIORef True
       let tell line = do
             new <- readIORef first'
-            when new (writeIORef first' False >> putStrLn "The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.")
-            putStrLn line
+            when new (writeIORef first' False >> say "The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.")
+            say line
       -- The node stops before the program ends, as on any failure here
       (waited, state) <- maybe (failWith expiredAtFirstStart) pure =<< awaitChain network node.rpc tell
-      when waited (putStrLn ("The node has the chain: blocks 0 to " <> show state.blocks <> "."))
-    run options logLock home folder index node.rpc (Rpc.rpcAddress node.rpc) RunByIndexer onSignal
+      when waited (say ("The node has the chain: blocks 0 to " <> show state.blocks <> "."))
+    run options logs home folder index node.rpc (Rpc.rpcAddress node.rpc) RunByIndexer onSignal
   either (failWith . describeStartFailure) pure ran
 
 -- | The folder of the indexer in the home folder, given the home folder:
@@ -276,7 +284,7 @@ holdLock :: FilePath -> Guarded -> FilePath -> IO Locked
 holdLock home guarded folder =
   lockFolder (indexerHome home </> "locks") guarded folder >>= \case
     Left why -> failWith (describeLockRefusal guarded folder why)
-    Right locked -> locked <$ mapM_ (hPutStrLn stderr . describeAlone folder) (aloneOf locked)
+    Right locked -> locked <$ mapM_ (warn . describeAlone folder) (aloneOf locked)
 
 -- | Ends the program unless the folder of the index is one of the whole
 -- index, or none yet: the program has no option of wallet mode yet
@@ -289,14 +297,12 @@ wholeIndexOnly options index = do
 -- | Writes the line of an event of the node: on the standard output for
 -- what a start and a stop do, and in the log for what happens to the
 -- node while the indexer serves.
-tellNode :: MVar () -> NodeEvent -> IO ()
-tellNode logLock event = case event of
-  Ended {} -> logLine logLock line
-  NotStarted {} -> logLine logLock line
-  Again -> logLine logLock line
-  Stopping -> stopLine line
-  Stopped -> stopLine line
-  _ -> putStrLn line
+tellNode :: Log -> NodeEvent -> IO ()
+tellNode logs event = case event of
+  Ended {} -> logLine logs line
+  NotStarted {} -> logLine logs line
+  Again -> logLine logs line
+  _ -> say line
   where
     line = describeNodeEvent event
 
@@ -305,7 +311,7 @@ tellNode logLock event = case event of
 -- if any: when there is none, it downloads one.
 bitcoindFor :: Network -> Download -> FilePath -> Maybe Bitcoind -> IO FilePath
 bitcoindFor network download kept = \case
-  Just found -> found.path <$ putStrLn (describeBitcoind network found)
+  Just found -> found.path <$ say (describeBitcoind network found)
   Nothing -> case archiveFor download arch of
     Nothing -> failWith (noArchive download arch)
     Just archive -> do
@@ -314,13 +320,13 @@ bitcoindFor network download kept = \case
       -- The end of the input is not the Enter key: no download
       answer <- maybe "no" id <$> askLine (downloadQuestion download archive kept)
       unless (saysYesOrNothing answer) (failWith (downloadRefused download))
-      putStrLn ("Downloading " <> download.program <> " " <> download.release <> ".")
+      say ("Downloading " <> download.program <> " " <> download.release <> ".")
       manager <- newTlsManager
-      let told size = putStrLn ("Downloaded " <> show (megabytes size) <> " MB.")
+      let told size = say ("Downloaded " <> show (megabytes size) <> " MB.")
       fetchBitcoind manager archive kept told >>= either (failWith . describeFetchFailure download) pure
-      putStrLn ("Its SHA-256 is the one that the indexer holds for this archive: " <> archive.sha256 <> ".")
+      say ("Its SHA-256 is the one that the indexer holds for this archive: " <> archive.sha256 <> ".")
       identity <- askIdentity kept
-      kept <$ putStrLn (describeBitcoind network (Bitcoind Downloaded kept identity))
+      kept <$ say (describeBitcoind network (Bitcoind Downloaded kept identity))
 
 -- | The sign of the block files of the default folder of the nodes, for
 -- a network: see "Haskoin.Indexer.Managed.Choice". A folder whose files
@@ -336,11 +342,13 @@ filesOf network theirs = do
       pure (filesSign network theirs found)
 
 -- | Asks a question on the standard output, and reads the answer on the
--- same line: 'Nothing' when the input ends before an answer.
+-- same line: 'Nothing' when the input ends before an answer, or when the
+-- output does not take the question ('written').
 askLine :: String -> IO (Maybe String)
 askLine text = do
-  putStr text >> hFlush stdout
-  (Just <$> getLine) `catchIOError` const (pure Nothing)
+  -- A question that cannot be shown gets no answer
+  shown <- written (putStr text >> hFlush stdout)
+  if shown /= Written then pure Nothing else (Just <$> getLine) `catchIOError` const (pure Nothing)
 
 -- | Asks a question whose answer is a no when none comes.
 ask :: String -> IO String
@@ -369,7 +377,7 @@ startVersion network address rpc =
   timeout 5000000 (nodeVersion rpc) >>= \case
     Just (Right said) -> do
       mapM_ failWith (wrongClient address network said)
-      Just said <$ mapM_ (hPutStrLn stderr) (versionWarning (factsOf network).client said)
+      Just said <$ mapM_ warn (versionWarning (factsOf network).client said)
     _ -> pure Nothing
 
 -- | Builds the index when it has no manifest, and tidies the temporary
@@ -392,13 +400,13 @@ build options home node index = do
   apart <- maybe (pure False) (fmap not . sameFolder index) options.temporary
   temporaryLock <- if apart then Just <$> holdLock home TemporaryFolder temporary else pure Nothing
   unless built $ do
-    putStrLn ("Building the index in " <> index <> " from the block files in " <> node <> ".")
-    putStrLn "This takes a while. If the program stops, the next start goes on from the last step done."
+    say ("Building the index in " <> index <> " from the block files in " <> node <> ".")
+    say "This takes a while. If the program stops, the next start goes on from the last step done."
   cores <- (`buildCoresOn` options) <$> getNumProcessors
   setNumCapabilities cores
   lastLine <- newIORef =<< getMonotonicTime
   let settings = (settingsFor (ScanFolders index temporary)) {Build.memory = options.buildMemory, Build.processors = Just cores}
-      said line = getMonotonicTime >>= writeIORef lastLine >> putStrLn line
+      said line = getMonotonicTime >>= writeIORef lastLine >> say line
       tell = \case
         Finished {} | built -> pure ()
         Progress step done total -> do
@@ -425,10 +433,10 @@ data Linking = Linking
 -- | Starts the follower of the index, and serves its answers until a
 -- signal, or until the follower stops, given the RPC of the node and what
 -- sets the action of a signal.
-serve :: Options -> MVar () -> FilePath -> FilePath -> Linking -> (IO () -> IO ()) -> IO ()
-serve options logLock node index linking onSignal = do
+serve :: Options -> Log -> FilePath -> FilePath -> Linking -> (IO () -> IO ()) -> IO ()
+serve options logs node index linking onSignal = do
   folder <- openBlocksFolder options.network node
-  putStrLn "Opening the index and reading the node's newer blocks."
+  say "Opening the index and reading the node's newer blocks."
   served <- withFollower (followSettings (Index.settingsFor index)) folder Nothing $ \follower -> do
     (ours, mismatch) <- withLayers follower $ \layers ->
       pure (firstBlockOf options.network layers.settled, chainMismatch options.network (fmap (headerHash . (.header)) . (confirmed layers).entryAt))
@@ -437,7 +445,7 @@ serve options logLock node index linking onSignal = do
     mapM_ (failWith . describeMismatch node) mismatch
     cores <- (`serverCoresOn` options) <$> getNumProcessors
     setNumCapabilities cores
-    serveFollower options logLock cores linking follower onSignal
+    serveFollower options logs cores linking follower onSignal
   case served of
     Left (IndexRefused failure) -> failWith ("Cannot open the index: " <> describeOpenFailure failure)
     Left failure -> failWith (followFailure (describeFollowFailure failure))
@@ -448,8 +456,8 @@ serve options logLock node index linking onSignal = do
 -- | Serves the answers of a follower with so many cores, and keeps the
 -- follower up to date with the node, until a signal or a failure that
 -- stops the follower: the line of that failure, when one stopped it.
-serveFollower :: Options -> MVar () -> Int -> Linking -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
-serveFollower options logLock cores linking follower onSignal = do
+serveFollower :: Options -> Log -> Int -> Linking -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
+serveFollower options logs cores linking follower onSignal = do
   node <- newNode options.network linking.rpc linking.version linking.runBy
   gate <- newGate (turnsOn cores)
   turn <- newIORef 0
@@ -459,8 +467,8 @@ serveFollower options logLock cores linking follower onSignal = do
   best <- withLayers follower (\layers -> pure (confirmed layers).best)
   let address = options.host <> ":" <> show options.port
       ready = do
-        putStrLn ("Serving blocks 0 to " <> show best <> " on " <> address <> " with " <> show cores <> " cores.")
-        putStrLn ("It follows the node through its RPC at " <> linking.described <> " and its ZeroMQ notifications.")
+        say ("Serving blocks 0 to " <> show best <> " on " <> address <> " with " <> show cores <> " cores.")
+        say ("It follows the node through its RPC at " <> linking.described <> " and its ZeroMQ notifications.")
       settings =
         Warp.setHost (fromString options.host)
           . Warp.setPort options.port
@@ -468,17 +476,26 @@ serveFollower options logLock cores linking follower onSignal = do
           . Warp.setInstallShutdownHandler (\close -> putMVar closer close >> onSignal (stoppingThen close))
           . Warp.setGracefulShutdownTimeout (Just 5)
           . Warp.setFork (connectionsInTurn turn)
+          -- Warp's own handler writes the same line on the standard
+          -- error, outside the log: a full one held the thread of the
+          -- connection, a broken one ended it
+          . Warp.setOnException (\_ e -> when (Warp.defaultShouldDisplayException e) (logLine logs (show e)))
           $ Warp.defaultSettings
       limits = HealthLimits {blockTimeout = options.blockTimeout, txTimeout = options.txTimeout}
       answers = nodeAnswers limits (showVersion version) node
-      app = compressed (application (logLine logLock) defaultLimits gate (followedSource options.network answers follower))
+      app = compressed (application (logLine logs) defaultLimits gate (followedSource options.network answers follower))
       -- Ends with the line of a failure, and closes the server: a stop of
       -- the server cancels it instead
       following = do
-        ended <- trySync (withNodeTiming (logLine logLock) node (wholeIndex (logLine logLock) node follower) (\timing -> followLoop (logLine logLock) timing follower))
+        ended <- trySync (withNodeTiming (logLine logs) node (wholeIndex (logLine logs) node follower) (\timing -> followLoop (logLine logs) timing follower))
         let why = followFailure (either show (either id describeFollowFailure) ended)
         writeIORef stopped (Just why)
-        logLine logLock why
+        -- The server closes whatever its line does. The log gives up a
+        -- line that it cannot write, and nothing else of the line keeps
+        -- the server open. Not `finally`: a stop cancels this thread,
+        -- whose wait for the closer would then hold the stop when the
+        -- server never listened
+        _ <- trySync (logLine logs why)
         join (readMVar closer)
   withAsync following $ \_ -> withAsync freeReceiveBuffers $ \_ ->
     Warp.runSettings settings app `catch` \(e :: IOException) ->
@@ -546,20 +563,54 @@ freeReceiveBuffers :: IO ()
 freeReceiveBuffers = forever (threadDelay 10_000_000 >> performMajorGC)
 
 -- | Says that a signal stops the program, then stops it with an action,
--- even when the line cannot be written: on a standard output whose reader
--- has ended, the program went on serving, and no signal was left to stop
--- it.
+-- which the line never holds back ('say'): on a standard output whose
+-- reader had ended, the line threw, and the program went on serving with
+-- no signal left to stop it.
 stoppingThen :: IO () -> IO ()
-stoppingThen action = stopLine "Stopping." `finally` action
+stoppingThen action = say "Stopping." >> action
 
--- | Writes a line of a stop on the standard output, and goes on after a
--- second when the output takes nothing, as a full pipe whose reader
--- sleeps: the stop and the wait for the node do not depend on a reader.
--- The line then waits in the buffer of the output, which the end of the
--- program writes when the reader reads. A line that fails, as on a pipe
--- whose reader has ended, throws: the caller runs the stop all the same.
-stopLine :: String -> IO ()
-stopLine line = void (timeout 1000000 (putStrLn line))
+-- | Writes a line of the program on the standard output: its start, its
+-- build, the download of its node, its stop. The line is given up when
+-- the output does not take it ('written'), and the program goes on.
+say :: String -> IO ()
+say = void . written . putStrLn
+
+-- | Writes a line on the standard error outside the log of the server, as
+-- a warning of the start or the message of a failure, given up as 'say'
+-- gives a line up.
+warn :: String -> IO ()
+warn = void . written . hPutStrLn stderr
+
+-- | What became of a line that the program wrote.
+data Written
+  = -- | the output took it
+    Written
+  | -- | the output took nothing for a second
+    GivenUp
+  | -- | the output refused it
+    Failed
+  deriving (Eq)
+
+-- | Writes on an output, one second at most, and gives up what the output
+-- does not take: no line of the program ever stops what the program does,
+-- as its stop, its node, the follower of the chain, a request or the
+-- build. A line is information for a reader, and a reader that left or
+-- sleeps must not stop the indexer, nor leave half of it running.
+--
+-- An output whose reader has ended, or that is closed, refuses a write at
+-- once: GHC ignores SIGPIPE, so the write fails with EPIPE, or EBADF. The
+-- line is lost. On an output that takes nothing, as a full pipe whose
+-- reader sleeps, the write waits: it is given up after a second. In the
+-- runs, the lines of a stop given up so came out once the reader read
+-- again, and a line of the log given up was lost; the end of the process
+-- waited for the reader. Only the failures of the write itself are
+-- caught: any other failure is seen.
+written :: IO () -> IO Written
+written write =
+  try (timeout 1000000 write) <&> \case
+    Right (Just ()) -> Written
+    Right Nothing -> GivenUp
+    Left (_ :: IOException) -> Failed
 
 -- | The line of a failure of the follower, from its sentence.
 followFailure :: String -> String
@@ -578,13 +629,44 @@ trySync action =
 firstBlockOf :: Network -> Index -> Bool
 firstBlockOf network opened = maybe False (\entry -> headerHash entry.header == headerHash network.genesisHeader) (blockAt opened.blocks 0)
 
--- | A line of the log of the server, on the standard error, one at a
--- time.
-logLine :: MVar () -> String -> IO ()
-logLine lock line = withMVar lock (\() -> hPutStrLn stderr line)
+-- | The log of the server, on the standard error: what the follower, the
+-- watch of the node and the requests say while the indexer serves. It
+-- holds the time until which it gives its lines up ('logLine').
+newtype Log = Log (MVar Double)
 
--- | Ends the program with a message on the standard error. As a line of a
--- stop, the message is given up after a second when nothing reads the
--- standard error: the node, if any, then stops all the same.
+-- | A log that writes its lines.
+newLog :: IO Log
+newLog = Log <$> newMVar 0
+
+-- | Writes a line in the log, one line at a time, as 'written' writes a
+-- line: a log that cannot be written never stops the follower, the watch
+-- of the node or a request. A failure of the follower still closes the
+-- server, whatever its line does.
+--
+-- Once the output has taken nothing for a second, the log gives its lines
+-- up at once for 'quietSeconds', then tries again. Else, while the reader
+-- sleeps, each line would hold the thread that writes it for a second,
+-- and each thread that waits for its turn after it: a burst of lines, as
+-- the blocks of a reorganisation, would hold the follower that many
+-- seconds. So a reader that sleeps costs a writer one second every
+-- 'quietSeconds' at most, and the lines of those seconds are lost. A
+-- broken output refuses each line at once, for the cost of a write.
+logLine :: Log -> String -> IO ()
+logLine (Log quiet) line = modifyMVar_ quiet $ \until' -> do
+  now <- getMonotonicTime
+  if now < until'
+    then pure until'
+    else
+      written (hPutStrLn stderr line) <&> \case
+        GivenUp -> now + quietSeconds
+        _ -> until'
+
+-- | The seconds for which the log gives its lines up after one that the
+-- output did not take: see 'logLine'.
+quietSeconds :: Double
+quietSeconds = 10
+
+-- | Ends the program with a message on the standard error ('warn'): the
+-- node, if any, then stops, whatever the message does.
 failWith :: String -> IO a
-failWith message = void (timeout 1000000 (hPutStrLn stderr message)) >> exitFailure
+failWith message = warn message >> exitFailure

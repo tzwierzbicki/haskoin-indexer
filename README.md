@@ -1117,7 +1117,10 @@ files that the next start repairs.
 
 While it serves, the indexer writes on its standard error a line for each
 change of the chain, such as `Block 241 joined the chain.`: "Messages"
-lists the lines.
+lists the lines. A line that nothing reads is lost, and the indexer goes
+on: when the reader of its output or of its log has ended, as `| tee`
+that a Ctrl-C stopped, or does not read, it still follows the node,
+answers, and stops without an error.
 
 On mainnet, the questions that haskoin-wallet asks at a sync of a wallet
 of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:

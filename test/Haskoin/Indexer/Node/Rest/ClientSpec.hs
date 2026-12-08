@@ -11,8 +11,8 @@ import Data.ByteString qualified as BS
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Text.Encoding (encodeUtf8)
 import Haskoin.Indexer.Node.Rest.Client
+import Haskoin.Indexer.Programs (freePort)
 import Haskoin.Indexer.RestNode (Answer (..), Server (..), withServer)
-import Network.Socket qualified as Socket
 import Test.Hspec
 
 spec :: Spec
@@ -80,7 +80,7 @@ spec = do
           get connection 1000 "/rest/b.bin" `shouldReturn` Right "the bytes"
         server.connections `shouldReturn` 2
     it "fails with the reason of the system when nothing listens at the port" $ do
-      port <- closedPort
+      port <- freePort
       connection <- newConnection defaultSettings "127.0.0.1" port
       get connection 1000 "/rest/a.bin" `shouldReturn` Left (Unreachable "Connection refused")
   where
@@ -98,10 +98,3 @@ answersInTurn answers = do
       [one] -> ([one], one)
       one : more -> (more, one)
       [] -> ([], Silent)
-
--- | A port of the loopback where nothing listens: one that the system gave
--- a socket, which is closed again.
-closedPort :: IO Int
-closedPort = bracket (Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol) Socket.close $ \sock -> do
-  Socket.bind sock (Socket.SockAddrInet 0 (Socket.tupleToHostAddress (127, 0, 0, 1)))
-  fromIntegral <$> Socket.socketPort sock

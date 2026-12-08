@@ -2502,30 +2502,45 @@ number of process that the system may have given to another program. A
 test saw it once under load, when a second indexer had taken the node
 and stopped it.
 
-The stop never depends on a line that the indexer could not write. On a
-standard output whose reader has ended, as `| tee` that the same Ctrl-C
-stopped, each line fails with a broken pipe: GHC ignores SIGPIPE, so the
-write throws. Before, the line "Stopping." threw in the thread of the
-signal before the server was closed: the indexer went on serving, a
-second signal found the stop used, and after SIGKILL the node ran on,
-taken again at the next start. Now the server closes and the node gets
-SIGTERM, with its wait, whatever its line does, and GHC ends the program
-with the code 0, as it ends a program whose standard output has no
-reader. On an output that nothing reads, as a full pipe whose reader
-sleeps, a line of the stop is given up after one second: the node
-stops, and only the end of the process waits for the reader, to write
-the lines that wait in the buffer.
+**Lines that nobody reads.** No line of the program ever stops what the
+program does (`written` in `Main`): a line is for a reader, and a reader
+that has left or sleeps must not stop the indexer, nor leave half of it
+running. A line that its output refuses is lost, and one that its output
+does not take within one second is given up. Only the failures of the
+write are caught: any other failure is seen as before.
 
-While the indexer serves, its log goes to the standard error, and a line
-there that fails is not a stop: it ends the thread that writes it. On a
-broken standard error, the follower fails at its first line, and the
-line of that failure fails too, before it closes the server: the
-indexer serves the blocks that it has, and no longer follows the node.
-The watch of the node ends in the same way at its first line, and does
-not start a node that ended again. A signal then stops the server and
-the node as above, and the program ends with the code 1. This is kept as
-it is until it is decided whether such a log is dropped or stops the
-indexer.
+So the stop never depends on its lines. On a standard output whose
+reader has ended, as `| tee` that the same Ctrl-C stopped, each line
+fails with a broken pipe: GHC ignores SIGPIPE, so the write throws.
+Before, the line "Stopping." threw in the thread of the signal before
+the server was closed: the indexer went on serving, a second signal
+found the stop used, and after SIGKILL the node ran on, taken again at
+the next start. Later, the stop went on, but GHC wrote the error of that
+line on the standard error, which looked like a crash. Now the server
+closes and the node gets SIGTERM, with its wait, the stop prints no
+error, and GHC ends the program with the code 0, as it ends a program
+whose standard output has no reader. On an output that nothing reads, as
+a full pipe whose reader sleeps, a line of the stop is given up: the
+node stops, and only the end of the process waits for the reader, to
+write the lines that wait in the buffer.
+
+While the indexer serves, its log goes to the standard error. On a
+broken standard error, each line of the log is lost: the follower
+follows the node, the watch of the node starts a node that ended again,
+and a request whose answer writes a line is answered. Before, the first
+line ended the thread that wrote it: the indexer served old blocks for
+ever, and a node that ended stayed down. A failure of the follower still
+closes the server, whatever its line does, and the program ends with the
+code 1: an indexer that no longer follows its node must not serve. On a
+full standard error, the log gives a line up after one second, then
+gives its lines up at once for 10 seconds before it tries again. Else a
+burst of lines, as the blocks of a reorganisation, would hold the
+follower one second for each line. A reader that sleeps so costs the
+follower one second in eleven at most, and the lines of those seconds
+are lost. The standard error writes a line in one write, so that a pipe
+takes it whole. An indexer that stops when its log cannot be written was
+rejected: its clients would lose their server because nobody reads a
+log, which is not a failure of what they ask.
 
 **Several nodes at once.** Wallet mode is to run a second node beside
 the first, for the time of a new first sync, and the program is ready
