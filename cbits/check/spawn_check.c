@@ -18,6 +18,8 @@
  *   to the errors file, truncated first, with nothing on its input;
  * - a program that cannot run is reported with the step and the errno,
  *   and leaves no child;
+ * - the start answers once /proc gives the arguments of the program, and
+ *   at once for a program that has ended, whose end it leaves to the wait;
  * - the child ignores no signal, blocks none, and has the descriptors 0,
  *   1 and 2 only, with /dev/null as input, even when the parent ignores
  *   one, blocks one, holds a descriptor that is not close-on-exec, and
@@ -396,7 +398,7 @@ static pid_t helper(int death_signal, int abi, unsigned before_signal_ms, unsign
         int step = 0, failure = 0, which;
         pid_t child = haskoin_indexer_spawn_paused(
             self, arguments, in_folder("helper.err"), death_signal, abi, abi > 0 && filter_built, abi > 0 ? rule_count : 0,
-            rule_paths, rule_reaches, before_signal_ms, before_exec_ms, &step, &failure, &which);
+            rule_paths, rule_reaches, before_signal_ms, before_exec_ms, 0, &step, &failure, &which);
         if (write(ends[1], &child, sizeof child) != sizeof child)
             _exit(2);
         for (;;)
@@ -445,6 +447,60 @@ static void reports_failures(void)
     check(pid == -1 && step == HASKOIN_INDEXER_SPAWN_ERRORS && failure == ENOENT,
           "an errors file that cannot be made is reported before any child");
     check(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD, "no child is left by a failure before fork");
+}
+
+/* The arguments of a process as /proc gives them, into "text": their
+ * length, 0 for none, -1 when /proc cannot be read */
+static ssize_t arguments_of(pid_t pid, char *text, size_t size)
+{
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/cmdline", (int)pid);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t got = read(fd, text, size);
+    close(fd);
+    return got;
+}
+
+static void answers_with_the_arguments(void)
+{
+    /* The moment before the kernel sets up the arguments is short: 50
+     * starts give it a chance to show */
+    char *const arguments[] = {"spawn_check", "linger", NULL};
+    /* "spawn_check" 11 bytes and "linger" 6, each ended by a zero: 19 */
+    const char expected[] = "spawn_check\0linger";
+    int shown = 0;
+    for (int i = 0; i < 50; i++) {
+        int step = 0, failure = 0;
+        pid_t pid = start(self, arguments, in_folder("linger.err"), 0, &step, &failure);
+        if (pid <= 0)
+            break;
+        char text[64];
+        shown += arguments_of(pid, text, sizeof text) == 19 && memcmp(text, expected, 19) == 0;
+        kill(pid, SIGTERM);
+        int status;
+        haskoin_indexer_wait(pid, &status);
+    }
+    check(shown == 50, "the start answers once /proc gives the arguments of the program, at 50 starts in 50");
+}
+
+static void answers_an_ended_program(void)
+{
+    char *const arguments[] = {"sh", "-c", "exit 3", NULL};
+    int step = 0, failure = 0, which;
+    struct timespec before, after;
+    clock_gettime(CLOCK_MONOTONIC, &before);
+    /* The parent pauses 300 ms before step 14: the program has ended by
+     * then, and /proc gives no arguments of a zombie */
+    pid_t pid = haskoin_indexer_spawn_paused("/bin/sh", arguments, in_folder("ended.err"), 0, 0, 0, 0, NULL, NULL, 0,
+                                             0, 300, &step, &failure, &which);
+    clock_gettime(CLOCK_MONOTONIC, &after);
+    long ms = (after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000;
+    check(pid > 0 && ms < 5000, "a start whose program has ended answers without waiting 10 s for its arguments");
+    int status = 0;
+    check(pid > 0 && haskoin_indexer_wait(pid, &status) == 0 && WIFEXITED(status) && WEXITSTATUS(status) == 3,
+          "a start whose program has ended leaves its end to the wait");
 }
 
 /* The report of a child started from a parent that ignores SIGUSR1,
@@ -795,6 +851,8 @@ int main(int argc, char **argv)
 
     runs_the_program();
     reports_failures();
+    answers_with_the_arguments();
+    answers_an_ended_program();
     gives_a_clean_child();
     ends_with_its_parent(0, "with the death signal, the child ends by SIGTERM when its parent is killed");
     ends_before_exec();
@@ -806,7 +864,7 @@ int main(int argc, char **argv)
 
     const char *files[] = {"run.err", "missing.err", "plain", "plain.err", "helper.err", "secret", "secret.new",
                            "node/report.err", "node/try.err", "node/linger.err", "node/shut.err", "node/inside",
-                           "node/renamed", "node/sub/moved"};
+                           "node/renamed", "node/sub/moved", "linger.err", "ended.err"};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
         unlink(in_folder(files[i]));
     rmdir(in_folder("node/sub"));

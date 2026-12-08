@@ -33,9 +33,8 @@ tried are in `architecture.md`, "The node that the indexer runs".
   a new folder with its line (`askedVersion` of `Managed/FetchSpec`); it
   writes its data folder as Bitcoin Core does, to catch a write in home.
 - The start in C: `cbits/check/spawn_check.c` and `Managed/SpawnSpec` run
-  real children. Each check failed with its step taken out of
-  `haskoin_indexer_spawn.c`: prove a new one that way.
-  `haskoin_indexer_spawn_paused` waits before the death signal or the exec.
+  real children; each check failed with its step taken out of the C: prove
+  a new one so. `haskoin_indexer_spawn_paused` pauses before step 6, 11, 14.
 - The line `Confining` depends on the kernel: a case that compares the
   events of a node tells them through `lifeOnly` of `Programs`.
 - A confined child of `spawn_check` needs `/proc` in its rule: LeakSanitizer
@@ -112,9 +111,10 @@ tried are in `architecture.md`, "The node that the indexer runs".
   of `Managed.Nodes`, which runs the action of the first signal only.
 - A race of the start, the watch or the stop: delay the thread that waits
   for the process (`startChild` of `Managed.Spawn`) by 1 s in a throwaway
-  edit, and the case fails
-  every time. Under load, the spec binary in a loop beside 48 busy loops
-  failed "is not started twice" 8 times in 150 before `hasEnded`.
+  edit: the case fails every time. Under load, beside 48 busy loops, "is
+  not started twice" failed 8 times in 150 before `hasEnded`.
+- A node just started looked ended under load ("is not started twice"):
+  its `/proc/PID/cmdline` is empty a moment after exec. Step 14 of the C start.
 - `bitcoind --version` of Bitcoin Core 32.1 makes `~/.bitcoin`, or
   rewrites its `settings.json`: run either program only with `-datadir` of
   a scratch folder or a scratch `HOME`. `askIdentity` gives a temporary one.

@@ -63,6 +63,14 @@
  * 13. In the parent: its copies closed, and the pipe read to its end. No
  *     byte: exec succeeded. A step and errno: the child failed, and is
  *     reaped before the call answers.
+ * 14. With no byte: a wait until /proc/PID/cmdline of the child is not
+ *     empty, or the child has ended, every millisecond, for 10 seconds at
+ *     most. The pipe ends when exec closes the descriptors, a moment before
+ *     the kernel sets up the arguments of the program: /proc gives none
+ *     until then, as for a zombie. The indexer knows its node by its
+ *     arguments (-datadir=), and a look in that moment took a node that
+ *     runs for one that has ended. waitid with WNOWAIT sees an end, and
+ *     leaves it to the caller's wait. Without /proc, no wait.
  *
  * The child keeps its death signal across exec: Linux clears it only for
  * a program that is set-user-ID, set-group-ID or has file capabilities.
@@ -127,14 +135,14 @@ pid_t haskoin_indexer_spawn(const char *path, char *const arguments[], const cha
                             int *step, int *failure, int *which);
 
 /*
- * haskoin_indexer_spawn with two pauses of the child, for the checks: one
- * before step 6, one before step 11, in milliseconds. The indexer pauses
- * for 0.
+ * haskoin_indexer_spawn with pauses, for the checks: two of the child, one
+ * before step 6 and one before step 11, and one of the parent before step
+ * 14, in milliseconds. The indexer pauses for 0.
  */
 pid_t haskoin_indexer_spawn_paused(const char *path, char *const arguments[], const char *errors,
                                    int death_signal, int abi, int filter, int count, char *const paths[],
                                    const int reaches[], unsigned before_signal_ms, unsigned before_exec_ms,
-                                   int *step, int *failure, int *which);
+                                   unsigned before_arguments_ms, int *step, int *failure, int *which);
 
 /*
  * Waits for the end of a child, again after a signal. Answers 0 and its

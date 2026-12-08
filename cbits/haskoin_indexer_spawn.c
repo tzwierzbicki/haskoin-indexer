@@ -16,6 +16,7 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -374,18 +375,48 @@ static void confine(int report, int ruleset, int filter)
         report_and_exit(report, HASKOIN_INDEXER_SPAWN_FILTER, errno);
 }
 
+/* The longest wait of step 14, in milliseconds */
+#define ARGUMENTS_WAIT_MS 10000
+
+/* 14. Until /proc gives the arguments of the child, or the child has
+ * ended: haskoin_indexer_spawn.h says why. */
+static void await_arguments(pid_t child)
+{
+    char path[32];
+    snprintf(path, sizeof path, "/proc/%d/cmdline", (int)child);
+    for (int waited = 0; waited < ARGUMENTS_WAIT_MS; waited++) {
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            return;
+        char byte;
+        ssize_t got;
+        do
+            got = read(fd, &byte, 1);
+        while (got < 0 && errno == EINTR);
+        close(fd);
+        if (got != 0)
+            return;
+        /* An empty answer is also that of a zombie */
+        siginfo_t ended;
+        memset(&ended, 0, sizeof ended);
+        if (waitid(P_PID, (id_t)child, &ended, WEXITED | WNOHANG | WNOWAIT) != 0 || ended.si_pid == child)
+            return;
+        pause_ms(1);
+    }
+}
+
 pid_t haskoin_indexer_spawn(const char *path, char *const arguments[], const char *errors, int death_signal,
                             int abi, int filter, int count, char *const paths[], const int reaches[],
                             int *step, int *failure, int *which)
 {
     return haskoin_indexer_spawn_paused(path, arguments, errors, death_signal, abi, filter, count, paths, reaches, 0,
-                                        0, step, failure, which);
+                                        0, 0, step, failure, which);
 }
 
 pid_t haskoin_indexer_spawn_paused(const char *path, char *const arguments[], const char *errors,
                                    int death_signal, int abi, int filter, int count, char *const paths[],
                                    const int reaches[], unsigned before_signal_ms, unsigned before_exec_ms,
-                                   int *step, int *failure, int *which)
+                                   unsigned before_arguments_ms, int *step, int *failure, int *which)
 {
     /* 1. Everything that the child needs, made before fork */
     *which = -1;
@@ -517,8 +548,11 @@ pid_t haskoin_indexer_spawn_paused(const char *path, char *const arguments[], co
      * child: the caller sees its end, if any */
     size_t got = heard(report[0], message);
     close(report[0]);
-    if (got == 0)
+    if (got == 0) {
+        pause_ms(before_arguments_ms);
+        await_arguments(child);
         return child;
+    }
     int status;
     haskoin_indexer_wait(child, &status);
     *step = got == MESSAGE ? message[0] : HASKOIN_INDEXER_SPAWN_CHILD;

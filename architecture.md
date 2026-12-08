@@ -2470,9 +2470,19 @@ the folder of the index too), and runs the program with `execv`. `execv`
 does not search the `PATH`: the program that runs is the file that the
 indexer checked and asked for its version. A failure before the program
 runs comes back through a pipe, with its step and its error, in the
-message that the `process` package gave before. The start is in C
-because wallet mode sets the death signal of Linux in the child ("Driving
-the node"), which must happen between the fork and the exec: the
+message that the `process` package gave before. The pipe ends when the
+exec closes the descriptors, a moment before the kernel sets up the
+arguments of the program, and `/proc/PID/cmdline` is empty until then,
+as for a zombie. The indexer knows its node by these arguments, so the
+start answers only once `/proc` gives them, or the program has ended:
+under load, a stop or a check right after a start took a node that ran
+for one that had ended, and a stop then left it running. At a load of 25
+on 24 cores, 2 starts in 2000 read an empty `/proc/PID/cmdline` at the
+end of the pipe; each read gave the arguments 20 ms later.
+
+The start is in C because wallet mode sets the death signal of Linux in
+the child ("Driving the node"), which must happen between the fork and
+the exec: the
 `process` package has no hook there, and a fork in Haskell under the
 threaded runtime may call there only what is safe after a fork in a
 program with threads. One function for both modes keeps one start to

@@ -230,7 +230,9 @@ data Child = Child
 --
 -- The answer comes once the program runs, or failed to: the wait for it
 -- takes no interruption, so that no child is made that the caller does
--- not learn of.
+-- not learn of. A program that runs has its arguments in
+-- @\/proc\/PID\/cmdline@ by then, by which the indexer knows its node, or
+-- has ended already (step 14 of @haskoin_indexer_spawn.h@).
 startChild :: Program -> IO Child
 startChild program = do
   answer <- newEmptyMVar
