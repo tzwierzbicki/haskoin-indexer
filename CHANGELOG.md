@@ -331,3 +331,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `~/.haskoin-indexer/locks`, so that a folder on a filesystem that
   cannot lock is still locked, and the system releases them when the
   program ends, even after `kill -9`.
+- The node that the indexer runs starts confined, so that a peer that
+  takes it over does not get the user's files: Landlock lets it write
+  only in its folder, and read only there and in the folders of the
+  system, and a filter of system calls refuses it Unix sockets, through
+  which the user's session would start a command for it. A line says so
+  at the start. On a system without Landlock, such as a container whose
+  filter refuses its calls, the node starts unconfined, with a warning;
+  a system that has Landlock but refuses a later step does not start
+  it. A node given with `--node` is not confined by the indexer.

@@ -9,16 +9,17 @@
 -- the @PATH@ on regtest, when the machine has one.
 module Haskoin.Indexer.Managed.NodeSpec (spec) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, displayException, try)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef (IORef, newIORef, readIORef)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
 import Haskoin.Indexer.Managed.Node
+import Haskoin.Indexer.Managed.Spawn (Call (Restrict), ConfineFailure (..), How (Refused))
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Programs (eventually, runsNode, tellInto)
+import Haskoin.Indexer.Programs (eventually, lifeOnly, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable)
@@ -67,6 +68,9 @@ linesSpec = describe "what the indexer says of its node" $ do
   it "gives the last words of a node that ended as it started" $
     describeStartFailure (EndedAtStart (Just "Error: Cannot obtain a lock on directory /data/node."))
       `shouldBe` "The node ended as it started, and said: Error: Cannot obtain a lock on directory /data/node."
+  it "names the call that failed and --node, for a node that the system does not let it confine" $
+    describeStartFailure (NoProgram "/data/bitcoind" (displayException (ConfineFailure Restrict (Refused "Argument list too long"))))
+      `shouldBe` "The indexer cannot run /data/bitcoind: it cannot be confined: landlock_restrict_self failed (Argument list too long). To run a node yourself instead, give its folder with --node."
 
 runSpec :: Spec
 runSpec = describe "the node of the indexer" $ do
@@ -102,6 +106,15 @@ runSpec = describe "the node of the indexer" $ do
         (,) (second.pid /= first.pid, second.ports == first.ports) <$> runsNode folder second.pid
       again `shouldBe` Right ((True, True), True)
       readIORef events `shouldReturn` [Starting folder, Ended Nothing 5, Again, Stopping, Stopped]
+  it "says how the system lets it confine the node, just after the line of its start" $
+    withFolderOf [] $ \scratch -> do
+      folder <- canonicalizePath scratch
+      binary <- canonicalizePath "test/data/managed/fake-node.sh"
+      events <- newIORef []
+      let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
+      -- Whatever the kernel: confined, or not with the reason
+      _ <- withManagedNode (tellInto events) folder settings (const (pure Ready)) (\_ -> pure ())
+      readIORef events >>= (`shouldSatisfy` \case [Starting _, Confining _, Stopping, Stopped] -> True; _ -> False)
   it "ends the indexer when the program ends before it answers" $
     withNode "/bin/false" Silent $ \_ _ run ->
       run (\_ -> pure ()) `shouldReturn` Left (EndedAtStart Nothing)
@@ -147,4 +160,4 @@ withNode program ready check = withFolderOf [] $ \scratch -> do
   binary <- if program == "/nowhere/bitcoind" then pure program else canonicalizePath program
   events <- newIORef []
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
-  check folder events (withManagedNode (tellInto events) folder settings (const (pure ready)))
+  check folder events (withManagedNode (lifeOnly (tellInto events)) folder settings (const (pure ready)))

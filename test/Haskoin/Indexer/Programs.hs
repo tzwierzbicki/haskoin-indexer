@@ -9,6 +9,7 @@ module Haskoin.Indexer.Programs
     stopNodeIn,
     fakeNode,
     tellInto,
+    lifeOnly,
     freePort,
     withBitcoind,
     withUserNode,
@@ -34,7 +35,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.IORef (IORef, atomicModifyIORef')
 import Data.List (isPrefixOf)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
-import Haskoin.Indexer.Managed.Node (NodeFile (..), describeStartFailure, parseNodeFile, runsOn, withManagedNode)
+import Haskoin.Indexer.Managed.Node (NodeEvent (..), NodeFile (..), describeStartFailure, parseNodeFile, runsOn, withManagedNode)
 import Haskoin.Indexer.Managed.Nodes (LinkedNode (..), withLinkedNode)
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (Rpc, call)
@@ -76,6 +77,14 @@ fakeNode = "test/data/managed/fake-node.sh"
 -- order: the watch of a node tells them from a thread of its own.
 tellInto :: IORef [a] -> a -> IO ()
 tellInto told event = atomicModifyIORef' told (\before -> (before <> [event], ()))
+
+-- | Tells the events of a node but the line of its confinement, whose
+-- words depend on the kernel of the machine: for a case on the start,
+-- the watch or the stop, which holds on every kernel.
+lifeOnly :: (NodeEvent -> IO ()) -> NodeEvent -> IO ()
+lifeOnly tell = \case
+  Confining _ -> pure ()
+  event -> tell event
 
 -- | Stops a node that outlived its indexer, in a data folder, with
 -- SIGTERM, as its indexer would: the end of a case that failed.

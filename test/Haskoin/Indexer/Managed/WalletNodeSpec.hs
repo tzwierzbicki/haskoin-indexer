@@ -27,7 +27,7 @@ import Haskoin.Indexer.Managed.Spawn (Child (..), Program (..), startChild)
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Programs (eventually, fakeNode, runsNode, tellInto)
+import Haskoin.Indexer.Programs (eventually, fakeNode, lifeOnly, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer (..), nodeBlocks, pruneTo, setNetworkActive)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
@@ -121,7 +121,7 @@ runSpec = describe "the node of wallet mode" $ do
   it "stops a node that it left from before, and starts its own, on the same ports" $
     withWalletFolder $ \folder ownIndex events run -> do
       node <- canonicalizePath fakeNode
-      left <- startChild Program {path = node, arguments = ["-datadir=" <> folder], errors = folder </> "left", deathSignal = Nothing}
+      left <- startChild Program {path = node, arguments = ["-datadir=" <> folder], errors = folder </> "left", deathSignal = Nothing, confinement = Nothing}
       writeFile (folder </> "indexer-node") (renderOwnedNodeFile (WalletIndex ownIndex) NodeFile {pid = left.pid, ports = Ports {rpc = 44210, notifications = 44211}})
       inside <- run $ \started -> do
         Just (_, noted) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
@@ -133,7 +133,7 @@ runSpec = describe "the node of wallet mode" $ do
       folder <- canonicalizePath scratch
       ownIndex <- folderIdentity (folder </> "index")
       binary <- canonicalizePath fakeNode
-      left <- startChild Program {path = binary, arguments = ["-datadir=" <> folder], errors = folder </> "left", deathSignal = Nothing}
+      left <- startChild Program {path = binary, arguments = ["-datadir=" <> folder], errors = folder </> "left", deathSignal = Nothing, confinement = Nothing}
       writeFile (folder </> "indexer-node") (renderOwnedNodeFile (WalletIndex ownIndex) NodeFile {pid = left.pid, ports = Ports {rpc = 44218, notifications = 44219}})
       Right cleared <- checkNodeFolder ownIndex btcRegTest folder
       let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
@@ -162,7 +162,7 @@ runSpec = describe "the node of wallet mode" $ do
     withFolderOf [] $ \scratch -> do
       folder <- canonicalizePath scratch
       node <- canonicalizePath fakeNode
-      theirs <- startChild Program {path = node, arguments = ["-datadir=" <> folder], errors = folder </> "theirs", deathSignal = Nothing}
+      theirs <- startChild Program {path = node, arguments = ["-datadir=" <> folder], errors = folder </> "theirs", deathSignal = Nothing, confinement = Nothing}
       let noted = renderNodeFile NodeFile {pid = theirs.pid, ports = Ports {rpc = 44212, notifications = 44213}}
       writeFile (folder </> "indexer-node") noted
       checked <- either (.owner) (const Unknown) <$> checkNodeFolder thisIndex btcRegTest folder
@@ -217,7 +217,7 @@ withWalletFolder check = withFolderOf [] $ \scratch -> do
   -- The folder of the node holds the index folder: no block file
   Right cleared <- checkNodeFolder ownIndex btcRegTest folder
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
-  check folder ownIndex events (withWalletNode (tellInto events) cleared settings (const (pure Ready)))
+  check folder ownIndex events (withWalletNode (lifeOnly (tellInto events)) cleared settings (const (pure Ready)))
 
 -- | The variable of the environment that names, in a process of the
 -- specs that stands for an indexer, its mode and its folder.

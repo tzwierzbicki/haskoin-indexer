@@ -38,6 +38,14 @@
 -- and what the node writes on its standard error, which is why a start
 -- failed, in @indexer-bitcoind.err@ there.
 --
+-- __Confined.__ Each start, the first and those of the watch, confines
+-- the node to its folder and to the folders of the system, and refuses it
+-- Unix sockets, on a system that can: "Haskoin.Indexer.Managed.Confine"
+-- says why, what the rule holds, and what happens on a system that
+-- cannot. The first start says which, in one line ('Confining'), before
+-- the node runs. A node taken again was confined, or not, by the start
+-- that made it.
+--
 -- __A node that is there already.__ An indexer that was killed leaves
 -- its node running, which is the safe thing for the node's files. The
 -- next start reads @indexer-node@, and when that process still runs with
@@ -144,15 +152,17 @@ where
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, threadDelay, tryReadMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, writeTVar)
-import Control.Exception (IOException, SomeException, bracket, displayException, finally, mask_, try, uninterruptibleMask_)
+import Control.Exception (IOException, bracket, displayException, finally, mask_, onException, try, uninterruptibleMask_)
 import Control.Monad (unless, when)
 import Data.ByteString.Char8 qualified as C
 import Data.Maybe (isJust, listToMaybe)
 import Data.Void (Void)
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Indexer.Build.Drive (writeDurably)
+import Haskoin.Indexer.Exceptions (trySync)
 import Haskoin.Indexer.FolderLock (FolderIdentity, identityName, readIdentityName)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..), nodeArguments, walletArguments)
+import Haskoin.Indexer.Managed.Confine (System (..), confinementFor, describeSystem, probeSystem)
 import Haskoin.Indexer.Managed.Spawn (Child (..), Program (..), startChild)
 import Haskoin.Indexer.Node.BlocksFolder (hasBlockFiles)
 import Haskoin.Indexer.Options (blocksPath)
@@ -317,6 +327,9 @@ nodePorts node = node.settings.ports
 data NodeEvent
   = -- | the indexer starts a node in this data folder
     Starting !FilePath
+  | -- | how the system lets the indexer confine that node, before its
+    -- first start: never 'CannotConfine', which ends the start
+    Confining !System
   | -- | a node of the indexer runs already on this data folder
     Found !FilePath
   | -- | the node ended by itself, with the last line of its errors; it
@@ -342,6 +355,7 @@ data NodeEvent
 describeNodeEvent :: NodeEvent -> String
 describeNodeEvent = \case
   Starting folder -> "Starting the node of the indexer, with its files in " <> folder <> "."
+  Confining system -> describeSystem system
   Found folder -> "The node of the indexer runs already, with its files in " <> folder <> ": the indexer uses it."
   Ended why wait -> "The node stopped by itself" <> maybe "" (\line -> ", and said: " <> line) why <> ". The indexer starts it again in " <> show wait <> " s."
   NotStarted why wait -> "The node did not start: " <> why <> " The indexer tries again in " <> show wait <> " s."
@@ -434,9 +448,17 @@ withNodeOf owner tell folder settingsWith ready action = do
       ports <- portsFor owner folder
       let settings = settingsWith ports
       tell (Starting folder)
-      spawn owner settings >>= \case
+      -- The line before the node runs: a line that throws leaves no node
+      probed <- try probeSystem
+      case probed of
+        Right system | told system -> tell (Confining system)
+        _ -> pure ()
+      either (\(e :: IOException) -> pure (Left (displayException e))) (spawn owner settings) probed >>= \case
         Left why -> pure (Left (NoProgram settings.binary why))
         Right running -> Right . ManagedNode owner settings <$> newTVarIO running
+    told = \case
+      CannotConfine {} -> False
+      _ -> True
     -- Not the indexer's child: the end is seen in /proc, as for a node
     -- taken again. With no limit, as a stop
     stopLeft =
@@ -515,26 +537,36 @@ notedIn owner folder = either (\(_ :: IOException) -> Nothing) parse <$> try (re
 alive :: FilePath -> ProcessID -> IO Bool
 alive folder pid = either (\(_ :: IOException) -> False) (runsOn folder) <$> try (C.readFile ("/proc" </> show pid </> "cmdline"))
 
--- | Starts the node of an owner, and notes it in its data folder: the
--- node, or why the program did not run. A node that cannot be noted is
--- stopped: no later start would find it, and the whole index would start
--- a second node on the folder.
-spawn :: Owner -> NodeSettings -> IO (Either String Child)
-spawn owner settings =
-  try (startChild program) >>= \case
-    Left (e :: SomeException) -> pure (Left (displayException e))
+-- | Starts the node of an owner, confined as the system allows, and
+-- notes it in its data folder: the node, or why the program did not run
+-- or could not be confined. A node that cannot be noted is stopped: no
+-- later start would find it, and the whole index would start a second
+-- node on the folder.
+--
+-- A stop of the indexer in the meantime, such as Ctrl-C while the loader
+-- lists the libraries of the program, is not a failure of the start: it
+-- goes on as a stop, after the node, if it runs, has stopped.
+spawn :: Owner -> NodeSettings -> System -> IO (Either String Child)
+spawn owner settings system =
+  trySync (startChild . program =<< confinementFor system settings.folder settings.binary) >>= \case
+    Left e -> pure (Left (displayException e))
     Right child ->
-      try (writeDurably (nodeFilePath settings.folder) (C.pack (renderOwnedNodeFile owner NodeFile {pid = child.pid, ports = settings.ports}))) >>= \case
+      (trySync (writeDurably (nodeFilePath settings.folder) (C.pack (renderOwnedNodeFile owner NodeFile {pid = child.pid, ports = settings.ports}))) `onException` stopChild child) >>= \case
         Right () -> pure (Right child)
-        Left (e :: SomeException) -> do
-          _ <- try (signalProcess sigTERM child.pid) :: IO (Either IOException ())
-          uninterruptibleMask_ (readMVar child.ended)
-          pure (Left (displayException e))
+        Left e -> stopChild child >> pure (Left (displayException e))
   where
-    program = case owner of
-      WholeIndex -> Program {path = settings.binary, arguments = nodeArguments settings, errors, deathSignal = Nothing}
-      WalletIndex _ -> Program {path = settings.binary, arguments = walletArguments settings, errors, deathSignal = Just sigTERM}
+    stopChild child = do
+      _ <- try (signalProcess sigTERM child.pid) :: IO (Either IOException ())
+      uninterruptibleMask_ (readMVar child.ended)
+    program confinement = case owner of
+      WholeIndex -> Program {path = settings.binary, arguments = nodeArguments settings, errors, deathSignal = Nothing, confinement}
+      WalletIndex _ -> Program {path = settings.binary, arguments = walletArguments settings, errors, deathSignal = Just sigTERM, confinement}
     errors = errorsPath settings.folder
+
+-- | 'spawn', after a probe of the system: the start of the watch, which
+-- says nothing of the confinement.
+spawnAgain :: Owner -> NodeSettings -> IO (Either String Child)
+spawnAgain owner settings = try probeSystem >>= either (\(e :: IOException) -> pure (Left (displayException e))) (spawn owner settings)
 
 -- | Starts the node again each time that it ends by itself.
 watch :: (NodeEvent -> IO ()) -> ManagedNode -> IO Void
@@ -555,7 +587,7 @@ watch tell node = getMonotonicTime >>= go firstWait
       threadDelay (wait * 1000000)
       -- Masked: a stop of the indexer between the start and its note
       -- would leave a node that nothing stops
-      mask_ (spawn node.owner node.settings >>= either (pure . Left) (\running -> Right <$> atomically (writeTVar node.running running))) >>= \case
+      mask_ (spawnAgain node.owner node.settings >>= either (pure . Left) (\running -> Right <$> atomically (writeTVar node.running running))) >>= \case
         Right () -> tell Again
         Left why -> do
           let next = min 60 (2 * wait)

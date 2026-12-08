@@ -19,7 +19,7 @@ import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
 import Haskoin.Indexer.Managed.Node (NodeEvent (..), NodeFile (..), Readiness (..), StartFailure, parseNodeFile, withManagedNode)
 import Haskoin.Indexer.Managed.Nodes
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), RpcFailure (..), call, rpcAddress)
-import Haskoin.Indexer.Programs (eventually, fakeNode, runsNode, tellInto)
+import Haskoin.Indexer.Programs (eventually, fakeNode, lifeOnly, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (canonicalizePath, doesFileExist)
@@ -83,7 +83,7 @@ stopSpec = describe "the stop of two nodes of the indexer" $ do
             _ -> tellInto two.events (name, event)
       binary <- canonicalizePath fakeNode
       let settings ports = NodeSettings {binary, folder = two.second, network = btcRegTest, ports}
-          second = withLinkedNode (const (pure Ready)) settings (withManagedNode (failing "second") two.second) (\_ -> putMVar both () >> forever (threadDelay 1000000))
+          second = withLinkedNode (const (pure Ready)) settings (withManagedNode (lifeOnly (failing "second")) two.second) (\_ -> putMVar both () >> forever (threadDelay 1000000))
       _ <- nodeOf two "first" two.first Ready $ \_ -> withBeside (void second) (takeMVar both)
       -- The line of the second node throws: it says neither that it
       -- stops nor that it stopped
@@ -144,7 +144,7 @@ nodeOf :: Two -> String -> FilePath -> Readiness -> (LinkedNode -> IO a) -> IO (
 nodeOf two name folder ready action = do
   binary <- canonicalizePath fakeNode
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
-  withLinkedNode (const (pure ready)) settings (withManagedNode (tellInto two.events . (name,)) folder) action
+  withLinkedNode (const (pure ready)) settings (withManagedNode (lifeOnly (tellInto two.events . (name,))) folder) action
 
 -- | What the node file of a folder says, if it is there.
 noted :: FilePath -> IO (Maybe NodeFile)

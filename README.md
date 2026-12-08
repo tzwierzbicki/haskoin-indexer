@@ -21,7 +21,8 @@ that the indexer runs". When the machine has no `bitcoind` of that
 program, the indexer asks, then downloads Bitcoin Core 32.1 or Bitcoin
 Cash Node 29.2.0 and checks its SHA-256: "The Bitcoin Core that the
 indexer downloads" and "The Bitcoin Cash Node that the indexer
-downloads" say how to check that hash yourself. With `--node DIR` the
+downloads" say how to check that hash yourself. It confines that node
+to its own folder: "What the node may reach". With `--node DIR` the
 indexer uses a node that you run instead: "Configure a node that you
 run".
 
@@ -55,7 +56,8 @@ build, how the indexer follows the chain, the tests and the build order.
 
 ## Requirements
 
-- Linux.
+- Linux. With Landlock, in Linux 5.13 or later, the indexer confines the
+  node that it runs: "What the node may reach".
 - Room on the drive. For mainnet in December 2026, the node that the
   indexer runs takes 910 GB, and the index 152 GB, with 338 GB at the
   peak of its first build: "The node that the indexer runs", "Room on the
@@ -448,6 +450,7 @@ names, so that the indexer asks nothing:
 $ haskoin-indexer --net btctest4 --bitcoind /usr/local/bin/bitcoind
 The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of --bitcoind: /usr/local/bin/bitcoind.
 Starting the node of the indexer, with its files in /home/u/.haskoin-indexer/btctest4/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
 The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.
 The node has checked 0% of the chain: blocks 0 to 0, and the headers to 3801.
 The node has checked 1% of the chain: blocks 0 to 27650, and the headers to 164707.
@@ -501,7 +504,8 @@ free.
 
 Your own settings go in a `bitcoin.conf` of the folder of the node, which
 you create: `dbcache=4000` for a faster first download on a machine with
-memory, a proxy, a limit of the traffic. On testnet4 and regtest they go
+memory, a proxy on a port, a limit of the traffic ("What the node may
+reach" says what the node may not reach). On testnet4 and regtest they go
 under `[testnet4]` and `[regtest]` for Bitcoin Core, and under `[test4]`
 and `[regtest]` for Bitcoin Cash Node. An argument wins over the same
 setting of the file, so the file cannot undo what the table sets.
@@ -514,6 +518,73 @@ folder and its port, which is in `indexer-node`, with `-testnet4` or
 $ bitcoin-cli -regtest -datadir=index/node -rpcport=40797 getblockcount
 0
 ```
+
+### What the node may reach
+
+The node talks to strangers on the network all day. A flaw of the node
+that one of them finds could let it run its own code in the node, as
+your user, with every file of your user. So the indexer starts its node
+confined, in both modes and at each start, with two features of Linux
+that need no privilege:
+
+- **Landlock** lets the node write only in its folder, where its blocks
+  are too. It may read only there, in `/etc`, and in the folders of the
+  system: `/usr`, `/lib`, `/lib64` and the like, `/bin` and `/sbin`, and
+  the stores of Nix and Guix. It may run its program, and read its
+  libraries, wherever they are. On Linux 6.12 or later, it also may not
+  send a signal to another program of yours.
+- **A filter of system calls** refuses the node every Unix socket.
+  Through such a socket, such as the bus of your desktop session, a
+  program can ask your session to start any command, outside the
+  confinement.
+
+The network is not confined: the node connects to its peers, and the
+indexer reaches its RPC and its notifications. Nor are its memory and
+its use of the processors.
+
+The line after the start of the node says how it is confined:
+
+```console
+Starting the node of the indexer, with its files in /home/u/.haskoin-indexer/btc/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
+```
+
+What the system needs:
+
+- **Landlock**, in Linux 5.13 or later, turned on at boot, as the common
+  distributions do. Without it, the node starts as before, unconfined,
+  and the indexer warns on its standard error. In a container whose
+  filter refuses the calls of Landlock, for instance:
+  `The node is not confined: this system does not give Landlock
+  (Operation not permitted), and the node may read and write every file
+  of this user.`
+- **x86-64, 64-bit ARM or 64-bit RISC-V**, for the filter of Unix
+  sockets. On another processor, Landlock alone confines the node, and
+  the line says that the Unix sockets stay open.
+
+When the system has Landlock but refuses a later step, the node does not
+start: a confinement that falls away on an error would be none. The
+indexer then ends with the step and the reason, as in `The indexer
+cannot run PATH: it cannot be confined: landlock_restrict_self failed
+(WHY). To run a node yourself instead, give its folder with --node.`
+
+What this means for the settings of the node:
+
+- A setting in its `bitcoin.conf` that names a file outside the folder
+  of the node fails, as the node may not open that file: `debuglogfile`,
+  `walletdir`, `loadblock` and the like. A link in the folder to a file
+  outside does not help.
+- A command of `blocknotify` or `alertnotify` runs confined too: it may
+  run the programs of the system, and write in the folder of the node
+  only.
+- A setting of a Unix socket fails, such as a proxy on one
+  (`proxy=unix:/run/tor/socks`): give a port on the loopback instead.
+- A `--bitcoind` that is a script may start the programs of the system
+  only. A script that starts a `bitcoind` of your own folders ends with
+  `Permission denied`: give that `bitcoind` itself to `--bitcoind`.
+
+The indexer does not confine a node that you run and give with
+`--node`: you start that node yourself.
 
 ### Its stop, and what happens when it ends
 
@@ -811,6 +882,7 @@ testnet4, on a machine where the indexer downloaded it already:
 $ haskoin-indexer --net bchtest4
 The node of the indexer is Bitcoin Cash Node 29.2.0, the bitcoind that the indexer downloaded: /home/u/.haskoin-indexer/bitcoin-cash-node-29.2.0/bitcoind.
 Starting the node of the indexer, with its files in /home/u/.haskoin-indexer/bchtest4/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
 The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.
 The node has checked 0% of the chain: blocks 0 to 0, and the headers to 0.
 The node has checked 1% of the chain: blocks 0 to 4436, and the headers to 335523.
@@ -1029,6 +1101,7 @@ Without it, the indexer runs a node of its own, with its files in /home/u/index/
 Run a node of its own? [y/N] y
 The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of the PATH: /usr/local/bin/bitcoind.
 Starting the node of the indexer, with its files in /home/u/index/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
 Building the index in index from the block files in /home/u/index/node/regtest/blocks.
 This takes a while. If the program stops, the next start goes on from the last step done.
 Read the list of the node's blocks in 0.0 s: the index takes blocks 0 to 0.
@@ -1313,6 +1386,7 @@ The program prints these lines on its standard output:
 | `The node of the indexer is PROGRAM VERSION, the bitcoind of --bitcoind: PATH.`, `… the bitcoind of the PATH: PATH.`, `… the bitcoind that the indexer downloaded: PATH.` | Each start with a node of the indexer: the program that it runs, as its `--version` names it |
 | `The node of the indexer is the bitcoind of --bitcoind: PATH. It does not name itself PROGRAM: its --version says "LINE".`, `… its --version says nothing.` | The same, for a `bitcoind` that names neither program: the indexer runs it |
 | `Starting the node of the indexer, with its files in DIR.` | The indexer starts its node |
+| `The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI N).` | The indexer starts its node, confined: "What the node may reach". On a processor for which the indexer has no filter of Unix sockets, `… and read only there and in the folders of the system (Landlock ABI N). On this processor, the indexer has no filter of Unix sockets: through them, the node can still reach the services of this user's session.` |
 | `The node of the indexer runs already, with its files in DIR: the indexer uses it.` | The node outlived an indexer that was killed |
 | `The node is starting: WHAT` | The node loads its files before its RPC answers; WHAT is what the node says, such as `Verifying blocks…` |
 | `The node downloads and checks the chain before the indexer builds its index: hours on mainnet, and days on a slow machine or line. A stop keeps what the node has.` | No index yet, and the node of the indexer does not have the chain |
@@ -1368,6 +1442,7 @@ It prints these on its standard error, and ends with the exit code 1:
 | `The archive from URL has the right SHA-256, but the indexer cannot take bitcoind out of it: WHY.` | The archive cannot be read |
 | `The indexer cannot write PATH: WHY.` | The folder of the program that the indexer downloads cannot be written |
 | `The indexer cannot run PATH: WHY.` | The program `bitcoind` cannot be started |
+| `The indexer cannot run PATH: it cannot be confined: STEP failed (WHY). To run a node yourself instead, give its folder with --node.` | The system has Landlock, and refuses a step of the confinement of the node: "What the node may reach". STEP is a call of the system, such as `landlock_restrict_self`, or `the rule of PATH` |
 | `The indexer cannot use the folder DIR for its node: WHY.` | The data folder of the node cannot be made |
 | `The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry, and the indexer cannot build its index without it. Give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node.` | The node of the indexer is past its date of expiry at a first start, before it has the chain; the indexer stops it first |
 | `The node ended as it started, and said: LINE` | The node of the indexer ended before its RPC answered; LINE is the last that it wrote, such as `Error: Cannot obtain a lock on directory DIR. Bitcoin Core is probably already running.` |
@@ -1383,6 +1458,7 @@ serves, but goes on:
 
 | Line | When |
 |---|---|
+| `The node is not confined: this system does not give Landlock (WHY), and the node may read and write every file of this user.` | The indexer starts its node on a system without Landlock: "What the node may reach". WHY is the system's reason, or `a filter of system calls ends a process that asks for it` |
 | `The filesystem of DIR cannot lock: WHY. The indexer locks PATH in its place, which keeps a second indexer of this machine off the folder, and not one of another machine.` | The folder is on a filesystem that cannot lock: the indexer locks a file of `~/.haskoin-indexer/locks` only ("One indexer on a folder") |
 | `The indexer cannot lock PATH: WHY. It locks the folder DIR by its own lock file only, which keeps a second indexer of this machine off the folder while that filesystem can lock.` | The home folder cannot hold the lock files |
 | `The node is Bitcoin Core VERSION, and the indexer is checked against Bitcoin Core 32.1 only. It goes on, but another version can change the formats of the block and undo files, which are internal to Bitcoin Core: the index could be wrong, or the indexer could stop on files that it cannot read.` | The node is another release than 32.1 ("The version"). Once for each version that the node gives |

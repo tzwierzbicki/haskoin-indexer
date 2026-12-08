@@ -252,7 +252,7 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race, withAsync)
 import Control.Concurrent.STM (TQueue, TVar, atomically, check, flushTQueue, modifyTVar', newTQueueIO, newTVarIO, orElse, readTQueue, readTVar, readTVarIO, registerDelay, tryReadTQueue, writeTQueue, writeTVar)
-import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
+import Control.Exception (displayException, fromException)
 import Control.Monad (forever, guard, unless, when)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
@@ -270,6 +270,7 @@ import Data.Void (Void, absurd)
 import Data.Word (Word32, Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Block.Common (BlockHash)
+import Haskoin.Indexer.Exceptions (trySync)
 import Haskoin.Indexer.Follow (Follower, changeMempool, readLayers, withLayers)
 import Haskoin.Indexer.Follow.Loop (Timing (..), followSeconds, retrySeconds)
 import Haskoin.Indexer.Layers (Layers (..), coinsOf, confirmed, tipHoldsTx)
@@ -1300,11 +1301,3 @@ expiryNews runBy now expires warned = do
 -- | Waits so many seconds.
 seconds :: Int -> IO ()
 seconds count = threadDelay (count * 1000000)
-
--- | An action, or the exception that it threw, unless the exception came
--- from another thread: a stop is not caught.
-trySync :: IO a -> IO (Either SomeException a)
-trySync action =
-  try action >>= \case
-    Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
-    other -> pure other

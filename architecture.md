@@ -2415,7 +2415,8 @@ The code is in `Haskoin.Indexer.Managed`, and the program wires it
 | `Archive` | pure: one file out of a tar archive |
 | `Fetch` | input/output: the program found, or downloaded and checked |
 | `Command` | pure: the arguments of the node |
-| `Spawn` | input/output: the start of the node's process, in C, and the wait for its end |
+| `Spawn` | input/output: the start of the node's process, in C, confined, and the wait for its end |
+| `Confine` | pure, with its input/output apart: what the system gives to confine the node, the paths of its rule, and the line that says it |
 | `Node` | input/output: the start, the watch and the stop of the node |
 | `Sync` | input/output: the wait for the RPC and for the first download |
 
@@ -2488,6 +2489,84 @@ standard error, the same exit codes, the same files `indexer-node` and
 `indexer-bitcoind.err`, the same stop on SIGINT and SIGTERM, and the same
 takeover after `kill -9`. The node's signals were the same, and its open
 files differed by that descriptor alone.
+
+**The confinement.** The node talks to strangers on the network all day,
+and runs as the user. A peer that finds a flaw of the node would get
+every file of the user. So each start of the node, the first and those of
+the watch, in both modes, confines it with two means of Linux that need
+no privilege (`Confine`, and the steps in `haskoin_indexer_spawn`):
+
+- **Landlock** gives the node a rule of paths: write in its folder, which
+  holds its blocks too (`-datadir` and `-blocksdir`); read and run the
+  folders of the system (`/usr`, `/lib`, `/lib32`, `/lib64`, `/libx32`,
+  `/bin`, `/sbin`, and the stores `/nix/store` and `/gnu/store`, which
+  hold the programs of NixOS and Guix System, `/bin/sh` among them, and
+  no secret by design); read `/etc` and the file that `/etc/resolv.conf`
+  leads to; write `/dev/null` and read `/dev/urandom` and `/dev/random`;
+  run the program, and its loader, and read its libraries, wherever they
+  are. The paths come from the running machine: the program as the system
+  finds it, its loader from the segment `PT_INTERP` of its ELF header, its
+  libraries from `LOADER --list PROGRAM`, which runs no code of the
+  program, and a library outside the folders of the system gets a rule
+  on the file alone. Only the names of the folders of the system are
+  fixed, those of the Filesystem Hierarchy Standard and the two stores;
+  one that a system lacks is left out. On ABI 6 (Linux 6.12) and later, Landlock also keeps
+  the node from signalling a process outside its confinement, and from
+  connecting to an abstract Unix socket outside it.
+- **A filter of system calls** (seccomp) refuses `socket(AF_UNIX, …)` with
+  `EACCES`. Up to ABI 8, Landlock does not restrict a connection to a
+  Unix socket that has a path, and the bus of the user's session is one:
+  through it, the user's service manager starts any command, outside the
+  confinement (`systemd-run --user`). The filter closes that door on every
+  kernel; on ABI 9 and later, Landlock closes it too
+  (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`), and a kernel before ABI 9 gets a
+  rule without that right. The filter checks the architecture of each
+  call before its number, refuses the calls of x32 and of the 32-bit
+  table, whose numbers differ, and `io_uring_setup`, since a ring makes
+  sockets without the call `socket`. It allows `socketpair`, whose two
+  ends reach nothing outside. It answers with an error, not a kill: the
+  nodes make such a socket for the cache of names of the C library only,
+  which answers the same without it. The build has a filter for x86-64,
+  AArch64 and 64-bit RISC-V; on another processor, Landlock alone
+  confines the node, and the line of the start says that the Unix
+  sockets stay open.
+
+Not confined: the network, which the node needs, to any port of its
+peers; the memory and the processors; the run of `bitcoind --version`
+that tells which program a file is, in a temporary folder, which talks to
+no one. `/proc` and `/sys` are not in the rule: the nodes read there
+extra seeds of their random numbers and the count of the processors, and
+take the count from the process's own set of processors when the read is
+refused. A node given with `--node` is the user's to start.
+
+The child takes its steps in this order: the death signal, the standard
+streams, then `PR_SET_NO_NEW_PRIVS`, `landlock_restrict_self` and the
+filter, then it closes every other descriptor, the ruleset too, and runs
+the program. Landlock and the filter need `PR_SET_NO_NEW_PRIVS` before
+them, and keep it across the `execv`. The ruleset is made before the
+fork, so a path that cannot be opened is reported with its index, and a
+path that is not there is left out. The death signal comes from the
+kernel, not from the parent, so the scope of signals does not stop it,
+and the indexer may still send SIGTERM into the confinement.
+
+Before each start, a probe asks the system, in a child whose signals are
+blocked, so that a filter around the indexer that ends a process ends
+the child, not the indexer. The probe makes the five calls of the
+confinement: the question of the ABI, a ruleset, `PR_SET_NO_NEW_PRIVS`,
+`landlock_restrict_self` and the filter. Then:
+
+- **No Landlock** (the question fails, or ends the child): a kernel
+  before 5.13 or built without it (`ENOSYS`), Landlock not turned on at
+  boot (`EOPNOTSUPP`), or a filter around the indexer, as in a container,
+  that refuses the question (`ENOSYS` from podman, `EPERM` from Docker)
+  or ends the process that asks (`SIGSYS`). The node starts as before the
+  confinement, and a warning says why: the user loses nothing that they
+  had, and learns what they do not have.
+- **Landlock, and a later call fails**, in the probe or at the start: the
+  node does not start, and the line names the call, the reason and
+  `--node`. A confinement that falls away on an error would be none, and
+  such an error is a defect of the rule, or a filter that allows the
+  question and refuses the rest, which the user should see.
 
 **The stop.** The indexer sends SIGTERM, on which both programs stop as
 on their command `stop`, also while it loads its files, and waits with no
@@ -2700,6 +2779,21 @@ package for one file of one archive.
   indexer is started once in a terminal, or Bitcoin Core is installed.
   An option that says yes in advance would bring the download back to
   where no one reads the question.
+- **A container for the node.** It confines more, the network too, but
+  needs a runtime that the indexer cannot assume on most machines.
+- **A program between the indexer and the node** that confines and then
+  runs the node. The death signal of wallet mode would follow that
+  program, and the start would have one more file to find and check.
+- **The network rules of Landlock** (ABI 4). The node connects to any
+  port of its peers, and listens on two of the loopback: a rule of
+  ports would allow all that the node does.
+- **A filter on `connect`.** A filter of system calls cannot read the
+  path of a socket, which is in the memory of the process: it can only
+  refuse to make the socket.
+- **An option to turn the confinement off.** A system that cannot
+  confine is seen at the start, and the node then starts as before; a
+  user who wants a node that the indexer does not confine runs it and
+  gives `--node`.
 
 ### Tried
 
@@ -2763,6 +2857,36 @@ package for one file of one archive.
   calls one second after its start, `/health` failed with the line of a
   node of the indexer, and a first start on testnet4 stopped the node
   and ended with 1; 10 days before it, the line came at the start.
+- **The confinement, December 2026**, on Linux 7.0 (Landlock ABI 8) on
+  x86-64, with Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0 on
+  regtest. Through its RPC, Bitcoin Core could not read a file outside
+  its folder (`loadtxoutset`: "Couldn't open file") nor write one there
+  (`dumptxoutset`), and did both inside it; Bitcoin Cash Node could not
+  read a `loadblock` file outside. A `debuglogfile` outside ended Bitcoin
+  Core at its start with its line. A `blocknotify` command wrote in the
+  folder of the node, and not outside. With a proxy on a Unix socket
+  outside its folder (`proxy=unix:`), Bitcoin Core connected to it when
+  not confined, and with Landlock alone; with the filter too, it logged
+  "Cannot create a socket", and ran on. Each program, in both modes, went
+  through 5 starts with the rule and the filter: the RPC, the ZeroMQ
+  notifications, REST, `pruneblockchain`, SIGHUP, a `debug.log` over 10
+  MB cut at the start, `-reindex`, SIGTERM, and a start after SIGKILL,
+  with no refusal in its log. A program whose library is in a folder of
+  its own ran with the rule of `Confine`, and failed without the rule of
+  that file. On testnet4, with the arguments of wallet mode and real
+  peers, a confined Bitcoin Core found 5 addresses from its DNS seeds,
+  took 165,554 headers and 70,768 blocks in 4 minutes, and stopped on
+  its RPC; Bitcoin Cash Node found 7, and took 335,800 headers and
+  172,318 blocks. Under `strace`, the system refused each node only the
+  two Unix sockets of the cache of names of the C library, which then
+  asked the resolver of the system, and its reads in `/proc` and `/sys`.
+  The indexer itself, built for release before the confinement and
+  after it, went through the same 15 starts and stops on regtest of
+  each program, its own node killed, taken again, or given with
+  `--node`: the transcripts differ by the line of the confinement, by
+  the node's `NoNewPrivs` and `Seccomp` in `/proc`, and by a SIGINT
+  that comes while the indexer prepares the confinement, which now
+  stops it before the node starts.
 
 Not tried: a node of mainnet that the indexer runs, of either chain. The
 machine of the trials has not the room for a second chain. The parts
@@ -2785,7 +2909,21 @@ every signal at its default and an empty mask, no descriptor above 2
 a failed exec with its error, and the death signal. A child with the
 signal ends when its parent is killed with SIGKILL, and lives while its
 parent and the thread that started it live; a child without it outlives
-its parent. The parent that a kill ends is the spec program itself, run
+its parent. Confined, on the ABI of the kernel and on ABI 1, a child
+writes, reads and renames in its folder, and is refused a read and a
+write outside, a signal to its parent, a Unix socket, `io_uring` and a
+call of the 32-bit table, but makes a socket of the network and a pair
+of Unix sockets; the death signal and SIGTERM still end it, and no
+descriptor of the ruleset leaks. A rule made for ABI 9 loads on a
+kernel before it. The probe runs in a helper under a filter of its own
+that stands for a container: a refusal of the question with `ENOSYS` or
+`EPERM`, and a kill of the asking process, give no Landlock, and the
+helper lives on; a refusal of `landlock_restrict_self` or of `seccomp`
+names that step. A kernel without Landlock passes these checks with a
+line that says that they did not run, and one before ABI 9 the check of
+its right of Unix sockets. `Managed.ConfineSpec` checks the rule, the
+loader that an ELF header names, the libraries that a loader lists, and
+the lines. The parent that a kill ends is the spec program itself, run
 again with one case. `Managed.WalletNodeSpec` runs the node of wallet
 mode with the fake node: the node of an earlier start stopped and
 started again, the node of a whole index left alone, and the node ended
@@ -4685,6 +4823,7 @@ src/Haskoin/Indexer/
   Networks     pure: the facts of each network, its files, its node and the blocks that prove its chain
   Options      the command line of the program
   FolderLock   input/output: one indexer at a time on a folder, by the lock of the system in two places
+  Exceptions   input/output: the failures that the program catches, apart from its stops
   Managed/     the node that the indexer runs
     Choice       pure: the node that the options ask for, the question before a first start
     Room         pure: the room on the drive that a network needs
@@ -4693,7 +4832,8 @@ src/Haskoin/Indexer/
     Archive      pure: one file out of a tar archive
     Fetch        input/output: the program bitcoind, found or downloaded and checked
     Command      pure: the arguments of the node
-    Spawn        input/output: the start of the node's process in C, its death signal, the wait for its end
+    Spawn        input/output: the start of the node's process in C, its death signal, its confinement, the wait for its end
+    Confine      the confinement of the node: what the system gives, the paths of its rule, its loader and libraries
     Node         input/output: the start, the watch and the stop of the node
     Sync         input/output: the wait for the RPC of the node and for its first download
   Layers       the layers of an answer joined, and the summaries of new blocks
@@ -4860,9 +5000,10 @@ room on a drive (`statvfs`), which no Haskell library of the package gives:
 the `unix` package has no binding for it. The join of base and recent asks
 it before it writes a second copy of the base files ("Following the
 chain", "A join of base and recent"). Nor is `haskoin_indexer_spawn.c`,
-the start of the node, which must run between a fork and an exec ("The
-node that the indexer runs", "The start, in C"). Its check under the
-sanitizers runs real children.
+the start of the node, which must run between a fork and an exec, and
+confines the node there ("The node that the indexer runs", "The start,
+in C", "The confinement"). Its check under the sanitizers runs real
+children.
 
 The encoding of the address records in step 4 is Haskell, as rule 2 asks.
 It was measured: 13 to 18% of the time of the threads of step 4, once it
@@ -5441,6 +5582,16 @@ afterwards.
     chain, with each program as `--bitcoind` and on the `PATH`. A
     program that answers nothing that names one of the two runs, with a
     line that quotes its answer.
+27. The indexer in a container, or in a service with a filter of system
+    calls. The filter may refuse the calls of Landlock with an error, or
+    end the process that makes them. The probe asks in a child whose
+    signals are blocked, so a kill ends the child only: the node then
+    starts unconfined, with a warning that gives the reason ("The node
+    that the indexer runs", "The confinement"). A filter that allows the
+    question and refuses a later call stops the start of the node, with
+    the call and `--node`. Checked in `cbits/check/spawn_check.c`, with
+    a helper under a filter of its own that refuses the question with
+    `ENOSYS`, with `EPERM`, and kills the process that asks.
 
 ## Wallet mode
 
@@ -7267,3 +7418,19 @@ seconds in less than two hours.
    it asks before it starts a second one. `--node DIR` keeps the way of
    before: a node that the user runs. "The node that the indexer runs"
    gives the design, what was rejected, and what was tried.
+10. **The confinement of the node. Made on 2026-12-08: Landlock and a
+    filter of Unix sockets, applied by the indexer.** No container. The
+    indexer confines every node that it starts, in both modes, the
+    starts of the watch too; on a kernel without Landlock, the node
+    starts as before, with a line ("The confinement"). Proposed, not
+    decided yet:
+    - A system that has Landlock and refuses a later step stops the
+      start, with the step and `--node`. The alternative: start
+      unconfined with the warning of a system without Landlock, which
+      never stops a user, but lets a defect of the rule pass unseen.
+    - The lines: one on the standard output for a confined node, with
+      the ABI, and a warning on the standard error for one that is not.
+      The alternative: a line only when the node is not confined.
+    - No option to turn the confinement off. The alternative: an option
+      for a user whose `bitcoin.conf` needs a file or a Unix socket
+      outside the folder, who can also run the node and give `--node`.

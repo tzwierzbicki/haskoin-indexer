@@ -7,6 +7,7 @@
 module Haskoin.Indexer.StopSpec (spec) where
 
 import Control.Exception (finally)
+import Data.List (isPrefixOf)
 import Data.Maybe (isJust)
 import Haskoin.Indexer.Managed.Node (NodeFile (..), parseNodeFile)
 import Haskoin.Indexer.Programs (Errors (..), eventually, fakeNode, readUntil, runsNode, stopNodeIn, withPiped, withProgram)
@@ -29,7 +30,9 @@ spec = describe "a signal to the indexer" $ do
   it "prints no error when nobody reads its output" $
     withUnread $ \unread -> do
       _ <- stop unread.process
-      readFile' unread.errors `shouldReturn` ""
+      -- But the warning of a system that does not let the indexer confine
+      -- its node, which depends on the kernel, not on the output
+      filter (not . ("The node is not confined" `isPrefixOf`)) . lines <$> readFile' unread.errors `shouldReturn` []
 
 -- | The program, once it has started its node, with a standard output
 -- whose reader has ended.

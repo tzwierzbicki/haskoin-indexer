@@ -117,6 +117,7 @@ library
       Haskoin.Indexer.Build.UnspentBits
       Haskoin.Indexer.Build.UnspentMark
       Haskoin.Indexer.CacheFirst
+      Haskoin.Indexer.Exceptions
       Haskoin.Indexer.Files.Address.Build
       Haskoin.Indexer.Files.Address.Fold
       Haskoin.Indexer.Files.Address.Join
@@ -160,6 +161,7 @@ library
       Haskoin.Indexer.Managed.Archive
       Haskoin.Indexer.Managed.Choice
       Haskoin.Indexer.Managed.Command
+      Haskoin.Indexer.Managed.Confine
       Haskoin.Indexer.Managed.Fetch
       Haskoin.Indexer.Managed.Node
       Haskoin.Indexer.Managed.Nodes
@@ -372,6 +374,7 @@ test-suite spec
       Haskoin.Indexer.CacheFirstSpec
       Haskoin.Indexer.CommandLine
       Haskoin.Indexer.CountedFile
+      Haskoin.Indexer.ExceptionsSpec
       Haskoin.Indexer.Files.Address.BuildSpec
       Haskoin.Indexer.Files.Address.Cases
       Haskoin.Indexer.Files.Address.FoldSpec
@@ -413,6 +416,7 @@ test-suite spec
       Haskoin.Indexer.Managed.ArchiveSpec
       Haskoin.Indexer.Managed.ChoiceSpec
       Haskoin.Indexer.Managed.CommandSpec
+      Haskoin.Indexer.Managed.ConfineSpec
       Haskoin.Indexer.Managed.FetchSpec
       Haskoin.Indexer.Managed.NodeSpec
       Haskoin.Indexer.Managed.NodesSpec

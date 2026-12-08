@@ -229,11 +229,11 @@ Read a file before any work on what its line names.
   Under `-threaded` the spec then hangs with an idle processor, silently.
 - An `IORef` that every request changes with `atomicModifyIORef'` blocks them
   all on a black hole when one is pre-empted: `readIORef` an evaluated value.
+- A `try` of `SomeException` takes a stop (Ctrl-C, SIGTERM), which comes
+  from another thread, for a failure: `trySync` of `Haskoin.Indexer.Exceptions`.
 - `crypton` 1.1.5, which haskoin-core hashes with, has no code for the SHA
-  instructions of the processor: its compiled library holds none. Hence the
-  SHA-256 kernel in C.
-- The formats of `blk`, `rev` and `xor.dat` are checked against Bitcoin
-  Core 32.1: `test/data/regtest/README.md` says what the check proves and
-  gives the layout of the undo data. `chain.json` there is the node's own
-  description of the chain, which a test of a reader compares with.
+  instructions of the processor (none in its library): hence our SHA-256 in C.
+- The formats of `blk`, `rev` and `xor.dat` are checked against Bitcoin Core
+  32.1: `test/data/regtest/README.md` says what the check proves, the layout
+  of the undo data, and `chain.json`, the node's own account of the chain.
 

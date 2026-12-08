@@ -36,6 +36,11 @@ tried are in `architecture.md`, "The node that the indexer runs".
   real children. Each check failed with its step taken out of
   `haskoin_indexer_spawn.c`: prove a new one that way.
   `haskoin_indexer_spawn_paused` waits before the death signal or the exec.
+- The line `Confining` depends on the kernel: a case that compares the
+  events of a node tells them through `lifeOnly` of `Programs`.
+- A confined child of `spawn_check` needs `/proc` in its rule: LeakSanitizer
+  reads `/proc/PID/task` at its end. A system that refuses Landlock:
+  `probe_under` there, a helper under a filter of its own.
 - A case that needs a parent that SIGKILL ends: the spec program runs
   itself again (`getExecutablePath`) with `--match` of one case, which
   exists only when `HASKOIN_INDEXER_TEST_KILLED_PARENT` is set
@@ -66,8 +71,9 @@ tried are in `architecture.md`, "The node that the indexer runs".
 - The expiry of Bitcoin Cash Node: `upgrade2027activationtime=1700000000`
   under `[regtest]` or `[test4]` in `NODE/bitcoin.conf`. Its RPC refuses
   1 s after its start; a date 10 days ahead gives the warning at once.
-- The pid of a program started with `setsid`: `pgrep -x haskoin-indexer
-  -a | grep DIR`.
+- A program's pid after `setsid`: `pgrep -ax haskoin-indexer | grep DIR`.
+- A trial of `proxy=unix:PATH`: Bitcoin Core connects to a private address
+  without the proxy; `connect=peer.invalid:18444` goes through it, offline.
 - A full pipe whose reader sleeps, in Python: `fcntl(write_end, 1031,
   4096)` (F_SETPIPE_SZ), then write to it non-blocking until it refuses
   (`fill` of `Programs` in a spec).
@@ -112,6 +118,3 @@ tried are in `architecture.md`, "The node that the indexer runs".
 - `bitcoind --version` of Bitcoin Core 32.1 makes `~/.bitcoin`, or
   rewrites its `settings.json`: run either program only with `-datadir` of
   a scratch folder or a scratch `HOME`. `askIdentity` gives a temporary one.
-- A `bitcoin.conf` with `rpcpassword` makes the node write no cookie:
-  `nodeArguments` gives `-rpcpassword=`, which Bitcoin Core 32.1 takes
-  for none (`InitRPCAuthentication`).

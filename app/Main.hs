@@ -102,7 +102,7 @@ module Main (main) where
 
 import Control.Concurrent (MVar, forkOnWithUnmask, modifyMVar_, myThreadId, newEmptyMVar, newMVar, putMVar, readMVar, setNumCapabilities, threadDelay, throwTo)
 import Control.Concurrent.Async (withAsync)
-import Control.Exception (AsyncException (..), SomeAsyncException, SomeException, catch, fromException, throwIO, try)
+import Control.Exception (AsyncException (..), catch, throwIO, try)
 import Control.Monad (forM, forever, join, unless, void, when, (>=>))
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
@@ -116,6 +116,7 @@ import Haskoin.Block.Common (headerHash)
 import Haskoin.Indexer.Build.FirstBuild (Event (..), describeBuildFailure, firstBuild, settingsFor)
 import Haskoin.Indexer.Build.FirstBuild qualified as Build
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..))
+import Haskoin.Indexer.Exceptions (trySync)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt)
 import Haskoin.Indexer.Files.Manifest (manifestPath)
 import Haskoin.Indexer.Follow (FollowFailure (..), Follower, describeFollowFailure, followSettings, withFollower, withLayers)
@@ -127,6 +128,7 @@ import Haskoin.Indexer.Build.Drive (freeBytes)
 import Haskoin.Indexer.Managed.Answer (saysYes, saysYesOrNothing)
 import Haskoin.Indexer.Managed.Choice (Facts (..), FirstStart (..), NodeChoice (..), Sign, cannotAsk, filesSign, firstStart, nodeChoice, programSign, question, refusal)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
+import Haskoin.Indexer.Managed.Confine (System (..))
 import Haskoin.Indexer.Managed.Fetch (askIdentity, cannotAskDownload, describeFetchFailure, downloadQuestion, downloadRefused, fetchBitcoind, findDownloaded, findGiven, findOnPath, noArchive, ownBitcoind)
 import Haskoin.Indexer.Managed.Node (NodeEvent (..), describeNodeEvent, describeStartFailure, withManagedNode)
 import Haskoin.Indexer.Managed.Nodes (LinkedNode (..), catchSignals, newSignals, withLinkedNode)
@@ -295,13 +297,15 @@ wholeIndexOnly options index = do
   mapM_ failWith (refusalBeforeWalletMode index (startOf holds (askedOf options)))
 
 -- | Writes the line of an event of the node: on the standard output for
--- what a start and a stop do, and in the log for what happens to the
--- node while the indexer serves.
+-- what a start and a stop do, on the standard error for a node that the
+-- system does not let the indexer confine, and in the log for what
+-- happens to the node while the indexer serves.
 tellNode :: Log -> NodeEvent -> IO ()
 tellNode logs event = case event of
   Ended {} -> logLine logs line
   NotStarted {} -> logLine logs line
   Again -> logLine logs line
+  Confining (NoLandlock _) -> warn line
   _ -> say line
   where
     line = describeNodeEvent event
@@ -615,14 +619,6 @@ written write =
 -- | The line of a failure of the follower, from its sentence.
 followFailure :: String -> String
 followFailure why = "Cannot follow the chain: " <> why
-
--- | An action, or the exception that it threw, unless the exception came
--- from another thread: a stop is not caught.
-trySync :: IO a -> IO (Either SomeException a)
-trySync action =
-  try action >>= \case
-    Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
-    other -> pure other
 
 -- | Whether the first block of an index is the first block of a
 -- network.
