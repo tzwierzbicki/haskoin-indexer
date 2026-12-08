@@ -26,10 +26,10 @@ rowsSpec = describe "a start" $ do
     startOf whole (asks Nothing []) `shouldBe` WholeIndex
   it "takes the options of the whole index for the whole index" $
     startOf nothing (asks Nothing ["--temp"]) `shouldBe` WholeIndex
-  it "is the first start of wallet mode, with 56 bits, when it asks for wallet mode without a width in an empty folder" $
-    startOf nothing (asks (Just Nothing) []) `shouldBe` FirstWalletStart (bits 56)
+  it "is the first start of wallet mode, with 64 bits, when it asks for wallet mode without a width in an empty folder" $
+    startOf nothing (asks (Just Nothing) []) `shouldBe` FirstWalletStart (bits 64)
   it "is the first start of wallet mode with the width that it gives" $
-    startOf nothing (asks (Just (Just (bits 64))) []) `shouldBe` FirstWalletStart (bits 64)
+    startOf nothing (asks (Just (Just (bits 56))) []) `shouldBe` FirstWalletStart (bits 56)
   it "refuses wallet mode on a folder that holds a whole index" $
     startOf whole (asks (Just Nothing) []) `shouldBe` Refused WholeIndexThere
   it "refuses the options of the whole index at the first start of wallet mode" $
@@ -37,9 +37,11 @@ rowsSpec = describe "a start" $ do
   it "runs wallet mode on a folder that holds a wallet index, when nothing is asked: a later start asks nothing" $
     startOf (wallet (Right firstWalletIndex)) (asks Nothing []) `shouldBe` WalletStart firstWalletIndex
   it "runs wallet mode when it asks for the width of the index" $
-    startOf (wallet (Right firstWalletIndex)) (asks (Just (Just (bits 56))) []) `shouldBe` WalletStart firstWalletIndex
+    startOf (wallet (Right firstWalletIndex)) (asks (Just (Just (bits 64))) []) `shouldBe` WalletStart firstWalletIndex
   it "refuses another width than the one of the index, which it names" $
-    startOf (wallet (Right firstWalletIndex)) (asks (Just (Just (bits 64))) []) `shouldBe` Refused (OtherWidth (bits 56))
+    startOf (wallet (Right firstWalletIndex)) (asks (Just (Just (bits 56))) []) `shouldBe` Refused (OtherWidth (bits 64))
+  it "runs an index made at 56 bits at 56 bits when it asks for wallet mode without a width: the default is for a first start only" $
+    startOf (wallet (Right (newModeFile btcRegTest (bits 56)))) (asks (Just Nothing) []) `shouldBe` WalletStart (newModeFile btcRegTest (bits 56))
   it "refuses a wallet index of another network" $
     startOf (wallet (Right ofBitcoin)) (asks Nothing []) `shouldBe` Refused (OtherNetwork btc btcRegTest)
   it "refuses an option of the whole index on a folder that holds a wallet index" $

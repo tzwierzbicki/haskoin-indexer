@@ -53,7 +53,7 @@ writerSpec = describe "a change of the mode file" $ do
     withFolderOf [] $ \folder -> do
       writer <- newModeWriter folder firstWalletIndex
       changeMode writer (const (pure True)) (\mode -> mode {waits = True}) `shouldReturn` True
-      readFile' (folder </> "wallet") `shouldReturn` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nwaits word\nend\n"
+      readFile' (folder </> "wallet") `shouldReturn` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nwaits word\nend\n"
   it "changes nothing, and writes nothing, when its check does not hold" $
     withFolderOf [] $ \folder -> do
       writer <- newModeWriter folder firstWalletIndex
@@ -72,7 +72,7 @@ writerSpec = describe "a change of the mode file" $ do
       concurrently_
         (changeMode writer (const (pure True)) (\mode -> mode {waits = True}))
         (changeMode writer (const (pure True)) (\mode -> mode {offline = Offline {first = True, second = False}}))
-      readFile' (folder </> "wallet") `shouldReturn` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nwaits word\noffline first\nend\n"
+      readFile' (folder </> "wallet") `shouldReturn` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nwaits word\noffline first\nend\n"
   it "writes nothing when it changes nothing" $
     withFolderOf [] $ \folder -> do
       writer <- newModeWriter folder firstWalletIndex

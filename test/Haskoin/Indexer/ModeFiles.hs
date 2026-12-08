@@ -19,7 +19,7 @@ firstWalletIndex = newModeFile btcRegTest defaultWidth
 
 -- | The mode file of 'firstWalletIndex', as the drive holds it.
 firstWalletFile :: String
-firstWalletFile = "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nend\n"
+firstWalletFile = "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nend\n"
 
 -- | A width that a case gives, which must be one.
 bits :: Int -> Width

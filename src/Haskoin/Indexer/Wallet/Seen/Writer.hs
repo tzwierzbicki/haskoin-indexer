@@ -54,11 +54,13 @@
 -- The bound is about 1 MB read for each input, and 24 bytes for each of
 -- their fingerprints in that range: some 30 MB for a flush of Bitcoin. A
 -- fold takes its keys in pieces and writes a run for each
--- 'Haskoin.Indexer.Wallet.Seen.State.foldKeys' keys: about 36 MB for
--- 2^20 keys at 56 bits, where a fold of the largest blocks of Bitcoin
--- Cash pays 3.7 million keys. Beside them the writer holds the tables of
--- first fingerprints, the width in bytes for each block of 4 kB of the
--- set: 9.2 MB on Bitcoin at 56 bits.
+-- 'Haskoin.Indexer.Wallet.Seen.State.foldKeys' keys: about 37 MB for
+-- 2^20 keys at 64 bits (35.4 bytes a key: 24, the width and 3.4), 36 MB
+-- at 56, where a fold of the largest blocks of Bitcoin Cash pays 3.7
+-- million keys. Beside them the writer holds the tables of first
+-- fingerprints, the width in bytes for each block of 4 kB of the set:
+-- 14.0 MB on Bitcoin at 64 bits, 9.3 MB at 56 (measured, 2026-12-08 and
+-- 2026-12-07).
 module Haskoin.Indexer.Wallet.Seen.Writer
   ( -- * The writer
     Writer,
@@ -256,8 +258,9 @@ piecesOf pieces feed = runExceptT (mapM_ (ExceptT . feed) pieces)
 -- that it linked ('linkInto'). A fold of no key changes nothing: its
 -- change writes no file. Nothing is ever removed from the set, not even
 -- when a fold is undone: a key of a block that left the chain stays
--- "seen", which costs a search of the chain for nothing, where a removed
--- key that another block paid too would be a wrong answer.
+-- "seen", which can refuse an address for nothing
+-- ("Haskoin.Indexer.Wallet.Index"), where a removed key that another
+-- block paid too would be a wrong answer.
 --
 -- A run holds the keys of the fold up to 'foldKeys' of the policy, and a
 -- fold of more keys writes a run for each so many: the memory of a fold

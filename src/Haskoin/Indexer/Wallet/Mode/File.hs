@@ -34,7 +34,7 @@
 --
 -- > haskoin-indexer-wallet 1
 -- > network btc
--- > width 56
+-- > width 64
 -- > live wallet-7
 -- > new wallet-8
 -- > reads second
@@ -129,6 +129,7 @@ import Data.List (intercalate, stripPrefix)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Haskoin.Indexer.Networks (knownNetworks, networkNamed)
+import Haskoin.Indexer.Wallet.Seen.Coder qualified as Coder
 import Haskoin.Network.Data (Network (..))
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
@@ -201,9 +202,12 @@ widthOf bits
 widthBits :: Width -> Int
 widthBits (Width bits) = bits
 
--- | The width when the first start gives none: 56 bits.
+-- | The width when the first start gives none: the default of the seen
+-- set, 64 bits ("Haskoin.Indexer.Wallet.Seen.Coder", where its reasons
+-- are), so that the two never differ. An index keeps the width of its
+-- file: an index made at 56 bits stays at 56 bits.
 defaultWidth :: Width
-defaultWidth = Width 56
+defaultWidth = Width (Coder.widthBits Coder.defaultWidth)
 
 -- | A generation of the index: its folder is @wallet-N@, N from 1.
 newtype Generation = Generation Int

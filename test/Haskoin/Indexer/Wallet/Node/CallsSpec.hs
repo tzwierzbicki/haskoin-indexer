@@ -24,7 +24,7 @@ spec = describe "the network of a node" $ do
       writer <- newModeWriter folder firstWalletIndex
       turned <- turnOff writer FirstNode =<< unreachable folder
       file <- readFile' (folder </> "wallet")
-      (isLeft turned, file) `shouldBe` (True, "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\noffline first\nend\n")
+      (isLeft turned, file) `shouldBe` (True, "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\noffline first\nend\n")
   it "keeps its mark when it cannot be turned on again" $
     withFolderOf [] $ \folder -> do
       writer <- newModeWriter folder firstWalletIndex {offline = Offline {first = True, second = False}}

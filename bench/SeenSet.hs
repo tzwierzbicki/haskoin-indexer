@@ -8,7 +8,7 @@
 --
 -- > seen-set keys BLOCKS INDEX [--network NAME] [--from HEIGHT] [--to HEIGHT] [--fold N] [--workers N]
 -- > seen-set build FOLDER [--width BITS] [--fan-in N] [--flush-share N] [--part-bytes BYTES] [--fold-keys N] [--join N] [--every N] [--fold-log FILE]
--- > seen-set check FOLDER INDEX [--width BITS] [--checks N] [--probes N] [--seed N] [--walk BYTES]
+-- > seen-set check FOLDER INDEX [--checks N] [--probes N] [--seed N] [--walk BYTES]
 --
 -- @keys@ scans the blocks of the chain of an index, from the height of
 -- @--from@, 0 when none, up to the height of @--to@ if it is lower than
@@ -24,8 +24,10 @@
 -- a merge that is due, and commits each change in the manifest of the
 -- set alone. The options of the policy
 -- ("Haskoin.Indexer.Wallet.Seen.State") are those of the indexer when
--- none is given. With @--join N@, one fold of the set takes N folds of
--- the input, for larger first runs.
+-- none is given, and so is the width of the fingerprints, @--width@, 48
+-- to 96 bits: a FOLDER that holds a set keeps the width of its manifest.
+-- With @--join N@, one fold of the set takes N folds of the input, for
+-- larger first runs.
 -- A FOLDER that holds a set goes on from it: the keys of the last folds
 -- of a chain, given again to a copy of its set, measure what following
 -- the chain writes once the set is whole. @--fold-log FILE@ adds a line
@@ -39,12 +41,12 @@
 -- and the bytes written by the folds and by the merges into each tier.
 --
 -- @check@ checks a set that @build@ made from the chain of the index of
--- the folder INDEX: the time and the reads of a check of one key, with
--- and without the pages of the set in the cache of the system; a check of
--- 100,001 keys at once, both ways; that the set holds every address key
--- of the address file of the index, or of its first bytes with @--walk@;
--- and the false alarms of random keys against the share of fingerprints
--- that the set holds.
+-- the folder INDEX, at the width that its manifest gives: the time and
+-- the reads of a check of one key, with and without the pages of the set
+-- in the cache of the system; a check of 100,001 keys at once, both
+-- ways; that the set holds every address key of the address file of the
+-- index, or of its first bytes with @--walk@; and the false alarms of
+-- random keys against the share of fingerprints that the set holds.
 module Main (main) where
 
 import Control.Concurrent (forkIO, getNumCapabilities)
@@ -82,7 +84,7 @@ import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder, readBlock, readUndo)
 import Haskoin.Indexer.Node.UndoFiles (checksumSize)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), FundingRecord (..))
-import Haskoin.Indexer.Wallet.Seen.Coder (Width, fingerprintsOf, mergeFingerprints, widthBits, widthBytes, widthOfBits)
+import Haskoin.Indexer.Wallet.Seen.Coder (Width, defaultWidth, fingerprintsOf, mergeFingerprints, widthBits, widthBytes, widthOfBits)
 import Haskoin.Indexer.Wallet.Seen.Snapshot
 import Haskoin.Indexer.Wallet.Seen.State
 import Haskoin.Indexer.Wallet.Seen.Writer
@@ -110,7 +112,7 @@ main = do
     "check" : folder : index : rest -> report (check folder index (options rest))
     _ -> die usage
   where
-    usage = "seen-set (keys BLOCKS INDEX [--network NAME] [--from HEIGHT] [--to HEIGHT] [--fold N] [--workers N] | build FOLDER [--width BITS] [--fan-in N] [--flush-share N] [--part-bytes BYTES] [--fold-keys N] [--join N] [--every N] [--fold-log FILE] | check FOLDER INDEX [--width BITS] [--checks N] [--probes N] [--seed N] [--walk BYTES])"
+    usage = "seen-set (keys BLOCKS INDEX [--network NAME] [--from HEIGHT] [--to HEIGHT] [--fold N] [--workers N] | build FOLDER [--width BITS] [--fan-in N] [--flush-share N] [--part-bytes BYTES] [--fold-keys N] [--join N] [--every N] [--fold-log FILE] | check FOLDER INDEX [--checks N] [--probes N] [--seed N] [--walk BYTES])"
 
 -- | The options of the command line, by name, without their dashes.
 options :: [String] -> Map.Map String String
@@ -122,9 +124,9 @@ options = \case
 number :: Map.Map String String -> String -> Int -> Int
 number given name fallback = maybe fallback read (Map.lookup name given)
 
--- | The width of the option @--width@, 56 bits when none.
+-- | The width of the option @--width@, that of the indexer when none.
 widthOption :: Map.Map String String -> IO Width
-widthOption given = maybe (die "--width is 48 to 96 in whole bytes") pure (widthOfBits (number given "width" 56))
+widthOption given = maybe (die "--width is 48 to 96 in whole bytes") pure (widthOfBits (number given "width" (widthBits defaultWidth)))
 
 -- * The keys of the folds
 
@@ -400,8 +402,10 @@ ioField name = do
 -- | Checks a set: see the head of the module.
 check :: FilePath -> FilePath -> Map.Map String String -> IO ()
 check folder index given = do
-  width <- widthOption given
-  state <- either die pure =<< readAlone width folder
+  -- The width of the set, from its manifest: fingerprints of another
+  -- width would be other numbers
+  state <- either die pure =<< readAlone defaultWidth folder
+  let width = state.width
   writer <- either die pure =<< openWriter defaultPolicy folder state Set.empty
   let checks = number given "checks" 200
       seed = fromIntegral (number given "seed" 1)

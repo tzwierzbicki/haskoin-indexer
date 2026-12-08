@@ -57,6 +57,9 @@ says why.
   `largest live data` is sampled at major collections and misses peaks.
 - Before a run on the whole chain, run it short (`build` from `keys
   --to`, `check --walk --probes --checks`) under the same limit.
+- A whole check of Bitcoin takes 10 to 11 minutes (walk 430 to 470 s,
+  2·10⁹ probes 215 to 245 s): in holds of 10 minutes, run it twice,
+  `--probes 4096` (the walk), then `--walk 0 --checks 1 --probes 2000000000`.
 - Several settings share one read of the blocks: `keys ... | tee FIFO1
   FIFO2 | build A`, with `build B < FIFO1` and `build C < FIFO2` started
   first (`mkfifo`). The slowest builder sets the pace of all: compare them

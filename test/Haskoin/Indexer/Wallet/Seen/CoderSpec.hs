@@ -33,6 +33,10 @@ spec = do
     it "refuses a width above 96 bits" $
       widthOfBits 104 `shouldBe` Nothing
 
+  describe "defaultWidth" $
+    it "is 64 bits" $
+      widthBits defaultWidth `shouldBe` 64
+
   describe "fingerprint" $
     it "is the first bytes of an address key" $
       fingerprint (width 7) (AddressKey (toShort (hex "0102030405060708090a0b0c"))) `shouldBe` hex "01020304050607"

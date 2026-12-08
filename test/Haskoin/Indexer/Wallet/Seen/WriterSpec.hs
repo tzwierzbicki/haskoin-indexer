@@ -24,7 +24,7 @@ import Haskoin.Indexer.Files.Manifest (fileNameText)
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
-import Haskoin.Indexer.Wallet.Seen.Coder (Width, widthBits, widthOfBits, widths)
+import Haskoin.Indexer.Wallet.Seen.Coder (Width, defaultWidth, widthBits, widthOfBits, widths)
 import Haskoin.Indexer.Wallet.Seen.Snapshot
 import Haskoin.Indexer.Wallet.Seen.State (Policy (..), Run (..), RunFile (..), SeenState (..), Tier (..), sharedNames, stateNames)
 import Haskoin.Indexer.Wallet.Seen.Writer
@@ -94,6 +94,13 @@ spec = do
       Right state <- readAlone width56 folder
       opened <- openWriter testPolicy folder state Set.empty
       either (const "refused") (const "opened") opened `shouldBe` ("refused" :: String)
+    it "opens a set made at 56 bits at 56 bits when it is given the default width, and sees its keys" $ withFolderOf [] $ \folder -> do
+      let folds = fixedFolds 2 10
+      writer <- openNew width56 folder
+      _ <- foldAll writer folds ignore
+      reopened <- reopen defaultWidth folder
+      seen <- seenAll reopened (concatMap (concatMap keysOf) folds)
+      (widthBits (writerState reopened).width, seen) `shouldBe` (56, True)
 
     it "merges every fresh run into the base at the next steps of a set opened again under an earlier flush" $ withFolderOf [] $ \folder -> do
       let folds = fixedFolds 12 300

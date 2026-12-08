@@ -21,8 +21,9 @@
 -- @p = n \/ 2^w@ for @n@ fingerprints of @w@ bits. On Bitcoin, @n@ is
 -- 1.57 billion, so the set must be compact. Sorted and coded as the gaps
 -- between them, fingerprints take about @log2(1\/p) + 1.5@ bits each:
--- 26.9 at 56 bits. A plain array takes all 56, and a Bloom filter of the
--- same chance of a false alarm takes @1.44 log2(1\/p)@, 36.6.
+-- 35.0 at 64 bits, the default. A plain array takes all 64, and a Bloom
+-- filter of the same chance of a false alarm takes @1.44 log2(1\/p)@,
+-- 48.2.
 --
 -- == The design
 --
@@ -138,10 +139,36 @@ widthBytes (Width bytes) = bytes
 widths :: [Width]
 widths = map Width [6 .. addressKeySize]
 
--- | The width when the user gives none: 56 bits, which keep the chance
--- of a false alarm of a check at 2.2 × 10⁻⁸ on Bitcoin.
+-- | The width when the user gives none: 64 bits.
+--
+-- A false alarm refuses a new address of the wallet by accident: a key
+-- that the set holds when it enters the window of the wallet is taken as
+-- one whose history lies in blocks that the index no longer reads, and
+-- the answers refuse it ("Haskoin.Indexer.Wallet.Index"). A key that no
+-- block paid is held with a chance of @n \/ 2^w@ for @n@ fingerprints of
+-- @w@ bits. On Bitcoin at the end of 2026, @n@ is 1,566,177,080 keys:
+--
+-- * for each address checked, 1,566,177,080 \/ 2^64 =
+--   1,566,177,080 \/ 18,446,744,073,709,551,616 = 8.5 × 10⁻¹¹, 1 in 11.8
+--   billion; at 56 bits, 1,566,177,080 \/ 2^56 = 2.2 × 10⁻⁸, 256 times
+--   more;
+-- * for the 100,001 addresses of a new account, 100,001 × 8.5 × 10⁻¹¹ =
+--   8.5 × 10⁻⁶, 1 account in 118,000; at 56 bits, 0.22%, 1 in 460;
+-- * for a wallet that checks a million addresses in its life,
+--   10⁶ × 8.5 × 10⁻¹¹ = 8.5 × 10⁻⁵; at 56 bits, 2.2%.
+--
+-- Against 56 bits, a first sync of the whole chain built 2026-12-08
+-- (@architecture.md@, "The seen set") measured: on Bitcoin, a set of
+-- 7.17 GB at rest in place of 5.48 GB (+31%), 69.7 GB written in place
+-- of 58.7 GB (+19%) and 329 MB of resident memory in place of 217 MB,
+-- beside other work; on Bitcoin Cash, 1.78 GB in place of 1.37 GB
+-- (+30%), 15.8 GB written in place of 13.8 GB (+15%), 3% more time
+-- (476 s against 462 s, alone on the machine) and 154 MB of resident
+-- memory in place of 134 MB. A set keeps the width that it was made
+-- with, which its manifest gives: a set made at 56 bits stays at 56
+-- bits.
 defaultWidth :: Width
-defaultWidth = Width 7
+defaultWidth = Width 8
 
 -- | The fingerprint of an address key: its first bytes.
 fingerprint :: Width -> AddressKey -> ByteString

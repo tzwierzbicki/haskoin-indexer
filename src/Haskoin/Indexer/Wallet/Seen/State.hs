@@ -72,15 +72,15 @@
 -- index ("Haskoin.Indexer.Files.Manifest"):
 --
 -- > haskoin-indexer-seen 1
--- > width 56
+-- > width 64
 -- > lineage 0
 -- > next-run 9
 -- > next-file 12
 -- > run 4 base
--- > file seen-0-5 1 0 813404 669
--- > file seen-0-6 1 1 812911 668
+-- > file seen-0-5 1 0 813404 869
+-- > file seen-0-6 1 1 812911 868
 -- > run 8 fresh 0
--- > file seen-0-11 0 0 1002 1
+-- > file seen-0-11 0 0 1002 2
 -- > merge 4 1 1 2 3
 -- > end
 --

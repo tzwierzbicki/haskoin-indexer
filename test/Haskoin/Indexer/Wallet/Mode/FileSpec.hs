@@ -41,14 +41,14 @@ writeSpec = describe "the mode file that a start writes" $ do
     renderModeFile fullMode `shouldBe` fullFile
   it "holds reads with new always, even for the second node, and hold only when it is on" $
     renderModeFile firstWalletIndex {background = Just Background {new = generation 2, reads = SecondNode, hold = False}}
-      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nnew wallet-2\nreads second\nend\n"
+      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nnew wallet-2\nreads second\nend\n"
   it "holds offline second alone when only the second node is off" $
     renderModeFile
       firstWalletIndex
         { background = Just Background {new = generation 2, reads = SecondNode, hold = False},
           offline = Offline {first = False, second = True}
         }
-      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nnew wallet-2\nreads second\noffline second\nend\n"
+      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nnew wallet-2\nreads second\noffline second\nend\n"
 
 readSpec :: Spec
 readSpec = describe "a mode file read" $ do
@@ -57,7 +57,7 @@ readSpec = describe "a mode file read" $ do
   it "gives back every field that a start writes" $
     parseModeFile fullFile `shouldBe` Right fullMode
   it "reads the second node, and no hold, when a file with new has neither reads nor hold" $
-    parseModeFile "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 56\nlive wallet-1\nnew wallet-2\nend\n"
+    parseModeFile "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nnew wallet-2\nend\n"
       `shouldBe` Right firstWalletIndex {background = Just Background {new = generation 2, reads = SecondNode, hold = False}}
   it "reads each width of 48 to 96 bits by 8, and no other" $
     map (fmap widthBits . widthOf) [40, 48, 60, 64, 96, 104] `shouldBe` [Nothing, Just 48, Nothing, Just 64, Just 96, Nothing]
@@ -138,7 +138,7 @@ partsSpec = describe "the parts of a mode file" $ do
     generationFolder (generation 12) `shouldBe` "wallet-12"
   it "has no generation 0" $
     fmap generationFolder (generationOf 0) `shouldBe` Nothing
-  it "has 56 bits by default" $
-    widthBits defaultWidth `shouldBe` 56
+  it "has 64 bits by default" $
+    widthBits defaultWidth `shouldBe` 64
   it "says that a file that cannot be read cannot be read, with the reason of the system" $
     describeModeFileError (Unreadable "is a directory") `shouldBe` "it cannot be read: is a directory"
