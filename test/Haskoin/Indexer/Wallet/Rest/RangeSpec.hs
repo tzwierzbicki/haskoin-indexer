@@ -80,6 +80,25 @@ spec = do
       (heights, end) <- readHeights rest (constantly mixed) 1 (positionAt 205 "603efc39fa4aa40feaaf9552b1fced916c34fc11d9804c21bde3ed8b67756686")
       (heights, end) `shouldBe` ([205], (positionAt 206 "68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157", PreviousDiffers (blockHash "214e9412afedca487ca33b656ca49fe4f875d6198a95318674c75ccbfbae2df3")))
 
+  describe "readRange when the node drops a height and covers it again between two requests" $ do
+    it "says that the chain changed, when the height comes back on another branch" $ do
+      -- The node has blocks 0 to 204 when the reader asks for the hash at
+      -- 206, then the stale blocks 205 to 207: block 205 of the main
+      -- chain, given last, left it
+      rest <- loadRestChain bitcoinRegtest
+      view <- newIORef ((mainView rest) {heights = V.take 205 (mainView rest).heights})
+      let regrow path = when (path == "/rest/blockhashbyheight/206.bin") (writeIORef view (staleView rest))
+      (heights, end) <- readHeightsWith rest (readIORef view) regrow 1 (positionAt 206 "68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157")
+      (heights, end) `shouldBe` ([], (positionAt 206 "68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157", Reorganised))
+    it "reads on to the best block, when the height comes back on the block given last" $ do
+      -- The node has blocks 0 to 205 when the reader asks for the hash at
+      -- 206, then the whole main chain again, whose best block is 240
+      rest <- loadRestChain bitcoinRegtest
+      view <- newIORef ((mainView rest) {heights = V.take 206 (mainView rest).heights})
+      let regrow path = when (path == "/rest/blockhashbyheight/206.bin") (writeIORef view (mainView rest))
+      (heights, end) <- readHeightsWith rest (readIORef view) regrow 1 (positionAt 206 "68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157")
+      (heights, end) `shouldBe` ([206 .. 240], (positionAt 241 "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", AtTip))
+
   describe "readRange when the node has no answer" $ do
     it "stops at a block that the node deleted below the height of its pruning, with the words of the node" $ do
       -- After the spent outputs of block 54, the node deletes its blocks

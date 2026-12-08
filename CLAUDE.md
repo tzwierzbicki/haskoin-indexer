@@ -149,6 +149,9 @@ Read a file before any work on what its line names.
 - `claude-notes/wallet-store.md`: before work on the wallet index of
   wallet mode: its window, tip layer, store, folds and journal, or the
   benchmark `wallet-index`.
+- `claude-notes/wallet-follow.md`: before work on the follower of wallet
+  mode, the modules of `Haskoin.Indexer.Wallet.Follow`, or a trial of it
+  against a node.
 - `claude-notes/wallet-rest.md`: before work on the REST interface of a
   node, `Node.Rest`, `Haskoin.Indexer.Wallet.Rest`, or a measure of it.
 - `claude-notes/wallet-seen.md`: before work on the seen set of wallet

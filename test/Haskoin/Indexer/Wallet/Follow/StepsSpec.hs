@@ -1,0 +1,193 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- | The steps of the follower of wallet mode on blocks made in the test
+-- and on transactions of a mempool, with a node that the test plays: it
+-- gives the outputs that the transactions spend, or not, and says which
+-- transactions it still holds. Each case reads what the follower gave
+-- its readers, as an answer would.
+--
+-- The wallet watches the names w0, w1... with a lookahead of 3: w0 to
+-- w2 at first. Block 0 pays 50 coins to x0, which no chain watches.
+module Haskoin.Indexer.Wallet.Follow.StepsSpec (spec) where
+
+import Data.ByteString (ByteString)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Data.Word (Word64)
+import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
+import Haskoin.Indexer.Layers.Mempool (AddressPool (..), addressPool, memberIds)
+import Haskoin.Indexer.RegtestData (withFolderOf)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey)
+import Haskoin.Indexer.Wallet.Follow (closeFollower)
+import Haskoin.Indexer.Wallet.Follow.Course (Stage (..))
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (coinsOf, entriesOf, followerIn)
+import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..), pendingIds)
+import Haskoin.Indexer.Wallet.Follow.Steps
+import Haskoin.Indexer.Wallet.Index
+import Haskoin.Indexer.Wallet.MadeChain
+import Haskoin.Indexer.Wallet.WalletRun
+import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, txHash)
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  describe "a transaction of the mempool" $ do
+    it "that pays a watched key is in the mempool at that key, and its id is recent" $ withRun $ \run -> do
+      run.came [payW0] True
+      state <- peekReaders run.readers
+      (txsAt state (key "w0"), Set.member (txHash payW0) (walletRecent state.wallet)) `shouldBe` ([txHash payW0], True)
+    it "whose spent output the node does not give, and that the node still holds, waits as a pending entry" $ withRun $ \run -> do
+      run.came [payW0] False
+      state <- peekReaders run.readers
+      (memberIds state.pool.layer, Set.toList (pendingIds state.pool)) `shouldBe` ([], [txHash payW0])
+    it "whose spent output the node does not give, and that the node no longer holds, is dropped" $ withRun $ \run -> do
+      run.cameNotHeld [payW0]
+      state <- peekReaders run.readers
+      (memberIds state.pool.layer, Set.toList (pendingIds state.pool)) `shouldBe` ([], [])
+    it "that waited joins at the next change once the node gives its spent output" $ withRun $ \run -> do
+      run.came [payW0] False
+      run.came [] True
+      state <- peekReaders run.readers
+      (memberIds state.pool.layer, Set.toList (pendingIds state.pool)) `shouldBe` ([txHash payW0], [])
+    it "that leaves with no block goes from the recent ids to the left ids" $ withRun $ \run -> do
+      run.came [payW0] True
+      run.leave [txHash payW0]
+      state <- peekReaders run.readers
+      (Set.member (txHash payW0) (walletRecent state.wallet), Set.member (txHash payW0) (walletLeft state.wallet)) `shouldBe` (False, True)
+  describe "a block" $ do
+    it "that confirms a transaction of the mempool takes it out of the mempool, and its id stays recent" $ withRun $ \run -> do
+      run.came [payW0] True
+      run.connect (block1 "x1" [payW0])
+      state <- peekReaders run.readers
+      (memberIds state.pool.layer, Set.member (txHash payW0) (walletRecent state.wallet)) `shouldBe` ([], True)
+    it "that spends what a transaction of the mempool spends sends that transaction to the left ids" $ withRun $ \run -> do
+      run.came [payW0] True
+      run.connect (block1 "x1" [rivalOfPayW0])
+      state <- peekReaders run.readers
+      (memberIds state.pool.layer, Set.member (txHash payW0) (walletLeft state.wallet)) `shouldBe` ([], True)
+    it "that moves the window finds a payment of the mempool to a key that enters" $ withRun $ \run -> do
+      -- w5 is past the window w0 to w2 until a use of w2 makes it end at
+      -- 2 + 3 = 5
+      run.came [payW5] True
+      earlier <- peekReaders run.readers
+      run.connect (block1 "w2" [])
+      later <- peekReaders run.readers
+      (Set.member (txHash payW5) (walletRecent earlier.wallet), txsAt later (key "w5"), Set.member (txHash payW5) (walletRecent later.wallet))
+        `shouldBe` (False, [txHash payW5], True)
+    it "that makes a transaction of the mempool a wallet transaction records the mempool transaction that spends it" $ withRun $ \run -> do
+      -- payW5 pays w5 and x5, and spendX5 spends its x5: once w5 enters,
+      -- spendX5 spends an output of a wallet transaction
+      run.came [payW5, spendX5] True
+      run.connect (block1 "w2" [])
+      state <- peekReaders run.readers
+      Set.member (txHash spendX5) (walletRecent state.wallet) `shouldBe` True
+  describe "a node that was behind the index" $ do
+    it "makes the follower hold no block while it is behind, so that each block that it connects wakes the follower" $ withRun $ \run -> do
+      state <- peekReaders run.readers
+      (holdsBlock state block0.hash, holdsBlock state {stage = NodeBehind 0 0} block0.hash) `shouldBe` (True, False)
+    it "takes out of the mempool, once level, a transaction that its mempool no longer holds, and names it left" $ withRun $ \run -> do
+      run.came [payW0] True
+      run.forget [txHash payW0]
+      run.sweep
+      state <- peekReaders run.readers
+      (memberIds state.pool.layer, Set.member (txHash payW0) (walletLeft state.wallet)) `shouldBe` ([], True)
+    it "keeps in the mempool, once level, a transaction that its mempool still holds" $ withRun $ \run -> do
+      run.came [payW0] True
+      run.sweep
+      state <- peekReaders run.readers
+      memberIds state.pool.layer `shouldBe` [txHash payW0]
+    it "takes out of the mempool, once level, a transaction that a block of the tip layer holds, and does not name it left" $ withRun $ \run -> do
+      -- Block 1 confirms payW0, and the node, behind, still had it in its
+      -- mempool
+      run.connect (block1 "x1" [payW0])
+      run.came [payW0] True
+      run.forget [txHash payW0]
+      run.sweep
+      state <- peekReaders run.readers
+      (memberIds state.pool.layer, Set.member (txHash payW0) (walletLeft state.wallet)) `shouldBe` ([], False)
+  where
+    key = keyOfName kinds
+    -- 5,000,000,000 less a fee of 10,000
+    payW0 = spending [coinOfBlock0] [("w0", 4999990000)]
+    rivalOfPayW0 = spending [coinOfBlock0] [("x1", 4999990000)]
+    -- 2,000,000,000 + 2,999,990,000 = 5,000,000,000 less 10,000
+    payW5 = spending [coinOfBlock0] [("w5", 2000000000), ("x5", 2999990000)]
+    spendX5 = spending [OutPoint {hash = txHash payW5, index = 1}] [("x6", 2999980000)]
+
+-- | The kinds of address of regtest.
+kinds :: AddressKinds
+kinds = addressKinds btcRegTest
+
+-- | The coinbase of block 0, and its output.
+coinbase0 :: Tx
+coinbase0 = coinbaseOf 0 0 "x0" 5000000000
+
+coinOfBlock0 :: OutPoint
+coinOfBlock0 = OutPoint {hash = txHash coinbase0, index = 0}
+
+-- | Block 0.
+block0 :: Made
+block0 = madeBlock kinds mempty genesisPrev 0 [coinbase0]
+
+-- | Block 1, on block 0, whose coinbase pays a name, with transactions.
+block1 :: String -> [Tx] -> Made
+block1 payee txs = madeBlock kinds (outpointsOf [coinbase0]) block0.hash 1 (coinbaseOf 1 0 payee 5000000000 : txs)
+
+-- | The ids of the transactions of the mempool at a key.
+txsAt :: Follower -> AddressKey -> [TxHash]
+txsAt follower at = maybe [] (map snd . Set.toList . (\pool -> pool.txs)) (addressPool follower.pool.layer at)
+
+-- | What the test plays of the node, and the follower.
+data Run = Run
+  { readers :: Readers Follower,
+    -- | Transactions come; whether the node gives the outputs that they
+    -- spend. The node still holds them.
+    came :: [Tx] -> Bool -> IO (),
+    -- | transactions come that the node no longer holds, and whose
+    -- outputs it does not give
+    cameNotHeld :: [Tx] -> IO (),
+    leave :: [TxHash] -> IO (),
+    connect :: Made -> IO (),
+    -- | the node's mempool no longer holds these transactions
+    forget :: [TxHash] -> IO (),
+    -- | the sweep of the mempool once a node that was behind is level
+    sweep :: IO ()
+  }
+
+-- | Runs a case on a wallet that followed block 0, in a new folder.
+withRun :: (Run -> IO ()) -> IO ()
+withRun action = withFolderOf [] $ \folder -> do
+  given <- newIORef False
+  held <- newIORef (Map.empty :: Map TxHash (ByteString, Word64))
+  made <- newIORef (Map.singleton block0.hash block0.checked)
+  let lookups =
+        Lookups
+          { coins = \outpoints -> do
+              giving <- readIORef given
+              pure (Right (if giving then Map.restrictKeys knownCoins (Set.fromList outpoints) else Map.empty)),
+            stillHeld = \txids -> Right . (`Map.restrictKeys` Set.fromList txids) <$> readIORef held
+          }
+  steps <- followerIn folder lookups (\_ -> pure ()) (\hash -> readIORef made >>= \blocks -> sourceOf blocks hash)
+  let take' txs = currentState steps >>= \follower -> () <$ takeEntries steps follower (entriesOf txs)
+      connect one = do
+        modifyIORef' made (Map.insert one.hash one.checked)
+        currentState steps >>= \follower -> connectStep steps follower one.checked >>= orFail >>= \_ -> pure ()
+  connect block0
+  action
+    Run
+      { readers = steps.readers,
+        came = \txs giving -> writeIORef given giving >> modifyIORef' held (Map.union (entriesOf txs)) >> take' txs,
+        cameNotHeld = \txs -> writeIORef given False >> take' txs,
+        leave = \txids -> currentState steps >>= \follower -> () <$ leaveStep steps follower txids,
+        connect,
+        forget = \txids -> modifyIORef' held (`Map.withoutKeys` Set.fromList txids),
+        sweep = currentState steps >>= sweepStep steps >>= orFail >>= \_ -> pure ()
+      }
+  closeFollower steps.readers
+  where
+    -- The outputs that the node gives: those of block 0
+    knownCoins = coinsOf [coinbase0]

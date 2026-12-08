@@ -1,0 +1,93 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Wallet.Follow.Web
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The routes of wallet mode over the follower: what the program serves
+-- while the follower runs.
+--
+-- == The problem
+--
+-- The routes ("Haskoin.Indexer.Wallet.Web.Answers") read a
+-- t'Published' of one moment: a wallet, a mempool, a first sync that
+-- runs, and warnings. The follower keeps a value of its own in the
+-- readers of the wallet index, a t'Follower', which holds more (the
+-- pending entries, the ids of the tip layer, the stage). Each question
+-- must read the parts of one value, whose files stay open until it ends.
+--
+-- == The design
+--
+-- 'followerSource' gives the routes the follower's readers, and the
+-- function that picks a t'Published' in each value ('webPublishedOf'):
+-- a question picks it inside 'Haskoin.Indexer.Wallet.Index.withReader',
+-- so the wallet that it reads is the one that the readers hold. No copy
+-- of the state is made, and nothing here runs between two steps of the
+-- follower.
+--
+-- What the value says of itself:
+--
+-- * __A first sync__ while the stage is
+--   'Haskoin.Indexer.Wallet.Follow.Course.Syncing': the newest height of
+--   the wallet, and the node's best height as last read. That stage also
+--   covers the read of the blocks that came while the program was
+--   stopped, at each start: @\/health@ then says how far that read is.
+-- * __A warning__ while the node is behind the index, and once the
+--   follower ended ('Haskoin.Indexer.Wallet.Follow.followWallet' gives
+--   the readers its last value with the reason): the sentence of the
+--   stage ('Haskoin.Indexer.Wallet.Follow.Course.describeStage'), as
+--   "Haskoin.Indexer.Web.Health" writes its warnings.
+module Haskoin.Indexer.Wallet.Follow.Web
+  ( followerSource,
+    webPublishedOf,
+  )
+where
+
+import Data.Text (Text)
+import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage)
+import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
+import Haskoin.Indexer.Wallet.Follow.Steps (Follower (..))
+import Haskoin.Indexer.Wallet.Index (Readers, newestHeight)
+import Haskoin.Indexer.Wallet.Web.Answers (walletSource)
+import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving)
+import Haskoin.Indexer.Web.Answers (Source)
+import Haskoin.Indexer.Web.Health (warningOf)
+
+-- | The routes of wallet mode over the readers of a follower: see the
+-- head of the module.
+followerSource :: Serving -> Readers Follower -> Source
+followerSource serving readers = walletSource serving readers webPublishedOf
+
+-- | What a question reads in a value of the follower: its wallet, its
+-- mempool layer, a first sync and its warnings (the head of the module).
+-- The pending entries are not in the answers: their spent outputs are
+-- not all known.
+webPublishedOf :: Follower -> Published
+webPublishedOf follower =
+  Published
+    { wallet = follower.wallet,
+      mempool = follower.pool.layer,
+      firstSync = syncOf follower,
+      warnings = warningsOf follower.stage
+    }
+
+-- | A first sync that runs, while the follower reads the node's chain.
+syncOf :: Follower -> Maybe FirstSync
+syncOf follower = case follower.stage of
+  Syncing -> Just FirstSync {height, nodeHeight = maybe height (max height) follower.nodeHeight}
+  _ -> Nothing
+  where
+    -- A wallet with no block yet has reached none: 0
+    height = max 0 (newestHeight follower.wallet)
+
+-- | The warnings of a stage.
+warningsOf :: Stage -> [Text]
+warningsOf stage = case stage of
+  NodeBehind _ _ -> [warningOf (describeStage stage)]
+  Ended _ -> [warningOf (describeStage stage)]
+  _ -> []

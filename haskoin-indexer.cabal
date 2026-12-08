@@ -207,6 +207,13 @@ library
       Haskoin.Indexer.Wallet.Descriptor.Checksum
       Haskoin.Indexer.Wallet.Descriptor.Refusal
       Haskoin.Indexer.Wallet.Export
+      Haskoin.Indexer.Wallet.Follow
+      Haskoin.Indexer.Wallet.Follow.Chain
+      Haskoin.Indexer.Wallet.Follow.Course
+      Haskoin.Indexer.Wallet.Follow.Pool
+      Haskoin.Indexer.Wallet.Follow.Steps
+      Haskoin.Indexer.Wallet.Follow.TipTxids
+      Haskoin.Indexer.Wallet.Follow.Web
       Haskoin.Indexer.Wallet.Index
       Haskoin.Indexer.Wallet.Input
       Haskoin.Indexer.Wallet.Journal
@@ -478,6 +485,15 @@ test-suite spec
       Haskoin.Indexer.Wallet.Descriptor.RefusalSpec
       Haskoin.Indexer.Wallet.DescriptorSpec
       Haskoin.Indexer.Wallet.ExportSpec
+      Haskoin.Indexer.Wallet.Follow.CourseSpec
+      Haskoin.Indexer.Wallet.Follow.FollowerRun
+      Haskoin.Indexer.Wallet.Follow.MergeSpec
+      Haskoin.Indexer.Wallet.Follow.PoolSpec
+      Haskoin.Indexer.Wallet.Follow.ReadersSpec
+      Haskoin.Indexer.Wallet.Follow.StepsSpec
+      Haskoin.Indexer.Wallet.Follow.StopsSpec
+      Haskoin.Indexer.Wallet.Follow.TipTxidsSpec
+      Haskoin.Indexer.Wallet.Follow.WebSpec
       Haskoin.Indexer.Wallet.Followed
       Haskoin.Indexer.Wallet.IndexSpec
       Haskoin.Indexer.Wallet.InputSpec

@@ -1,0 +1,146 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Wallet.Follow.Course
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- What the follower of wallet mode does with the node's chain: follow
+-- it, undo blocks back to where the two chains part, or wait for a node
+-- that is behind (@architecture.md@, "Wallet mode").
+--
+-- == The problem
+--
+-- The node's best block may be the index's newest, above it on the same
+-- chain, on another branch, or below it. A node below the index is not
+-- always on another branch: a node started with @-reindex@ downloads the
+-- chain again from its first block, and one started from an older copy
+-- of its folder is days behind. Both programs then give a best block of
+-- the index's own chain, far below its folded height, and the journal
+-- cannot undo that far: taking such a node for a branch would stop the
+-- index for good, for nothing.
+--
+-- == The rule
+--
+-- The node's chain work (@chainwork@ of @getblockchaininfo@) decides:
+--
+-- * less than the work of the last folded block: the node is __behind__.
+--   The index waits for it, reads no block, and keeps answering from its
+--   state; it prunes the node meanwhile, so that what the node downloads
+--   again does not fill the drive ("Haskoin.Indexer.Wallet.Node.Prune",
+--   'Haskoin.Indexer.Wallet.Node.Prune.Behind' with 'journalBottom');
+-- * else, the two chains part at the highest height where they hold the
+--   same block, and the index undoes its blocks above it, through its
+--   tip layer and then its journal, and reads the node's from there.
+--
+-- Above the folded height the node's chain is followed down: when the
+-- node takes a block of the tip layer off its chain, its transactions
+-- come back to its mempool, and the tip layer must not hold them then.
+-- A node that is only behind within the tip layer costs the blocks that
+-- it gives again; their ids go to the left ids, and are answered again
+-- once the blocks come back.
+--
+-- Where the follower stands, as the rule puts it, is its t'Stage', which
+-- the answers read.
+--
+-- Pure: "Haskoin.Indexer.Wallet.Follow.Chain" asks the node.
+module Haskoin.Indexer.Wallet.Follow.Course
+  ( -- * The node's chain
+    ChainFacts (..),
+    chainFactsOf,
+
+    -- * The rule
+    isBehind,
+    journalBottom,
+    undoable,
+
+    -- * Where the follower stands
+    Stage (..),
+    describeStage,
+  )
+where
+
+import Data.Aeson (Value, withObject, (.:))
+import Data.Aeson.Types (parseEither)
+import Data.IntSet qualified as IntSet
+import Data.Text (Text)
+import Data.Text qualified as T
+import Haskoin.Block.Common (BlockHash)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, blocksOf)
+import Numeric (readHex)
+
+-- | What the node says of its chain in @getblockchaininfo@.
+data ChainFacts = ChainFacts
+  { -- | its height, its size and how it prunes
+    blocks :: !NodeBlocks,
+    best :: !BlockHash,
+    -- | the work of its chain up to its best block
+    work :: !Integer
+  }
+  deriving (Eq, Show)
+
+-- | The facts of the node's chain from its answer to
+-- @getblockchaininfo@, the same fields on both programs.
+chainFactsOf :: Value -> Either String ChainFacts
+chainFactsOf value = do
+  blocks <- blocksOf value
+  (best, workText) <- parseEither (withObject "getblockchaininfo" (\info -> (,) <$> info .: "bestblockhash" <*> info .: "chainwork")) value
+  work <- hexNumber workText
+  pure ChainFacts {blocks, best, work}
+
+-- | A number from its hex, as the node writes the chain work.
+hexNumber :: Text -> Either String Integer
+hexNumber text = case readHex (T.unpack text) of
+  [(number, "")] -> Right number
+  _ -> Left ("a chain work that is not hex: " <> T.unpack text)
+
+-- | Whether the node is behind the index, given the chain work up to the
+-- last folded block: its chain has less. Never before the first fold.
+isBehind :: ChainFacts -> Maybe Integer -> Bool
+isBehind facts = maybe False (facts.work <)
+
+-- | The lowest height that the journal can undo, @J@, given the heights
+-- of its entries: the bottom of the journal, which is the height from
+-- which the node held its blocks at the last prune, since each prune
+-- cuts the journal there. 'Nothing' for an empty journal.
+journalBottom :: [Int] -> Maybe Int
+journalBottom = \case
+  [] -> Nothing
+  heights -> Just (minimum heights)
+
+-- | Whether the blocks above a height can be undone, given the folded
+-- height and the heights of the entries of the journal: those of the tip
+-- layer always, the folded ones when the journal holds each.
+undoable :: Int -> Int -> [Int] -> Bool
+undoable fork folded journal = all (`IntSet.member` IntSet.fromList journal) [fork + 1 .. folded]
+
+-- | Where the follower stands.
+data Stage
+  = -- | It reads the chain by height from where the index ends to the
+    -- node's best block, before it follows the node's notifications: the
+    -- first sync, and each start.
+    Syncing
+  | -- | it follows the node's notifications
+    Following
+  | -- | The node is behind the index: at this height, with less chain
+    -- work than the last folded block, which is at the second height. The
+    -- index waits, reads no block, and prunes the node to the bottom of
+    -- its journal as it climbs.
+    NodeBehind !Int !Int
+  | -- | The follower ended for good, for this reason: the answers stay
+    -- those of its last state.
+    Ended !String
+  deriving (Eq, Show)
+
+-- | A sentence that says where the follower stands. A proposal.
+describeStage :: Stage -> String
+describeStage = \case
+  Syncing -> "The wallet index reads the node's chain."
+  Following -> "The wallet index follows the node."
+  NodeBehind node folded -> "The node is behind the index (its height " <> show node <> ", the index's " <> show folded <> "). The index waits for it."
+  Ended why -> "The wallet index stopped. " <> why

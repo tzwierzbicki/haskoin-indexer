@@ -1,0 +1,49 @@
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+module Haskoin.Indexer.Wallet.Follow.CourseSpec (spec) where
+
+import Data.Aeson (Value, object, (.=))
+import Data.Text (Text)
+import Haskoin.Indexer.Hex (blockHash)
+import Haskoin.Indexer.Wallet.Follow.Course
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
+import Test.Hspec
+
+spec :: Spec
+spec = do
+  describe "chainFactsOf" $ do
+    it "reads the height, the size, the pruning, the best block and the chain work of the node" $
+      -- 0x4b2 = 1202
+      chainFactsOf (info "00000000000000000000000000000000000000000000000000000000000004b2")
+        `shouldBe` Right ChainFacts {blocks = NodeBlocks {height = 600, size = 181234, pruning = KeepsAll}, best = blockHash best, work = 1202}
+    it "refuses a chain work that is not hex" $
+      chainFactsOf (info "zz") `shouldBe` Left "a chain work that is not hex: zz"
+  describe "isBehind" $ do
+    it "says behind when the node's chain has less work than the last folded block" $
+      isBehind (factsOfWork 1201) (Just 1202) `shouldBe` True
+    it "says not behind when the node's chain has as much work" $
+      isBehind (factsOfWork 1202) (Just 1202) `shouldBe` False
+    it "says not behind before the first fold" $
+      isBehind (factsOfWork 0) Nothing `shouldBe` False
+  describe "journalBottom" $ do
+    it "is the lowest height of the journal" $
+      journalBottom [1040, 1038, 1039] `shouldBe` Just 1038
+    it "is none for an empty journal" $
+      journalBottom [] `shouldBe` Nothing
+  describe "undoable" $ do
+    it "undoes folded blocks above the fork when the journal holds each" $
+      -- the fork at 1037: blocks 1038 to 1040 are folded, and journaled
+      undoable 1037 1040 [1038, 1039, 1040] `shouldBe` True
+    it "refuses when the journal lacks a folded block above the fork" $
+      -- block 1037 is folded, and the journal starts at 1038
+      undoable 1036 1040 [1038, 1039, 1040] `shouldBe` False
+    it "undoes blocks of the tip layer alone with no journal" $
+      -- the fork at 1041 is above the folded height 1040
+      undoable 1041 1040 [] `shouldBe` True
+  where
+    best :: Text
+    best = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
+    info :: Text -> Value
+    info work = object ["blocks" .= (600 :: Int), "size_on_disk" .= (181234 :: Int), "pruned" .= False, "bestblockhash" .= best, "chainwork" .= work]
+    factsOfWork work = ChainFacts {blocks = NodeBlocks {height = 600, size = 181234, pruning = KeepsAll}, best = blockHash best, work}

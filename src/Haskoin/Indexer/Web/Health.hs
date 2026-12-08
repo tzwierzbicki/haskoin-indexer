@@ -63,6 +63,7 @@ module Haskoin.Indexer.Web.Health
     defaultHealthLimits,
     Tips (..),
     healthOf,
+    warningOf,
   )
 where
 

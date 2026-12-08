@@ -1,0 +1,415 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE MultiWayIf #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- |
+-- Module      : Haskoin.Indexer.Wallet.Follow.Chain
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The blocks of the follower of wallet mode: from the newest block of
+-- the index to the node's best, through REST, with the folds, the
+-- reorganisations, a node that is behind, the prunes behind the folds
+-- and the network of a node that downloads faster than the index reads
+-- (@architecture.md@, "Wallet mode").
+--
+-- == The design
+--
+-- 'catchUp' asks the node for its chain (@getblockchaininfo@), and then:
+--
+-- * nothing, when the index ends at the node's best block;
+-- * waits, when the node is behind ("Haskoin.Indexer.Wallet.Follow.Course"),
+--   and prunes it at each new best block past the budget, to the block
+--   below the bottom of the journal (or its own height, if lower);
+-- * once the node that was behind is no longer, drops from the mempool
+--   what the node's mempool no longer holds
+--   ('Haskoin.Indexer.Wallet.Follow.Steps.sweepStep'): the blocks that
+--   brought the node level are blocks that the index holds, which no
+--   step follows;
+-- * else finds the highest height where the node's chain and the index
+--   hold the same block, undoes the index's blocks above it (the tip
+--   layer, then the journal; below the journal, it stops for good: only a
+--   new first sync can go on), and reads the node's blocks from there
+--   with several connections ("Haskoin.Indexer.Wallet.Rest.Range"), until
+--   the index ends at the node's best block.
+--
+-- Each block read is a step of "Haskoin.Indexer.Wallet.Follow.Steps",
+-- given to the readers before the next; the folds that it makes due
+-- follow it, and
+-- after a fold, on a node that the indexer prunes, the prune behind it
+-- ("Haskoin.Indexer.Wallet.Node.Prune"), whose answer sets the bottom of
+-- the journal. While it reads, at most once a second, the ceiling of the
+-- unread bytes may turn the node's network off, and on again once the
+-- index has read every block that the node has
+-- ("Haskoin.Indexer.Wallet.Node.Ceiling").
+--
+-- A block that the tip layer holds is read again from the node when
+-- addresses enter the window: the node still has it, since the index
+-- prunes only up to its folded height, and a node deletes a file of
+-- blocks only when every block in it is at or below the height asked.
+--
+-- == Failures
+--
+-- A failure to ask or read the node may mend: the follower tries again
+-- later ('Retry'). So may a step that commits the files of the wallet
+-- index (a fold, the undo of a folded block) and is refused: the wallet
+-- index refuses it only before its commit, so the state that the
+-- follower holds still matches the files, and the step runs again from
+-- it. A merge of the seen set that fails is no halt: the follower goes
+-- on from the wallet of the last merge that committed
+-- ("Haskoin.Indexer.Wallet.Follow.Steps"). An exception of such a step
+-- lasts (@committing@): after a commit, it says that the files do not
+-- read back, and no wallet in memory matches them. The next start opens
+-- what was committed.
+module Haskoin.Indexer.Wallet.Follow.Chain
+  ( -- * The chain of the node
+    Env (..),
+    NodeLink (..),
+    newNodeLink,
+    Halt (..),
+    catchUp,
+    chainFacts,
+
+    -- * Re-reads
+    restSource,
+
+    -- * Failures
+    guarded,
+  )
+where
+
+import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
+import Control.Monad (unless, when)
+import Data.Bifunctor (first)
+import Data.ByteString qualified as BS
+import Data.IORef (IORef, modifyIORef', readIORef)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
+import Data.Word (Word64)
+import GHC.Clock (getMonotonicTime)
+import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
+import Haskoin.Indexer.Node.BlockFiles (Place (..))
+import Haskoin.Indexer.Node.Rest (hashAtHeight)
+import Haskoin.Indexer.Node.Rest.Client (Connection, describeFailure)
+import Haskoin.Indexer.Node.Rpc (Rpc, call, describeRpcFailure, rpcAddress)
+import Haskoin.Indexer.Wallet.Follow.Course
+import Haskoin.Indexer.Wallet.Follow.Steps
+import Haskoin.Indexer.Wallet.Index (BlockSource, newestHash, newestHeight, setPrunedBelow, walletStore)
+import Haskoin.Indexer.Wallet.Mode.File (Reads (..))
+import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter)
+import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer, linkFacts, nodeBlocks, pruneDue, turnOff, turnOn)
+import Haskoin.Indexer.Wallet.Node.Calls qualified as Calls (PruneAnswer (..))
+import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..), LinkStep (..), linkStep)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..))
+import Haskoin.Indexer.Wallet.Node.Prune (Reach (..), describePruneFailure)
+import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
+import Haskoin.Indexer.Wallet.Rest.Range (End (..), Position (..), describeEnd, describeReadFailure, firstPosition, readBlock, readRange)
+import Haskoin.Indexer.Wallet.Journal (JournalEntry (..))
+import Haskoin.Indexer.Wallet.Store (Store, entryAt, storeHeight, storeJournal, storeLastEntry)
+
+-- | What the blocks of the follower need.
+data Env = Env
+  { context :: !Context,
+    -- | the connections to the node's REST, with which blocks are read
+    connections :: ![Connection],
+    kinds :: !AddressKinds,
+    rpc :: !Rpc,
+    nodeKind :: !NodeKind,
+    -- | the budget and the ceiling of the node's blocks, in bytes
+    budget :: !Word64,
+    ceiling :: !Word64,
+    -- | the mode file, whose flag says that the indexer turned the node's
+    -- network off
+    modeWriter :: !ModeWriter,
+    -- | the stage when the node is not behind: syncing before the
+    -- notifications are heard, following after
+    stageOf :: !(IORef Stage),
+    link :: !(IORef NodeLink)
+  }
+
+-- | What the follower knows of the node's network and blocks.
+data NodeLink = NodeLink
+  { -- | the network, as the indexer last set it
+    network :: !Link,
+    -- | The bytes of each block that the index has read, by height, from
+    -- the node's lowest height up, for the ceiling: of the block and its
+    -- spent outputs for a block read in this run, of the block alone for
+    -- one folded before, whose line of @blocks.dat@ gives its size. Kept
+    -- on a node that the indexer prunes only.
+    sizes :: !(IntMap Word64),
+    -- | whether 'sizes' holds the blocks folded before this run
+    seeded :: !Bool,
+    -- | when the ceiling was last looked at, in seconds of the monotonic
+    -- clock
+    checked :: !Double,
+    -- | the node's height when the follower last pruned it while it was
+    -- behind
+    behindAt :: !(Maybe Int)
+  }
+
+-- | What the follower knows of the node's network at a start: as the
+-- indexer set it, on since the node's height when it turned it on
+-- again.
+newNodeLink :: Link -> NodeLink
+newNodeLink network = NodeLink {network, sizes = IntMap.empty, seeded = False, checked = 0, behindAt = Nothing}
+
+-- | Why the blocks of the follower stopped, with the sentence.
+data Halt
+  = -- | for good: only the user can go on
+    Lasting !String
+  | -- | for now: a later try may go on
+    Retry !String
+  deriving (Eq, Show)
+
+instance Exception Halt
+
+-- | A height of the node, as the index counts heights.
+indexHeight :: BlockHeight -> Int
+indexHeight = fromIntegral
+
+-- | A height of the index, at least 0, as the node counts heights.
+nodeHeightOf :: Int -> BlockHeight
+nodeHeightOf = fromIntegral . max 0
+
+-- | What the node says of its chain now.
+chainFacts :: Rpc -> IO (Either String ChainFacts)
+chainFacts rpc = (>>= chainFactsOf) . first (describeRpcFailure (rpcAddress rpc)) <$> call rpc "getblockchaininfo" []
+
+-- | Reads again a block of the tip layer, for
+-- 'Haskoin.Indexer.Wallet.Index.enterKeys'.
+restSource :: Connection -> AddressKinds -> BlockSource
+restSource connection kinds hash = first describeReadFailure <$> readBlock connection kinds hash
+
+-- | Brings the index to the node's best block: see the head of the
+-- module. Ends when the index ends at the node's best block, or when the
+-- node is behind (the stage of the follower says so), or with a halt.
+catchUp :: Env -> IO (Either Halt ())
+catchUp env =
+  chainFacts env.rpc >>= \case
+    Left why -> pure (Left (Retry why))
+    Right facts -> do
+      follower <- currentState env.context
+      let wallet = follower.wallet
+      if
+        | isBehind facts ((\line -> line.work) <$> storeLastEntry (walletStore wallet)) -> behind env facts
+        | NodeBehind _ _ <- follower.stage -> caughtUp env facts follower >>= either (pure . Left) (const (catchUp env))
+        | Just facts.best == newestHash wallet -> do
+            settled env facts
+            checkCeiling env
+            pure (Right ())
+        | otherwise -> do
+            -- The node's height before its blocks: @\/health@ says how far
+            -- a first sync is from it
+            settled env facts
+            try (follow env facts) >>= either (pure . Left) (const (catchUp env))
+
+-- | The stage of the follower when the node is not behind, and the
+-- node's height, given when they change.
+settled :: Env -> ChainFacts -> IO ()
+settled env facts = do
+  stage <- readIORef env.stageOf
+  setStage env stage (Just (indexHeight facts.blocks.height))
+
+-- | Sets the stage and the node's height of the follower, and gives
+-- them when they change.
+setStage :: Env -> Stage -> Maybe Int -> IO ()
+setStage env stage height = do
+  follower <- currentState env.context
+  when (follower.stage /= stage || follower.nodeHeight /= height) $
+    give env.context follower {stage, nodeHeight = height}
+
+-- | The node is behind: the stage says so, and on a node that the
+-- indexer prunes, at each new best block past the budget, the node is
+-- pruned to the block below the bottom of the journal. The bottom of the
+-- journal is the lowest height that the node held at the last prune,
+-- since each prune cuts the journal there: the journal may need the
+-- block there to undo its fold. With no journal, nothing is pruned.
+behind :: Env -> ChainFacts -> IO (Either Halt ())
+behind env facts = do
+  follower <- currentState env.context
+  let store = walletStore follower.wallet
+      height = indexHeight facts.blocks.height
+  setStage env (NodeBehind height (storeHeight store)) (Just height)
+  now <- readIORef env.link
+  case journalBottom (journalHeights store) of
+    Just bottom | env.nodeKind == PrunesByHand, now.behindAt /= Just height -> do
+      modifyIORef' env.link (\nodeLink -> nodeLink {behindAt = Just height})
+      pruned <$> pruneDue env.rpc env.budget Nothing (Behind (nodeHeightOf bottom))
+    _ -> pure (Right ())
+
+-- | The node was behind, and is no longer: the mempool swept, then the
+-- stage of a node that is not behind.
+caughtUp :: Env -> ChainFacts -> Follower -> IO (Either Halt ())
+caughtUp env facts follower =
+  sweepStep env.context follower >>= \case
+    Left why -> pure (Left (Retry why))
+    Right _ -> Right () <$ settled env facts
+
+-- | The heights of the entries of the journal of a store.
+journalHeights :: Store -> [Int]
+journalHeights store = [entry.height | entry <- storeJournal store]
+
+-- | What a prune answered: a failure that lasts when the node holds less
+-- than it was asked to keep; else nothing, and the next prune tries
+-- again.
+pruned :: Maybe PruneAnswer -> Either Halt ()
+pruned = \case
+  Just (Calls.Failed failure) -> Left (Lasting (describePruneFailure failure))
+  _ -> Right ()
+
+-- | Follows the node's chain, which is not behind: undoes the index's
+-- blocks above the fork, and reads the node's from there. Throws a halt.
+follow :: Env -> ChainFacts -> IO ()
+follow env facts = do
+  fork <- forkHeight env facts
+  follower <- currentState env.context
+  let store = walletStore follower.wallet
+  unless (undoable fork (storeHeight store) (journalHeights store)) $
+    throwIO (Lasting ("The node's chain parts from the index's above height " <> show fork <> ", below the folds that the index can undo: the index needs a new first sync."))
+  undoTo env fork
+  undone <- currentState env.context
+  previous <- if fork < 0 then pure (Right (Just firstPosition.previous)) else lineHash undone.wallet fork
+  start <- case previous of
+    Right (Just hash) -> pure Position {height = nodeHeightOf (fork + 1), previous = hash}
+    Right Nothing -> throwIO (Retry ("The index has no block at height " <> show fork <> "."))
+    Left why -> throwIO (Retry why)
+  (at, end) <- readRange env.connections env.kinds start (deliver env)
+  case end of
+    AtTip -> pure ()
+    Reorganised -> pure ()
+    Pruned _ -> throwIO (Lasting (describeEnd at end <> " The index has not read it: it needs a new first sync."))
+    _ -> throwIO (Retry (describeEnd at end))
+
+-- | The highest height at which the node's chain and the index hold the
+-- same block: -1 when they hold none.
+forkHeight :: Env -> ChainFacts -> IO Int
+forkHeight env facts = do
+  follower <- currentState env.context
+  asker <- case env.connections of
+    connection : _ -> pure connection
+    [] -> throwIO (Retry "The indexer has no connection to the node's REST.")
+  let go height
+        | height < 0 = pure (-1)
+        | otherwise = do
+            ours <- lineHash follower.wallet height
+            theirs <- hashAtHeight asker (nodeHeightOf height)
+            case (ours, theirs) of
+              (Left why, _) -> throwIO (Retry why)
+              (_, Left failure) -> throwIO (Retry ("The node did not give its block at height " <> show height <> ": " <> describeFailure failure))
+              (Right (Just mine), Right node) | mine == node -> pure height
+              _ -> go (height - 1)
+  go (min (indexHeight facts.blocks.height) (newestHeight follower.wallet))
+
+-- | Undoes the index's blocks above a height, newest first, each given
+-- to the readers before the next.
+undoTo :: Env -> Int -> IO ()
+undoTo env fork = do
+  follower <- currentState env.context
+  when (newestHeight follower.wallet > fork) $
+    committing (disconnectStep env.context follower) >> undoTo env fork
+
+-- | A block read: its step, the folds that it made due, the prune after
+-- them, and a look at the ceiling at most once a second. Throws a halt.
+deliver :: Env -> BlockHeight -> CheckedBlock -> IO ()
+deliver env height block = do
+  follower <- currentState env.context
+  connected <- connectStep env.context follower block >>= either (throwIO . Retry) pure
+  when (env.nodeKind == PrunesByHand) $
+    modifyIORef' env.link (\nodeLink -> nodeLink {sizes = IntMap.insert (indexHeight height) (fromIntegral (BS.length block.bytes + BS.length block.spentBytes)) nodeLink.sizes})
+  (_, ran) <- committing (foldSteps env.context connected)
+  when ran (pruneAfterFold env)
+  now <- getMonotonicTime
+  nodeLink <- readIORef env.link
+  when (now - nodeLink.checked >= 1) (checkCeiling env)
+
+-- | After a fold, on a node that the indexer prunes: the prune behind the
+-- folds, past the budget, and the bottom of the journal that it sets. A
+-- call that failed is logged, and the next fold tries again.
+pruneAfterFold :: Env -> IO ()
+pruneAfterFold env = when (env.nodeKind == PrunesByHand) $ do
+  follower <- currentState env.context
+  answer <- pruneDue env.rpc env.budget Nothing (Folded (nodeHeightOf (storeHeight (walletStore follower.wallet))))
+  case answer of
+    Just (Calls.Pruned bottom) -> currentState env.context >>= \now -> give env.context now {wallet = setPrunedBelow (indexHeight bottom) now.wallet}
+    Just (Calls.CallFailed failure) -> env.context.logLine ("The indexer could not prune the node, and tries again after the next fold: " <> describeRpcFailure (rpcAddress env.rpc) failure)
+    _ -> either throwIO pure (pruned answer)
+
+-- | The ceiling, on a node that the indexer prunes: turns its network off
+-- when the bytes that the index has not read pass it, and on once the
+-- index has read every block that the node has
+-- ("Haskoin.Indexer.Wallet.Node.Ceiling").
+checkCeiling :: Env -> IO ()
+checkCeiling env = when (env.nodeKind == PrunesByHand) $ do
+  now <- getMonotonicTime
+  modifyIORef' env.link (\nodeLink -> nodeLink {checked = now})
+  nodeBlocks env.rpc >>= \case
+    Left _ -> pure ()
+    Right node -> do
+      follower <- currentState env.context
+      let lowest = case node.pruning of
+            ByHand height -> indexHeight height
+            _ -> 0
+      -- Below the ceiling, no count is needed to leave the network on
+      when (node.size > env.ceiling) (seedSizes env lowest)
+      modifyIORef' env.link (\nodeLink -> nodeLink {sizes = snd (IntMap.split (lowest - 1) nodeLink.sizes)})
+      nodeLink <- readIORef env.link
+      facts <- linkFacts (\from to -> pure (readBetween nodeLink.sizes from to)) (nodeHeightOf (newestHeight follower.wallet)) False node
+      case linkStep env.ceiling nodeLink.network facts of
+        TurnOff -> setLink env Off (turnOff env.modeWriter FirstNode env.rpc) ("The node holds more than " <> show env.ceiling <> " bytes of blocks that the index has not read: the indexer turns the node's network off until it has read them.")
+        TurnOn -> setLink env (On (Just node.height)) (turnOn env.modeWriter FirstNode env.rpc) "The index has read every block that the node has: the indexer turns the node's network on again."
+        Leave -> pure ()
+
+-- | The bytes that the index has read between two heights, both
+-- included.
+readBetween :: IntMap Word64 -> BlockHeight -> BlockHeight -> Word64
+readBetween sizes from to = sum (IntMap.elems (fst (IntMap.split (indexHeight to + 1) (snd (IntMap.split (indexHeight from - 1) sizes)))))
+
+-- | Once a run, the sizes of the blocks folded before it, from the
+-- node's lowest height up: without them, the blocks that the node keeps
+-- from before a start would count as unread.
+seedSizes :: Env -> Int -> IO ()
+seedSizes env lowest = do
+  nodeLink <- readIORef env.link
+  unless nodeLink.seeded $ do
+    follower <- currentState env.context
+    let store = walletStore follower.wallet
+        missing = [height | height <- [lowest .. storeHeight store], IntMap.notMember height nodeLink.sizes]
+    earlier <- mapM (\height -> fmap (\entry -> (height, fromIntegral entry.block.size)) <$> entryAt store height) missing
+    modifyIORef' env.link (\now -> now {sizes = IntMap.union now.sizes (IntMap.fromList [found | Right found <- earlier]), seeded = True})
+
+-- | Turns the node's network on or off, and logs it, or that it could
+-- not: the next look tries again.
+setLink :: Env -> Link -> IO (Either e ()) -> String -> IO ()
+setLink env network action done =
+  action >>= \case
+    Right () -> modifyIORef' env.link (\nodeLink -> nodeLink {network}) >> env.context.logLine done
+    Left _ -> env.context.logLine "The indexer could not change the node's network, and tries again in a second."
+
+-- | A step that commits the files of the wallet index: refused, a halt
+-- that the follower tries again; an exception other than a stop, a halt
+-- that lasts. See the head of the module. A proposal: the sentence of
+-- the latter.
+committing :: IO (Either String a) -> IO a
+committing step =
+  guarded step >>= \case
+    Right (Right value) -> pure value
+    Right (Left why) -> throwIO (Retry why)
+    Left why -> lasting why
+  where
+    lasting why = throwIO (Lasting ("A write of the wallet index failed: " <> why <> " The index stops; its next start goes on from its files."))
+
+-- | An action, with an exception that is not asynchronous given as its
+-- sentence.
+guarded :: IO a -> IO (Either String a)
+guarded action =
+  try action >>= \case
+    Right value -> pure (Right value)
+    Left (problem :: SomeException)
+      | Just (_ :: SomeAsyncException) <- fromException problem -> throwIO problem
+      | otherwise -> pure (Left (displayException problem))

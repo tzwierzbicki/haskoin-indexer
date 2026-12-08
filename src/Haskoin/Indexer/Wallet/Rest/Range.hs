@@ -63,7 +63,12 @@
 -- with its words ('Missing'). That is as far as the node lets the two
 -- cases apart. A chain that ends below the position is its end only if
 -- the chain still holds the block given last: a reorganisation to a
--- shorter chain is a reorganisation, not the end.
+-- shorter chain is a reorganisation, not the end. The same holds for a
+-- block that the node does not have: between the 404 and the question,
+-- a node that reorganises may have dropped the height and covered it
+-- again, on another branch (a reorganisation) or on the same block below
+-- (the reader asks once more). Taken for a missing block, either would
+-- cost the caller a pause.
 --
 -- == The work of the threads
 --
@@ -192,7 +197,12 @@ readRange connections@(asker : _) kinds start deliver = go start Nothing
         Unlinked named
           | again /= Just at.height -> go at (Just at.height)
           | otherwise -> (at,) <$> unlinked at named
-        Absent words' -> (at,) <$> absent at words'
+        Absent words' ->
+          absent at words' >>= \case
+            -- The node may have dropped the height and covered it again
+            -- between two requests: once more
+            Missing _ | again /= Just at.height -> go at (Just at.height)
+            end -> pure (at, end)
         Ended end -> pure (at, end)
     unlinked at named = stillHolds at (PreviousDiffers named)
     -- Why the node has no block at the position, as far as it says
@@ -205,7 +215,9 @@ readRange connections@(asker : _) kinds start deliver = go start Nothing
           -- may have left it
           | at.height > info.blocks -> stillHolds at AtTip
           | Just below <- info.prunedBelow, at.height < below -> pure (Pruned words')
-          | otherwise -> pure (Missing words')
+          -- A chain that covers the height again, after the 404, may have
+          -- left the block given last on its way
+          | otherwise -> stillHolds at (Missing words')
     -- This end when the node's chain still holds the block of the position
     -- below, and a reorganisation when it does not
     stillHolds at end

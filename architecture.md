@@ -6773,6 +6773,184 @@ the seen set, 71 µs. The unspent outputs of the 50 addresses at once,
 765 kB of JSON, took 11.7 ms and allocated 92 MB: the view reads and
 decodes the record of an output's transaction once for each output.
 
+### The follower of wallet mode
+
+**The problem.** The wallet index is a library of steps; something must
+drive it from its node, from an empty folder to the node's best block,
+and then for ever: blocks through REST, the node's mempool, the
+reorganisations, a node that is behind, the prunes behind the folds,
+and stops at any moment. The answers read its state from other threads
+meanwhile, and must see the blocks, the mempool and the files of one
+moment.
+
+**The parts.** `Haskoin.Indexer.Wallet.Follow` is the one entry,
+`followWallet`: it takes its settings, the node, the readers of the
+answers, a log and a signal of a stop, and runs until the signal or a
+failure that lasts, which it returns with its sentence. Under it, by
+feature, with the pure rules apart:
+
+- The state is a `Follower`: the wallet, the mempool layer with its
+  pending entries, the ids of the blocks of the tip layer, the node's
+  height and the stage, with strict fields. It is the value of the
+  readers of the wallet index (`Wallet.Index.Readers`): the answers read
+  the state of one moment, whose files stay open until its last reader
+  is done, and the follower keeps no state of its own. It reads the last
+  state that it gave, and gives each step's state before the next step
+  that commits: before the merges that a fold makes due, after each
+  undo, and after each change of the mempool. A copy of its own would
+  drift from what the answers saw: after a step that failed half way, it
+  would go back to a state older than one that an answer had shown.
+- `Follow.Steps`: a block that comes, the folds that it makes due, a
+  block that leaves, and the changes of the mempool, each given to the
+  readers before the next.
+- `Follow.Chain`: the node's chain: follow it, undo, wait, prune, and
+  turn its network off and on.
+- `Follow.Course`, `Follow.Pool`, `Follow.TipTxids`: the pure rules of
+  the node's chain, of the mempool, and the ids of the tip layer. The
+  ids tell exactly whether a block of the tip layer holds a transaction
+  that the node names, which the tip layer alone cannot. They take 32
+  bytes a transaction: 36 MB on Bitcoin for the 243 newest blocks of
+  December 2026 (1,126,694 transactions), measured.
+- `Follow.Web`: the routes of wallet mode ("The answers of wallet
+  mode") over the readers of the follower, and what a question reads in
+  its state.
+
+**A start.** It turns the node's network on, if the mode file says that
+the indexer turned it off; decides the node's kind from its own setting
+(a node that keeps its blocks: the journal keeps the folds of the 288
+newest; a node pruned by hand: the indexer prunes it behind its folds);
+reads the node's chain by height to its best block, or waits while the
+node is behind; and only then subscribes to the node's notifications,
+through the follower of the node of the whole index
+(`Haskoin.Indexer.Follow.Node`), which reads the node's best block and
+then its whole mempool. So the blocks that came during the first sync
+come first, then the mempool, then the notifications in their order;
+the same order runs after each loss of the notifications. Subscribed
+first, the node's messages would wait unread for the time of a first
+sync.
+
+**The chain.** At each wake, the follower asks the node for its chain
+(`getblockchaininfo`):
+
+- at the index's newest block: nothing;
+- with less chain work than the last folded block: the node is behind,
+  after `-reindex` or from an older copy of its folder, not on another
+  branch. The index waits, reads nothing, answers from its state, and on
+  a node that it prunes, prunes it at each new best block past the
+  budget to the block below the bottom of the journal. Such a node
+  catches up through blocks that the index holds, which the index
+  follows in no step: so while it waits, each block that the node
+  connects wakes it, and once the node is level, the transactions that
+  the node's mempool no longer holds leave the mempool layer, since those
+  blocks confirmed them;
+- else the two chains part at the highest height where both hold the
+  same block. The index undoes its blocks above it, through the tip layer
+  and then the journal, and reads the node's from there with four
+  connections. A fork below the journal is a failure that lasts: only a
+  new first sync can go on, and no answer is ever wrong meanwhile.
+
+Within the tip layer the index follows the node down, also when the node
+is only behind there: the transactions of a block that the node
+disconnected come back to its mempool, and the tip layer must not hold
+them then. Such a node costs the blocks that it gives again, never a
+wrong answer. A block that the tip layer holds is read again when keys
+enter the window: the node still has it, since the index prunes only up
+to its folded height, and the node deletes a file only when every block
+in it is at or below the height asked.
+
+**The mempool.** The mempool layer holds every transaction of the
+node's mempool whose spent outputs are found, not only the wallet's: an
+address that is not watched is "never used" only when no key map holds
+it. The outputs come from a parent in the layer, else from the node's
+chain (`/rest/getutxos`), else from the parent in the node's mempool
+(`/rest/tx`). A transaction that lacks one, and that the node still
+holds, waits as a pending entry, out of the layer, with the transactions
+of the layer that spend it; it is tried again with each change. A
+block's transactions leave the layer before the block's steps. The
+wallet's own are found from the layer and the window: a transaction that
+pays or spends a watched address, and one that spends an output of a
+wallet transaction. An output pays a watched address by the rule of the
+blocks: its key is watched and its whole script is the address's. The
+layer indexes its transactions by key alone, and is the whole index's,
+so the follower reads the scripts itself, those of the outputs in the
+bytes of the transaction and those that it spends in its coins: a
+stranger's script with the key of a watched address makes no record
+and no use, also when its key enters the window. Their ids go to the
+recent ids before the value that shows
+them is given to the readers; a transaction that leaves with no block
+goes to the left ids. The first mempool step of a start, a whole list
+from Bitcoin Core or a comparison with Bitcoin Cash Node, also names
+left every recent id that neither the layer nor the index holds any
+more: what left while the index was stopped.
+
+**Stops and failures.** The signal of a stop ends the follower at once,
+wherever it is. Each write of the wallet index is one that a start
+survives, so a stop anywhere is a stop at one of its points: the next
+start finds the store as before the step or after it, reads the blocks
+above its folded height again, and the whole mempool. A failure to read
+the node (a lost connection, a block that the node no longer has) is
+tried again after a pause. So is a fold or an undo through the journal
+that the wallet index refuses: it refuses one only before its commit,
+so the state that the follower gave last still matches the files. A
+merge of the seen set that fails is logged, and the follower goes on
+from the wallet of the last merge that committed, which it gives the
+readers; the next fold runs that merge again. An exception of such a
+step stops the index, as a failure that lasts: after a commit, it says
+that the files do not read back, and no wallet in memory matches them.
+The next start opens what was committed.
+
+**What the routes read.** A question takes from the follower's state
+its wallet and its mempool layer. A pending entry is in no answer, since
+the outputs that it spends are not all known. While the follower reads
+the node's chain by height, at a first sync and at each start,
+`/health` names a first sync: the wallet's newest height, and the
+node's best height, which the follower records before it reads the
+blocks. A node that is behind the index, and a
+follower that ended, are each a warning of `/health`, with the
+follower's sentence.
+
+**Checked on regtest.** A throwaway program drove a regtest node of each
+program, 60 rounds each, and a pruned node of Bitcoin Core, 40 rounds:
+payments to 30 addresses of the node's wallet, blocks, reorganisations
+of 1 to 9 blocks (below the fold, through the journal), replacements
+on Bitcoin Core, restarts of the follower and of the node, and readers
+that asked during the steps. On the nodes that keep their blocks, also:
+the first sync while a miner mines and reorganises; `-reindex` while
+the follower runs and while it is stopped; an older copy of the node's
+folder, which the index waits for, and which then gets the newer chain
+again; a key that a mempool payment makes enter the window, paid by a
+block that leaves the chain while the follower is stopped; and a
+reorganisation deeper than the journal, which stops the index with the
+sentence of a new first sync. After each round, once the state stood
+at the node's best block with the node's mempool, every watched address
+that is not unknown gave the transactions, the coins and the mempool
+transactions of a ledger computed apart from the node's blocks and
+mempool. The node's log showed no prune and no change of its network
+on the nodes that keep their blocks, and the prunes on the pruned one;
+no line of the follower named a watched address, its script or its
+key. During each first sync, `/health`, sampled every 2 ms, named a
+first sync short of the node's best height, never a height of the node
+below the one of its start. A spec stops the follower at each write of two scenarios, and
+between their steps, then starts it again, with each of the two first
+mempool steps: the store ends as the store
+of a follower that never stopped, and every transaction that an answer
+showed is answered again or named among the left ids. Another makes a
+merge of the seen set fail after a fold committed: the follower reads
+every block after it and folds again, and a start then finds in the
+seen set the key of every block that the folds took. A third asks the
+routes through the readers of the follower after each of 12 blocks and
+12 transactions of the mempool: each answer is the answer of the routes
+on the wallet and the mempool of that moment.
+
+**Checked on testnet4.** A first sync from an empty folder to height
+165,192, for 400 addresses of the chain with 103,451 transactions in
+all, gave for each address the balance, the transactions and the
+unspent outputs that the whole index gave at the same block. It ran in
+four runs of the release build, the first three ended by a signal and
+the next started again from the folder: 33 minutes in all, under the
+load of other programs, so no timing.
+The last run held 178 MB at most, and the folder holds 127 MB.
+
 ## Build order
 
 1. **Read the node's files and scan.** Chain map, block and undo readers,
@@ -6854,9 +7032,10 @@ decodes the record of an output's transaction once for each output.
    index on regtest of both programs. Its answers are written as a
    library ("The answers of wallet mode"): the routes of the whole index,
    given by a wallet index and its mempool, with the refusals and
-   `/health`. Its follower and the publishing of its state to the routes
-   are not. The program refuses a folder of wallet mode, and has no
-   option of it yet.
+   `/health`. Its follower and its mempool are written as a library
+   ("The follower of wallet mode"), checked on regtest nodes of both
+   programs, and give their state to the routes. The program refuses a
+   folder of wallet mode, and has no option of it yet.
 
 ## Why these choices
 
