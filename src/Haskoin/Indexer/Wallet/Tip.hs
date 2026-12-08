@@ -28,10 +28,15 @@
 --
 -- A __pass__ ('passBlock') looks at every transaction of a block and
 -- gives each a kind: a wallet transaction when an output, or the output
--- that an input spends, has a watched key; else a spender record when an
--- input spends an output of a wallet transaction; else none. The
+-- that an input spends, pays a watched address; else a spender record
+-- when an input spends an output of a wallet transaction; else none. The
 -- outputs and the inputs are read where the scan of the block wrote
--- them, as bytes, with 'Haskoin.Indexer.Wallet.Window.watchedOutput'.
+-- them, as bytes, with 'Haskoin.Indexer.Wallet.Window.watchedOutput'. An
+-- output pays a watched address when its key is watched and its whole
+-- script is the address's ("Haskoin.Indexer.Wallet.Window", "The whole
+-- script"): the passes, the uses and the effects ask this one question,
+-- so that a spend of an output is the wallet's exactly when the output
+-- was.
 -- Whether an input spends an output of a wallet transaction is asked of
 -- the tables of the ids of the wallet transactions that the caller
 -- gives (by their first 12 bytes: the store's and those of the other
@@ -107,7 +112,7 @@ import Haskoin.Indexer.Files.Address.Fold (Changes (..))
 import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Files.Sorted (recordsBelow)
-import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, outputKey)
+import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Kernel.Sort (Layout (..), sortRecords)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
@@ -116,7 +121,7 @@ import Haskoin.Indexer.Scan.Tokens (marked)
 import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, firstRank, vectorWords, wordsKey)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), higherKind, recordTx)
 import Haskoin.Indexer.Wallet.Rest.Block (BlockInput (..), BlockOutput (..), CheckedBlock (..), inputsOf, spentScript, txBytes, txCount)
-import Haskoin.Indexer.Wallet.Window (Window, isWatched, watchedOutput, watchedSpent)
+import Haskoin.Indexer.Wallet.Window (Window, watchedKeyOf, watchedOutput, watchedSpent)
 import Haskoin.Store.Data (Prev (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), TxOut (..))
 
@@ -213,7 +218,7 @@ passBlock window tables block before = go 0 (Set.fromList [idBytes at | (at, Wal
               o1 = block.outputStarts VU.! (at + 1)
               p0 = block.inputStarts VU.! at
               p1 = block.inputStarts VU.! (at + 1)
-              wallet = any (watchedOutput window outputs) [o0 .. o1 - 1] || any (watchedSpent window inputs) [p0 .. p1 - 1]
+              wallet = any (watchedOutput window block.bytes outputs) [o0 .. o1 - 1] || any (watchedSpent window block.spentBytes inputs) [p0 .. p1 - 1]
               spendsWallet p =
                 let place = outpointAt p
                     (a, b, c) = bytesWords block.bytes place
@@ -235,7 +240,7 @@ usesOf window block kinds =
     [ wordsKey (vectorWords outputs (32 * o + 16))
     | (at, WalletTx) <- IntMap.toList kinds,
       o <- [block.outputStarts VU.! at .. block.outputStarts VU.! (at + 1) - 1],
-      watchedOutput window outputs o
+      watchedOutput window block.bytes outputs o
     ]
   where
     outputs = VS.unsafeCast block.outputs :: VS.Vector Word8
@@ -312,17 +317,16 @@ effectsOf kinds window unknown fundings records = do
           [ (key, Output {tx = record.number, position = record.firstOutput + vout, amount = marked tokens out.value})
           | record.kind == WalletTx,
             (vout, out) <- zip [0 ..] tx.outputs,
-            Just (key, tokens) <- [outputKey kinds out.script],
-            isWatched window key
+            Just (key, tokens) <- [watchedKeyOf kinds window out.script]
           ]
         inputs = if record.position == 0 then [] else zip3 [0 ..] tx.inputs record.prevs
-    spent <- fmap catMaybes . forM inputs $ \(_, input, prev) -> case outputKey kinds prev.script of
-      Just (key, tokens) | isWatched window key -> case Map.lookup input.outpoint.hash fundings of
+    spent <- fmap catMaybes . forM inputs $ \(_, input, prev) -> case watchedKeyOf kinds window prev.script of
+      Just (key, tokens) -> case Map.lookup input.outpoint.hash fundings of
         Just at -> pure (Just (key, (Output {tx = at.number, position = at.firstOutput + input.outpoint.index, amount = marked tokens prev.value}, record.number)))
         Nothing
           | Set.member key unknown -> pure Nothing
           | otherwise -> Left ("transaction " <> show record.number <> " spends an output of a watched address from a transaction that the wallet does not keep")
-      _ -> pure Nothing
+      Nothing -> pure Nothing
     let spendings =
           [ Spending {funding = at.number, output = input.outpoint.index, spender = record.number, input = index}
           | (index, input, _) <- inputs,

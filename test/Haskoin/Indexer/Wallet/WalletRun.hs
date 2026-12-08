@@ -9,6 +9,7 @@
 module Haskoin.Indexer.Wallet.WalletRun
   ( -- * Chains of keys
     namedChain,
+    forcedChain,
     listedChain,
 
     -- * Settings
@@ -24,6 +25,7 @@ module Haskoin.Indexer.Wallet.WalletRun
     orFail,
 
     -- * What a wallet holds
+    walletRecords,
     storeContents,
     smallContents,
   )
@@ -42,30 +44,47 @@ import Data.Vector qualified as V
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Files.Blocks qualified as Blocks
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), scriptKey)
 import Haskoin.Indexer.Wallet.Index
-import Haskoin.Indexer.Wallet.MadeChain (keyOfName)
+import Haskoin.Indexer.Wallet.MadeChain (keyOfName, scriptOf)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
-import Haskoin.Indexer.Wallet.Store (storeFiles, storeFolder, storeManifest)
+import Haskoin.Indexer.Wallet.Record (Record)
+import Haskoin.Indexer.Wallet.Store (allRecords, storeFiles, storeFolder, storeManifest)
+import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..))
 import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 
--- | A chain whose key at index i is the key of the name of a prefix and
--- i: @w0@, @w1@...
+-- | A chain whose address at index i is the one of the name of a prefix
+-- and i: @w0@, @w1@...
 namedChain :: AddressKinds -> String -> ChainSetting
-namedChain kinds prefix = ChainSetting {label = BC.pack prefix, source = \from count -> [(i, keyOfName kinds (prefix <> show i)) | i <- [from .. from + count - 1]]}
+namedChain kinds prefix =
+  ChainSetting
+    { label = BC.pack prefix,
+      source = \from count -> [(i, keyOfName kinds (prefix <> show i)) | i <- [from .. from + count - 1]],
+      scripts = \i -> Just (scriptOf (prefix <> show i))
+    }
 
--- | A chain with a label whose keys are given, in their order, and keys
--- that no script has past them: it stands for the public key of an
--- account, for addresses that do not come from one.
-listedChain :: ByteString -> [AddressKey] -> ChainSetting
-listedChain label keys = ChainSetting {label, source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]]}
+-- | 'namedChain', but with keys forced by hand: the key at each index of
+-- a list is the key of another name, while the script of the index stays
+-- its own. For a key of a watched address that a stranger's script has,
+-- which no hash can make, and for two addresses of the chain that share a
+-- key.
+forcedChain :: AddressKinds -> String -> [(Int, String)] -> ChainSetting
+forcedChain kinds prefix forced = ChainSetting {label = named.label, source = \from count -> [(i, maybe key (keyOfName kinds) (lookup i forced)) | (i, key) <- named.source from count], scripts = named.scripts}
   where
-    given = V.fromList keys
-    keyAt i = maybe (filler i) id (given V.!? i)
+    named = namedChain kinds prefix
+
+-- | A chain with a label whose scripts are given, in their order, and
+-- keys that no script has past them: it stands for the public key of an
+-- account, for addresses that do not come from one.
+listedChain :: ByteString -> [ByteString] -> ChainSetting
+listedChain label listed = ChainSetting {label, source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = (given V.!?)}
+  where
+    given = V.fromList listed
+    keyAt i = maybe (filler i) scriptKey (given V.!? i)
     -- 0xee four times, then the index: 12 bytes that no SHA-256 of a
     -- script starts with, in practice
     filler i = AddressKey (SBS.toShort (runPut (putWord32be 0xeeeeeeee >> putWord64be (fromIntegral i))))
@@ -105,6 +124,13 @@ foldWhileDue hooks wallet
       (folded, ids) <- foldTip hooks wallet >>= orFail
       forgotten <- forgetFolded hooks ids folded
       mergeSeenSteps hooks forgotten >>= orFail >>= foldWhileDue hooks
+
+-- | Every record of a wallet: of its store by number, then of its tip
+-- layer, oldest block first.
+walletRecords :: Wallet -> IO [Record]
+walletRecords wallet = do
+  stored <- allRecords (walletStore wallet) >>= orFail
+  pure (stored <> concatMap (\block -> block.records) (walletTip wallet))
 
 -- | The blocks of a map, by hash: the reads again of 'enterKeys'.
 sourceOf :: Map BlockHash CheckedBlock -> BlockSource

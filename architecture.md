@@ -6216,7 +6216,32 @@ cut at a start. When a key enters the window, the index checks it
 against the seen set: a key that a folded block paid is _unknown_. Its
 history is in blocks that the store did not keep for it, so the answers
 refuse it alone, and it is not a use. The file `unknown` holds these
-keys, 13 bytes each: the key and the reason (0: the seen set held it).
+keys, 13 bytes each: the key and the reason (0: the seen set held it;
+1: two watched addresses with different scripts have it, below).
+
+**The whole script.** A key is 12 bytes of the SHA-256 of a script, so a
+stranger's script can have the key of a watched address: about 1 in
+10^14 for an account, against the 4 billion outputs of a chain, and some
+2^96 hashes to make one on purpose. The key alone would then add to the
+wallet a payment that it cannot spend. So an output pays a watched
+address only when its key is watched and its script, after the token
+prefix of Bitcoin Cash, is the script of every watched address of that
+key (`Window.isWatchedScript`; `Window.watchedOutput` on the outputs of
+a block). The same question decides the kind of a transaction, the
+uses, and what a block changes for each address, so a spend of an
+output is the wallet's exactly when the output was. The window keeps no
+script: when a key matches, the script of each index that has it is
+derived again from the account key, 25 µs ("Measured"). A key matches
+only at an output of the wallet or a spend of one, so an output that
+does not pay the wallet costs what it cost before. Rejected: the scripts
+kept with the keys, 20 bytes a key, 2 MB a chain in memory and on the
+drive, and a new format of `window-N.dat`.
+
+Two watched addresses with different scripts and one key (about 1 in
+10^18 for four chains, and nobody chooses the addresses of an account)
+cannot share one record, and no script matches such a key: when the
+second of them is added to the window, the key becomes unknown with the
+reason 1, written before the window, as every unknown key is.
 
 #### The tip layer
 
@@ -6225,8 +6250,9 @@ each transaction that the wallet keeps, their records, what it changes
 for each watched address (its _effects_), and its _key sets_: the keys
 of its outputs and of the outputs that it spends, sorted, 12 bytes
 each. A transaction is a _wallet transaction_ when an output, or an
-output that an input spends, has a watched key: the REST interface
-gives the spent outputs, so a spend is known by its key. It is a
+output that an input spends, pays a watched address (its key and its
+whole script): the REST interface gives the spent outputs, so a spend
+is known by its script. It is a
 _spender record_ when it spends an output of a wallet transaction and
 is not one: the answer of a wallet transaction gives the spender of
 each of its outputs. A spender record's own outputs are not followed,
@@ -6398,7 +6424,10 @@ each watched address at every height of the main chain, against the
 history that the node's own description of the chain gives, and the
 answers at the last block against the whole index. A spender record
 differs in one way: its outputs have no spender, as the wallet does not
-follow them. Its fixtures watch every address from the first block, so
+follow them. And a stranger's script with the key of a watched address
+would differ, by design: the whole index names an address by its key,
+wallet mode by its whole script ("The whole script"), as haskoin-store
+does. Its fixtures watch every address from the first block, so
 no key enters the window after a block paid it: the spec of the cases
 has such chains, made by hand.
 
@@ -6430,6 +6459,18 @@ build, at a load of 1.5 to 2.2, A B B A:
   window, which the uses grew, and the recent ids) take the rest. Its
   key sets are 144 kB, so 243 such blocks in the tip layer hold 35 MB
   of them (computed).
+- **The whole script.** Against the build before it, A B B A, at loads
+  of 1.6 to 13. A miss costs what it did: 13.2 and 13.6 ns before, 13.5
+  ns after, in a window of one chain (18 ns at a load of 9); 25.5 ns
+  before, 24.3 and 25.1 ns after, in a window of 20 chains. The block
+  above that pays no watched key: 1.0 to 1.4 ms before, 0.9 to 1.7 ms
+  after, and 336 bytes more allocated. With 10 outputs that pay the
+  wallet, in a folder in memory: 8.2 to 13.2 ms before, 7.0 to 11.2 ms
+  after, and 20.2 MB allocated instead of 36.1 MB, since the keys that
+  a growth adds are now listed from the end of the chain, not from its
+  first key. A match, on a chain of an extended public key: 25 µs for a
+  script, 27 to 38 µs for an output of a block, almost all of it the
+  derivation of the script.
 - **A fold.** 144 blocks of one transaction each: 67 to 82 ms, and 41
   kB written, with 0 or 5 blocks that pay a watched key; with 10,000
   wallet transactions in the store, 68 to 75 ms and 841 kB written, as

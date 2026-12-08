@@ -21,6 +21,7 @@ module Haskoin.Indexer.RegtestAddresses
     addressOfOutput,
     addressOf,
     addressAs,
+    scriptAs,
     named,
     namedAs,
   )
@@ -28,6 +29,7 @@ where
 
 import Control.Applicative ((<|>))
 import Data.List (sortOn)
+import Data.ByteString (ByteString)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
@@ -35,7 +37,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
-import Haskoin.Address (Address, textToAddr)
+import Haskoin.Address (Address, addressToScriptBS, textToAddr)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Scan.RecordCases (keyOf)
@@ -112,6 +114,10 @@ addressOf = addressAs btcRegTest
 -- gives it.
 addressAs :: Network -> NodeAddress -> Address
 addressAs network node = namedAs network (read node.name)
+
+-- | The output script of an address of the chain of a network.
+scriptAs :: Network -> NodeAddress -> ByteString
+scriptAs network node = fromMaybe (error ("no script for " <> node.name)) (addressToScriptBS (addressAs network node))
 
 -- | An address of regtest from its name.
 named :: String -> Address

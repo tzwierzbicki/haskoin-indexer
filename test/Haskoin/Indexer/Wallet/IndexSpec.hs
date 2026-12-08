@@ -21,35 +21,55 @@ module Haskoin.Indexer.Wallet.IndexSpec (spec) where
 import Control.Monad (foldM, forM)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word64)
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Answers (Limits (..), addressTxs, balances, transactions, unspents)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Output (..))
-import Haskoin.Indexer.Hex (blockHash)
+import Haskoin.Indexer.Hex (blockHash, hex)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
-import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), addressAs, nodeAddresses)
-import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), bitcoinRegtest, cashRegtest, withFolderOf)
+import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), addressAs, nodeAddresses, scriptAs)
+import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeOutput (..), NodeTx (..), bitcoinRegtest, cashRegtest, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withCashRegtestIndex, withRegtestIndex)
 import Haskoin.Indexer.RestNode (RestChain (..), loadRestChain)
+import Haskoin.Indexer.Scan.AddressKey (scriptKey)
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock, checkBlock, describeBlockFailure)
-import Haskoin.Indexer.Wallet.Store (allRecords)
-import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.View
 import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
 import Haskoin.Store.Data (StoreOutput (..), Transaction (..))
+import Haskoin.Store.Data qualified as Store (Transaction (..))
 import Test.Hspec
 
 spec :: Spec
 spec = do
   describe "on the regtest chain of Bitcoin Core" $ fixtureSpec bitcoinRegtest withRegtestIndex
-  describe "on the regtest chain of Bitcoin Cash Node" $ fixtureSpec cashRegtest withCashRegtestIndex
+  describe "on the regtest chain of Bitcoin Cash Node" $ do
+    fixtureSpec cashRegtest withCashRegtestIndex
+    beforeAll (loadRestChain cashRegtest) $
+      it "watches addresses that the chain pays with tokens, which the comparisons then check" $ \rest ->
+        tokensToWatched rest `shouldNotBe` []
+
+-- | The amounts of the outputs with tokens that pay a watched address of
+-- a fixture: the script of an output, as the node gives it, is the one
+-- after the token prefix.
+tokensToWatched :: RestChain -> [Word64]
+tokensToWatched rest =
+  [ output.amount
+  | block <- rest.chain,
+    tx <- block.transactions,
+    output <- tx.outputs,
+    isJust output.tokenPrefix,
+    Set.member (scriptKey (hex output.script)) keys
+  ]
+  where
+    keys = Set.fromList [address.key | address <- watchedOf rest]
 
 -- | The settings of the wallets: where the folds fall.
 foldings :: [(String, Int, Int)]
@@ -124,9 +144,9 @@ dealt rest group = [address | (n, address) <- zip [0 :: Int ..] (paidInOrder res
 
 -- | The two chains of the wallet.
 chainsOf :: Fixture -> RestChain -> [ChainSetting]
-chainsOf _ rest = [listedChain "receiving" (keysOf 0), listedChain "change" (keysOf 1)]
+chainsOf fixture rest = [listedChain "receiving" (scriptsOf 0), listedChain "change" (scriptsOf 1)]
   where
-    keysOf group = map (\address -> address.key) (dealt rest group)
+    scriptsOf group = map (scriptAs fixture.network) (dealt rest group)
 
 -- | The watched addresses of a fixture.
 watchedOf :: RestChain -> [NodeAddress]
@@ -191,13 +211,11 @@ differencesAt rest wallet height = do
 
 -- | The records of a kind, in the store and in the tip layer.
 recordsOfKind :: RecordKind -> Wallet -> IO [Record]
-recordsOfKind kind wallet = do
-  stored <- allRecords (walletStore wallet) >>= orFail
-  pure [record | record <- stored <> concatMap (\block -> block.records) (walletTip wallet), record.kind == kind]
+recordsOfKind kind wallet = filter (\record -> record.kind == kind) <$> walletRecords wallet
 
 -- | A transaction with no spender on its outputs.
 withoutSpenders :: Transaction -> Transaction
-withoutSpenders tx = tx {outputs = [StoreOutput {value = o.value, script = o.script, spender = Nothing, address = o.address} | o <- tx.outputs]} :: Transaction
+withoutSpenders tx = tx {Store.outputs = [StoreOutput {value = o.value, script = o.script, spender = Nothing, address = o.address} | o <- tx.outputs]} :: Transaction
 
 -- | No limit, from the newest.
 allOf :: Limits

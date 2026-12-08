@@ -227,10 +227,13 @@ walletSettings :: AddressKinds -> WalletSettings
 walletSettings kinds = WalletSettings {window = windowSettings, keep = 100, foldSize = 144, journalKeep = ToPruneHeight, kinds, cores = 4}
 
 -- | A chain that the caller follows: its label, which names it in the
--- file @window@ (no space, no line break), and its keys.
+-- file @window@ (no space, no line break), its keys, and the script of
+-- each index, which a key that matches is checked against
+-- ("Haskoin.Indexer.Wallet.Window", "The whole script").
 data ChainSetting = ChainSetting
   { label :: !ByteString,
-    source :: KeySource
+    source :: KeySource,
+    scripts :: ScriptSource
   }
 
 -- | The wallet index: see the head of the module.
@@ -340,14 +343,18 @@ openWallet settings width folder chains hooks = runExceptT $ do
         throwE "the chains of the wallet are not those of its files"
       forM (zip3 [0 ..] chains saved) $ \(n, chain, line) -> do
         keys <- ExceptT (readKeys folder n line.end)
-        pure ChainStart {source = chain.source, used = line.used, keys = zip [0 ..] keys}
+        pure ChainStart {source = chain.source, scripts = chain.scripts, used = line.used, keys = zip [0 ..] keys}
     Nothing -> lift $ do
       starts <- forM (zip [0 ..] chains) $ \(n, chain) -> do
         keys <- deriveKeys settings.cores chain.source 0 settings.window.lookahead
         appendKeys folder n 0 (map snd keys)
         hooks.point (WroteFile (keysName n))
-        pure ChainStart {source = chain.source, used = -1, keys}
-      writeWindowOf folder (map (\chain -> chain.label) chains) (newWindow settings.window starts)
+        pure ChainStart {source = chain.source, scripts = chain.scripts, used = -1, keys}
+      let first = newWindow settings.window starts
+          shared = withShared first [key | start <- starts, (_, key) <- start.keys] Map.empty
+      -- Before the window, as 'saveSmall' writes them
+      unless (Map.null shared) $ writeUnknown folder shared >> hooks.point (WroteFile "unknown")
+      writeWindowOf folder (map (\chain -> chain.label) chains) first
       hooks.point (WroteFile "window")
       pure starts
   let window = newWindow settings.window starts
@@ -364,7 +371,6 @@ openWallet settings width folder chains hooks = runExceptT $ do
       noSource _ = pure (Left "no block is read again at a start")
   entered <- if null grown.entered then pure wallet {watched = grown.window} else ExceptT (enterKeys hooks noSource wallet {watched = grown.window} Nothing grown.entered)
   lift (saveSmall hooks wallet entered)
-  pure entered
 
 -- | Writes the file @window@ of a window.
 writeWindowOf :: FilePath -> [ByteString] -> Window -> IO ()
@@ -441,7 +447,6 @@ useKeys hooks source wallet keys = runExceptT $ do
       moved = wallet {watched = grown.window}
   after <- if null grown.entered then pure moved else ExceptT (enterKeys hooks source moved Nothing grown.entered)
   lift (saveSmall hooks wallet after)
-  pure after
 
 -- | Ids that an answer may show from now on, of transactions of the
 -- mempool, among the recent ids: written before the caller gives the
@@ -475,18 +480,31 @@ setPrunedBelow :: Int -> Wallet -> Wallet
 setPrunedBelow height wallet = wallet {prunedBelow = max wallet.prunedBelow height}
 
 -- | Writes the window and the unknown addresses of a wallet when they
--- differ from those of the wallet before. The unknown addresses first:
--- a start that finds a key in the window must find it unknown when it
--- is, or it would take the key's record for whole.
-saveSmall :: Hooks -> Wallet -> Wallet -> IO ()
-saveSmall hooks before after = do
+-- differ from those of the wallet before, with each key added to the
+-- window that addresses with different scripts share made unknown: the
+-- wallet as written. The unknown addresses first: a start that finds a
+-- key in the window must find it unknown when it is, or it would take
+-- the key's record for whole.
+saveSmall :: Hooks -> Wallet -> Wallet -> IO Wallet
+saveSmall hooks before grown = do
   let ends w = [(chainUsed w n, chainEnd w n) | n <- [0 .. chainCount w - 1]]
-      folder = storeFolder after.store
+      folder = storeFolder grown.store
+      -- The keys that each chain that grew added
+      added = [(n, map snd (chainKeysFrom grown.watched n (chainEnd before.watched n + 1))) | n <- [0 .. chainCount grown.watched - 1], chainEnd grown.watched n > chainEnd before.watched n]
+      after = grown {unknown = withShared grown.watched (concatMap snd added) grown.unknown}
   when (before.unknown /= after.unknown) $ writeUnknown folder after.unknown >> hooks.point (WroteFile "unknown")
-  forM_ [n | n <- [0 .. chainCount after.watched - 1], chainEnd after.watched n > chainEnd before.watched n] $ \n -> do
-    appendKeys folder n (chainEnd before.watched n + 1) (map snd (drop (chainEnd before.watched n + 1) (chainKeys after.watched n)))
+  forM_ added $ \(n, keys) -> do
+    appendKeys folder n (chainEnd before.watched n + 1) keys
     hooks.point (WroteFile (keysName n))
   when (ends before.watched /= ends after.watched) $ writeWindowOf folder after.labels after.watched >> hooks.point (WroteFile "window")
+  pure after
+
+-- | Unknown addresses with the keys among these that addresses of a
+-- window with different scripts share ('sharedAmong'), refused from now
+-- on: no output is counted for such a key, and its record may hold the
+-- payments of one of them from before.
+withShared :: Window -> [AddressKey] -> Map AddressKey Unknown -> Map AddressKey Unknown
+withShared window keys unknown = foldr (\key -> Map.insertWith (\_ old -> old) key SharedKey) unknown (sharedAmong window keys)
 
 -- | Step C for keys that entered the window: see the head of the module.
 -- The block at a height ('Just' during 'connectBlock') is not read
@@ -597,10 +615,10 @@ connectBlock hooks source wallet block = runExceptT $ do
         rest :|> top -> withTipIds w {tip = rest :|> (top {kinds, records = recordsOf entry block kinds} :: TipBlock)}
         Empty -> w
   passed <- loop start IntMap.empty
-  done <- case passed.tip of
+  withTop <- case passed.tip of
     rest :|> top -> (\top' -> passed {tip = rest :|> top'}) <$> ExceptT (withEffects passed top)
     Empty -> pure passed
-  lift (saveSmall hooks wallet done)
+  done <- lift (saveSmall hooks wallet withTop)
   let newIds = Set.fromList [record.txid | b <- toList done.tip, record <- b.records] `Set.difference` done.recent
   if Set.null newIds
     then pure done

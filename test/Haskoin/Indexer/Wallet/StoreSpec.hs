@@ -28,7 +28,7 @@ import Haskoin.Indexer.Wallet.Rest.Block (checkBlock)
 import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
 import Haskoin.Indexer.Wallet.Store (allRecords, entryAt, storeFolder, storeHeight)
 import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
-import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), nodeAddresses)
+import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), nodeAddresses, scriptAs)
 import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..), decodeStoreManifest, emptyManifest, encodeStoreManifest)
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.WalletRun
@@ -124,6 +124,6 @@ withFoldedChain action = withRegtestIndex $ \regtest -> withFolderOf [] $ \folde
       checked node = either (error . show) id (checkBlock kinds (blockHash node.hash) (rest.blocks Map.! blockHash node.hash) (rest.spent Map.! blockHash node.hash))
       -- Every address of the chain, watched from the start
       settings = (walletSettings kinds) {window = WindowSettings {lookahead = 1000, gap = 1000, growth = 1000}, keep = 0, foldSize = 1, journalKeep = Newest 288, cores = 1}
-  wallet <- openedWallet settings folder [listedChain "all" (map (\address -> address.key) (nodeAddresses rest.chain))] quietHooks
+  wallet <- openedWallet settings folder [listedChain "all" (map (scriptAs rest.fixture.network) (nodeAddresses rest.chain))] quietHooks
   followed <- foldM (\w node -> stepWallet quietHooks (\_ -> pure (Left "no read again")) w (Connect (checked node))) wallet rest.chain
   action (regtest, followed)

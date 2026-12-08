@@ -14,6 +14,7 @@ module Haskoin.Indexer.Wallet.MadeChain
     scriptOf,
     keyOfName,
     addressOfName,
+    tokenPrefix,
 
     -- * Transactions
     coinbaseOf,
@@ -63,6 +64,13 @@ keyOfName kinds name = maybe (error ("no key for " <> name)) fst (outputKey kind
 -- | The address of a name.
 addressOfName :: Network -> String -> Address
 addressOfName network name = either error id (scriptToAddressBS network (scriptOf name))
+
+-- | The token prefix of Bitcoin Cash of 1 fungible token of the category
+-- 11...11, for the script field of an output with tokens: the byte @ef@,
+-- the 32 bytes of the category, the bit field @10@ (an amount, no NFT),
+-- and the amount 1 in one byte.
+tokenPrefix :: ByteString
+tokenPrefix = BS.pack ([0xef] <> replicate 32 0x11 <> [0x10, 0x01])
 
 -- | The coinbase of a block at a height, with a tag, which pays a name:
 -- the height and the tag in its script make each one its own, also in

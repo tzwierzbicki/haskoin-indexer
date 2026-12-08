@@ -48,6 +48,29 @@
 -- __enters__ the window when it becomes watched for the first time: one
 -- that another chain watched already does not enter again.
 --
+-- == The whole script
+--
+-- A key is the first 12 bytes of the SHA-256 of a script. A stranger's
+-- script with the key of a watched address is unlikely (4 billion
+-- outputs of a chain against 200,000 keys of an account: 1 in 10^14)
+-- and takes some 2^96 hashes to make on purpose, but it would add to the
+-- wallet a payment that the wallet cannot spend.
+-- So an output is the wallet's only when its key is watched and its
+-- script, after the token prefix of Bitcoin Cash, is the script of every
+-- watched address of that key ('isWatchedScript'). The window keeps no
+-- script: when a key matches, the script of each index that has the key
+-- is derived again with the chain's 'ScriptSource': a match costs 25 µs
+-- (measured on 2026-12-08). A key matches only at an output of the
+-- wallet, or of a spend of one; a miss costs what it cost before. Keeping the scripts would cost 20 bytes a
+-- key, 2 MB a chain in memory and on the drive.
+--
+-- Two watched addresses with different scripts and one key cannot share
+-- one record of the store (about 1 in 10^18 for four chains, and nobody
+-- can choose the addresses of a wallet). 'sharedAmong' finds such a key
+-- among keys added to the window, even when the key was watched before,
+-- and the caller refuses it. No script matches a key whose addresses
+-- have different scripts, so no output is counted for it from then on.
+--
 -- Deriving a key of an extended public key costs 20 µs on one core
 -- (measured on 2026-12-08), so the first window of a chain, 100,000
 -- keys, takes 2 s on one core and 0.75 s on four ('deriveKeys'), and a
@@ -64,6 +87,7 @@ module Haskoin.Indexer.Wallet.Window
 
     -- * A window
     KeySource,
+    ScriptSource,
     deriveKeys,
     ChainStart (..),
     Window,
@@ -74,13 +98,17 @@ module Haskoin.Indexer.Wallet.Window
     chainUsed,
     chainEnd,
     chainKeys,
+    chainKeysFrom,
     windowBytes,
 
     -- * Lookups
     isWatched,
     ownersOf,
+    isWatchedScript,
+    watchedKeyOf,
     watchedOutput,
     watchedSpent,
+    sharedAmong,
 
     -- * Uses
     Grown (..),
@@ -91,14 +119,18 @@ where
 import Data.IntSet qualified as IntSet
 import Control.Concurrent.Async (forConcurrently)
 import Control.Exception (evaluate)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.Containers.ListUtils (nubOrd)
-
+import Data.Maybe (isJust)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word8)
+import Data.Word (Word32, Word8)
+import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, outputKey)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Wallet.KeyTable
+import Haskoin.Script.CashToken (splitTokenData)
 
 -- | How far the window reaches and how it grows.
 data WindowSettings = WindowSettings
@@ -120,11 +152,17 @@ windowSettings = WindowSettings {lookahead = 100000, gap = 1000, growth = 1000}
 -- no key is left out ('Haskoin.Indexer.Wallet.Derive.addressKeys').
 type KeySource = Int -> Int -> [(Int, AddressKey)]
 
--- | A chain as the window starts with it: its keys, its @u@ (-1 when no
--- index is used), and its first keys, from index 0 to its end, which must
--- reach @u@ + lookahead.
+-- | The output script of an index of a chain, whose key the 'KeySource'
+-- gives: 'Nothing' where the chain has no key
+-- ('Haskoin.Indexer.Wallet.Derive.chainScript').
+type ScriptSource = Int -> Maybe ByteString
+
+-- | A chain as the window starts with it: its keys and its scripts, its
+-- @u@ (-1 when no index is used), and its first keys, from index 0 to
+-- its end, which must reach @u@ + lookahead.
 data ChainStart = ChainStart
   { source :: KeySource,
+    scripts :: ScriptSource,
     used :: !Int,
     keys :: ![(Int, AddressKey)]
   }
@@ -152,6 +190,7 @@ data ChainState = ChainState
 data Window = Window
   { settings :: !WindowSettings,
     sources :: !(V.Vector KeySource),
+    scriptSources :: !(V.Vector ScriptSource),
     chains :: !(V.Vector ChainState),
     table :: !KeyTable,
     -- | for each run of ranks: its first rank, its chain and the index of
@@ -171,6 +210,7 @@ newWindow settings starts =
       Window
         { settings,
           sources = V.fromList [start.source | start <- starts],
+          scriptSources = V.fromList [start.scripts | start <- starts],
           -- Each state is evaluated here: a lazy one would hold the keys
           -- of its chain until the first use
           chains = V.fromList (foldr (\state rest -> state `seq` state : rest) [] [ChainState {used = start.used, end = max (start.used + settings.lookahead) (lastIndex start.keys), far = IntSet.empty} | start <- starts]),
@@ -221,13 +261,19 @@ chainEnd window chain = (window.chains V.! chain).end
 
 -- | The watched keys of a chain, with their indexes, rising.
 chainKeys :: Window -> Int -> [(Int, AddressKey)]
-chainKeys window chain =
+chainKeys window chain = chainKeysFrom window chain 0
+
+-- | The watched keys of a chain from an index on, with their indexes,
+-- rising. The keys below the index are not listed: the keys that a
+-- growth added cost their own count, not that of the whole chain.
+chainKeysFrom :: Window -> Int -> Int -> [(Int, AddressKey)]
+chainKeysFrom window chain from =
   [ (index + n, keyOfRank (rank + n))
   | (run, rank) <- zip [0 ..] (VU.toList window.runRanks),
     window.runChains VU.! run == chain,
     let index = window.runIndexes VU.! run
         next = if run + 1 < VU.length window.runRanks then window.runRanks VU.! (run + 1) else tableCount window.table,
-    n <- [0 .. next - rank - 1]
+    n <- [max 0 (from - index) .. next - rank - 1]
   ]
   where
     keyOfRank = wordsKey . rankKey window.table
@@ -258,27 +304,93 @@ ownersOf window key = map ownerOf (ranksOf window.table (keyWords key))
           where
             middle = (low + high) `div` 2
 
+-- | Whether a script field, token prefix included, pays the wallet: its
+-- address key, as the scanner computes it, is watched, and its script
+-- after the token prefix is the script of every watched address of that
+-- key (the head of the module). For the outputs of a transaction and the
+-- outputs that it spends, wherever their scripts are: in the mempool, and
+-- the script of an address that a client asks about.
+isWatchedScript :: AddressKinds -> Window -> ByteString -> Bool
+isWatchedScript kinds window = isJust . watchedKeyOf kinds window
+
+-- | 'isWatchedScript', with what the scanner gives of the script: its
+-- key, and whether it holds tokens.
+watchedKeyOf :: AddressKinds -> Window -> ByteString -> Maybe (AddressKey, Bool)
+watchedKeyOf kinds window field = case outputKey kinds field of
+  Just found@(key, tokens) | ownsScript window key (plainScript tokens field) -> Just found
+  _ -> Nothing
+
+-- | Whether a script is the script of the watched addresses of a key:
+-- the window watches the key, and each of its addresses has that script,
+-- derived again. A key that addresses with different scripts share has
+-- none ('sharedAmong').
+ownsScript :: Window -> AddressKey -> ByteString -> Bool
+ownsScript window key plain = case ownersOf window key of
+  [] -> False
+  owners -> all (\owner -> scriptOfOwner window owner == Just plain) owners
+
+-- | The script of an index of a chain.
+scriptOfOwner :: Window -> (Int, Int) -> Maybe ByteString
+scriptOfOwner window (chain, index) = (window.scriptSources V.! chain) index
+
+-- | The script after the token prefix of a script field, which its key is
+-- the key of: the field itself when it holds no tokens. The prefix is
+-- read as haskoin-core reads it ('splitTokenData'), which is the
+-- definition that the scanner is tested against; a field that the
+-- scanner says holds tokens and that haskoin-core cannot split is kept
+-- whole, and then matches no script.
+plainScript :: Bool -> ByteString -> ByteString
+plainScript tokens field
+  | tokens = either (const field) snd (splitTokenData field)
+  | otherwise = field
+
 -- | Whether the output at a position of the array of outputs of a block,
 -- as "Haskoin.Indexer.Wallet.Rest.Block" makes it and seen as its bytes,
--- pays a watched key: its kind byte is not 0 and its key is watched. No
--- value of the heap is made: this runs for every output of every block.
-watchedOutput :: Window -> VS.Vector Word8 -> Int -> Bool
-watchedOutput window bytes at = keyedAt window.table bytes (32 * at)
+-- pays the wallet, given the bytes that its scripts are in (those of the
+-- block): its kind byte is not 0, its key is watched, and its script is
+-- the script of the watched addresses of its key. A miss makes no value
+-- of the heap: this runs for every output of every block.
+watchedOutput :: Window -> ByteString -> VS.Vector Word8 -> Int -> Bool
+watchedOutput window scripts bytes at = keyedAt window scripts bytes (32 * at)
 {-# INLINE watchedOutput #-}
 
 -- | 'watchedOutput' for the output that the input at a position of the
--- array of inputs of a block spends.
-watchedSpent :: Window -> VS.Vector Word8 -> Int -> Bool
-watchedSpent window bytes at = keyedAt window.table bytes (40 * at)
+-- array of inputs of a block spends, whose script is in the spent
+-- outputs that the node gave.
+watchedSpent :: Window -> ByteString -> VS.Vector Word8 -> Int -> Bool
+watchedSpent window scripts bytes at = keyedAt window scripts bytes (40 * at)
 {-# INLINE watchedSpent #-}
 
 -- | Whether the output of 32 bytes at an offset of an array has a key,
--- and a key that a table holds.
-keyedAt :: KeyTable -> VS.Vector Word8 -> Int -> Bool
-keyedAt table bytes start =
+-- a key that the window watches, and the script of its addresses.
+keyedAt :: Window -> ByteString -> VS.Vector Word8 -> Int -> Bool
+keyedAt window scripts bytes start =
   VS.unsafeIndex bytes (start + 28) /= 0
-    && let (a, b, c) = vectorWords bytes (start + 16) in firstRank table a b c >= 0
+    && let (a, b, c) = vectorWords bytes (start + 16) in firstRank window.table a b c >= 0 && scriptAt window scripts bytes start
 {-# INLINE keyedAt #-}
+
+-- | Whether the script of the output of 32 bytes at an offset of an
+-- array, whose key the window watches, is the script of its addresses:
+-- its place and its size are at bytes 8 and 12 of the output, and its
+-- kind byte says whether it holds tokens. Not inlined: it runs only for
+-- the outputs of the wallet, and costs a derivation.
+scriptAt :: Window -> ByteString -> VS.Vector Word8 -> Int -> Bool
+scriptAt window scripts bytes start = ownsScript window key (plainScript (VS.unsafeIndex bytes (start + 28) == 2) field)
+  where
+    key = wordsKey (vectorWords bytes (start + 16))
+    word at = fromIntegral (VS.unsafeIndex (VS.unsafeCast bytes :: VS.Vector Word32) ((start + at) `div` 4))
+    field = BS.take (word 12) (BS.drop (word 8) scripts)
+{-# NOINLINE scriptAt #-}
+
+-- | Of keys of the window, each once, those that watched addresses with
+-- different scripts share: none of them can have a record, and the caller
+-- refuses them. Costs a derivation for each address of a key that more
+-- than one address has, and a lookup for the others.
+sharedAmong :: Window -> [AddressKey] -> [AddressKey]
+sharedAmong window keys = nubOrd [key | key <- keys, differ (map (scriptOfOwner window) (ownersOf window key))]
+  where
+    differ (first : rest@(_ : _)) = any (/= first) rest
+    differ _ = False
 
 -- | A window after uses: the new window, whether a @u@ moved, and the
 -- keys that entered it, each once, in the order of the chains and of

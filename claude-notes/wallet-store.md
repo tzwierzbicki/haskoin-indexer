@@ -14,6 +14,9 @@ index".
   `test/Haskoin/Indexer/Wallet/WalletRun.hs` (`openedWallet`,
   `stepWallet`, `foldWhileDue`, `storeContents`); make blocks with
   `Wallet/MadeChain.hs` (a name is a P2PKH script; `paymentBlocks`).
+- A collision of address keys cannot be made: force one with
+  `forcedChain` (`WalletRun`), an index with the key of another name
+  and its own script (`CasesSpec`, "a stranger's script").
 - haskoin-core 3.0.0's `buildMerkleRoot` gives an `Either`.
 - The node's history with its connected branches: `historyOf` in
   `Wallet/IndexSpec.hs`. Watching every paid address of Bitcoin Core's

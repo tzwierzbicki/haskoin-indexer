@@ -158,6 +158,10 @@ data Unknown
   = -- | the seen set held its key when it entered the window: a folded
     -- block paid it, and its past is not in the wallet store
     SeenWhenEntered
+  | -- | addresses of the wallet with different scripts have its key
+    -- ("Haskoin.Indexer.Wallet.Window", "The whole script"): one record
+    -- cannot hold the history of each
+    SharedKey
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | Writes @unknown@.
