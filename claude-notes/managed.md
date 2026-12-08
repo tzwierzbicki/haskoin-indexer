@@ -89,10 +89,10 @@ tried are in `architecture.md`, "The node that the indexer runs".
 - A port that a node left a moment ago refuses a plain `bind` for some
   seconds. `listenOn` of `Managed.Node` sets `ReuseAddr`, as Bitcoin Core
   does: without it the node got new ports at each quick restart.
-- The ports of the runs, 44200 to 44299, lie in the range of local ports
-  (`/proc/sys/net/ipv4/ip_local_port_range`, 32768 to 60999): an outgoing
-  connection may hold one, and a scratch node's RPC then fails to bind
-  ("probably already running"). Start it again.
+- A fixed port of 32768 to 60999 (`ip_local_port_range`) may be held by
+  a connection: 44212 was, with no listener. On Linux 7.0, `connect` takes
+  even ports and `bind` to port 0 odd ones. A spec asks `freePort` of
+  `Programs`; a scratch node that fails to bind its RPC: start it again.
 - The death signal comes when the thread that forked ends, not the
   process: `startChild` of `Managed.Spawn` forks in a `forkOS` thread
   that then waits for the child. Only the kill case of `WalletNodeSpec`

@@ -27,7 +27,7 @@ import Haskoin.Indexer.Managed.Spawn (Child (..), Program (..), startChild)
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Programs (eventually, fakeNode, lifeOnly, runsNode, tellInto)
+import Haskoin.Indexer.Programs (eventually, fakeNode, freePort, lifeOnly, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer (..), nodeBlocks, pruneTo, setNetworkActive)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
@@ -122,11 +122,14 @@ runSpec = describe "the node of wallet mode" $ do
     withWalletFolder $ \folder ownIndex events run -> do
       node <- canonicalizePath fakeNode
       left <- startChild Program {path = node, arguments = ["-datadir=" <> folder], errors = folder </> "left", deathSignal = Nothing, confinement = Nothing}
-      writeFile (folder </> "indexer-node") (renderOwnedNodeFile (WalletIndex ownIndex) NodeFile {pid = left.pid, ports = Ports {rpc = 44210, notifications = 44211}})
+      -- Ports that are free now, as the earlier run found them: another
+      -- program of the machine may hold a fixed port ('freePort')
+      leftPorts <- Ports <$> freePort <*> freePort
+      writeFile (folder </> "indexer-node") (renderOwnedNodeFile (WalletIndex ownIndex) NodeFile {pid = left.pid, ports = leftPorts})
       inside <- run $ \started -> do
         Just (_, noted) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
         (,) (noted.pid /= left.pid, nodePorts started) <$> runsNode folder left.pid
-      inside `shouldBe` Right ((True, Ports {rpc = 44210, notifications = 44211}), False)
+      inside `shouldBe` Right ((True, leftPorts), False)
       readIORef events `shouldReturn` [LeftBefore folder, Stopping, Stopped, Starting folder, Stopping, Stopped]
   it "stops a node that it left from before when the line that says that it stops cannot be written" $
     withFolderOf [] $ \scratch -> do

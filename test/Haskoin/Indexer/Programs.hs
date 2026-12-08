@@ -99,6 +99,13 @@ stopNodeIn folder = do
 -- | A port of the loopback where nothing listens: one that the system gave
 -- a socket, which is closed again. A program may listen there, and a
 -- client finds nobody there.
+--
+-- A case that needs a free port asks this, never a fixed port: any
+-- program of the machine may hold a fixed one, since an outgoing
+-- connection takes a port of the range of local ports
+-- (@\/proc\/sys\/net\/ipv4\/ip_local_port_range@). Linux gives this socket
+-- an odd port, and an outgoing connection an even one: a connection does
+-- not take the port given here before the case uses it.
 freePort :: IO Int
 freePort = bracket (Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol) Socket.close $ \sock -> do
   Socket.bind sock (Socket.SockAddrInet 0 (Socket.tupleToHostAddress (127, 0, 0, 1)))
