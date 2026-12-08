@@ -13,7 +13,7 @@ import Data.Either (isRight)
 import Haskoin.Indexer.FolderLock
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
 import Haskoin.Indexer.Managed.Node (NodeFile (..), Readiness (..), parseNodeFile, withManagedNode)
-import Haskoin.Indexer.Programs (Started (..), eventually, runsNode, startIndexer, stopNodeIn, stopStarted, withProgram)
+import Haskoin.Indexer.Programs (Started (..), eventually, readUntil, runsNode, startIndexer, stopNodeIn, stopStarted, withProgram)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (canonicalizePath, createDirectory, doesFileExist, findExecutable, listDirectory)
@@ -23,7 +23,7 @@ import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, nullFile
 import System.Posix.Signals (sigKILL, sigTERM, signalProcess)
 import System.Posix.User (getEffectiveUserID)
 import System.IO (readFile')
-import System.Process (getPid, proc, waitForProcess, withCreateProcess)
+import System.Process (CreateProcess (..), StdStream (..), getPid, proc, waitForProcess, withCreateProcess)
 import Test.Hspec
 
 spec :: Spec
@@ -92,9 +92,12 @@ lockSpec = describe "the lock of a folder" $ do
       flock <- findExecutable "flock"
       when (flock == Nothing) (pendingWith "the machine has no command flock")
       createDirectory index
-      -- The shell locks the file, then becomes sleep, which holds it
-      withCreateProcess (proc "sh" ["-c", "exec 9>>\"$0\" && flock -n 9 && exec sleep 600", index </> "lock"]) $ \_ _ _ holder -> do
-        eventually 10 (not <$> takeAndRelease locks index)
+      -- The shell locks the file, says so, then becomes sleep, which holds
+      -- it. The case waits for the line, and takes no lock before it: a
+      -- take of the case could meet the shell's, which would fail
+      let holding = (proc "sh" ["-c", "exec 9>>\"$0\" && flock 9 && echo held && exec sleep 600", index </> "lock"]) {std_out = CreatePipe}
+      withCreateProcess holding $ \_ out _ holder -> do
+        mapM_ (readUntil "held") out
         held <- void <$> lockFolder locks IndexFolder index
         Just pid <- getPid holder
         signalProcess sigKILL pid
@@ -276,12 +279,4 @@ withRunning check =
 -- the home folder, and the folder to lock, neither made.
 withPlaces :: (FilePath -> FilePath -> IO a) -> IO a
 withPlaces action = withFolderOf [] $ \scratch -> action (scratch </> "locks") (scratch </> "folder")
-
--- | Takes the lock of a folder and releases it at once: whether it was
--- free.
-takeAndRelease :: FilePath -> FilePath -> IO Bool
-takeAndRelease locks folder =
-  lockFolder locks IndexFolder folder >>= \case
-    Left _ -> pure False
-    Right locked -> True <$ releaseFolder locked
 
