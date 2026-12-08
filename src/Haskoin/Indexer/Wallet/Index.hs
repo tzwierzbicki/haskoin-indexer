@@ -50,9 +50,13 @@
 --
 -- 1. 'connectBlock' writes the window, the unknown addresses and the
 --    recent ids (with the id of each new record) before it returns: the
---    caller publishes the wallet only after it. The window is on the
---    drive before any fold that holds a payment to a key that entered
---    it, so a start never finds such a key "seen".
+--    caller publishes the wallet only after it. 'enterKeys' writes the
+--    ids of the records that its reads again add to blocks of the tip
+--    layer, whoever calls it: after a stop the layer is empty until the
+--    node gives its blocks again, which it never does for a block that
+--    left the chain meanwhile. The window is on the drive before any
+--    fold that holds a payment to a key that entered it, so a start
+--    never finds such a key "seen".
 -- 2. 'foldTip' commits the store; the caller then publishes the wallet,
 --    whose tip layer no longer holds the folded blocks and whose seen set
 --    holds their keys, at one moment for every reader; only then
@@ -72,12 +76,23 @@
 -- 'mergeSeenSteps' runs the merges of the seen set that a fold made due;
 -- each commits alone, and may run between two blocks.
 --
+-- == A step that is refused
+--
+-- A step that commits the store ('foldTip', 'disconnectBlock', each merge
+-- of 'mergeSeenSteps') is refused only before its commit (the refusals
+-- of "Haskoin.Indexer.Wallet.Store"): the wallet that the caller holds
+-- stays the current one, and it may run the step again. A store that does
+-- not read back what it committed throws. 'mergeSeenSteps' gives the
+-- wallet of its last commit with the reason why the next merge failed:
+-- the merges before it in the same call committed.
+--
 -- == The mempool
 --
 -- The mempool is the caller's, which keeps the same order with three
 -- more steps: 'useKeys' for the uses that transactions of the mempool
--- count, which writes the window and the unknown addresses before it
--- returns, as 'connectBlock' does; 'noteRecent' for the ids of the
+-- count, which writes the window, the unknown addresses and the ids of
+-- the records that its reads again add before it returns, as
+-- 'connectBlock' does; 'noteRecent' for the ids of the
 -- transactions of the mempool that an answer may show, before it shows
 -- them; and 'noteLeft' for those that left the mempool with no block, to
 -- the left ids before they leave the recent ids.
@@ -438,9 +453,9 @@ setJournalKeep journalKeep wallet = wallet {settings = wallet.settings {journalK
 
 -- | Uses that transactions of the mempool count, at watched keys: @u@
 -- moves, and the keys that enter the window go through 'enterKeys' (the
--- caller's pass over the mempool included); then the window and the
--- unknown addresses are written, before the caller gives the wallet to
--- the readers.
+-- caller's pass over the mempool included), which writes the ids of the
+-- records that it adds; then the window and the unknown addresses are
+-- written, before the caller gives the wallet to the readers.
 useKeys :: Hooks -> BlockSource -> Wallet -> [AddressKey] -> IO (Either String Wallet)
 useKeys hooks source wallet keys = runExceptT $ do
   let grown = noteUses wallet.watched keys
@@ -508,13 +523,17 @@ withShared window keys unknown = foldr (\key -> Map.insertWith (\_ old -> old) k
 
 -- | Step C for keys that entered the window: see the head of the module.
 -- The block at a height ('Just' during 'connectBlock') is not read
--- again: its passes go on after this.
+-- again: its passes go on after this. The ids of the records that the
+-- reads again add are among the recent ids, on the drive, when it
+-- returns; the window and the unknown addresses are the caller's to
+-- write.
 enterKeys :: Hooks -> BlockSource -> Wallet -> Maybe Int -> [AddressKey] -> IO (Either String Wallet)
 enterKeys hooks source wallet current keys = runExceptT $ do
   (entered, from) <- enterRounds hooks source wallet current keys
   -- The effects of the blocks read again, now that every round kept
   -- what it pays and the unknown keys are known
-  ExceptT (refreshFrom entered (maybe (Seq.length entered.tip) id from) current)
+  refreshed <- ExceptT (refreshFrom entered (maybe (Seq.length entered.tip) id from) current)
+  lift (noteTipRecords hooks refreshed)
 
 -- | The rounds of 'enterKeys', without the effects: the wallet, and the
 -- earliest block of the tip layer that a round read again.
@@ -618,14 +637,14 @@ connectBlock hooks source wallet block = runExceptT $ do
   withTop <- case passed.tip of
     rest :|> top -> (\top' -> passed {tip = rest :|> top'}) <$> ExceptT (withEffects passed top)
     Empty -> pure passed
-  done <- lift (saveSmall hooks wallet withTop)
-  let newIds = Set.fromList [record.txid | b <- toList done.tip, record <- b.records] `Set.difference` done.recent
-  if Set.null newIds
-    then pure done
-    else do
-      let recent = Set.union done.recent newIds
-      lift (writeIds (storeFolder done.store) "recent-ids" recent >> hooks.point (WroteFile "recent-ids"))
-      pure done {recent}
+  lift (saveSmall hooks wallet withTop >>= noteTipRecords hooks)
+
+-- | The wallet with the id of each record of its tip layer among the
+-- recent ids, written before it returns when some were not: an answer
+-- may show any record of the tip layer, and after a stop the layer is
+-- empty until the node gives its blocks again.
+noteTipRecords :: Hooks -> Wallet -> IO Wallet
+noteTipRecords hooks wallet = noteRecent hooks (Set.fromList [record.txid | block <- toList wallet.tip, record <- block.records]) wallet
 
 -- | Whether the tip layer holds enough blocks for a fold.
 foldDue :: Wallet -> Bool
@@ -659,13 +678,17 @@ forgetFolded hooks ids wallet
       pure wallet {recent}
 
 -- | Runs the merges of the seen set that are due, each committed alone:
--- the wallet that it gives reads a new snapshot of the seen set, and
--- those before stay readable for the readers that hold them.
-mergeSeenSteps :: Hooks -> Wallet -> IO (Either String Wallet)
+-- the wallet of the last commit, and why the next merge failed, if one
+-- did. That wallet reads a new snapshot of the seen set, and those
+-- before stay readable for the readers that hold them. A merge that
+-- fails commits nothing, but those before it in the call did: the
+-- caller goes on with the wallet given back, whatever the reason, and
+-- the next call runs that merge again.
+mergeSeenSteps :: Hooks -> Wallet -> IO (Wallet, Maybe String)
 mergeSeenSteps hooks wallet =
   mergeSeen wallet.store (hooks.point . StoreAt) >>= \case
-    Left why -> pure (Left why)
-    Right Nothing -> pure (Right wallet)
+    Left why -> pure (wallet, Just why)
+    Right Nothing -> pure (wallet, Nothing)
     Right (Just store) -> mergeSeenSteps hooks wallet {store}
 
 -- | Step E: the newest block leaves the chain: its ids go to the left

@@ -17,6 +17,10 @@ index".
 - A collision of address keys cannot be made: force one with
   `forcedChain` (`WalletRun`), an index with the key of another name
   and its own script (`CasesSpec`, "a stranger's script").
+- A merge of the seen set that fails: cut the run files short at the
+  `StoreAt Committed` of a merge, and give the bytes back after the call
+  (`mergeFailedMidway`, `CasesSpec`): the next merge cannot read them.
+  The names of the runs come from the points `SeenAt FileWritten`.
 - haskoin-core 3.0.0's `buildMerkleRoot` gives an `Either`.
 - The node's history with its connected branches: `historyOf` in
   `Wallet/IndexSpec.hs`. Watching every paid address of Bitcoin Core's

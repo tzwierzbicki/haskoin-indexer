@@ -123,7 +123,8 @@ foldWhileDue hooks wallet
   | otherwise = do
       (folded, ids) <- foldTip hooks wallet >>= orFail
       forgotten <- forgetFolded hooks ids folded
-      mergeSeenSteps hooks forgotten >>= orFail >>= foldWhileDue hooks
+      (merged, failed) <- mergeSeenSteps hooks forgotten
+      orFail (maybe (Right merged) Left failed) >>= foldWhileDue hooks
 
 -- | Every record of a wallet: of its store by number, then of its tip
 -- layer, oldest block first.

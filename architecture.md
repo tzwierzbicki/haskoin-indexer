@@ -6397,15 +6397,28 @@ new first sync.
 stop at any moment, in a record, in `left-ids` or in `recent-ids`. And a
 start must not take an unknown key for a whole one. So:
 
-1. A new block: `unknown`, then the keys of the window, then `window`,
-   then `recent-ids` with the ids of its records, before the follower
-   publishes it.
+1. A new block, or uses that the mempool counts: `unknown`, then the
+   keys of the window, then `window`, then `recent-ids` with the ids of
+   the new records, before the follower publishes it. The new records
+   are those of the block, and those that keys which enter the window
+   add to blocks of the tip layer read again: after a stop the tip
+   layer is empty until the node gives its blocks again, which it never
+   does for a block that left the chain meanwhile.
 2. A fold: its files, the run of the seen set, the manifest; the
    follower publishes; then the folded ids leave `recent-ids`. A start
    also drops from `recent-ids` the ids that the store holds.
 3. The node prunes only up to the folded height, after the fold.
 4. A disconnect: `left-ids` first, then the block leaves, then its ids
    leave `recent-ids`.
+
+A fold, an undo or a merge of the seen set is refused only before its
+commit, so that the follower may run it again from the wallet it holds.
+After the commit, the store opens the files that it wrote; when they do
+not read back, which only a change of the drive behind it can cause,
+the step throws: no wallet in memory matches the drive, and a start
+opens what was committed. A call that runs several merges gives the
+wallet of the last that committed, with the reason why the next one
+failed.
 
 The head of `Haskoin.Indexer.Wallet.Index` gives this order for the
 follower. The spec of the cases stops a run at each of its writes, on a

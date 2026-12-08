@@ -70,6 +70,17 @@
 -- of @blocks.dat@ that it needs, since the live store writes over the
 -- lines of the blocks that it undoes.
 --
+-- == Refusals
+--
+-- A fold, an undo and a merge of the seen set are refused (@Left@) only
+-- before their commit: the store given stays the current one, and the
+-- files written for the commit that did not come are written over by the
+-- next. After the commit, the store opens the files of its new
+-- generation; when they do not read back as it wrote them, which only a
+-- change of the drive behind it can cause, the step throws: no store
+-- value matches the drive any more, and a start opens what was
+-- committed.
+--
 -- == Readers
 --
 -- The answers read a store from several threads while the follower
@@ -759,7 +770,7 @@ foldTrimmed store journalAbove blocks hook = do
                       seen <- applyChange store.seen change (hook . SeenAt)
                       -- concat makes an array of the exact size; ++ with a
                       -- list fuses into one grown by doubling
-                      reopened store m' seen (VU.concat [store.firstTxs, VU.fromList [b.entry.firstTx | b <- blocks]]) (Just (last blocks).entry) store.generation.undos
+                      Right <$> reopened store m' seen (VU.concat [store.firstTxs, VU.fromList [b.entry.firstTx | b <- blocks]]) (Just (last blocks).entry) store.generation.undos
   where
     keyBytes (AddressKey short) = SBS.fromShort short
 
@@ -791,13 +802,16 @@ commitManifest store m' hook = do
 -- | The store after a commit, with the first numbers of its blocks, its
 -- last line and the count of its undos: the new sorted files opened, a
 -- new generation. Those of the commit before stay open if a reader was
--- shown them ('retireOlder' closes them), and close now if not.
-reopened :: Store -> StoreManifest -> Writer -> VU.Vector Word32 -> Maybe BlockEntry -> Int -> IO (Either String Store)
+-- shown them ('retireOlder' closes them), and close now if not. Throws
+-- when the files do not read back as the commit wrote them (see the
+-- refusals in the head of the module).
+reopened :: Store -> StoreManifest -> Writer -> VU.Vector Word32 -> Maybe BlockEntry -> Int -> IO Store
 reopened store m' seen firstTxs lastEntry undos = do
   shown <- readTVarIO store.generation.shown
   unless shown (closeGeneration store store.generation)
   keysBytes <- BS.readFile (store.folder </> "records-keys.dat")
-  buildStore store.folder m' firstTxs lastEntry store.blocksFd store.recordsFd (BS.take m'.keysEnd keysBytes) seen store.generations (store.generation.number + 1) undos
+  built <- buildStore store.folder m' firstTxs lastEntry store.blocksFd store.recordsFd (BS.take m'.keysEnd keysBytes) seen store.generations (store.generation.number + 1) undos
+  either (\why -> ioError (userError ("the wallet store does not read back what it committed: " <> why))) pure built
 
 -- | Undoes the last folded block of a store with its journal: its
 -- records, ids and spenders leave the files, each address record that it
@@ -856,11 +870,15 @@ undoLastBlock store hook = case (reverse store.journal, store.lastEntry) of
                   journalBytes = BS.length journalBytes
                 } ::
                 StoreManifest
-        writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
-        hook Committed
-        forM_ [name | name <- storeFiles m, name `notElem` storeFiles m'] $ \name -> removeIfThere (store.folder </> name) >> hook (Dropped name)
+        -- Read before the commit, which a refusal must not follow
         lastEntry <- if m'.blocks == 0 then pure (Right Nothing) else fmap Just <$> entryAt store {manifest = m'} (m'.blocks - 1)
-        either (pure . Left) (\line' -> reopened store m' store.seen (VU.take m'.blocks store.firstTxs) line' (store.generation.undos + 1)) lastEntry
+        case lastEntry of
+          Left why -> pure (Left why)
+          Right line' -> do
+            writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
+            hook Committed
+            forM_ [name | name <- storeFiles m, name `notElem` storeFiles m'] $ \name -> removeIfThere (store.folder </> name) >> hook (Dropped name)
+            Right <$> reopened store m' store.seen (VU.take m'.blocks store.firstTxs) line' (store.generation.undos + 1)
   _ -> pure (Left "the journal of the wallet store has no entry for its last folded block")
 
 -- | Runs the next step of a merge of the seen set of a store that is
@@ -878,4 +896,4 @@ mergeSeen store hook =
       hook Committed
       seen <- applyChange store.seen change (hook . SeenAt)
       -- A new generation, whose snapshot holds the merged runs
-      fmap Just <$> reopened store m' seen store.firstTxs store.lastEntry store.generation.undos
+      Right . Just <$> reopened store m' seen store.firstTxs store.lastEntry store.generation.undos

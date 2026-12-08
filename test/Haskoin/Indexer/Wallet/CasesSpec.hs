@@ -12,19 +12,25 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, poll, wait)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (Exception, throwIO, try)
-import Control.Monad (forM_, when)
+import Control.Monad (foldM, forM_, when)
+import Data.ByteString qualified as BS
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
+import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Output (..))
+import Haskoin.Indexer.Files.Manifest (fileNameText)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.RegtestData (withFolderOf)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
 import Haskoin.Indexer.Wallet.Record (Record (..))
 import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
-import Haskoin.Indexer.Wallet.Store (storeHeight)
+import Haskoin.Indexer.Wallet.Seen.Writer (SeenPoint (..))
+import Haskoin.Indexer.Wallet.Store (StorePoint (..), storeHeight)
 import Haskoin.Indexer.Wallet.Store.Small (Unknown (..))
 import Haskoin.Indexer.Wallet.View
 import Haskoin.Indexer.Wallet.WalletRun
@@ -33,6 +39,8 @@ import Haskoin.Network.Constants (bchRegTest, btcRegTest)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (Balance (..), BlockRef (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
+import System.Directory (doesFileExist)
+import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck (Gen, chooseInt, forAll, ioProperty)
@@ -263,6 +271,32 @@ spec = do
       closeWallet again
       walletUnknown again `shouldBe` Map.fromList [(keyOfName kinds "w1", SharedKey)]
 
+  describe "a use in the mempool that makes a key enter the window, which a block of the tip layer paid" $ do
+    -- The coinbase of height 0 pays w0: the window is w0 to w3. The
+    -- coinbase of height 1 pays w5, outside it. A transaction of the
+    -- mempool pays w3: w4 to w6 enter, and the read again of height 1
+    -- finds the payment to w5
+    aroundAll (ranOn mempoolUse) $ do
+      it "answers w5 with that payment: the coinbase of height 1" $ \ran -> do
+        refs <- addressTxRefs ran.wallet (named "w5") >>= orFail
+        [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(1, 0)]
+      it "puts the id of that payment among the recent ids, as a new record of a block" $ \ran ->
+        Set.member (txHash (cb 1 "w5")) (walletRecent ran.wallet) `shouldBe` True
+    -- After a stop the tip layer is empty until the node gives its blocks
+    -- again, and the node may have left height 1 meanwhile
+    it "finds the id of that payment among the recent ids after a stop" $ withFolderOf [] $ \folder -> do
+      ran <- mempoolUse folder
+      closeWallet ran.wallet
+      reopened <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+      closeWallet reopened
+      Set.member (txHash (cb 1 "w5")) (walletRecent reopened) `shouldBe` True
+
+  describe "a merge of the seen set that fails after a merge of the same call committed" $ aroundAll (ranOn mergeFailedMidway) $ do
+    it "gives the reason why it failed" $ \run ->
+      run.failure `shouldSatisfy` isJust
+    it "gives the wallet of the merge that committed: the folds go on from it, and a start after them finds the key of each folded block in the seen set" $ \run ->
+      fmap sort run.seen `shouldBe` Right (sort run.asked)
+
   describe "folds" $ do
     modifyMaxSuccess (const 20) $
       it "a fold then the undo of its blocks leaves the store as it was" $
@@ -491,6 +525,86 @@ enteredDuringReread folder = ranMade btcRegTest folder (smallSettings (addressKi
   where
     spend = spending [OutPoint (txHash (cb 1 "w6")) 0] [("w0", 4999990000)]
     blocks = [[cb 0 "w0"], [cb 1 "w6"], [cb 2 "w4", spend], [cb 3 "w1"]] <> settled [4 .. 11]
+
+-- | The coinbase of height 0 pays w0 and that of height 1 pays w5, past
+-- the window w0 to w3; then the caller's pass over its mempool finds a
+-- transaction that pays w3 ('useKeys').
+mempoolUse :: FilePath -> IO Ran
+mempoolUse folder = do
+  let kinds = addressKinds btcRegTest
+      made = madeChain kinds Map.empty genesisPrev 0 0 [[cb 0 "w0"], [cb 1 "w5"]]
+  ran <- ranBlocks [namedChain kinds "w"] folder (smallSettings kinds) made []
+  Ran <$> (useKeys quietHooks (sourceOfMade made) ran.wallet [keyOfName kinds "w3"] >>= orFail)
+
+-- | What a merge of the seen set that failed in the middle of a call
+-- leaves: the reason, the keys asked of the seen set of a start after
+-- more folds, and its answer.
+data MidwayFailure = MidwayFailure
+  { failure :: Maybe String,
+    asked :: [AddressKey],
+    seen :: Either String [AddressKey]
+  }
+
+-- | 100 blocks, each of which pays x0 to x99 in turn, followed one by
+-- one, each fold followed by the merges of the seen set that it made due.
+-- In each call of 'mergeSeenSteps' until one fails, the files of the
+-- runs of the seen set are cut short at the commit of its first merge,
+-- and given back after the call: a second merge in the same call cannot
+-- read them. Then a start, whose seen set is asked for x0 to x95, the
+-- blocks that the folds take (a fold of 3 blocks at each block from 5 to
+-- 98).
+mergeFailedMidway :: FilePath -> IO MidwayFailure
+mergeFailedMidway folder = do
+  let kinds = addressKinds btcRegTest
+      made = madeChain kinds Map.empty genesisPrev 0 0 (settled [0 .. 99])
+      pathOf name = folder </> fileNameText name
+  runs <- newIORef Set.empty
+  armed <- newIORef False
+  cut <- newIORef []
+  failure <- newIORef Nothing
+  foldsAfter <- newIORef (0 :: Int)
+  let point = \case
+        StoreAt (SeenAt (FileWritten name)) -> modifyIORef' runs (Set.insert name)
+        StoreAt (SeenAt (FileDropped name)) -> modifyIORef' runs (Set.delete name)
+        StoreAt Committed -> do
+          now <- readIORef armed
+          when now $ do
+            writeIORef armed False
+            names <- Set.toList <$> readIORef runs
+            forM_ names $ \name -> do
+              bytes <- BS.readFile (pathOf name)
+              modifyIORef' cut ((name, bytes) :)
+              BS.writeFile (pathOf name) BS.empty
+        _ -> pure ()
+      hooks = Hooks {point, mempoolUses = \_ _ _ -> pure []}
+      giveBack = do
+        readIORef cut >>= mapM_ (\(name, bytes) -> doesFileExist (pathOf name) >>= (`when` BS.writeFile (pathOf name) bytes))
+        writeIORef cut []
+      folds wallet
+        | not (foldDue wallet) = pure wallet
+        | otherwise = do
+            (folded, ids) <- foldTip hooks wallet >>= orFail
+            forgotten <- forgetFolded hooks ids folded
+            failedBefore <- readIORef failure
+            when (isJust failedBefore) $ modifyIORef' foldsAfter (+ 1)
+            writeIORef armed (isNothing failedBefore)
+            (merged, failed) <- mergeSeenSteps hooks forgotten
+            writeIORef armed False
+            giveBack
+            when (isNothing failedBefore) (writeIORef failure failed)
+            folds merged
+      connect wallet one = connectBlock hooks (sourceOfMade made) wallet one.checked >>= orFail >>= folds
+  wallet <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] hooks
+  done <- foldM connect wallet made
+  closeWallet done
+  later <- readIORef foldsAfter
+  when (later == 0) (expectationFailure "no fold came after the merge that failed")
+  reopened <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+  let asked = [keyOfName kinds ("x" <> show height) | height <- [0 .. 95 :: Int]]
+  seen <- seenAmong (walletSeen reopened) asked
+  closeWallet reopened
+  reason <- readIORef failure
+  pure MidwayFailure {failure = reason, asked, seen}
 
 -- | The payment of w3's coin to w4, which the reorganisation replaces.
 t4 :: Tx
