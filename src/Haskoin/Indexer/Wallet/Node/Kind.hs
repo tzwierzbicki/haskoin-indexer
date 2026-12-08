@@ -30,7 +30,10 @@
 --   word about pruning;
 -- * a node pruned by hand, @prune=1@ ('PrunesByHand'): the indexer prunes
 --   it behind its folds ("Haskoin.Indexer.Wallet.Node.Prune"). On a node
---   of the user's, after a warning and a yes, which the caller asks;
+--   of the user's, the first start asks first; a node set to @prune=1@
+--   between two starts is pruned from the next one with no question,
+--   and each start says so in the log
+--   ('Haskoin.Indexer.Wallet.Follow.Course.pruneNotice');
 -- * a node that prunes by itself, @prune=550@ or more: refused. Its target
 --   deletes the oldest blocks whatever the indexer has read, so a first
 --   sync that falls behind the node loses blocks that it never read.

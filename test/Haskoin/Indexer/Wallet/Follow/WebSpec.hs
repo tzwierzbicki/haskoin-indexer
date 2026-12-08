@@ -5,8 +5,10 @@
 -- | The routes of wallet mode over the follower's readers, while the
 -- follower steps on made blocks and transactions of the mempool: each
 -- answer through them is the answer of the routes on the wallet and the
--- mempool that the follower holds at that step. And what the follower
--- says of itself in @\/health@.
+-- mempool that the follower holds at that step. What the follower says
+-- of itself in @\/health@. And what the routes answer while the node is
+-- behind the index: no mempool, whose transactions may be confirmed
+-- already by blocks of the index.
 --
 -- The wallet watches w0, w1... with a lookahead of 3 at first
 -- ("Haskoin.Indexer.Wallet.Follow.FollowerRun"). Block h pays 50 coins
@@ -14,31 +16,39 @@
 -- 10 coins to w(h mod 6) and the rest to x.
 module Haskoin.Indexer.Wallet.Follow.WebSpec (spec) where
 
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as BC
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text.Encoding qualified as T
+import Data.Word (Word64)
 import Haskoin.Address (addrToText)
+import Haskoin.Indexer.Answers (Limits (..))
+import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
+import Haskoin.Indexer.Layers.Mempool (memberIds)
 import Haskoin.Indexer.Node.Rest.Client qualified as Rest
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Follow (closeFollower, followerSource, webPublishedOf)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..))
 import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, coinsOf, entriesOf, follows, followerIn, madeSource, noLookups)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
-import Haskoin.Indexer.Wallet.Follow.Steps (Context (..), Follower (..), Lookups (..), currentState, takeEntries)
-import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, spending)
+import Haskoin.Indexer.Wallet.Follow.Steps (Context (..), Follower (..), Lookups (..), currentState, give, sweepStep, takeEntries)
+import Haskoin.Indexer.Wallet.Index (walletTip)
+import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, genesisPrev, madeChain, spending)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
+import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.Web.Answers (fixedWalletSource)
 import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..))
-import Haskoin.Indexer.Web.Answers (noNode)
+import Haskoin.Indexer.Web.Answers (Answers (..), noNode, withAnswers)
 import Haskoin.Indexer.Web.Health (defaultHealthLimits)
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Indexer.WebCalls (Reply (..), get, serveSource)
 import Haskoin.Network.Constants (btcRegTest)
-import Haskoin.Transaction.Common (OutPoint (..), Tx, txHash)
+import Haskoin.Store.Data (Balance (..), TxRef (..), Unspent (..))
+import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, txHash)
 import Test.Hspec
 
 spec :: Spec
@@ -55,6 +65,22 @@ spec = do
       withState (\state -> (webPublishedOf state {stage = Ended "A failure that lasts."}).warnings) `shouldReturn` ["The wallet index stopped. A failure that lasts"]
     it "names no first sync and warns of nothing while the follower follows the node" $
       withState (\state -> let published = webPublishedOf state {stage = Following} in (published.firstSync, published.warnings)) `shouldReturn` (Nothing, [])
+  describe "a node behind the index, whose mempool holds again T, which a folded block of the index confirms, and a child of T" $
+    aroundAll (\action -> withFolderOf [] (behindRun >=> action)) $ do
+      -- T pays w1 the 50 coins of w0, less 10,000: 4,999,990,000; its
+      -- child pays w2 those less 10,000: 4,999,980,000
+      it "counts T once in the balances while the node is behind, and its child not" $ \run ->
+        run.behind.balances `shouldBe` [balanceOf "w0" 0 0 0 2 5000000000, balanceOf "w1" 4999990000 0 1 1 4999990000, balanceOf "w2" 0 0 0 0 0]
+      it "lists T once among the transactions of w0 and of w1 while the node is behind" $ \run ->
+        run.behind.txids `shouldBe` [[txHash payW1, txHash coinbase0], [txHash payW1], []]
+      it "gives the output of T once among the unspent outputs while the node is behind" $ \run ->
+        run.behind.unspent `shouldBe` [OutPoint {hash = txHash payW1, index = 0}]
+      it "keeps T and its child in the mempool layer while the node is behind" $ \run ->
+        run.kept `shouldBe` sort [txHash payW1, txHash payW2]
+      it "counts T once and its child again in the balances once the node is level and the sweep has run" $ \run ->
+        run.level.balances `shouldBe` [balanceOf "w0" 0 0 0 2 5000000000, balanceOf "w1" 0 0 0 2 4999990000, balanceOf "w2" 0 4999980000 1 1 4999980000]
+      it "lists T once and its child again among the transactions once the node is level" $ \run ->
+        run.level.txids `shouldBe` [[txHash payW1, txHash coinbase0], [txHash payW2, txHash payW1], [txHash payW2]]
 
 -- | The names that the blocks pay, by height.
 names :: [String]
@@ -129,3 +155,81 @@ withState pick = withFolderOf [] $ \folder -> do
   picked <- pick <$> currentState run
   closeFollower run.readers
   pure picked
+
+-- | What the routes answered about w0, w1 and w2 at one moment.
+data Answered = Answered
+  { balances :: [Balance],
+    -- | the ids of the transactions of each address, newest first
+    txids :: [[TxHash]],
+    -- | the unspent outputs of the three
+    unspent :: [OutPoint]
+  }
+  deriving (Eq, Show)
+
+-- | The answers while the node is behind, the members of the mempool
+-- layer then, and the answers once the node is level.
+data BehindRun = BehindRun
+  { behind :: Answered,
+    kept :: [TxHash],
+    level :: Answered
+  }
+
+-- | Block 0 pays 50 coins to w0.
+coinbase0 :: Tx
+coinbase0 = coinbaseOf 0 0 "w0" 5000000000
+
+-- | T: it spends the coin of block 0, and pays w1.
+payW1 :: Tx
+payW1 = spending [OutPoint {hash = txHash coinbase0, index = 0}] [("w1", 4999990000)]
+
+-- | The child of T: it spends the output of T, and pays w2.
+payW2 :: Tx
+payW2 = spending [OutPoint {hash = txHash payW1, index = 0}] [("w2", 4999980000)]
+
+-- | Block 0 pays w0, block 1 holds T, blocks 2 to 5 pay x2 to x5: block
+-- 5 makes the follower fold blocks 0 to 2.
+behindChain :: [Made]
+behindChain = madeChain (addressKinds btcRegTest) Map.empty genesisPrev 0 0 ([[coinbase0], [coinbaseOf 1 0 "x1" 5000000000, payW1]] <> [[coinbaseOf height 0 ("x" <> show height) 5000000000] | height <- [2 .. 5]])
+
+-- | The follower reads the chain; the node falls behind, at height 0, and
+-- its mempool holds T and its child; then the node is level again: its
+-- blocks confirmed T, and its mempool holds the child. The follower's
+-- steps, as its chain part runs them (the stage given, the sweep).
+behindRun :: FilePath -> IO BehindRun
+behindRun folder = do
+  nodePool <- newIORef [payW1, payW2]
+  let coins = coinsOf [coinbase0]
+      lookups =
+        Lookups
+          { coins = \outpoints -> pure (Right (Map.restrictKeys coins (Set.fromList outpoints))),
+            stillHeld = \txids -> (\pool -> Right (Map.restrictKeys (entriesOf pool) (Set.fromList txids))) <$> readIORef nodePool
+          }
+  run <- followerIn folder lookups (\_ -> pure ()) (madeSource behindChain)
+  mapM_ (\one -> follows run one.checked) behindChain
+  read' <- currentState run
+  when (any (\block -> block.hash == (behindChain !! 1).hash) (walletTip read'.wallet)) (fail "block 1 is not folded")
+  give run read' {stage = NodeBehind 0 2}
+  currentState run >>= \follower -> () <$ takeEntries run follower (entriesOf [payW1, payW2])
+  behind <- answeredBy run
+  kept <- (\follower -> sort (memberIds follower.pool.layer)) <$> currentState run
+  writeIORef nodePool [payW2]
+  currentState run >>= sweepStep run >>= either fail (\swept -> give run swept {stage = Following})
+  level <- answeredBy run
+  closeFollower run.readers
+  pure BehindRun {behind, kept, level}
+
+-- | What the routes answer through the follower's readers about w0, w1
+-- and w2.
+answeredBy :: Context -> IO Answered
+answeredBy run = withAnswers (followerSource serving run.readers) $ \answers -> do
+  balances <- answers.balances addresses >>= either (fail . show) pure
+  txids <- forM addresses $ \address -> map (\ref -> ref.txid) <$> (answers.addressTxs address (Limits 0 0 Nothing) >>= either (fail . show) pure)
+  unspent <- map (\one -> one.outpoint) <$> (answers.unspents addresses (Limits 0 0 Nothing) >>= either (fail . show) pure)
+  pure Answered {balances, txids, unspent}
+  where
+    addresses = map (addressOfName btcRegTest) ["w0", "w1", "w2"]
+
+-- | The balance of a name: confirmed, unconfirmed, outputs, transactions
+-- and received.
+balanceOf :: String -> Word64 -> Word64 -> Word64 -> Word64 -> Word64 -> Balance
+balanceOf name confirmed unconfirmed utxo txs received = Balance {address = addressOfName btcRegTest name, confirmed, unconfirmed, utxo, txs, received}

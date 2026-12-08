@@ -215,6 +215,7 @@ module Haskoin.Indexer.Follow.Node
     newNode,
     nodeRpc,
     nodeNetwork,
+    nodeRunBy,
     NodeWay (..),
     RunBy (..),
     updateAdvice,
@@ -335,6 +336,10 @@ nodeRpc node = node.rpc
 -- | The network of the node.
 nodeNetwork :: Node -> Network
 nodeNetwork node = node.network
+
+-- | Who runs the node.
+nodeRunBy :: Node -> RunBy
+nodeRunBy node = node.runBy
 
 -- | What the indexer knows of its node.
 data NodeState = NodeState

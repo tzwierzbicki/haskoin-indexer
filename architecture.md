@@ -5854,13 +5854,18 @@ that `linkFacts` takes.
 it: its own setting decides (`kindOf` of `Kind`), from
 `getblockchaininfo` and whether its REST answers. A node that keeps its
 blocks is never pruned, and has no budget, no ceiling and no flag. A
-node with `prune=1` is pruned as the node of the indexer, after a
-warning and a yes. A node that prunes by itself is refused, as are a
-node with no REST and a node that has deleted a block that the index
-has not folded. On regtest of both programs, a node with `-prune=550`
-was refused with its line, and a node that keeps its blocks was not
-pruned: the rule gave no height, and a call made anyway was refused by
-the node.
+node with `prune=1` is pruned as the node of the indexer. The first
+start asks first, with a warning; a node set to `prune=1` between two
+starts is pruned from the next start with no question, since that
+setting exists only so that a program prunes the node: setting it is
+the consent. Each start that finds a node of the user's with
+`prune=1` says so in one line of the log; the node that the indexer
+runs is pruned with no word. A node that prunes by itself is refused,
+as are a node with no REST and a node that has deleted a block that the
+index has not folded. On regtest of both programs, a node with
+`-prune=550` was refused with its line, and a node that keeps its
+blocks was not pruned: the rule gave no height, and a call made anyway
+was refused by the node.
 
 ### Reading through REST
 
@@ -6846,9 +6851,10 @@ feature, with the pure rules apart:
 **A start.** It turns the node's network on, if the mode file says that
 the indexer turned it off; decides the node's kind from its own setting
 (a node that keeps its blocks: the journal keeps the folds of the 288
-newest; a node pruned by hand: the indexer prunes it behind its folds);
-reads the node's chain by height to its best block, or waits while the
-node is behind; and only then subscribes to the node's notifications,
+newest; a node pruned by hand: the indexer prunes it behind its folds,
+and on a node of the user's says so once in the log); reads the node's
+chain by height to its best block, or waits while the node is behind;
+and only then subscribes to the node's notifications,
 through the follower of the node of the whole index
 (`Haskoin.Indexer.Follow.Node`), which reads the node's best block and
 then its whole mempool. So the blocks that came during the first sync
@@ -6863,14 +6869,20 @@ sync.
 - at the index's newest block: nothing;
 - with less chain work than the last folded block: the node is behind,
   after `-reindex` or from an older copy of its folder, not on another
-  branch. The index waits, reads nothing, answers from its state, and on
-  a node that it prunes, prunes it at each new best block past the
-  budget to the block below the bottom of the journal. Such a node
+  branch. The index waits, reads nothing, answers from its blocks
+  without the mempool ("What the routes read"), and on a node that it
+  prunes, prunes it at each new best block past the budget to the
+  block below the bottom of the journal. Such a node
   catches up through blocks that the index holds, which the index
   follows in no step: so while it waits, each block that the node
-  connects wakes it, and once the node is level, the transactions that
-  the node's mempool no longer holds leave the mempool layer, since those
-  blocks confirmed them;
+  connects wakes it, at most once a second, and once the node is level,
+  the transactions that the node's mempool no longer holds leave the
+  mempool layer, since those blocks confirmed them. The second keeps
+  the follower out of a loop: with the hints of Bitcoin Cash Node, the
+  follower of the node compares the mempool at each wake until the
+  index stands at the node's best block, and names that block again,
+  which wakes the follower at once; without it, a regtest node behind
+  was called some 2,000 times a second;
 - else the two chains part at the highest height where both hold the
   same block. The index undoes its blocks above it, through the tip layer
   and then the journal, and reads the node's from there with four
@@ -6929,7 +6941,19 @@ The next start opens what was committed.
 
 **What the routes read.** A question takes from the follower's state
 its wallet and its mempool layer. A pending entry is in no answer, since
-the outputs that it spends are not all known. While the follower reads
+the outputs that it spends are not all known. While the node is behind
+the index, the answers read no mempool: the balances, the transactions
+and the unspent outputs come from the wallet's blocks only. The node's
+mempool then belongs to its older chain, and may hold again
+transactions that blocks of the index above the node confirm, which the
+answers would count twice, or that spend outputs that those blocks
+spent; a balance without its unconfirmed part is safer than a wrong
+one. The layer keeps the node's transactions, and nothing is published
+or dropped for this: once the node is level, the sweep takes out those
+that its blocks confirmed, and the answers read the mempool again.
+Meanwhile an address that only the node's mempool pays reads as never
+used, as each balance reads without its unconfirmed part. While the
+follower reads
 the node's chain by height, at a first sync and at each start,
 `/health` names a first sync: the wallet's newest height, and the
 node's best height, which the follower records before it reads the
@@ -6949,7 +6973,16 @@ folder, which the index waits for, and which then gets the newer chain
 again; a key that a mempool payment makes enter the window, paid by a
 block that leaves the chain while the follower is stopped; and a
 reorganisation deeper than the journal, which stops the index with the
-sentence of a new first sync. After each round, once the state stood
+sentence of a new first sync. While the index waited for the older
+copy, the routes answered every watched address from the index's
+blocks alone, with no transaction twice, although on Bitcoin Core the
+mempool layer held again 20 transactions that those blocks confirm;
+and in 10 seconds of that wait, the follower called the node 3 times
+on Bitcoin Core and 40 times on Bitcoin Cash Node. Each start on the
+pruned node logged the line of a node of the user's that prunes on
+request once; no start logged it on the other nodes, nor on the pruned
+node taken for one that the indexer runs, 10 more rounds. After each
+round, once the state stood
 at the node's best block with the node's mempool, every watched address
 that is not unknown gave the transactions, the coins and the mempool
 transactions of a ledger computed apart from the node's blocks and
@@ -6958,10 +6991,10 @@ on the nodes that keep their blocks, and the prunes on the pruned one;
 no line of the follower named a watched address, its script or its
 key. During each first sync, `/health`, sampled every 2 ms, named a
 first sync short of the node's best height, never a height of the node
-below the one of its start. A spec stops the follower at each write of two scenarios, and
-between their steps, then starts it again, with each of the two first
-mempool steps: the store ends as the store
-of a follower that never stopped, and every transaction that an answer
+below the one of its start. A spec stops the follower at each write of
+two scenarios, and between their steps, then starts it again, with each
+of the two first mempool steps: the store ends as the store of a
+follower that never stopped, and every transaction that an answer
 showed is answered again or named among the left ids. Another makes a
 merge of the seen set fail after a fold committed: the follower reads
 every block after it and folds again, and a start then finds in the

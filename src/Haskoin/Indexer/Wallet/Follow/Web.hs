@@ -32,6 +32,19 @@
 --
 -- What the value says of itself:
 --
+-- * __No mempool__ while the node is behind the index (the stage
+--   'Haskoin.Indexer.Wallet.Follow.Course.NodeBehind'): the balances,
+--   the transactions and the unspent outputs answer from the wallet's
+--   blocks only. The node's mempool then belongs to its older chain: it
+--   may hold again transactions that blocks of the index above the node
+--   confirm, which the answers would count twice, and spend outputs
+--   that those blocks spent. A balance without its unconfirmed part is
+--   safer than a wrong one. The layer keeps the node's transactions, and
+--   the answers read it again once the node is level, after the sweep
+--   ('Haskoin.Indexer.Wallet.Follow.Steps.sweepStep') has taken out those
+--   that its blocks confirmed. Meanwhile an address that only the node's
+--   mempool pays reads as never used, as each balance reads without its
+--   unconfirmed part.
 -- * __A first sync__ while the stage is
 --   'Haskoin.Indexer.Wallet.Follow.Course.Syncing': the newest height of
 --   the wallet, and the node's best height as last read. That stage also
@@ -49,6 +62,7 @@ module Haskoin.Indexer.Wallet.Follow.Web
 where
 
 import Data.Text (Text)
+import Haskoin.Indexer.Layers.Mempool (Mempool, emptyMempool, mempoolNetwork)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps (Follower (..))
@@ -64,17 +78,24 @@ followerSource :: Serving -> Readers Follower -> Source
 followerSource serving readers = walletSource serving readers webPublishedOf
 
 -- | What a question reads in a value of the follower: its wallet, its
--- mempool layer, a first sync and its warnings (the head of the module).
--- The pending entries are not in the answers: their spent outputs are
--- not all known.
+-- mempool layer, except while the node is behind, a first sync and its
+-- warnings (the head of the module). The pending entries are not in the
+-- answers: their spent outputs are not all known.
 webPublishedOf :: Follower -> Published
 webPublishedOf follower =
   Published
     { wallet = follower.wallet,
-      mempool = follower.pool.layer,
+      mempool = answeredMempool follower,
       firstSync = syncOf follower,
       warnings = warningsOf follower.stage
     }
+
+-- | The mempool that the answers read: none while the node is behind the
+-- index (the head of the module).
+answeredMempool :: Follower -> Mempool
+answeredMempool follower = case follower.stage of
+  NodeBehind _ _ -> emptyMempool (mempoolNetwork follower.pool.layer)
+  _ -> follower.pool.layer
 
 -- | A first sync that runs, while the follower reads the node's chain.
 syncOf :: Follower -> Maybe FirstSync

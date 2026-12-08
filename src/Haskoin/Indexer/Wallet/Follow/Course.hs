@@ -31,8 +31,10 @@
 --
 -- * less than the work of the last folded block: the node is __behind__.
 --   The index waits for it, reads no block, and keeps answering from its
---   state; it prunes the node meanwhile, so that what the node downloads
---   again does not fill the drive ("Haskoin.Indexer.Wallet.Node.Prune",
+--   blocks, without the node's mempool, which belongs to an older chain
+--   ("Haskoin.Indexer.Wallet.Follow.Web"); it prunes the node meanwhile,
+--   so that what the node downloads again does not fill the drive
+--   ("Haskoin.Indexer.Wallet.Node.Prune",
 --   'Haskoin.Indexer.Wallet.Node.Prune.Behind' with 'journalBottom');
 -- * else, the two chains part at the highest height where they hold the
 --   same block, and the index undoes its blocks above it, through its
@@ -48,6 +50,16 @@
 -- Where the follower stands, as the rule puts it, is its t'Stage', which
 -- the answers read.
 --
+-- == A node of the user's that prunes on request
+--
+-- Each start decides the kind of the node from the node's own setting
+-- ("Haskoin.Indexer.Wallet.Node.Kind"), so a node of the user's set to
+-- @prune=1@ between two starts is pruned from the next one, with no
+-- question: that setting exists only so that a program prunes the node,
+-- and setting it is the consent. The start says it once in the log
+-- ('pruneNotice'); the node that the indexer runs is pruned with no word,
+-- as always.
+--
 -- Pure: "Haskoin.Indexer.Wallet.Follow.Chain" asks the node.
 module Haskoin.Indexer.Wallet.Follow.Course
   ( -- * The node's chain
@@ -62,6 +74,9 @@ module Haskoin.Indexer.Wallet.Follow.Course
     -- * Where the follower stands
     Stage (..),
     describeStage,
+
+    -- * A node of the user's that prunes on request
+    pruneNotice,
   )
 where
 
@@ -71,7 +86,8 @@ import Data.IntSet qualified as IntSet
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, blocksOf)
+import Haskoin.Indexer.Follow.Node (RunBy (..))
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, NodeKind (..), blocksOf)
 import Numeric (readHex)
 
 -- | What the node says of its chain in @getblockchaininfo@.
@@ -129,8 +145,8 @@ data Stage
     Following
   | -- | The node is behind the index: at this height, with less chain
     -- work than the last folded block, which is at the second height. The
-    -- index waits, reads no block, and prunes the node to the bottom of
-    -- its journal as it climbs.
+    -- index waits, reads no block, answers without the mempool, and
+    -- prunes the node to the bottom of its journal as it climbs.
     NodeBehind !Int !Int
   | -- | The follower ended for good, for this reason: the answers stay
     -- those of its last state.
@@ -144,3 +160,13 @@ describeStage = \case
   Following -> "The wallet index follows the node."
   NodeBehind node folded -> "The node is behind the index (its height " <> show node <> ", the index's " <> show folded <> "). The index waits for it."
   Ended why -> "The wallet index stopped. " <> why
+
+-- | The line that a start logs when it may prune a node that the indexer
+-- did not start itself, given who runs the node and its kind: a node of
+-- the user's that prunes on request. None for the node that the indexer
+-- runs, nor for a node that keeps its blocks. See the head of the
+-- module.
+pruneNotice :: RunBy -> NodeKind -> Maybe String
+pruneNotice runBy kind = case (runBy, kind) of
+  (RunByUser, PrunesByHand) -> Just "The node of --node prunes on request (prune=1): the indexer deletes the node's blocks that the index has read and folded."
+  _ -> Nothing

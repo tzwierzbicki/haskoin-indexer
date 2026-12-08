@@ -5,13 +5,21 @@ module Haskoin.Indexer.Wallet.Follow.CourseSpec (spec) where
 
 import Data.Aeson (Value, object, (.=))
 import Data.Text (Text)
+import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Wallet.Follow.Course
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..))
 import Test.Hspec
 
 spec :: Spec
 spec = do
+  describe "pruneNotice" $ do
+    it "says at a start that the indexer prunes a node of the user's that prunes on request" $
+      pruneNotice RunByUser PrunesByHand `shouldBe` Just "The node of --node prunes on request (prune=1): the indexer deletes the node's blocks that the index has read and folded."
+    it "says nothing of the node that the indexer runs, which it always prunes" $
+      pruneNotice RunByIndexer PrunesByHand `shouldBe` Nothing
+    it "says nothing of a node of the user's that keeps its blocks" $
+      pruneNotice RunByUser KeepsBlocks `shouldBe` Nothing
   describe "chainFactsOf" $ do
     it "reads the height, the size, the pruning, the best block and the chain work of the node" $
       -- 0x4b2 = 1202

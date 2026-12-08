@@ -27,13 +27,20 @@ follower of wallet mode".
   (`replaceMempool`, Bitcoin Core) or a comparison (`mendMempool`,
   Bitcoin Cash Node, also at each connection). A rule of a start holds
   in both `Steps.replaceStep` and `Steps.mendStep`: StopsSpec plays both.
+  The ids of tip blocks that left the chain during a stop reach the left
+  ids there, through `Steps.unheard`: StopsSpec's moments (AfterStep 3, 1)
+  and (AfterStep 10, 1) fail without it.
 - To make a merge fail in a spec: empty the seen set's run files at the
   `Committed` point of a merge (no `Wrote` since the last `Committed`),
   then give their bytes back (`Follow/MergeSpec.hs`).
 - The routes over a follower: `Follow/WebSpec.hs` serves
   `followerSource` and, at each step, `fixedWalletSource` on the same
   state (`WebCalls.serveSource`). Dropping the mempool in the join must
-  fail it.
+  fail it. To ask the routes' record itself: `Web.Answers.withAnswers`.
+- A node behind in a spec: give the stage `NodeBehind` and a mempool
+  with a transaction of a folded block (`Follow/WebSpec.hs`, `behindRun`):
+  the follower of the node keeps out one of the tip layer
+  (`Keeper.tipHoldsTx`), which `takeEntries` alone does not.
 
 ## Trials against a node
 
@@ -50,12 +57,23 @@ follower of wallet mode".
   block with the node's mempool" holds before that step.
 - A program that reads `getRTSStats` needs `+RTS -T`, or it dies at the
   first read, after a first sync that may have taken half an hour.
+- While the node is behind, Bitcoin Core's whole list replaces the layer
+  with the node's mempool; Bitcoin Cash Node's comparison applies only at
+  the index's best block, so the layer keeps what it held and the log
+  never says "The indexer has the node's mempool" until the node is level.
+- A loop of wakes shows only in the node's `debug.log`: count the
+  `method=` lines over a quiet window (the trial's `rpcCalls`).
 
 ## Traps
 
 - The follower takes the node's kind from the node at each start
-  (`Wallet.Node.Kind.kindOf`): a node changed to `prune=1` between two
-  starts is pruned with no question. The question is the start's.
+  (`Wallet.Node.Kind.kindOf`): a node of the user's changed to `prune=1`
+  between two starts is pruned with no question, with the line of
+  `Course.pruneNotice`. Who runs the node: `Follow.Node.nodeRunBy`.
+- With the hints way (Bitcoin Cash Node), a node behind makes every wake
+  return at once (the pending list's block is never the index's best):
+  a wait in `followLoop` (`behindSeconds`) holds it back; a loop of the
+  follower that waits on a wake needs one too.
 - A fold or an undo that the wallet index refuses committed nothing:
   `Chain.committing` retries it. Its exception ends the follower: the
   files did not read back. A failed merge is no halt: `foldSteps` keeps

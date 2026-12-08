@@ -22,7 +22,9 @@
 -- 2. it decides the kind of the node from the node's own setting
 --    ("Haskoin.Indexer.Wallet.Node.Kind"): a node that keeps its blocks,
 --    whose journal keeps the folds of the 288 newest blocks, or a node
---    pruned by hand, which it prunes behind its folds;
+--    pruned by hand, which it prunes behind its folds; on a node of the
+--    user's, it says so once in the log
+--    ('Haskoin.Indexer.Wallet.Follow.Course.pruneNotice');
 -- 3. it reads the node's chain by height, from the index's newest block
 --    to the node's best ("Haskoin.Indexer.Wallet.Follow.Chain"), and
 --    waits while the node is behind;
@@ -89,7 +91,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin.Indexer.Follow.Loop (Timing (..))
-import Haskoin.Indexer.Follow.Node (Keeper (..), nodeRpc, withNodeTiming)
+import Haskoin.Indexer.Follow.Node (Keeper (..), nodeRpc, nodeRunBy, withNodeTiming)
 import Haskoin.Indexer.Follow.Node qualified as Node
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Layers.Mempool (Coin, Mempool)
@@ -98,7 +100,7 @@ import Haskoin.Indexer.Node.Rest.Client (Connection, closeConnection, defaultSet
 import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcFailure, mempoolEntries, rpcAddress)
 import Haskoin.Indexer.Node.Sequence (Change (..))
 import Haskoin.Indexer.Wallet.Follow.Chain
-import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage)
+import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage, pruneNotice)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Follow.TipTxids (holdsTxid)
@@ -210,6 +212,7 @@ run settings access readers logLine asker connections = do
     nodeKind settings logLine rpc asker start.wallet >>= \case
       Left why -> pure (EndedFor why)
       Right (kind, node) -> do
+        mapM_ logLine (pruneNotice (nodeRunBy access.node) kind)
         give context start {wallet = setJournalKeep (if kind == KeepsBlocks then Newest 288 else ToPruneHeight) start.wallet, stage = Syncing}
         stageOf <- newIORef Syncing
         link <- newIORef (newNodeLink (On (if turnedOn then Just node.height else Nothing)))
@@ -268,6 +271,15 @@ syncFirst settings env =
 -- wakes again. After a failure that may mend, it tries again after a
 -- pause. The block that a wake names is not used: the node's best block
 -- is read again, which a wake follows anyway.
+--
+-- While the node is behind, a wake waits 'behindSeconds' first. The
+-- follower of the node may wake the loop at once, again and again, then:
+-- with the hints of Bitcoin Cash Node, it compares the mempool at each
+-- wake until the index stands at the block of the node's list, which a
+-- node behind never names; and each comparison names that block, which
+-- is a wake. On regtest, that loop called the node's RPC some 2,000
+-- times a second. A second still prunes the node soon after each new
+-- best block, and sees soon that it is level.
 followLoop :: FollowSettings -> Env -> Bool -> Timing -> IO Ended
 followLoop settings env retrying timing = do
   woke <-
@@ -275,7 +287,12 @@ followLoop settings env retrying timing = do
       then Right () <$ pause settings.retrySeconds
       else settings.beforeWake >> (void <$> guarded timing.wake)
   either (pure . Left . Retry) (const (guardedCatchUp env)) woke >>= \case
-    Right () -> followLoop settings env False timing
+    Right () -> do
+      follower <- currentState env.context
+      case follower.stage of
+        NodeBehind _ _ -> pause settings.behindSeconds
+        _ -> pure ()
+      followLoop settings env False timing
     Left (Retry why) -> env.context.logLine why >> followLoop settings env True timing
     Left (Lasting why) -> pure (EndedFor why)
 
