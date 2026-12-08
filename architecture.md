@@ -6717,14 +6717,24 @@ gets no line for a refusal: it would name an address of the user. A question abo
 is refused whole, by the first refused one: a part of an answer would
 look like the whole.
 
-**The rule for an address.** A watched address that is not unknown is
+**The rule for an address.** An address is watched when its script is
+the wallet's, as an output pays the wallet ("The whole script"): its key
+alone would give a stranger's script with the key of a watched address
+the past of that address. A watched address that is not unknown is
 answered. An unknown address is refused, with the way out: a new first
-sync. An address that is not watched is answered as never used when its
-key is in none of the seen set, the key sets of the tip layer and the
-addresses of the mempool: the seen set may hold a key that no block paid,
-never miss one that a block did. Otherwise it is refused. An address
-with no key, which no script can pay, is never used, as in the whole
-index.
+sync. An address whose key two watched addresses with different scripts
+have is refused, whatever its script: no record holds the past of each.
+An address that is not watched is answered as never used when its key
+is in none of the seen set, the key sets of the tip layer and the
+addresses of the mempool: the seen set may hold a key that no block
+paid, never miss one that a block did. Otherwise it is refused. These
+hold the key of every output, the wallet's included, so a stranger's
+script with a watched key is refused or never used, never answered with
+the wallet's past. An address with no key, which no script can pay, is
+never used, as in the whole index. The mempool layer is the whole
+index's, which keys what it holds by the key alone: of what it holds for
+the key of an address, an answer takes the outputs whose script is the
+wallet's, their spends, and the transactions that hold one of them.
 
 **What differs from haskoin-store.** A spender record has no spender
 on its outputs. In the transactions of a block, the outputs of a
@@ -6741,8 +6751,11 @@ transactions in the mempool; and each refusal with its status and JSON.
 block of the wallet: during a first sync the best block is below the
 node's headers, so `ok` is false and `hw` waits. The refused addresses
 and a first sync change neither `ok` nor the status: each is a sentence
-of the warnings, and a field of the indexer's own, `wallet`, holds them
-for programs: `{"refused-addresses": N, "first-sync": null}` or, during
+of the warnings, one for the addresses that a deleted block paid and
+one for those whose key another address of the wallet has, and a field
+of the indexer's own, `wallet`, holds them for programs:
+`{"refused-addresses": N, "first-sync": null}`, where N counts every
+watched address of a refused key, or, during
 a first sync, `{"height": H, "node-height": N}` in its place. `hw`
 judges the checks and the state of Redis only, so it goes on syncing,
 and stops at the refusal of an address that it asks.
@@ -6772,6 +6785,11 @@ newest transactions of one address 0.23 ms, all of them (22 kB of JSON)
 the seen set, 71 µs. The unspent outputs of the 50 addresses at once,
 765 kB of JSON, took 11.7 ms and allocated 92 MB: the view reads and
 decodes the record of an output's transaction once for each output.
+These were measured before the comparison of the whole script. On a
+chain of an extended public key, each watched address asked, and each
+entry of the mempool at its key, now costs one derivation of a script
+more, 25 µs ("The whole script"): about 1.3 ms more for the balances of
+50 addresses (computed, not measured through the routes).
 
 ### The follower of wallet mode
 

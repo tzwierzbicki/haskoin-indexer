@@ -76,11 +76,13 @@ import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, BlockHeader (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Layers.Mempool (Mempool, newestTime)
-import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight, walletStore, walletTip, walletUnknown)
+import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight, walletStore, walletTip, walletUnknown, walletWindow)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure)
 import Haskoin.Indexer.Wallet.Store (storeLastEntry)
+import Haskoin.Indexer.Wallet.Store.Small (Unknown (..))
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
+import Haskoin.Indexer.Wallet.Window (ownersOf)
 import Haskoin.Indexer.Web.Answers (HealthReport (..), NodeAnswers (..))
 import Haskoin.Indexer.Web.Health (Tips (..))
 import Haskoin.Network.Data (Network)
@@ -149,12 +151,22 @@ tipsOf published =
       block : _ -> Just block.entry
       [] -> storeLastEntry (walletStore published.wallet)
 
--- | The warnings of wallet mode: the addresses that it refuses, and a
--- first sync that runs.
+-- | The warnings of wallet mode: the addresses that it refuses, by their
+-- reason, and a first sync that runs.
 walletWarnings :: Published -> [Text]
-walletWarnings published = [refusedWarning count | count > 0] <> maybe [] (pure . syncWarning) published.firstSync
+walletWarnings published = [refusedWarning deleted | deleted > 0] <> [sharedWarning shared | shared > 0] <> maybe [] (pure . syncWarning) published.firstSync
   where
-    count = Map.size (walletUnknown published.wallet)
+    (deleted, shared) = refusedCounts published.wallet
+
+-- | The counts of the watched addresses that the index refuses, by the
+-- reason of their key, a t'Unknown': those of the keys that the seen set
+-- held when they entered the window, and those of the keys that
+-- addresses with different scripts have. Each watched address of an
+-- unknown key counts: a shared key refuses two or more.
+refusedCounts :: Wallet -> (Int, Int)
+refusedCounts wallet = (addressesOf SeenWhenEntered, addressesOf SharedKey)
+  where
+    addressesOf reason = sum [length (ownersOf (walletWindow wallet) key) | (key, why) <- Map.toList (walletUnknown wallet), why == reason]
 
 -- | The warning of the addresses that the index refuses because blocks
 -- that it did not keep paid them.
@@ -162,6 +174,13 @@ refusedWarning :: Int -> Text
 refusedWarning = \case
   1 -> "1 address is refused: a block that the node has deleted paid it; see the log"
   count -> T.pack (show count) <> " addresses are refused: blocks that the node has deleted paid them; see the log"
+
+-- | The warning of the addresses that the index refuses because another
+-- address of the wallet has their key.
+sharedWarning :: Int -> Text
+sharedWarning = \case
+  1 -> "1 address is refused: another address of the wallet has the same key in the index"
+  count -> T.pack (show count) <> " addresses are refused: each has the same key in the index as another address of the wallet"
 
 -- | The warning of a first sync that runs.
 syncWarning :: FirstSync -> Text
@@ -172,6 +191,6 @@ syncWarning sync = "A first sync runs: it has reached block " <> T.pack (show sy
 walletField :: Published -> Value
 walletField published =
   object
-    [ "refused-addresses" .= Map.size (walletUnknown published.wallet),
+    [ "refused-addresses" .= uncurry (+) (refusedCounts published.wallet),
       "first-sync" .= fmap (\sync -> object ["height" .= sync.height, "node-height" .= sync.nodeHeight]) published.firstSync
     ]

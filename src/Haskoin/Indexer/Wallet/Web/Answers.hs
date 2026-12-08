@@ -52,7 +52,10 @@
 --   spender record has no spender on its outputs.
 -- * __Addresses__: the balance, the transactions and the unspent outputs
 --   of the records of the wallet, with the mempool over them, for the
---   addresses that are answered.
+--   addresses that are answered. The mempool layer is the whole index's,
+--   which keys what it holds for an address by the address key alone;
+--   of that, an answer takes only what pays or spends the wallet's
+--   script ('walletPool').
 -- * __A start at a hash__: a transaction of the mempool or of the
 --   records, a block of the tip layer, or no start for a left id, as in
 --   the whole index; any other hash is refused. A start at a time is the
@@ -77,16 +80,21 @@ module Haskoin.Indexer.Wallet.Web.Answers
   ( walletAnswers,
     walletSource,
     fixedWalletSource,
+
+    -- * The mempool of an address
+    walletPool,
   )
 where
 
-import Control.Monad (forM, when)
+import Control.Monad (forM, guard, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), throwE)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
+import Data.ByteString.Short qualified as SBS
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.List (sortBy)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, listToMaybe)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
@@ -99,11 +107,13 @@ import Haskoin.Indexer.Files.Address.Join (newestOfBoth)
 import Haskoin.Indexer.Files.Address.Lookup (Page (..), pageOf)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
-import Haskoin.Indexer.Layers.Mempool (Member (..), addressPool, hasTx, memberOf)
+import Haskoin.Indexer.Layers.Mempool (AddressPool (..), Coin (..), Member (..), Mempool, addressPool, hasTx, memberOf, outputOf, spenderOf)
 import Haskoin.Indexer.Node.Rest.Client qualified as Rest
+import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Settled.Blocks (blockDataOf)
 import Haskoin.Indexer.Settled.Index (Failure (..), Lookup, runLookup)
-import Haskoin.Indexer.Wallet.Index (Readers, newReaders, newestHeight, peekReaders, walletLeft, withReader)
+import Haskoin.Indexer.Wallet.Index (Readers, Wallet, WalletSettings (..), newReaders, newestHeight, peekReaders, walletLeft, walletSettingsOf, walletWindow, withReader)
+import Haskoin.Indexer.Wallet.Window (isWatchedScript)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..), describeReadFailure)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
@@ -112,9 +122,9 @@ import Haskoin.Indexer.Wallet.Web.Published (Published (..), Serving (..), walle
 import Haskoin.Indexer.Wallet.Web.Refusals
 import Haskoin.Indexer.Web.Answers (Answers (..), HealthReport (..), Publication (..), NodeAnswers (..), Source (..), searchLastAtOrBefore)
 import Haskoin.Network.Data (Network)
-import Haskoin.Store.Data (Balance, BlockData, Transaction, TxRef, Unspent (..), toTransactionWithId)
+import Haskoin.Store.Data (Balance, BlockData, Spender (..), Transaction, TxRef, Unspent (..), toTransactionWithId)
 import Haskoin.Store.WebCommon (StartParam (..))
-import Haskoin.Transaction.Common (Tx, TxHash (..), txHash)
+import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash (..), txHash)
 
 -- | The answers of one moment: see the head of the module.
 walletAnswers :: Serving -> Published -> Answers
@@ -236,7 +246,36 @@ balancesOf :: Network -> Published -> [Address] -> Lookup [Balance]
 balancesOf network published addresses = do
   checkAddresses network published addresses
   forM addresses $ \address ->
-    withMempool (keyOf address >>= addressPool published.mempool) <$> fromStore (addressBalance published.wallet address)
+    withMempool (keyOf address >>= poolOf published) <$> fromStore (addressBalance published.wallet address)
+
+-- | What the mempool of a moment holds for an address of its wallet, by
+-- its key.
+poolOf :: Published -> AddressKey -> Maybe AddressPool
+poolOf published = walletPool published.wallet published.mempool
+
+-- | What the mempool holds for an address of the wallet, by its key:
+-- what the mempool layer holds for the key ('addressPool'), less what
+-- pays or spends another script with that key. It keeps the outputs whose
+-- script is the wallet's ('isWatchedScript', as the follower counts
+-- them), the spends of such outputs, and the transactions that hold one
+-- of them; 'Nothing' when none is left. A stranger's script with the key
+-- of a watched address then adds nothing to an answer. Each entry costs
+-- the derivation of the script of its key's addresses.
+walletPool :: Wallet -> Mempool -> AddressKey -> Maybe AddressPool
+walletPool wallet mempool key = do
+  pool <- addressPool mempool key
+  let paid = Map.filterWithKey (\outpoint _ -> wallets (outputOf mempool outpoint)) pool.paid
+      spent = Map.filterWithKey (\outpoint _ -> wallets (spentCoin outpoint)) pool.spent
+      txids = Set.fromList (map (\outpoint -> outpoint.hash) (Map.keys paid) <> [spender.txid | outpoint <- Map.keys spent, Just spender <- [spenderOf mempool outpoint]])
+  guard (not (Map.null paid && Map.null spent))
+  pure AddressPool {txs = Set.filter (\(_, txid) -> Set.member txid txids) pool.txs, paid, spent}
+  where
+    wallets = maybe False (\coin -> isWatchedScript (walletSettingsOf wallet).kinds (walletWindow wallet) (SBS.fromShort coin.script))
+    -- The output that an input of the mempool spends, as the node gave it
+    spentCoin outpoint = do
+      spender <- spenderOf mempool outpoint
+      member <- memberOf mempool spender.txid
+      listToMaybe (drop (fromIntegral spender.index) member.coins)
 
 -- | Where a list that limits want starts, as the whole index places it,
 -- or 'Nothing' when the start is a transaction that neither the mempool
@@ -261,7 +300,7 @@ addressTxsOf network published address limits = do
   case (,) <$> keyOf address <*> start of
     Nothing -> pure []
     Just (key, From mempoolStart chainPage) -> do
-      let pooled = pooledTxRefs mempoolStart (addressPool published.mempool key)
+      let pooled = pooledTxRefs mempoolStart (poolOf published key)
           ofChain part = do
             record <- fromStore (addressRecord published.wallet key)
             fromStore (txRefsOf published.wallet (pageOf part id (maybe [] (\found -> VU.toList found.history) record)))
@@ -279,7 +318,7 @@ unspentsOf network published addresses limits = do
     Nothing -> pure []
     Just (From mempoolStart chainPage) -> do
       let keyed = nubOrdOn fst [(key, address) | address <- addresses, Just key <- [keyOf address]]
-          pools = catMaybes [addressPool published.mempool key | (key, _) <- keyed]
+          pools = catMaybes [poolOf published key | (key, _) <- keyed]
           pooled = sortBy unspentOrder (concatMap (pooledUnspents published.mempool mempoolStart) pools)
           spentHere = Set.fromList (concatMap chainSpentByMempool pools)
       ofChain <- concat <$> forM keyed (\(_, address) -> fromStore (unspentFrom network published.wallet address chainPage.from))

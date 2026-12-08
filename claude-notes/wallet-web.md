@@ -40,3 +40,8 @@ index: `web.md`.
   spent output.
 - Made blocks (`MadeChain`) are dated 1,700,000,000 + 1,000 × height:
   block 14 is at 1,700,014,000.
+- A key forced by hand (`forcedChain`, `withForced` of `RefusalsSpec`)
+  reaches the window only: the mempool layer and `keyOf` of an address
+  asked use true keys. So the filter of the mempool by script is tested
+  on `walletPool` itself; a pool that mixes the wallet's script and a
+  stranger's cannot be made, and its `txs` filter has no test.

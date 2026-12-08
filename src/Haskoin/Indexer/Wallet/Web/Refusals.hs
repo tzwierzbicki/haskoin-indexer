@@ -26,18 +26,29 @@
 --
 -- == The rule for an address
 --
--- Each address of a question has a t'Standing':
+-- Each address of a question has a t'Standing'. An address is watched
+-- when its script is the wallet's: its key is watched, and its script is
+-- the script of the watched addresses of that key
+-- ('Haskoin.Indexer.Wallet.Window.isWatchedScript'; "The whole script"
+-- there). A key alone is not enough: a stranger's script with the key of
+-- a watched address would get the past of that address under its own
+-- name.
 --
 -- * Watched, with its whole past: answered, exactly.
 -- * Watched, but the seen set held its key when it entered the window: a
 --   folded block paid it, whose past the index does not have (an unknown
 --   address, "Haskoin.Indexer.Wallet.Index"). Refused, with the way out.
+-- * Its key is the key of watched addresses with different scripts: no
+--   record can hold the past of each, and the index counts no output for
+--   that key. Refused, whatever the script.
 -- * Not watched, and its key is in none of the seen set, the key sets of
 --   the blocks of the tip layer, and the key map of the mempool: no block
 --   and no transaction of the mempool ever paid it. Answered as an
 --   address that was never used, which is exact: the seen set may hold a
 --   key that no block paid (a false alarm), never miss one that a block
---   did.
+--   did. These hold every key that a block or the mempool pays, the
+--   wallet's included, so a key that they hold refuses a stranger's
+--   script, never answers it.
 -- * Not watched, otherwise: refused.
 --
 -- An address with no key, which no output script can pay, is never used
@@ -76,6 +87,7 @@ module Haskoin.Indexer.Wallet.Web.Refusals
   )
 where
 
+import Data.ByteString (ByteString)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
@@ -83,13 +95,12 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Haskoin.Address (Address, addrToText)
 import Haskoin.Block.Common (BlockHash, blockHashToHex)
-import Haskoin.Indexer.Answers (keyOf)
 import Haskoin.Indexer.Layers.Mempool (Mempool, addressPool)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey)
-import Haskoin.Indexer.Wallet.Index (Wallet, walletSeen, walletTip, walletUnknown, walletWindow)
+import Haskoin.Indexer.Scan.AddressKey (addressScript, scriptKey)
+import Haskoin.Indexer.Wallet.Index (Wallet, WalletSettings (..), walletSeen, walletSettingsOf, walletTip, walletUnknown, walletWindow)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Tip (holdsAny)
-import Haskoin.Indexer.Wallet.Window (isWatched)
+import Haskoin.Indexer.Wallet.Window (isWatchedScript, sharedAmong)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (TxHash, txHashToHex)
 
@@ -100,6 +111,9 @@ data Standing
   | -- | watched, but a block whose past the index does not have paid it:
     -- refused
     PastUnknown
+  | -- | its key is the key of watched addresses with different scripts:
+    -- refused
+    KeyShared
   | -- | not watched, and never paid: answered as an address that was
     -- never used
     NeverUsed
@@ -113,8 +127,9 @@ data Standing
 -- tells.
 standingsOf :: Wallet -> Mempool -> [Address] -> IO (Either String [Standing])
 standingsOf wallet mempool addresses = do
-  let keys = map keyOf addresses
-      known = map (maybe (Just NeverUsed) (standingInMemory wallet mempool)) keys
+  let scripts = map addressScript addresses
+      keys = map (fmap scriptKey) scripts
+      known = map (maybe (Just NeverUsed) (standingInMemory wallet mempool)) scripts
       asked = nubOrd [key | (Just key, Nothing) <- zip keys known]
   found <- if null asked then pure (Right []) else seenAmong (walletSeen wallet) asked
   pure ((\paid -> zipWith (decided (Set.fromList paid)) keys known) <$> found)
@@ -122,14 +137,20 @@ standingsOf wallet mempool addresses = do
     -- A key that only the seen set tells: paid in a folded block, or never
     decided paid key = fromMaybe (if any (`Set.member` paid) key then NotWatched else NeverUsed)
 
--- | The standing of a key that the memory tells: 'Nothing' for a key that
--- is not watched and that the tip layer and the mempool do not pay or
--- spend, which only the seen set tells.
-standingInMemory :: Wallet -> Mempool -> AddressKey -> Maybe Standing
-standingInMemory wallet mempool key
-  | isWatched (walletWindow wallet) key = Just (if Map.member key (walletUnknown wallet) then PastUnknown else Watched)
+-- | The standing of the script of an address that the memory tells:
+-- 'Nothing' for a script that is not the wallet's, whose key the tip
+-- layer and the mempool do not pay or spend, which only the seen set
+-- tells. Each derivation of a script that this costs is for a key that
+-- the window watches.
+standingInMemory :: Wallet -> Mempool -> ByteString -> Maybe Standing
+standingInMemory wallet mempool script
+  | isWatchedScript (walletSettingsOf wallet).kinds window script = Just (if Map.member key (walletUnknown wallet) then PastUnknown else Watched)
+  | not (null (sharedAmong window [key])) = Just KeyShared
   | any (`holdsAny` [key]) (walletTip wallet) || isJust (addressPool mempool key) = Just NotWatched
   | otherwise = Nothing
+  where
+    window = walletWindow wallet
+    key = scriptKey script
 
 -- | The sentence that refuses the first address of a question that is
 -- refused, given the standing of each, if one is.
@@ -137,6 +158,7 @@ addressRefusal :: Network -> [(Address, Standing)] -> Maybe String
 addressRefusal network = \case
   [] -> Nothing
   (address, PastUnknown) : _ -> Just ("The address " <> textOf address <> " is refused: a block that the node has deleted paid it. A new first sync makes it exact again: start the indexer with --new-sync.")
+  (address, KeyShared) : _ -> Just ("The address " <> textOf address <> " is refused: another address of the wallet has the same key in the index, so the indexer cannot tell their payments apart.")
   (address, NotWatched) : _ -> Just ("The address " <> textOf address <> " is refused: the indexer does not watch it, and cannot prove that it was never used. Add the account that holds it.")
   _ : more -> addressRefusal network more
   where

@@ -15,6 +15,13 @@
 -- After block 14, blocks 0 to 11 are folded, and 12 to 14 are in the tip
 -- layer. The cases of transactions are on the regtest chain of Bitcoin
 -- Core.
+--
+-- No two scripts with one address key can be made, so the cases of a
+-- stranger's script with the key of a watched address force the key on
+-- the side of the window: an index of the chain w has the key of another
+-- name, and keeps its own script ('forcedChain'). The mempool layer and
+-- the address that a client asks keep their true keys, so a forced key
+-- reaches what the mempool holds only through 'walletPool'.
 module Haskoin.Indexer.Wallet.RefusalsSpec (spec) where
 
 import Data.Aeson (Value (..), decode, object, toJSON, (.=))
@@ -40,11 +47,11 @@ import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
 import Haskoin.Indexer.RestNode (loadRestChain)
 import Haskoin.Indexer.Wallet.Followed (checkedOf, followedWhere)
 import Haskoin.Indexer.Wallet.Index (Wallet, giveReaders, newReaders, newestHash, quietHooks)
-import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, genesisPrev, madeChain, scriptOf, spending)
+import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, genesisPrev, keyOfName, madeChain, scriptOf, spending)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
-import Haskoin.Indexer.Wallet.WalletRun (Step (..), namedChain, openedWallet, smallSettings, sourceOf, stepsOf)
-import Haskoin.Indexer.Wallet.Web.Answers (fixedWalletSource, walletSource)
+import Haskoin.Indexer.Wallet.WalletRun (Step (..), forcedChain, openedWallet, smallSettings, sourceOf, stepsOf)
+import Haskoin.Indexer.Wallet.Web.Answers (fixedWalletSource, walletPool, walletSource)
 import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..))
 import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (NoNode), noNode, withAnswers)
 import Haskoin.Store.Data (Balance (..))
@@ -66,6 +73,8 @@ spec = do
   describe "on blocks made in the test where a block spends the output of a spender record" $ aroundAll (withMade spentBlocks) spenderSpec
   describe "on the regtest chain of Bitcoin Core" $ aroundAll withRegtest transactionSpec
   describe "a question while the follower goes on" questionSpec
+  describe "a stranger's script s with the key of an address of the wallet, by force" strangerSpec
+  describe "two addresses of the wallet with different scripts and one key: index 2 has the key of w1, by force" $ aroundAll (withForced [(2, "w1")] [[coinbase 0 "w0"]]) sharedSpec
 
 addressSpec :: SpecWith Small
 addressSpec = describe "an address" $ do
@@ -192,6 +201,38 @@ questionSpec =
       -- 1 × 50 coins, then 4 × 50 coins
       (during, next) `shouldBe` (Right [5000000000], Right [20000000000])
 
+strangerSpec :: Spec
+strangerSpec = do
+  it "refuses s as an address that it does not watch, though index 0 has its key: block 0 paid s" $
+    withForced [(0, "s")] [[coinbase 0 "s"]] $ \made -> do
+      app <- served made
+      get app "/address/balances?addresses=mfuK1YZniTUty8His24HrFHxxY75oSjrYA" `shouldReturn` notWatched "mfuK1YZniTUty8His24HrFHxxY75oSjrYA"
+  it "counts nothing of the mempool at the key of s, which index 1 has, when a transaction of the mempool pays s" $
+    withForced [(1, "s")] [[coinbase 0 "w0"]] $ \made ->
+      walletPool made.wallet (mempoolSpending 0 "w0" "s") (keyOfName (addressKinds btcRegTest) "s") `shouldBe` Nothing
+  it "counts nothing of the mempool at the key of s, which index 1 has, when a transaction of the mempool spends the coinbase that block 1 paid s" $
+    withForced [(1, "s")] [[coinbase 0 "w0"], [coinbase 1 "s"]] $ \made ->
+      walletPool made.wallet (mempoolSpending 1 "s" "y1") (keyOfName (addressKinds btcRegTest) "s") `shouldBe` Nothing
+
+sharedSpec :: SpecWith Small
+sharedSpec = do
+  it "refuses w1, and says why" $ \made -> do
+    app <- served made
+    get app "/address/balances?addresses=mpLdaSa1TrhRHqK6ENqrzmbCegDsoySWhA"
+      `shouldReturn` refused "The address mpLdaSa1TrhRHqK6ENqrzmbCegDsoySWhA is refused: another address of the wallet has the same key in the index, so the indexer cannot tell their payments apart."
+  it "says in /health that the two addresses of that key are refused, in a warning and in its field, and stays well" $ \made -> do
+    -- The node follows, its best header is block 0, and block 0 came 600
+    -- seconds ago: 1,700,000,000 + 600
+    app <- servedWithNode made Nothing (following btcRegTest 1700000600 0)
+    reply <- get app "/health"
+    (reply.status, fieldsOf ["ok", "warnings", "wallet"] reply.body)
+      `shouldBe` ( 200,
+                   [ Bool True,
+                     toJSON ["2 addresses are refused: each has the same key in the index as another address of the wallet" :: Text],
+                     object ["refused-addresses" .= (2 :: Int), "first-sync" .= Null]
+                   ]
+                 )
+
 -- | The wallet of blocks made in the test, and its blocks.
 data Small = Small
   { wallet :: Wallet,
@@ -202,11 +243,16 @@ data Small = Small
 -- the names w0, w1 ... with the small settings of
 -- "Haskoin.Indexer.Wallet.WalletRun".
 withMade :: [[Tx]] -> (Small -> IO ()) -> IO ()
-withMade txs action = withFolderOf [] $ \folder -> do
+withMade = withForced []
+
+-- | 'withMade', with the keys of indexes forced to the keys of other
+-- names ('forcedChain').
+withForced :: [(Int, String)] -> [[Tx]] -> (Small -> IO ()) -> IO ()
+withForced forced txs action = withFolderOf [] $ \folder -> do
   let kinds = addressKinds btcRegTest
       made = madeChain kinds Map.empty genesisPrev 0 0 txs
       blocks = Map.fromList [(one.hash, one.checked) | one <- made]
-  opened <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+  opened <- openedWallet (smallSettings kinds) folder [forcedChain kinds "w" forced] quietHooks
   wallet <- stepsOf quietHooks (sourceOf blocks) opened [Connect one.checked | one <- made]
   action Small {wallet, blocks}
 
@@ -262,11 +308,16 @@ servedWithNode made firstSync node = fst <$> servedLogged node made.blocks made 
 -- | A mempool of one transaction that spends the 50 coins that block 0
 -- pays w0, and pays them to a name, less a fee of 10,000.
 mempoolPaying :: String -> Mempool
-mempoolPaying name =
-  mempoolOn btcRegTest [pooledTx tx 1700020000 [Coin {value = 5000000000, script = scriptBytes "w0"}]]
+mempoolPaying = mempoolSpending 0 "w0"
+
+-- | A mempool of one transaction that spends the 50 coins that the
+-- coinbase of a height pays a name ('coinbase'), and pays them to
+-- another name, less a fee of 10,000.
+mempoolSpending :: Int -> String -> String -> Mempool
+mempoolSpending height owner name =
+  mempoolOn btcRegTest [pooledTx tx 1700020000 [Coin {value = 5000000000, script = toShort (scriptOf owner)}]]
   where
-    tx = spending [OutPoint (txHash (coinbase 0 "w0")) 0] [(name, 4999990000)]
-    scriptBytes = toShort . scriptOf
+    tx = spending [OutPoint (txHash (coinbase height owner)) 0] [(name, 4999990000)]
 
 -- | A node that the indexer follows, at a second, with 8 peers and its
 -- best header at a height.
