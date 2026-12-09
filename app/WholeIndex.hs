@@ -69,7 +69,7 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt)
 import Haskoin.Indexer.Files.Manifest (manifestPath)
 import Haskoin.Indexer.Follow (FollowFailure (..), Follower, describeFollowFailure, followSettings, withFollower, withLayers)
 import Haskoin.Indexer.Follow.Loop (followLoop)
-import Haskoin.Indexer.Follow.Node (RunBy (..), newNode, wholeIndex, withNodeTiming)
+import Haskoin.Indexer.Follow.Node (BlocksFrom (..), RunBy (..), newNode, wholeIndex, withNodeTiming)
 import Haskoin.Indexer.FolderLock (Guarded (..), releaseFolder, sameFolder)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Managed.Choice (NodeChoice (..))
@@ -227,7 +227,7 @@ serve options logs node index linking onSignal = do
 -- stops the follower: the line of that failure, when one stopped it.
 serveFollower :: Options -> Log -> Int -> Linking -> Follower -> (IO () -> IO ()) -> IO (Maybe String)
 serveFollower options logs cores linking follower onSignal = do
-  node <- newNode options.network linking.rpc linking.version linking.runBy
+  node <- newNode options.network linking.rpc linking.version linking.runBy FromBlockFiles
   gate <- newGate (turnsOn cores)
   best <- withLayers follower (\layers -> pure (confirmed layers).best)
   let ready = do

@@ -1746,7 +1746,7 @@ standard output, beside those of its node:
 | `It follows the node through its RPC at URL, its REST interface and its ZeroMQ notifications.` | The server listens |
 | `The wallet index reads the node's chain: blocks 0 to HEIGHT.`, `The wallet index has read blocks 0 to HEIGHT of 0 to HEIGHT.` | The first sync, or a later start that the node passed: when the node's height is known, then every 30 seconds at most |
 | `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block |
-| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node has fewer blocks than the index, as after a reindex |
+| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node has fewer blocks than the index, as after a reindex. The second height is that of the newest block of the index |
 
 Wallet mode ends with the exit code 1 after a line on its standard
 error that says why it does not start, and what to do. Among them:
@@ -1765,10 +1765,15 @@ error that says why it does not start, and what to do. Among them:
 | `The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: …` | A node of `--node` that has not validated its whole chain |
 
 While it serves, wallet mode writes on its standard error the lines on
-the node of the whole index, and these:
+the node of the whole index, but for what it does about new blocks
+meanwhile: it reads them through the node's RPC and REST interface, not
+from the node's files. Where the whole index `follows the node's block
+files every 5 seconds`, wallet mode `asks the node for its new blocks
+every 5 seconds`, and while the RPC does not answer, it `follows no new
+block`. It writes these lines too:
 
 | Line | When |
 |---|---|
-| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node has fewer blocks than the index, as after an `invalidateblock` or a reindex; the routes answer from the index, without the mempool |
+| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node has fewer blocks than the index, as after an `invalidateblock` or a reindex; the routes answer from the index, without the mempool. The second height is that of the newest block of the index |
 | `The wallet index follows the node.` | The node is level with the index again |
 | `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |

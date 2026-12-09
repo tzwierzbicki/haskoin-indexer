@@ -73,6 +73,7 @@ module Haskoin.Indexer.Wallet.Follow.Course
 
     -- * Where the follower stands
     Stage (..),
+    behindStage,
     describeStage,
     readingLine,
     caughtUpLine,
@@ -89,6 +90,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
+import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, NodeKind (..), blocksOf)
 import Numeric (readHex)
 
@@ -146,14 +148,23 @@ data Stage
   | -- | it follows the node's notifications
     Following
   | -- | The node is behind the index: at this height, with less chain
-    -- work than the last folded block, which is at the second height. The
-    -- index waits, reads no block, answers without the mempool, and
-    -- prunes the node to the bottom of its journal as it climbs.
+    -- work than the last folded block. The second height is that of the
+    -- newest block that the index holds ('behindStage'). The index waits,
+    -- reads no block, answers without the mempool, and prunes the node to
+    -- the bottom of its journal as it climbs.
     NodeBehind !Int !Int
   | -- | The follower ended for good, for this reason: the answers stay
     -- those of its last state.
     Ended !String
   deriving (Eq, Show)
+
+-- | The stage of a node behind the index, given the node's height and
+-- the wallet of the index: with the height of the newest block that the
+-- index holds, which the user compares with the node's height. The last
+-- fold decides that the node is behind ('isBehind'), but the blocks of
+-- the tip layer above it are the index's too: its answers hold them.
+behindStage :: Int -> Wallet -> Stage
+behindStage node wallet = NodeBehind node (newestHeight wallet)
 
 -- | A sentence that says where the follower stands. A proposal.
 describeStage :: Stage -> String

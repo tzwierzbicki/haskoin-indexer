@@ -37,6 +37,10 @@ follower of wallet mode".
   `followerSource` and, at each step, `fixedWalletSource` on the same
   state (`WebCalls.serveSource`). Dropping the mempool in the join must
   fail it. To ask the routes' record itself: `Web.Answers.withAnswers`.
+- `Chain.catchUp` asks the node's RPC, which no spec helper plays: put
+  a rule of it in a pure function of `Course`, and check it on a wallet
+  of `FollowerRun` (`behindStage` in `CourseSpec`: after blocks 0 to 5,
+  blocks 0 to 2 are folded and 3 to 5 in the tip layer).
 - A node behind in a spec: give the stage `NodeBehind` and a mempool
   with a transaction of a folded block (`Follow/WebSpec.hs`, `behindRun`):
   the follower of the node keeps out one of the tip layer

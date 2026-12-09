@@ -39,7 +39,7 @@ import Data.Text.Encoding qualified as T
 import Data.Serialize (encode)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Indexer.Follow.Node (NodeState (..), Stage (..))
+import Haskoin.Indexer.Follow.Node (BlocksFrom (..), NodeState (..), Stage (..))
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), Mempool, emptyMempool)
 import Haskoin.Indexer.MempoolTxs (mempoolOn, pooledTx)
@@ -95,7 +95,7 @@ addressSpec = describe "an address" $ do
   it "refuses a watched address that a folded block paid before it was watched, w4, and says the way out" $ \made -> do
     app <- served made
     get app "/address/balances?addresses=mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"
-      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: a block that the node has deleted paid it. A new first sync makes it exact again: start the indexer with --new-sync."
+      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: a block that the node has deleted paid it. A new first sync makes it exact again: build a new index of every account in another folder with --dir."
   it "refuses an address that it does not watch and that a folded block paid, x2, which the seen set holds" $ \made -> do
     app <- served made
     get app "/address/balances?addresses=msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx" `shouldReturn` notWatched "msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx"
@@ -377,7 +377,7 @@ mempoolSpending height owner name =
 following :: Network -> Word64 -> BlockHeight -> NodeAnswers
 following network now headers =
   NodeAnswers
-    { report = \tips -> pure (healthOf defaultHealthLimits network "0.1.0" now NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers}, held = 0} tips),
+    { report = \tips -> pure (healthOf FromRest defaultHealthLimits network "0.1.0" now NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers}, held = 0} tips),
       send = \_ -> pure (NoNode "the test has no node")
     }
 

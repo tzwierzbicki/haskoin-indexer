@@ -98,6 +98,7 @@ import Haskoin.Block.Common (BlockHash, blockHashToHex)
 import Haskoin.Indexer.Layers.Mempool (Mempool, addressPool)
 import Haskoin.Indexer.Scan.AddressKey (addressScript, scriptKey)
 import Haskoin.Indexer.Wallet.Index (Wallet, WalletSettings (..), walletSeen, walletSettingsOf, walletTip, walletUnknown, walletWindow)
+import Haskoin.Indexer.Wallet.Node.Kind (newIndexAdvice)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Tip (holdsAny)
 import Haskoin.Indexer.Wallet.Window (isWatchedScript, sharedAmong)
@@ -157,7 +158,7 @@ standingInMemory wallet mempool script
 addressRefusal :: Network -> [(Address, Standing)] -> Maybe String
 addressRefusal network = \case
   [] -> Nothing
-  (address, PastUnknown) : _ -> Just ("The address " <> textOf address <> " is refused: a block that the node has deleted paid it. A new first sync makes it exact again: start the indexer with --new-sync.")
+  (address, PastUnknown) : _ -> Just ("The address " <> textOf address <> " is refused: a block that the node has deleted paid it. A new first sync makes it exact again: " <> newIndexAdvice <> ".")
   (address, KeyShared) : _ -> Just ("The address " <> textOf address <> " is refused: another address of the wallet has the same key in the index, so the indexer cannot tell their payments apart.")
   (address, NotWatched) : _ -> Just ("The address " <> textOf address <> " is refused: the indexer does not watch it, and cannot prove that it was never used. Add the account that holds it.")
   _ : more -> addressRefusal network more

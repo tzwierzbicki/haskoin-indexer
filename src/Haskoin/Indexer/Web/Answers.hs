@@ -83,7 +83,7 @@ import Haskoin.Indexer.Answers (Limits, Start (..), TxList)
 import Haskoin.Indexer.Answers qualified as Layered
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Follow (Follower, readLayers, withLayers)
-import Haskoin.Indexer.Follow.Node (Node, NodeState (..), Stage (..), nodeNetwork, nodeRpc, readNodeState)
+import Haskoin.Indexer.Follow.Node (BlocksFrom (..), Node, NodeState (..), Stage (..), nodeBlocksFrom, nodeNetwork, nodeRpc, readNodeState)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Layers.Mempool (hasTx, newestTime)
 import Haskoin.Indexer.Node.Rpc (Sent (..), describeRpcFailure, rpcAddress, sendTransaction)
@@ -169,7 +169,7 @@ nodeAnswers reported limits version node =
     { report = \tips -> do
         now <- epochTime
         known <- readNodeState node
-        pure (reported known (healthOf limits (nodeNetwork node) version (fromIntegral (fromEnum now)) known tips)),
+        pure (reported known (healthOf (nodeBlocksFrom node) limits (nodeNetwork node) version (fromIntegral (fromEnum now)) known tips)),
       send = \tx ->
         sendTransaction (nodeRpc node) tx >>= \case
           Right Taken -> pure Published
@@ -184,7 +184,7 @@ nodeAnswers reported limits version node =
 noNode :: HealthLimits -> Network -> String -> NodeAnswers
 noNode limits network version =
   NodeAnswers
-    { report = \tips -> (\now -> healthOf limits network version (fromIntegral (fromEnum now)) NodeState {stage = Starting, facts = Nothing, held = 0} tips) <$> epochTime,
+    { report = \tips -> (\now -> healthOf FromBlockFiles limits network version (fromIntegral (fromEnum now)) NodeState {stage = Starting, facts = Nothing, held = 0} tips) <$> epochTime,
       send = \_ -> pure (NoNode "the indexer has no node")
     }
 

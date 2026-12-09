@@ -74,6 +74,7 @@ module Haskoin.Indexer.Wallet.Node.Kind
     KindRefusal (..),
     kindOf,
     describeKindRefusal,
+    newIndexAdvice,
 
     -- * A node loaded from a snapshot
     Validation (..),
@@ -171,6 +172,15 @@ kindOf folded rest node = case node.pruning of
       | lowest > height + 1 -> Left (UnreadBlocksGone lowest height)
     _ -> Right PrunesByHand
 
+-- | What the user does when the index needs a new first sync, at the
+-- end of the sentences that say so. This version cannot run one in the
+-- folder of an index: a new index, in another folder, reads the whole
+-- chain again. The node that the indexer runs for it downloads the chain
+-- again, and a node of @--node@ must hold every block, which the first
+-- start checks.
+newIndexAdvice :: String
+newIndexAdvice = "build a new index of every account in another folder with --dir"
+
 -- | The sentence of a refusal. A proposal.
 describeKindRefusal :: KindRefusal -> String
 describeKindRefusal = \case
@@ -181,7 +191,7 @@ describeKindRefusal = \case
   FirstBlocksGone lowest ->
     "The node has deleted its blocks below height " <> show lowest <> ", and the first sync of wallet mode reads every block: start the node with -reindex, which downloads them again, or give another node."
   UnreadBlocksGone lowest folded ->
-    "The node has deleted its blocks below height " <> show lowest <> ", but the index has read the blocks up to height " <> show folded <> " only: the blocks between are lost to it, and the index needs a new first sync."
+    "The node has deleted its blocks below height " <> show lowest <> ", but the index has read the blocks up to height " <> show folded <> " only: the blocks between are lost to it. The index needs a new first sync: " <> newIndexAdvice <> "."
   InBackground ->
     "The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: it does not hold those blocks yet, which wallet mode reads. Start the indexer again when the node has validated its whole chain (getchainstates then gives one chainstate, validated), or give another node."
 

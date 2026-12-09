@@ -27,7 +27,7 @@ import Data.Text qualified as T
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Layers (confirmed)
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..))
-import Haskoin.Indexer.Follow.Node (NodeState (..), NodeWay (..), RunBy (..), Stage (..))
+import Haskoin.Indexer.Follow.Node (BlocksFrom (..), NodeState (..), NodeWay (..), RunBy (..), Stage (..))
 import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
 import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (..), lastBlockAtOrBefore, layerAnswers)
 import Haskoin.Indexer.Web.Health (HealthLimits (..), Tips (..), beforeFollowing, defaultHealthLimits, healthOf)
@@ -250,7 +250,7 @@ healthSpec = describe "health" $ do
   it "reports the node's best header and peers, the best block, and the ages of the last block and transaction, while it follows the node" $ \_ ->
     -- 1,750,150,000 - 1,750,149,400 = 600 seconds since the block, and
     -- 1,750,150,000 - 1,750,149,900 = 100 since the transaction
-    healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips
+    healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips
       `shouldBe` HealthCheck
         { blocks = BlockHealth {headers = 241, blocks = 240, max = 3},
           lastBlock = TimeHealth {age = 600, max = 14400},
@@ -266,13 +266,13 @@ healthSpec = describe "health" $ do
           warnings = []
         }
   it "is well while it follows a node with a peer, and its last block is new" $ \_ ->
-    isOK (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips) `shouldBe` True
+    isOK (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips) `shouldBe` True
   it "takes the age of the best block for the last transaction when the mempool is empty" $ \_ ->
     -- 1,750,150,000 - 1,750,149,400 = 600
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips {txTime = Nothing}).lastTx `shouldBe` TimeHealth {age = 600, max = 1800}
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following tips {txTime = Nothing}).lastTx `shouldBe` TimeHealth {age = 600, max = 1800}
   it "counts the transactions left to read as waiting, and no peer, while the mempool is read" $ \_ -> do
     -- 5,000 - 1,200 = 3,800 left
-    let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Loading 1200 5000} tips
+    let health = healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Loading 1200 5000} tips
     (health.pendingTxs, health.peers, health.mempool, health.warnings)
       `shouldBe` ( MaxHealth {count = 3800, max = 10000},
                    CountHealth {count = 0, min = 1},
@@ -280,7 +280,7 @@ healthSpec = describe "health" $ do
                    ["The indexer is reading the node's mempool: 1200 of 5000 transactions"]
                  )
   it "is not well while the mempool is read" $ \_ ->
-    isOK (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Loading 1200 5000} tips) `shouldBe` False
+    isOK (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Loading 1200 5000} tips) `shouldBe` False
   it "gives in wallet mode the node's 8 peers while the mempool is read, and says that it is read, and is well" $ \_ -> do
     let health = walletReport following {stage = Loading 1200 5000}
     (health.peers, (.sync) <$> health.mempool, health.warnings, isOK health)
@@ -293,63 +293,71 @@ healthSpec = describe "health" $ do
     let health = walletReport following {stage = Starting, facts = Nothing}
     (health.peers, (.sync) <$> health.mempool, health.warnings)
       `shouldBe` (CountHealth {count = 0, min = 1}, Just MempoolUnknown, ["The indexer has not reached its node yet"])
+  it "says in wallet mode that the indexer follows no new block while the RPC of the node does not answer" $ \_ ->
+    (walletReport following {stage = NoRpc "The RPC at http://127.0.0.1:18443 cannot be reached: Connection refused."}).warnings
+      `shouldBe` ["The RPC at http://127.0.0.1:18443 cannot be reached: Connection refused. Until it answers, the indexer follows no new block, and its mempool is not kept up to date"]
+  it "says in wallet mode that the indexer asks the node for its new blocks every 5 seconds while it cannot hear the notifications" $ \_ ->
+    (walletReport following {stage = NoChannel SequenceWay "tcp://127.0.0.1:28332: the node closed the connection"}).warnings
+      `shouldBe` ["The sequence notifications of the node cannot be heard: tcp://127.0.0.1:28332: the node closed the connection. The indexer tries again, asks the node for its new blocks every 5 seconds meanwhile, and its mempool is not kept up to date"]
+  it "names the node's block files in no warning of wallet mode, whatever the stage" $ \_ ->
+    [warning | stage <- everyStage, warning <- (walletReport following {stage}).warnings, "block files" `T.isInfixOf` warning] `shouldBe` []
   it "says what the node lacks, with no peer, when the node publishes no sequence notifications" $ \_ -> do
-    let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoSequence} tips
+    let health = healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoSequence} tips
     (health.peers.count, (.sync) <$> health.mempool, health.warnings)
       `shouldBe` ( 0,
                    Just MempoolUnknown,
                    ["The node publishes no ZeroMQ sequence notifications, which bring the indexer its mempool and its new blocks: add the line zmqpubsequence=tcp://127.0.0.1:28332 to the node's bitcoin.conf, and start the node again. If the line is there, the node could not open its address because another program holds the port: give the line another port, or stop that program, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and has no mempool"]
                  )
   it "says which lines the node lacks, with no peer, when a node of Bitcoin Cash does not publish hashtx and hashblock on one address" $ \_ -> do
-    let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoHints ["zmqpubhashtx=tcp://127.0.0.1:28342", "zmqpubhashblock=tcp://127.0.0.1:28342"]} tips
+    let health = healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoHints ["zmqpubhashtx=tcp://127.0.0.1:28342", "zmqpubhashblock=tcp://127.0.0.1:28342"]} tips
     (health.peers.count, (.sync) <$> health.mempool, health.warnings)
       `shouldBe` ( 0,
                    Just MempoolUnknown,
                    ["The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set the lines zmqpubhashtx=tcp://127.0.0.1:28342 and zmqpubhashblock=tcp://127.0.0.1:28342 in the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every 5 seconds, and compares its mempool with the node's every 30 seconds"]
                  )
   it "is not well, and says why, when the node is past its date of expiry and refuses every call" $ \_ -> do
-    let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Expired RunByUser} tips
+    let health = healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Expired RunByUser} tips
     (isOK health, health.warnings)
       `shouldBe` (False, ["The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Update the node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last"])
   it "tells to give a newer bitcoind or to update the indexer when the node that the indexer runs is past its date of expiry" $ \_ ->
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Expired RunByIndexer} tips).warnings
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Expired RunByIndexer} tips).warnings
       `shouldBe` ["The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. Give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node. Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last"]
   it "says that it has not reached its node yet, before it tried" $ \_ ->
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Starting} tips).warnings
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Starting} tips).warnings
       `shouldBe` ["The indexer has not reached its node yet"]
   it "says why the RPC of the node does not answer, and what the indexer does meanwhile" $ \_ ->
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoRpc "The RPC at http://127.0.0.1:18443 cannot be reached: Connection refused."} tips).warnings
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoRpc "The RPC at http://127.0.0.1:18443 cannot be reached: Connection refused."} tips).warnings
       `shouldBe` ["The RPC at http://127.0.0.1:18443 cannot be reached: Connection refused. Until it answers, the indexer follows the node's block files every 5 seconds, and its mempool is not kept up to date"]
   it "says why the sequence notifications of a node of Bitcoin cannot be heard" $ \_ ->
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoChannel SequenceWay "tcp://127.0.0.1:28332: the node closed the connection"} tips).warnings
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoChannel SequenceWay "tcp://127.0.0.1:28332: the node closed the connection"} tips).warnings
       `shouldBe` ["The sequence notifications of the node cannot be heard: tcp://127.0.0.1:28332: the node closed the connection. The indexer tries again, follows the node's block files every 5 seconds meanwhile, and its mempool is not kept up to date"]
   it "says why the hashtx and hashblock notifications of a node of Bitcoin Cash cannot be heard" $ \_ ->
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoChannel HintsWay "tcp://127.0.0.1:28342: the node closed the connection"} tips).warnings
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoChannel HintsWay "tcp://127.0.0.1:28342: the node closed the connection"} tips).warnings
       `shouldBe` ["The hashtx and hashblock notifications of the node cannot be heard: tcp://127.0.0.1:28342: the node closed the connection. The indexer tries again, follows the node's block files every 5 seconds meanwhile, and compares its mempool with the node's every 30 seconds"]
   it "ends its text with one period and not two, whatever the stage" $ \_ ->
     -- Starting, NoRpc, NoSequence, NoHints, the two NoChannel, Expired,
     -- Loading and Following
-    [(T.takeEnd 1 text, ".." `T.isSuffixOf` text) | stage <- everyStage, let text = healthText (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage} tips)]
+    [(T.takeEnd 1 text, ".." `T.isSuffixOf` text) | stage <- everyStage, let text = healthText (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage} tips)]
       `shouldBe` [(".", False), (".", False), (".", False), (".", False), (".", False), (".", False), (".", False), (".", False), (".", False)]
   it "takes the best block as the best header when the node did not answer" $ \_ ->
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Nothing} tips).blocks `shouldBe` BlockHealth {headers = 240, blocks = 240, max = 3}
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Nothing} tips).blocks `shouldBe` BlockHealth {headers = 240, blocks = 240, max = 3}
   it "takes the best block as the best header when the node gave a lower header before that block came" $ \_ ->
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Just NodeFacts {connections = 8, headers = 238}} tips).blocks
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Just NodeFacts {connections = 8, headers = 238}} tips).blocks
       `shouldBe` BlockHealth {headers = 240, blocks = 240, max = 3}
   it "warns when the node did not answer the last time that it was asked for its peers" $ \_ ->
-    (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Nothing} tips).warnings
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Nothing} tips).warnings
       `shouldBe` ["The RPC of the node did not answer the last time that the indexer asked for its peers"]
   it "is not well when the last block is older than the bound of the options" $ \_ ->
     -- 600 seconds since block 240, above a bound of 599
-    isOK (healthOf defaultHealthLimits {blockTimeout = 599} btcRegTest "0.1.0" 1750150000 following tips) `shouldBe` False
+    isOK (healthOf FromBlockFiles defaultHealthLimits {blockTimeout = 599} btcRegTest "0.1.0" 1750150000 following tips) `shouldBe` False
   it "counts the transactions held, which spend outputs found nowhere" $ \_ ->
-    ((.held) <$> (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241}, held = 2} tips).mempool) `shouldBe` Just 2
+    ((.held) <$> (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241}, held = 2} tips).mempool) `shouldBe` Just 2
   where
     following = NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241}, held = 0}
     tips = Tips {height = 240, blockTime = 1750149400, txTime = Just 1750149900}
     -- The report of wallet mode, with a state of the node
     walletReport :: NodeState -> HealthCheck
-    walletReport state = beforeFollowing state (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 state tips)
+    walletReport state = beforeFollowing state (healthOf FromRest defaultHealthLimits btcRegTest "0.1.0" 1750150000 state tips)
     everyStage =
       [ Starting,
         NoRpc "The RPC at http://127.0.0.1:18443 cannot be reached: Connection refused.",

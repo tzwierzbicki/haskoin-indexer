@@ -63,9 +63,9 @@ sentencesSpec = describe "the refusals of a node" $ do
   it "say which blocks a first sync lacks, and the ways out" $
     describeKindRefusal (FirstBlocksGone 3121)
       `shouldBe` "The node has deleted its blocks below height 3121, and the first sync of wallet mode reads every block: start the node with -reindex, which downloads them again, or give another node."
-  it "say which blocks an index lacks after its first sync" $
+  it "say which blocks an index lacks after its first sync, and the way out that this version has" $
     describeKindRefusal (UnreadBlocksGone 2002 2000)
-      `shouldBe` "The node has deleted its blocks below height 2002, but the index has read the blocks up to height 2000 only: the blocks between are lost to it, and the index needs a new first sync."
+      `shouldBe` "The node has deleted its blocks below height 2002, but the index has read the blocks up to height 2000 only: the blocks between are lost to it. The index needs a new first sync: build a new index of every account in another folder with --dir."
 
 -- The answers of Bitcoin Core 32.1 on testnet4, loaded from a snapshot
 -- of height 150,000, and of Bitcoin Cash Node 29.2.0

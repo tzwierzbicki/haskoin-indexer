@@ -42,7 +42,9 @@
 --   that are not read yet.
 -- * The peers are those of the node, while the indexer follows its
 --   messages and has its whole mempool; else none, with a warning that
---   says why and what to do. Without the messages, or while the mempool
+--   says why and what to do, and what the indexer does meanwhile, in the
+--   words of the mode: where it reads the node's new blocks, a
+--   t'Haskoin.Indexer.Follow.Node.BlocksFrom'. Without the messages, or while the mempool
 --   is read, the indexer lists fewer unconfirmed transactions than the
 --   node has, and haskoin-wallet would take one of its own that the
 --   indexer does not list yet as one that the network forgot. A warning
@@ -89,7 +91,7 @@ import Data.Int (Int64)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Indexer.Follow.Node (NodeState (..), Stage (..), describeStage, pendingTxs)
+import Haskoin.Indexer.Follow.Node (BlocksFrom (..), NodeState (..), Stage (..), describeStage, pendingTxs)
 import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Data (BlockHealth (..), CountHealth (..), HealthCheck (..), MaxHealth (..), MempoolHealth (..), MempoolSync (..), TimeHealth (..))
@@ -122,10 +124,11 @@ data Tips = Tips
   deriving (Eq, Show)
 
 -- | The report of the indexer at a time, in seconds since 1970, for a
--- version of the indexer, with bounds, what it knows of its node, and the
--- tips of its layers: see the head of the module.
-healthOf :: HealthLimits -> Network -> String -> Word64 -> NodeState -> Tips -> HealthCheck
-healthOf limits network version now node tips =
+-- version of the indexer that reads the node's new blocks from a place,
+-- with bounds, what it knows of its node, and the tips of its layers: see
+-- the head of the module.
+healthOf :: BlocksFrom -> HealthLimits -> Network -> String -> Word64 -> NodeState -> Tips -> HealthCheck
+healthOf from limits network version now node tips =
   HealthCheck
     { blocks = BlockHealth {headers = maybe tips.height (max tips.height . (.headers)) node.facts, blocks = tips.height, max = 3},
       lastBlock = TimeHealth {age = ageOf (fromIntegral tips.blockTime), max = fromIntegral limits.blockTimeout},
@@ -150,7 +153,7 @@ healthOf limits network version now node tips =
                 _ -> MempoolUnknown
             },
       warnings =
-        [warningOf (describeStage node.stage) | not following]
+        [warningOf (describeStage from node.stage) | not following]
           <> ["The RPC of the node did not answer the last time that the indexer asked for its peers" | following, Nothing <- [node.facts]]
     }
   where
@@ -167,7 +170,7 @@ healthOf limits network version now node tips =
 -- has not reached its node. Otherwise the report of 'healthOf'.
 beforeFollowing :: NodeState -> HealthCheck -> HealthCheck
 beforeFollowing node check = case (node.stage, node.facts) of
-  (Starting, Just facts) -> reading facts (filter (/= warningOf (describeStage Starting)) check.warnings)
+  (Starting, Just facts) -> reading facts (filter (/= warningOf (describeStage FromRest Starting)) check.warnings)
   (Loading _ _, Just facts) -> reading facts check.warnings
   _ -> check
   where

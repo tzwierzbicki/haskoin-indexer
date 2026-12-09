@@ -3,11 +3,19 @@
 
 module Haskoin.Indexer.Wallet.Follow.CourseSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.Aeson (Value, object, (.=))
 import Data.Text (Text)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Hex (blockHash)
+import Haskoin.Indexer.RegtestData (withFolderOf)
+import Haskoin.Indexer.Wallet.Follow (closeFollower)
 import Haskoin.Indexer.Wallet.Follow.Course
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, follows, followerIn, madeSource, noLookups)
+import Haskoin.Indexer.Wallet.Follow.Steps (Context (..), Follower (..), currentState)
+import Haskoin.Indexer.Wallet.Index (walletStore)
+import Haskoin.Indexer.Wallet.MadeChain (Made (..))
+import Haskoin.Indexer.Wallet.Store (storeHeight)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..))
 import Test.Hspec
 
@@ -34,6 +42,19 @@ spec = do
       isBehind (factsOfWork 1202) (Just 1202) `shouldBe` False
     it "says not behind before the first fold" $
       isBehind (factsOfWork 0) Nothing `shouldBe` False
+  describe "a node behind the index" $
+    it "is told with the height of the newest block that the index holds, not the height of its last fold" $ do
+      -- After blocks 0 to 5, the store holds blocks 0 to 2, folded, and
+      -- the tip layer 3 to 5; the node is at height 1, below both
+      told <- withFolderOf [] $ \folder -> do
+        let made = chainPaying ["x" <> show height | height <- [0 .. 5 :: Int]]
+        run <- followerIn folder noLookups (\_ -> pure ()) (madeSource made)
+        forM_ made (follows run . (.checked))
+        wallet <- (\follower -> follower.wallet) <$> currentState run
+        let stage = behindStage 1 wallet
+            facts = (storeHeight (walletStore wallet), stage, describeStage stage)
+        facts <$ closeFollower run.readers
+      told `shouldBe` (2, NodeBehind 1 5, "The node is behind the index (its height 1, the index's 5). The index waits for it.")
   describe "journalBottom" $ do
     it "is the lowest height of the journal" $
       journalBottom [1040, 1038, 1039] `shouldBe` Just 1038

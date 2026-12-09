@@ -76,7 +76,7 @@ import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), describeRpcAddress, descr
 import Haskoin.Indexer.Node.Rpc qualified as Rpc
 import Haskoin.Indexer.Node.Version (NodeVersion)
 import Haskoin.Indexer.Options (Options (..), blocksPath, cookiePath, descriptorsSource, rpcAddressOf, serverCoresOn)
-import Haskoin.Indexer.Follow.Node (RunBy (..), newNode)
+import Haskoin.Indexer.Follow.Node (BlocksFrom (..), RunBy (..), newNode)
 import Haskoin.Indexer.Wallet.Descriptor (Descriptor, accountLabel)
 import Haskoin.Indexer.Wallet.Descriptor.Refusal (inputRefusalText)
 import Haskoin.Indexer.Wallet.Follow (Ended (..), Follower (..), NodeAccess (..), closeFollower, followSettings, followWallet, followerSource, shareWallet)
@@ -305,7 +305,7 @@ follow options logs index mode accounts linking onSignal = do
   wallet <- openWallet (walletSettings kinds) (seenWidth mode.width) generation (chainSettings network accounts) quietHooks >>= either (\why -> failWith ("Cannot open the wallet index in " <> generation <> ": " <> why <> ".")) pure
   readers <- shareWallet network wallet
   writer <- newModeWriter index mode
-  node <- newNode network linking.rpc linking.version linking.runBy
+  node <- newNode network linking.rpc linking.version linking.runBy FromRest
   gate <- newGate (turnsOn cores)
   stop <- newTVarIO False
   routes <- newConnection defaultSettings host port

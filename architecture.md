@@ -7013,7 +7013,12 @@ then its whole mempool. So the blocks that came during the first sync
 come first, then the mempool, then the notifications in their order;
 the same order runs after each loss of the notifications. Subscribed
 first, the node's messages would wait unread for the time of a first
-sync.
+sync. While it hears no notification, the follower of the node wakes
+the follower every 5 seconds, as it wakes the whole index to follow
+the node's files; while the RPC does not answer, wallet mode reads no
+block, since it asks the RPC for the node's chain. The lines of the
+troubles of the node say so in the words of each mode
+(`Follow.Node.BlocksFrom`).
 
 **The chain.** At each wake, the follower asks the node for its chain
 (`getblockchaininfo`):
@@ -7111,7 +7116,9 @@ the node's chain by height, at a first sync and at each start,
 node's best height, which the follower records before it reads the
 blocks. A node that is behind the index, and a
 follower that ended, are each a warning of `/health`, with the
-follower's sentence.
+follower's sentence: for a node behind, its height and the height of
+the newest block of the index, which the user compares with it, and
+not the height of the last fold, which decides that the node is behind.
 
 **Checked on regtest.** A throwaway program drove a regtest node of each
 program, 60 rounds each, and a pruned node of Bitcoin Core, 40 rounds:

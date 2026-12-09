@@ -68,9 +68,10 @@
 -- the whole mempool is read again with the best block of that moment. A
 -- timer would only add calls that find nothing, 0.02 to 0.04 s each on
 -- mainnet. The timer runs only while the indexer hears nothing from the
--- node: it follows the node's files every 'followSeconds', as the
--- program did before it had a node, with the best block that the RPC
--- names when the RPC answers.
+-- node: it wakes the loop every 'followSeconds', with the best block that
+-- the RPC names when the RPC answers. The whole index then follows the
+-- node's files, as the program did before it had a node, and wallet mode
+-- asks the node for its new blocks ('BlocksFrom').
 --
 -- Nothing is counted twice: a transaction is read from the node when its
 -- change is made, after the blocks before it, so one that a block
@@ -195,8 +196,8 @@
 --   comparison too: a lost message shows at the next message of its
 --   topic, which starts a comparison at once;
 -- * while the notifications are not heard, the indexer follows the node's
---   files every 'followSeconds', and compares its mempool every
---   'compareSeconds'.
+--   new blocks every 'followSeconds' ('BlocksFrom'), and compares its
+--   mempool every 'compareSeconds'.
 --
 -- A node of Bitcoin Cash past its date of expiry refuses every call, with
 -- error -100 ('expired'). The indexer finds it at its next call, within
@@ -216,8 +217,10 @@ module Haskoin.Indexer.Follow.Node
     nodeRpc,
     nodeNetwork,
     nodeRunBy,
+    nodeBlocksFrom,
     NodeWay (..),
     RunBy (..),
+    BlocksFrom (..),
     updateAdvice,
 
     -- * What the indexer knows of its node
@@ -303,6 +306,8 @@ data Node = Node
     version :: !(Maybe NodeVersion),
     -- | who runs the node
     runBy :: !RunBy,
+    -- | where the indexer reads the node's new blocks
+    blocksFrom :: !BlocksFrom,
     state :: !(TVar NodeState)
   }
 
@@ -316,10 +321,10 @@ data RunBy
 
 -- | The node of a network that answers on an RPC, not followed yet, with
 -- the version that it gave at the start of the program, if it answered,
--- and who runs it. It is followed in the way of the program of its
--- network.
-newNode :: Network -> Rpc -> Maybe NodeVersion -> RunBy -> IO Node
-newNode network rpc version runBy = Node network (factsOf network).client rpc version runBy <$> newTVarIO NodeState {stage = Starting, facts = Nothing, held = 0}
+-- who runs it, and where the indexer reads its new blocks. It is followed
+-- in the way of the program of its network.
+newNode :: Network -> Rpc -> Maybe NodeVersion -> RunBy -> BlocksFrom -> IO Node
+newNode network rpc version runBy blocksFrom = Node network (factsOf network).client rpc version runBy blocksFrom <$> newTVarIO NodeState {stage = Starting, facts = Nothing, held = 0}
 
 -- | What the user does about a release of Bitcoin Cash Node that expires,
 -- given who runs the node. The node that the indexer runs is the
@@ -341,6 +346,10 @@ nodeNetwork node = node.network
 -- | Who runs the node.
 nodeRunBy :: Node -> RunBy
 nodeRunBy node = node.runBy
+
+-- | Where the indexer reads the node's new blocks.
+nodeBlocksFrom :: Node -> BlocksFrom
+nodeBlocksFrom node = node.blocksFrom
 
 -- | What the indexer knows of its node.
 data NodeState = NodeState
@@ -393,15 +402,30 @@ pendingTxs state = case state.stage of
   Loading done total -> total - done
   _ -> 0
 
--- | A sentence that says where the indexer stands with its node.
-describeStage :: Stage -> String
-describeStage = \case
+-- | Where the indexer reads the node's new blocks, which the sentences of
+-- its troubles say ('describeStage'). The whole index reads the node's
+-- block files, which need neither the notifications nor the RPC: without
+-- them, it looks at the files every 'followSeconds'. Wallet mode asks the
+-- RPC for the node's chain and reads the blocks through the node's REST
+-- interface: without the notifications, it asks every 'followSeconds',
+-- and without the RPC, it reads no block.
+data BlocksFrom
+  = -- | the node's block files: the whole index
+    FromBlockFiles
+  | -- | the node's RPC and REST interface: wallet mode
+    FromRest
+  deriving (Eq, Show)
+
+-- | A sentence that says where the indexer stands with its node, given
+-- where it reads the node's new blocks.
+describeStage :: BlocksFrom -> Stage -> String
+describeStage from = \case
   Starting -> "The indexer has not reached its node yet."
-  NoRpc why -> why <> " Until it answers, the indexer follows the node's block files every " <> show followSeconds <> " seconds, and its mempool is not kept up to date."
-  NoSequence -> "The node publishes no ZeroMQ sequence notifications, which bring the indexer its mempool and its new blocks: add the line zmqpubsequence=tcp://127.0.0.1:28332 to the node's bitcoin.conf, and start the node again. If the line is there, the node could not open its address because another program holds the port: give the line another port, or stop that program, and start the node again. Until then the indexer follows the node's block files every " <> show followSeconds <> " seconds, and has no mempool."
-  NoHints settings -> "The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set " <> both settings <> " in the node's bitcoin.conf, and start the node again. Until then the indexer follows the node's block files every " <> show followSeconds <> " seconds, and compares its mempool with the node's every " <> show compareSeconds <> " seconds."
-  NoChannel SequenceWay why -> "The sequence notifications of the node cannot be heard: " <> why <> ". The indexer tries again, follows the node's block files every " <> show followSeconds <> " seconds meanwhile, and its mempool is not kept up to date."
-  NoChannel HintsWay why -> "The hashtx and hashblock notifications of the node cannot be heard: " <> why <> ". The indexer tries again, follows the node's block files every " <> show followSeconds <> " seconds meanwhile, and compares its mempool with the node's every " <> show compareSeconds <> " seconds."
+  NoRpc why -> why <> " Until it answers, the indexer " <> withoutRpc <> ", and its mempool is not kept up to date."
+  NoSequence -> "The node publishes no ZeroMQ sequence notifications, which bring the indexer its mempool and its new blocks: add the line zmqpubsequence=tcp://127.0.0.1:28332 to the node's bitcoin.conf, and start the node again. If the line is there, the node could not open its address because another program holds the port: give the line another port, or stop that program, and start the node again. Until then the indexer " <> unheard <> ", and has no mempool."
+  NoHints settings -> "The node does not publish the ZeroMQ notifications hashtx and hashblock on one address, which bring the indexer its new transactions and blocks: set " <> both settings <> " in the node's bitcoin.conf, and start the node again. Until then the indexer " <> unheard <> ", and compares its mempool with the node's every " <> show compareSeconds <> " seconds."
+  NoChannel SequenceWay why -> "The sequence notifications of the node cannot be heard: " <> why <> ". The indexer tries again, " <> unheard <> " meanwhile, and its mempool is not kept up to date."
+  NoChannel HintsWay why -> "The hashtx and hashblock notifications of the node cannot be heard: " <> why <> ". The indexer tries again, " <> unheard <> " meanwhile, and compares its mempool with the node's every " <> show compareSeconds <> " seconds."
   Expired runBy -> "The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry. " <> updateAdvice runBy <> " Until the node answers again, the indexer follows no new block or transaction, and answers from those that it saw last."
   Loading done total -> "The indexer is reading the node's mempool: " <> show done <> " of " <> show total <> " transactions."
   Following -> "The indexer follows the node's mempool and blocks."
@@ -409,6 +433,15 @@ describeStage = \case
     both settings = case settings of
       [one] -> "the line " <> one
       _ -> "the lines " <> intercalate " and " settings
+    -- What the indexer does for new blocks while it hears no notification
+    unheard = case from of
+      FromBlockFiles -> filesEvery
+      FromRest -> "asks the node for its new blocks every " <> show followSeconds <> " seconds"
+    -- and while the RPC does not answer
+    withoutRpc = case from of
+      FromBlockFiles -> filesEvery
+      FromRest -> "follows no new block"
+    filesEvery = "follows the node's block files every " <> show followSeconds <> " seconds"
 
 -- | Whether a stage is a trouble, which the log says when it begins.
 trouble :: Stage -> Bool
@@ -677,7 +710,8 @@ lost link why = do
   reload link
 
 -- | Reads the list of the mempool and its block, and gives the loop the
--- block first; or follows the node's files when the RPC does not answer.
+-- block first; or no block when the RPC does not answer, when the whole
+-- index follows the node's files.
 reload :: Link s -> IO (Maybe BlockHash)
 reload link = do
   writeIORef link.phase Reload
@@ -778,7 +812,7 @@ setNodeStage logLine node stage = do
     now <- readTVar node.state
     writeTVar node.state NodeState {stage, facts = now.facts, held = now.held}
     pure now.stage
-  when (trouble stage && before /= stage) $ logLine (describeStage stage)
+  when (trouble stage && before /= stage) $ logLine (describeStage node.blocksFrom stage)
 
 -- | Transactions of the node's mempool, by their ids, read with a request
 -- 'loadSize' at a time and 'loadsAtOnce' requests at once, and told how
@@ -1148,8 +1182,9 @@ compareAgain hinted why = do
   compareNow hinted Unknown
 
 -- | Gives the loop the best block that the RPC names, while the
--- notifications are not heard; or the block of the node's files with the
--- most work, when the RPC does not answer.
+-- notifications are not heard; or no block when the RPC does not answer,
+-- when the whole index follows the block of the node's files with the
+-- most work.
 followBest :: Hinted s -> IO (Maybe BlockHash)
 followBest hinted =
   bestBlockHash hinted.node.rpc >>= \case
@@ -1158,8 +1193,8 @@ followBest hinted =
 
 -- | What the hints way does when the RPC fails. An expired node holds the
 -- loop until it answers: the layers stay as they are. Else the indexer
--- follows the node's files every 'followSeconds' meanwhile, as the way
--- of the channel does. What the listening thread heard meanwhile is
+-- wakes the loop every 'followSeconds' meanwhile, with no block, as the
+-- way of the channel does. What the listening thread heard meanwhile is
 -- dropped, but the connection, so the mempool is compared whole when the
 -- RPC answers again, as after a connection ('Unknown').
 unanswered :: Hinted s -> RpcFailure -> IO (Maybe BlockHash)
