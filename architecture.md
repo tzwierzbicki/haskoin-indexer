@@ -2672,6 +2672,18 @@ downloads a `bitcoind`. A folder that is not there is locked after the
 questions of a first start, which ask whether it exists, so that a
 start that ends at a question leaves no folder behind.
 
+**One network in a node folder.** Bitcoin Core and Bitcoin Cash Node
+keep the blocks of mainnet in `blocks` of the data folder, and those of
+a test network in a subfolder of its name. `--net btctest4 --node-data`
+on the folder of a node of mainnet would start a node of testnet4 there,
+which reads the `bitcoin.conf` of that node, and write the node file of
+the indexer, which notes one node only, at the root. A start of either
+mode refuses a data folder that holds the blocks of another network and
+none of its own (`otherNetworkBlocks`), whoever made it, before it
+locks it or writes in it. A refusal rather than a question: such a
+folder is a mistake of the option most often, and another folder costs
+nothing.
+
 **A node that ends.** At the start of the indexer, a node that ends
 before its RPC answers ends the indexer, with the last line of the node's
 standard error. Later, the indexer starts the node again after 5 seconds,
@@ -5794,7 +5806,8 @@ indexer decides which. The code is in `Haskoin.Indexer.Wallet.Node`:
 `Kind`, `Prune` and `Ceiling` decide, pure, and `Calls` makes the calls
 of the RPC that they decide. The arguments and the start of the node are
 those of the node that the indexer runs, in `Haskoin.Indexer.Managed`.
-The program has no option of wallet mode yet, and runs none of it.
+The follower of wallet mode makes the calls ("The follower of wallet
+mode"), and the program runs it ("The program in wallet mode").
 
 **The arguments.** The node of wallet mode takes the arguments of the
 node of the whole index with three changes (`walletArguments`):
@@ -5832,15 +5845,40 @@ Bitcoin Core 32.1 ended 0.16 s later and that of Bitcoin Cash Node
 started again at the same height, with no repair.
 
 **A node left from before.** A wallet index notes its node in
-`indexer-node` with two more lines, `mode wallet` and the identity of the
-folder of the index (`renderOwnedNodeFile`). Its start never takes a
-node over: a node that still runs from an earlier start of the same
-index is stopped with SIGTERM, then started again with the death signal.
-In a folder whose node file is another index's, of the whole index or of
-another wallet index, or that holds block files and no node file, the
-start touches no node, and returns that fact (`checkNodeFolder`) for its
-caller to ask or refuse. The whole index reads only its own form of the
-file, as before.
+`indexer-node` with two more lines, `mode wallet` and the id of the
+index (`renderOwnedNodeFile`). Its start never takes a node over: a node
+that still runs from an earlier start of the same index is stopped with
+SIGTERM, then started again with the death signal. In a folder whose
+node file is another index's, of the whole index or of another wallet
+index, or that holds block files and no node file, the start touches no
+node, and returns that fact (`checkNodeFolder`) for its caller to ask
+or refuse. The whole index reads only its own form of the file, as
+before.
+
+**The id of the index.** The first start takes 16 random bytes of the
+system, and the index keeps them as 32 hex digits in its file
+`index-id`, written with the mode file (`Managed.IndexId`). The id
+survives what the device and the inode of the folder, its first name in
+the node file, did not: a copy of the folder (`cp -a`, `rsync`, a backup
+restored, a move to another drive) has another inode, and the system
+numbers some devices at each start, in the order in which it finds them
+(the partitions of NVMe drives, the volumes of LVM and of encrypted
+drives, btrfs, tmpfs, FUSE). Tried on regtest, a copy of the folder of
+an index and its node, started with no terminal and no option of wallet
+mode, stopped at the question of a node of another index before, and
+follows its node now. The id tells another index apart as the inode
+did, and the place of the folder does not count: a node folder given
+with `--node-data` outside the index is the index's when its node file
+names the id. Two copies of one index are one index: the lock of the
+node folder refuses the second while the first runs, and a copy that
+starts after the other has deleted blocks that it has not read stops,
+as a backup restored too late does ("The follower of wallet mode"). An
+index made before the file takes, at its next start, the name of its
+folder that its node file gives, and keeps it in `index-id`. The whole
+index names no index in its node file, and needs none: it never deletes
+a block, and takes again only a node that runs on the folder. Tried on
+regtest, a copy of its folder, started with no terminal, starts its
+node there and serves.
 
 **Pruning.** Once the node's `size_on_disk` passes the budget, the
 indexer asks `pruneblockchain` to the lowest of three heights
@@ -5873,8 +5911,8 @@ node's own 288 blocks above 8 GB. The indexer writes `offline first` in
 the mode file before it turns the network off, and clears it after it
 turns it on again, so that a start after a crash turns the network of a
 node of the user's on again (`turnOnIfOff` of `Calls`). The bytes read
-come from the reader of the blocks, a later step, through a function
-that `linkFacts` takes.
+are the sizes of the blocks that the follower has read, through a
+function that `linkFacts` takes (`Wallet.Follow.Chain`).
 
 **A node of the user's.** The indexer never starts, stops or configures
 it: its own setting decides (`kindOf` of `Kind`), from
@@ -5905,10 +5943,11 @@ Once the bytes are in memory, both modes read them with the same code:
 the scanner of the first build gives the ids and the places, and
 `outputKey` of `Kernel.ScanRecords` gives the address key of each script.
 
-The code is in four modules, a library that nothing in the program calls
-yet: `Node.Rest.Client` (HTTP), `Node.Rest` (the calls and the formats of
-their answers), `Wallet.Rest.Block` (a block and its spent outputs,
-checked) and `Wallet.Rest.Range` (the blocks from a height on, in order).
+The code is in four modules, which the follower of wallet mode and its
+routes call: `Node.Rest.Client` (HTTP), `Node.Rest` (the calls and the
+formats of their answers), `Wallet.Rest.Block` (a block and its spent
+outputs, checked) and `Wallet.Rest.Range` (the blocks from a height on,
+in order).
 
 **The calls.** The node serves REST on the port of its RPC, with no
 password, when it runs with `-rest=1`; with `-rest=0`, its default, every
@@ -7202,8 +7241,9 @@ before the first sync, then the question of `Managed.Choice` and of a
 download, then the room on the drive (`Managed.Room.walletShortOf`, or
 `walletIndexShortOf` beside a node of the user's, which needs the room of
 the wallet index only; that room counts the key sets of the tip layer at
-their widest, "The key sets on the drive"). Only then does the program write the file of the
-accounts and the mode file, and start the node. A start that a question,
+their widest, "The key sets on the drive"). Only then does the program
+write the file of the accounts, the id of the index and the mode file,
+and start the node. A start that a question,
 a refusal or the room stopped leaves no wallet index, and the folder
 still takes either mode. Rejected: the mode file at the yes of the first
 question, which a no to the question of the node would have left behind.
@@ -7333,28 +7373,26 @@ of the first index, which had its chain, followed the node 0.7 s after.
    regtest, against haskoin-store too, and are measured on mainnet and
    on testnet4 ("The cost of each question", "Against haskoin-store").
    This step is complete.
-9. **Wallet mode** ("Wallet mode"). Its first part is written: the locks
-   of the folders, which serve both modes ("One indexer on a folder"),
-   the mode file, the decisions of a start, and the text of the question
-   before the first sync. The driving of its node is written as a
-   library, and tried on regtest of both programs ("Driving the node"):
-   its arguments, its start in C with the death signal, its node file,
-   the rules of pruning and of the ceiling, and the kind of a node of the
-   user's. The follower of the node takes what it keeps as a record of
-   functions ("The mempool and the node"), so that wallet mode can
-   follow the node with the same code. The wallet index is written as a
-   library ("The wallet index"): the watched window, the tip layer, the
-   wallet store, its folds and its journal, checked against the whole
-   index on regtest of both programs. Its answers are written as a
-   library ("The answers of wallet mode"): the routes of the whole index,
-   given by a wallet index and its mempool, with the refusals and
-   `/health`. Its follower and its mempool are written as a library
-   ("The follower of wallet mode"), checked on regtest nodes of both
-   programs, and give their state to the routes. The program runs wallet
-   mode ("The program in wallet mode"), with the node that it runs or a
-   node of the user's, and was tried on regtest of both programs with
-   `hw`, and on testnet4. Not written yet: adding an account to an index,
-   a new first sync in place or in the background, and a run on mainnet.
+9. **Wallet mode** ("Wallet mode"). Written: the locks of the folders,
+   which serve both modes ("One indexer on a folder"), the mode file, the
+   decisions of a start, and the questions. The driving of its node,
+   tried on regtest of both programs ("Driving the node"): its arguments,
+   its start in C with the death signal, its node file and the id of the
+   index, the rules of pruning and of the ceiling, and the kind of a node
+   of the user's. The follower of the node takes what it keeps as a
+   record of functions ("The mempool and the node"), so that wallet mode
+   follows the node with the same code. The wallet index ("The wallet
+   index"): the watched window, the tip layer, the wallet store, its
+   folds and its journal, checked against the whole index on regtest of
+   both programs. Its answers ("The answers of wallet mode"): the routes
+   of the whole index, given by a wallet index and its mempool, with the
+   refusals and `/health`. Its follower and its mempool ("The follower of
+   wallet mode"), checked on regtest nodes of both programs. The program
+   runs wallet mode ("The program in wallet mode"), with the node that it
+   runs or a node of the user's, and was tried on regtest of both
+   programs with `hw`, and on testnet4. Not written yet: adding an account
+   to an index, a new first sync in place or in the background, and a run
+   on mainnet.
 
 ## Why these choices
 

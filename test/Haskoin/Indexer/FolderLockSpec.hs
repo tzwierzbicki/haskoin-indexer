@@ -14,10 +14,10 @@ import Haskoin.Indexer.FolderLock
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
 import Haskoin.Indexer.Managed.Node (NodeFile (..), Readiness (..), parseNodeFile, withManagedNode)
 import Haskoin.Indexer.OpenedFiles (closeOpenIn)
-import Haskoin.Indexer.Programs (Started (..), eventually, readUntil, runsNode, startIndexer, stopNodeIn, stopStarted, withProgram)
+import Haskoin.Indexer.Programs (Started (..), eventually, fakeNode, readUntil, runsNode, startIndexer, stopNodeIn, stopStarted, withProgram)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
-import System.Directory (canonicalizePath, createDirectory, doesFileExist, findExecutable, listDirectory)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, nullFileMode, ownerExecuteMode, ownerReadMode, setFileMode, unionFileModes)
@@ -222,6 +222,16 @@ programSpec = describe "a start of the program" $ do
       -- It stops at once: the folder has no block files
       _ <- waitForProcess start.process
       listDirectory (scratch </> "node") `shouldReturn` []
+  it "is refused, before it locks the folder of --node-data, when that folder holds the blocks of another network and none of its own" $
+    withProgram $ \program scratch -> do
+      let node = scratch </> "mainnet"
+      createDirectoryIfMissing True (node </> "blocks")
+      writeFile (node </> "blocks" </> "blk00000.dat") ""
+      fake <- canonicalizePath fakeNode
+      start <- startIndexer program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--node-data", node]
+      code <- waitForProcess start.process
+      (,,) code <$> readFile' start.errors <*> listDirectory node
+        `shouldReturn` (ExitFailure 1, "The folder " <> node <> " holds the blocks of a node of another network, in " <> node <> "/blocks, and none of btcreg. The indexer runs its node of btcreg in a folder of that network only: give it another folder with --node-data.\n", ["blocks"])
   it "is refused while another indexer runs on the folder of its index with a node of its own, and starts no node" $
     withRunning $ \running -> do
       second <- running.start "second" "index" []

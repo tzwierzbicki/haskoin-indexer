@@ -10,10 +10,12 @@
 -- ("Haskoin.Indexer.Managed.Node"), of Bitcoin Core or of Bitcoin Cash
 -- Node by the network. It first asks each @bitcoind@ that it finds what
 -- it is, and runs none of the other chain
--- ("Haskoin.Indexer.Managed.Program"). Before the first start of that
--- node, it asks the user when the machine shows that the user has a node
--- already ("Haskoin.Indexer.Managed.Choice"), finds or downloads the
--- program @bitcoind@, after a question before a download
+-- ("Haskoin.Indexer.Managed.Program"), and refuses a data folder that
+-- holds the node of another network
+-- ('Haskoin.Indexer.Managed.Node.otherNetworkBlocks'). Before the first
+-- start of that node, it asks the user when the machine shows that the
+-- user has a node already ("Haskoin.Indexer.Managed.Choice"), finds or
+-- downloads the program @bitcoind@, after a question before a download
 -- ("Haskoin.Indexer.Managed.Fetch"), and refuses a drive that is too
 -- small ("Haskoin.Indexer.Managed.Room"). 'prepareNode' does all that, in
 -- that order, and each mode then starts the node with its own arguments.
@@ -35,7 +37,7 @@ import Haskoin.Indexer.Managed.Answer (saysYes, saysYesOrNothing)
 import Haskoin.Indexer.Managed.Choice (Facts (..), FirstStart (..), Sign, cannotAsk, filesSign, firstStart, programSign, question, refusal)
 import Haskoin.Indexer.Managed.Confine (System (..))
 import Haskoin.Indexer.Managed.Fetch (askIdentity, cannotAskDownload, describeFetchFailure, downloadQuestion, downloadRefused, fetchBitcoind, findDownloaded, findGiven, findOnPath, noArchive, ownBitcoind)
-import Haskoin.Indexer.Managed.Node (NodeEvent (..), describeNodeEvent)
+import Haskoin.Indexer.Managed.Node (NodeEvent (..), describeNodeEvent, describeOtherNetwork, otherNetworkBlocks)
 import Haskoin.Indexer.Managed.Program (Bitcoind (..), Place (..), choose, describeBitcoind)
 import Haskoin.Indexer.Managed.Release (Archive (..), Download (..), archiveFor, downloadOf, megabytes)
 import Haskoin.Indexer.Managed.Room (Drives (..))
@@ -102,6 +104,8 @@ prepareNode options home index preparation = do
   (passed, chosen) <- either failWith pure (choose network given onPath downloaded)
   files <- filesOf network (home </> ".bitcoin")
   facts <- Facts <$> doesDirectoryExist folder <*> pure files <*> pure (programSign network =<< onPath) <*> hIsTerminalDevice stdin
+  -- Before the lock, which writes a file in the folder
+  mapM_ (failWith . describeOtherNetwork network folder) =<< otherNetworkBlocks network folder
   -- A folder that is there may hold the node of another indexer: locked
   -- before a question or a download. One that is not there is locked
   -- after the questions, which ask whether it is there, so that a start

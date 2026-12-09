@@ -28,13 +28,13 @@ import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Programs
 import Haskoin.Indexer.Wallet.TestKeys (testWpkhKey)
 import Network.HTTP.Client (HttpException, RequestBody (..), defaultManagerSettings, httpLbs, method, newManager, parseRequest, requestBody, responseBody)
-import System.Directory (canonicalizePath, doesPathExist)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesPathExist, listDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (readFile')
 import System.Posix.Files (setFileMode)
 import System.Posix.Signals (Signal, sigINT, sigTERM, signalProcess)
-import System.Process (ProcessHandle, getPid, waitForProcess)
+import System.Process (ProcessHandle, callProcess, getPid, waitForProcess)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -103,7 +103,7 @@ questionSpec = describe "before its first sync" $ do
       readFile' started.output `shouldReturn` unlines questionLines <> "Start the first sync with this account? [y/N] "
 
 refusalSpec :: Spec
-refusalSpec = describe "a start refused" $
+refusalSpec = describe "a start refused" $ do
   it "refuses an option of wallet mode without --wallet, in a folder of no index, with the code 1" $
     withProgram $ \program scratch -> do
       accounts <- accountsIn scratch
@@ -111,6 +111,17 @@ refusalSpec = describe "a start refused" $
       code <- waitForProcess started.process
       errors <- readFile' started.errors
       (code, errors) `shouldBe` (ExitFailure 1, "--descriptors is an option of wallet mode, which the first start of an index asks for with --wallet. Give --wallet with it, in a folder of its own, or start without it.\n")
+  it "refuses, before its question, a folder of --node-data that holds the blocks of another network and none of its own, and writes nothing there" $
+    withProgram $ \program scratch -> do
+      accounts <- accountsIn scratch
+      let node = scratch </> "mainnet"
+      createDirectoryIfMissing True (node </> "blocks")
+      writeFile (node </> "blocks" </> "blk00000.dat") ""
+      fake <- canonicalizePath fakeNode
+      started <- startIndexer program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--node-data", node, "--wallet", "--descriptors", accounts]
+      code <- waitForProcess started.process
+      (,,) code <$> readFile' started.errors <*> listDirectory node
+        `shouldReturn` (ExitFailure 1, "The folder " <> node <> " holds the blocks of a node of another network, in " <> node <> "/blocks, and none of btcreg. The indexer runs its node of btcreg in a folder of that network only: give it another folder with --node-data.\n", ["blocks"])
 
 runSpec :: Spec
 runSpec = describe "on the regtest node that it runs" $ do
@@ -152,6 +163,21 @@ runSpec = describe "on the regtest node that it runs" $ do
       later <- startWallet program scratch bitcoind "later" []
       -- 50 BTC: 5,000,000,000 sat
       (received later.port <* stopBy sigTERM later.process) `shouldReturn` Just (5000000000, 1)
+  -- A copy of the whole folder, as a restore from a backup or a move to
+  -- another drive makes: the same index, with the same node
+  it "answers the same balance from a copy of its folder, started with no terminal and no option of wallet mode" $
+    withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
+      accounts <- accountsIn scratch
+      first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
+      _ <- payFirstAddress first
+      eventually 60 ((== Just (5000000000, 1)) <$> received first.port)
+      _ <- stopBy sigTERM first.process
+      callProcess "cp" ["-a", scratch </> "index", scratch </> "copy"]
+      port <- freePort
+      copy <- startIndexer program (scratch </> "home") scratch "copy" ["--net", "btcreg", "--dir", scratch </> "copy", "--bitcoind", bitcoind, "--port", show port]
+      caughtUp copy.output
+      -- 50 BTC: 5,000,000,000 sat
+      (received port `finally` stopStarted copy) `shouldReturn` Just (5000000000, 1)
   it "stops on SIGINT right after the start of its node, with the code 0, and leaves no node" $
     withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
       accounts <- accountsIn scratch

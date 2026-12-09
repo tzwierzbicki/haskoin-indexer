@@ -346,6 +346,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   block once the indexer has read it, so that a whole node is not
   needed; a node given with `--node` may keep or prune its blocks. The
   first start asks before its first sync, and a later start opens the
-  same index with no option of wallet mode. A node loaded from a
+  same index with no option of wallet mode, also in a copy of its
+  folder, such as a backup that is restored. A node loaded from a
   snapshot of the unspent outputs is refused until it has validated its
   whole chain.

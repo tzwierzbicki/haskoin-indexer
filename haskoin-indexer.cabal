@@ -163,6 +163,7 @@ library
       Haskoin.Indexer.Managed.Command
       Haskoin.Indexer.Managed.Confine
       Haskoin.Indexer.Managed.Fetch
+      Haskoin.Indexer.Managed.IndexId
       Haskoin.Indexer.Managed.Node
       Haskoin.Indexer.Managed.Nodes
       Haskoin.Indexer.Managed.Program
@@ -433,6 +434,7 @@ test-suite spec
       Haskoin.Indexer.Managed.CommandSpec
       Haskoin.Indexer.Managed.ConfineSpec
       Haskoin.Indexer.Managed.FetchSpec
+      Haskoin.Indexer.Managed.IndexIdSpec
       Haskoin.Indexer.Managed.NodeSpec
       Haskoin.Indexer.Managed.NodesSpec
       Haskoin.Indexer.Managed.ProgramSpec

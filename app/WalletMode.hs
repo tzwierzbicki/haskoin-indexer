@@ -16,9 +16,10 @@
 -- indexer is chosen, downloaded or started, but after a node of the
 -- user's is read, since the question says whether the indexer prunes
 -- it. Only once every question is answered does it write
--- the file of the accounts ("Haskoin.Indexer.Wallet.Kept") and the mode
--- file, so that a start that stops at a question leaves no wallet index.
--- A later start reads both, and runs at once.
+-- the file of the accounts ("Haskoin.Indexer.Wallet.Kept"), the id of
+-- the index ("Haskoin.Indexer.Managed.IndexId") and the mode file, so
+-- that a start that stops at a question leaves no wallet index. A later
+-- start reads them, and runs at once.
 --
 -- __The node.__ The node that the indexer runs ("NodeStart") is pruned,
 -- confined, and stopped when the indexer ends, whatever the end
@@ -60,11 +61,11 @@ import GHC.Clock (getMonotonicTime)
 import GHC.Conc (getNumProcessors)
 import Haskoin.Indexer.Build.Drive (freeBytes)
 import Haskoin.Indexer.Exceptions (trySync)
-import Haskoin.Indexer.FolderLock (folderIdentity)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.Managed.Answer (saysYes)
 import Haskoin.Indexer.Managed.Choice (NodeChoice (..))
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
+import Haskoin.Indexer.Managed.IndexId (IndexId, keptIndexId, newIndexId, writeIndexId)
 import Haskoin.Indexer.Managed.Node (Cleared, OthersFolder (..), agreed, checkNodeFolder, describeOtherOwner, describeStartFailure, withWalletNode)
 import Haskoin.Indexer.Managed.Nodes (LinkedNode (..), withLinkedNode)
 import Haskoin.Indexer.Managed.Room (walletIndexShortOf, walletShortOf)
@@ -180,7 +181,7 @@ theirNode options logs index start accounts folder onSignal = do
       free <- freeBytes index
       mapM_ failWith (walletIndexShortOf network index free)
     LaterStart _ -> pure ()
-  mode <- settle network index start accounts
+  mode <- settle network index start accounts =<< indexIdFor index start
   follow options logs index mode accounts Linking {rpc, address, described, version, runBy = RunByUser} onSignal
 
 -- | What wallet mode does with a node of the user's at its first start,
@@ -204,10 +205,10 @@ usersNode rpc address folder = do
 ownNode :: Options -> Log -> FilePath -> FilePath -> WalletStart -> [Descriptor] -> (IO () -> IO ()) -> IO ()
 ownNode options logs home index start accounts onSignal = do
   let network = options.network
-  identity <- folderIdentity index
+  identity <- indexIdFor index start
   let first folder = checkNodeFolder identity network folder >>= nodeQuestion options logs start accounts
   (folder, program, cleared) <- prepareNode options home index Preparation {short = \folder -> walletShortOf network folder index, first}
-  mode <- settle network index start accounts
+  mode <- settle network index start accounts identity
   let settings ports = NodeSettings {binary = program, folder, network, ports}
   ran <- withLinkedNode readiness settings (withWalletNode (tellNode logs) cleared) $ \linked -> do
     let address = Rpc.rpcAddress linked.rpc
@@ -266,15 +267,24 @@ askWallet options logs question = do
     CannotAsk -> mapM_ (logLine logs) (lines question.text) >> failWith question.cannot
 
 -- | The mode file of the index. At the first start, it is written with
--- the file of the accounts before it, once every question is answered,
--- and before the node starts.
-settle :: Network -> FilePath -> WalletStart -> [Descriptor] -> IO ModeFile
-settle network index start accounts = case start of
+-- the file of the accounts and the id of the index before it, once every
+-- question is answered, and before the node starts.
+settle :: Network -> FilePath -> WalletStart -> [Descriptor] -> IndexId -> IO ModeFile
+settle network index start accounts identity = case start of
   LaterStart mode -> pure mode
   FirstStart width -> do
     let mode = newModeFile network width
     writeKept network index accounts
+    writeIndexId index identity
     mode <$ writeModeFile index mode
+
+-- | The id of the index ("Haskoin.Indexer.Managed.IndexId"): a new one
+-- at the first start, which 'settle' writes; the one that the folder
+-- keeps at a later start.
+indexIdFor :: FilePath -> WalletStart -> IO IndexId
+indexIdFor index = \case
+  FirstStart _ -> newIndexId
+  LaterStart _ -> keptIndexId index >>= either (\why -> failWith ("The folder " <> index <> " holds a wallet index, and " <> why <> ".")) pure
 
 -- | The RPC of the node, where it answers, which its REST shares, how the
 -- program names it, the version that the node gave at the start, and who

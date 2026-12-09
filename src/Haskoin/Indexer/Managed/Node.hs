@@ -59,6 +59,17 @@
 -- another program holds its folder or its port, or the program is not a
 -- @bitcoind@.
 --
+-- __One network in a folder.__ Bitcoin Core and Bitcoin Cash Node keep
+-- the blocks of mainnet in @blocks@ of the data folder, and those of a
+-- test network in a subfolder of its name. A node of another network
+-- given the folder of a node would add its subfolder there, read the
+-- @bitcoin.conf@ of that node, and get the node file of the indexer at
+-- the root, which notes one node only. So a start refuses a data folder
+-- that holds the blocks of another network and none of its own
+-- ('otherNetworkBlocks'), whoever made it, in both modes, before it
+-- writes there: such a folder is a mistake of @--node-data@ most often,
+-- and another folder costs nothing.
+--
 -- __The watch.__ When the node ends by itself later, the indexer says
 -- so, with the last line of the node's errors, and starts it again on
 -- the same ports after 5 seconds. A node that ends within a minute of
@@ -98,22 +109,26 @@
 -- starts its own; after a crash, that costs one start of the node.
 --
 -- __Whose folder.__ The node file of wallet mode has two more lines,
--- @mode wallet@ and @index@ with the identity of the index folder
--- ('Haskoin.Indexer.FolderLock.identityName'): the lock of the folder
--- refuses a second indexer only while the first runs, and a start of
--- wallet mode on the folder of a whole index, or of another wallet
--- index, would prune its blocks for good. So before it stops or starts
--- any node, the start needs a t'Cleared' folder: the node
--- file names this index, or there is no node file and no block file
+-- @mode wallet@ and @index@ with the id of the index, which a copy of
+-- the folder of the index keeps ("Haskoin.Indexer.Managed.IndexId"):
+-- the lock of the folder refuses a second indexer only while the first
+-- runs, and a start of wallet mode on the folder of a whole index, or of
+-- another wallet index, would prune its blocks for good. So before it
+-- stops or starts any node, the start needs a t'Cleared' folder: the
+-- node file names this index, or there is no node file and no block file
 -- ('checkNodeFolder'); otherwise the user has said yes to the question
 -- of a node of the user's ('agreed'). The whole index keeps its node file
 -- of three lines and its strict reader, which takes the file of wallet
 -- mode for one not written whole: it finds no node to take, and starts
--- its own, with @-prune=0@, which a node that has pruned refuses.
+-- its own, with @-prune=0@, which a node that has pruned refuses. It
+-- names no index: it never deletes a block, and takes again only a node
+-- that runs on the folder, so a copy of its folder starts as the folder
+-- did.
 --
 -- What is pure is apart and tested alone: the file @indexer-node@
 -- ('renderNodeFile', 'parseNodeFile', 'renderOwnedNodeFile',
--- 'parseOwnedNodeFile'), the owner of a node folder ('otherOwner') and
+-- 'parseOwnedNodeFile'), the owner of a node folder ('otherOwner'), the
+-- refusal of a folder of another network ('describeOtherNetwork') and
 -- the test of a process by its arguments ('runsOn').
 module Haskoin.Indexer.Managed.Node
   ( -- * The node
@@ -125,6 +140,8 @@ module Haskoin.Indexer.Managed.Node
     Readiness (..),
     withManagedNode,
     nodePorts,
+    otherNetworkBlocks,
+    describeOtherNetwork,
 
     -- * The node of wallet mode
     withWalletNode,
@@ -153,22 +170,23 @@ import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, threadDelay,
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (IOException, bracket, displayException, finally, mask_, onException, try, uninterruptibleMask_)
-import Control.Monad (unless, when)
+import Control.Monad (filterM, unless, when)
 import Data.ByteString.Char8 qualified as C
+import Data.List (sort)
 import Data.Maybe (isJust, listToMaybe)
 import Data.Void (Void)
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Indexer.Build.Drive (writeDurably)
 import Haskoin.Indexer.Exceptions (trySync)
-import Haskoin.Indexer.FolderLock (FolderIdentity, identityName, readIdentityName)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..), nodeArguments, walletArguments)
 import Haskoin.Indexer.Managed.Confine (System (..), confinementFor, describeSystem, probeSystem)
+import Haskoin.Indexer.Managed.IndexId (IndexId, indexIdText, parseIndexId)
 import Haskoin.Indexer.Managed.Spawn (Child (..), Program (..), startChild)
 import Haskoin.Indexer.Node.BlocksFolder (hasBlockFiles)
 import Haskoin.Indexer.Options (blocksPath)
-import Haskoin.Network.Data (Network)
+import Haskoin.Network.Data (Network (..))
 import Network.Socket (Family (..), SockAddr (..), SocketOption (..), SocketType (..), bind, close, defaultProtocol, setSocketOption, socket, socketPort, tupleToHostAddress)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, listDirectory)
 import System.FilePath ((</>))
 import System.IO (readFile')
 import System.Posix.Signals (sigTERM, signalProcess)
@@ -219,19 +237,18 @@ data Owner
   = -- | the whole index: no death signal, a node file of three lines, and
     -- a node left from before taken again
     WholeIndex
-  | -- | a wallet index, by the identity of its index folder: the death
-    -- signal, two more lines in the node file, and a node left from
-    -- before stopped
-    WalletIndex !FolderIdentity
+  | -- | a wallet index, by its id: the death signal, two more lines in
+    -- the node file, and a node left from before stopped
+    WalletIndex !IndexId
   deriving (Eq, Show)
 
 -- | The lines of the file @indexer-node@ of a node of an owner: those of
 -- 'renderNodeFile', then, in wallet mode, @mode wallet@ and @index@ with
--- the identity of the index folder.
+-- the id of the index.
 renderOwnedNodeFile :: Owner -> NodeFile -> String
 renderOwnedNodeFile owner file = renderNodeFile file <> case owner of
   WholeIndex -> ""
-  WalletIndex index -> unlines ["mode wallet", "index " <> identityName index]
+  WalletIndex index -> unlines ["mode wallet", "index " <> indexIdText index]
 
 -- | What a file @indexer-node@ of either mode says, or 'Nothing' for one
 -- that the indexer did not write whole.
@@ -241,26 +258,26 @@ parseOwnedNodeFile text = case splitAt 3 (lines text) of
   (noted, [mode, index])
     | ["mode", "wallet"] <- words mode,
       ["index", name] <- words index ->
-        (,) <$> (WalletIndex <$> readIdentityName name) <*> parseNodeFile (unlines noted)
+        (,) <$> (WalletIndex <$> parseIndexId name) <*> parseNodeFile (unlines noted)
   _ -> Nothing
 
 -- | Who else's files a node folder holds, for a start of wallet mode.
 data OtherOwner
   = -- | the node of a whole index: its node file
     AWholeIndex
-  | -- | the node of another wallet index: its node file names that
-    -- index folder
-    AWalletIndex !FolderIdentity
+  | -- | the node of another wallet index: its node file names the id of
+    -- that index
+    AWalletIndex !IndexId
   | -- | block files and no node file, or a node file that the indexer
     -- did not write whole: a node of the user's, most often
     Unknown
   deriving (Eq, Show)
 
--- | Whose a node folder is, for a start of the wallet index of this
--- identity, from its node file, if any, and whether it holds block
--- files: 'Nothing' when this index may use it, its node file naming this
--- index, or a new folder with neither.
-otherOwner :: FolderIdentity -> Maybe String -> Bool -> Maybe OtherOwner
+-- | Whose a node folder is, for a start of the wallet index of this id,
+-- from its node file, if any, and whether it holds block files:
+-- 'Nothing' when this index may use it, its node file naming this index,
+-- or a new folder with neither.
+otherOwner :: IndexId -> Maybe String -> Bool -> Maybe OtherOwner
 otherOwner index noted blocks = case parseOwnedNodeFile <$> noted of
   Just (Just (WalletIndex other, _))
     | other == index -> Nothing
@@ -270,27 +287,25 @@ otherOwner index noted blocks = case parseOwnedNodeFile <$> noted of
   Nothing -> if blocks then Just Unknown else Nothing
 
 -- | A node folder that a start of wallet mode may use, for the index of
--- this identity: the only way to 'withWalletNode'. Made by
--- 'checkNodeFolder' or by 'agreed', so that no node is stopped, started
--- or pruned on a folder that holds another's blocks before the user has
--- said yes.
+-- this id: the only way to 'withWalletNode'. Made by 'checkNodeFolder'
+-- or by 'agreed', so that no node is stopped, started or pruned on a
+-- folder that holds another's blocks before the user has said yes.
 data Cleared = Cleared
-  { index :: !FolderIdentity,
+  { index :: !IndexId,
     folder :: !FilePath
   }
 
 -- | A node folder that holds another's files: see 'OtherOwner'.
 data OthersFolder = OthersFolder
-  { index :: !FolderIdentity,
+  { index :: !IndexId,
     folder :: !FilePath,
     owner :: !OtherOwner
   }
   deriving (Eq, Show)
 
--- | Whether a start of the wallet index of this identity may use a node
--- folder of a network: see 'otherOwner'. Reads the folder, and changes
--- nothing.
-checkNodeFolder :: FolderIdentity -> Network -> FilePath -> IO (Either OthersFolder Cleared)
+-- | Whether a start of the wallet index of this id may use a node folder
+-- of a network: see 'otherOwner'. Reads the folder, and changes nothing.
+checkNodeFolder :: IndexId -> Network -> FilePath -> IO (Either OthersFolder Cleared)
 checkNodeFolder index network folder = do
   noted <- either (\(_ :: IOException) -> Nothing) Just <$> try (readFile' (nodeFilePath folder))
   blocks <- hasBlockFiles (blocksPath network folder)
@@ -309,8 +324,31 @@ agreed others = Cleared {index = others.index, folder = others.folder}
 describeOtherOwner :: OtherOwner -> String
 describeOtherOwner = \case
   AWholeIndex -> "the node of a whole index of haskoin-indexer"
-  AWalletIndex other -> "the node of another wallet index of haskoin-indexer, whose folder has the identity " <> identityName other
+  AWalletIndex other -> "the node of another wallet index of haskoin-indexer, whose file index-id holds " <> indexIdText other
   Unknown -> "the blocks of a node that haskoin-indexer did not start"
+
+-- | The folder of the blocks of another network that a data folder
+-- holds, when it holds none of this network: see the head of the module.
+-- The blocks of mainnet are in @blocks@, and those of a test network in
+-- @blocks@ of a subfolder; a folder that is not there, or that cannot be
+-- read, holds none.
+otherNetworkBlocks :: Network -> FilePath -> IO (Maybe FilePath)
+otherNetworkBlocks network folder = do
+  own <- holds (blocksPath network folder)
+  if own
+    then pure Nothing
+    else do
+      names <- either (\(_ :: IOException) -> []) sort <$> try (listDirectory folder)
+      let others = (folder </> "blocks") : [folder </> name </> "blocks" | name <- names]
+      listToMaybe <$> filterM holds (filter (/= blocksPath network folder) others)
+  where
+    holds blocks = either (\(_ :: IOException) -> False) id <$> try (hasBlockFiles blocks)
+
+-- | Why a start refuses a data folder of the node of a network, given the
+-- folder of the blocks of another network that it holds.
+describeOtherNetwork :: Network -> FilePath -> FilePath -> String
+describeOtherNetwork network folder blocks =
+  "The folder " <> folder <> " holds the blocks of a node of another network, in " <> blocks <> ", and none of " <> network.name <> ". The indexer runs its node of " <> network.name <> " in a folder of that network only: give it another folder with --node-data."
 
 -- | The node of the indexer.
 data ManagedNode = ManagedNode

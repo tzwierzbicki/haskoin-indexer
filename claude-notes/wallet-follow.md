@@ -72,6 +72,10 @@ follower of wallet mode".
 - After a failure that may mend, such as a stopped node, the follower
   pauses 60 s (`retrySeconds`): a trial that stops and starts the node
   sees the next block up to a minute later (48 to 53 s on regtest).
+- A node with less chain work is behind only below the last fold
+  (`Course.isBehind`): above it the follower undoes the blocks as a
+  reorganisation. A copy of a regtest index without its node folder
+  gets a new chain, and drops its unfolded blocks: balance 0, no wait.
 
 ## Traps
 

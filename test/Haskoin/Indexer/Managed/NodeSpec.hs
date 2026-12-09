@@ -21,8 +21,8 @@ import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
 import Haskoin.Indexer.Programs (eventually, lifeOnly, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
-import Haskoin.Network.Constants (btcRegTest)
-import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable)
+import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable)
 import System.FilePath ((</>))
 import System.Posix.Signals (sigKILL, signalProcess)
 import Test.Hspec
@@ -30,6 +30,7 @@ import Test.Hspec
 spec :: Spec
 spec = do
   fileSpec
+  folderSpec
   linesSpec
   runSpec
   bitcoindSpec
@@ -50,6 +51,32 @@ fileSpec = describe "the note of the node of the indexer" $ do
     runsOn "/data/node" "bitcoind\0-datadir=/data/node2\0-prune=0\0" `shouldBe` False
   it "does not name another program that got the number of the process" $
     runsOn "/data/node" "vim\0/data/node/bitcoin.conf\0" `shouldBe` False
+
+folderSpec :: Spec
+folderSpec = describe "the data folder of the node of a network" $ do
+  it "holds the node of another network when it holds the blocks of mainnet and none of regtest" $
+    withBlocksIn ["blocks"] $ \folder ->
+      otherNetworkBlocks btcRegTest folder `shouldReturn` Just (folder </> "blocks")
+  it "holds the node of another network when it holds the blocks of testnet4 and none of mainnet" $
+    withBlocksIn ["testnet4/blocks"] $ \folder ->
+      otherNetworkBlocks btc folder `shouldReturn` Just (folder </> "testnet4" </> "blocks")
+  it "holds no node of another network when it holds the blocks of its network too" $
+    withBlocksIn ["blocks", "regtest/blocks"] $ \folder ->
+      otherNetworkBlocks btcRegTest folder `shouldReturn` Nothing
+  it "holds no node of another network when it is not there" $
+    withFolderOf [] $ \scratch ->
+      otherNetworkBlocks btcRegTest (scratch </> "node") `shouldReturn` Nothing
+  it "is refused with the network and the blocks of the other" $
+    describeOtherNetwork btcTest4 "/data/node" "/data/node/blocks"
+      `shouldBe` "The folder /data/node holds the blocks of a node of another network, in /data/node/blocks, and none of btctest4. The indexer runs its node of btctest4 in a folder of that network only: give it another folder with --node-data."
+
+-- | Runs a case on a data folder with an empty block file in each of
+-- these folders of blocks.
+withBlocksIn :: [FilePath] -> (FilePath -> IO ()) -> IO ()
+withBlocksIn folders check = withFolderOf [] $ \scratch -> do
+  let node = scratch </> "node"
+  mapM_ (\blocks -> createDirectoryIfMissing True (node </> blocks) >> writeFile (node </> blocks </> "blk00000.dat") "") folders
+  check node
 
 linesSpec :: Spec
 linesSpec = describe "what the indexer says of its node" $ do

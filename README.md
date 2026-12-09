@@ -473,12 +473,15 @@ transactions and not blocks: the first blocks are almost empty.
 The node keeps its files in the folder `node` of the index:
 `~/.haskoin-indexer/NAME/node`, or `DIR/node` with `--dir DIR`.
 `--node-data DIR` gives another folder, such as one on a larger drive.
-The folder is a data folder of Bitcoin Core or of Bitcoin Cash Node,
-with three files of the indexer:
+A folder that holds the blocks of a node of another network, and none
+of the network of `--net`, is refused: the node would read the
+`bitcoin.conf` of the other node, and the indexer notes one node only
+in a folder. The folder is a data folder of Bitcoin Core or of Bitcoin
+Cash Node, with three files of the indexer:
 
 | File | What it holds |
 |---|---|
-| `indexer-node` | The process of the node and its two ports, in three lines: `pid 4242`, `rpc 40797`, `sequence 47611`. The third is the port of the notifications, with that name on both chains |
+| `indexer-node` | The process of the node and its two ports, in three lines: `pid 4242`, `rpc 40797`, `sequence 47611`. The third is the port of the notifications, with that name on both chains. In wallet mode, two more lines: `mode wallet`, and `index` with the id of the index ("What the folder of a wallet index holds") |
 | `indexer-bitcoind.err` | What the node wrote on its standard error at its last start: why it did not start |
 | `indexer-lock` | Nothing: the indexer that runs the node holds a lock on it, so that a second indexer does not take the node ("One indexer on a folder") |
 | `debug.log`, or `testnet4/debug.log`, `regtest/debug.log` | The log of the node |
@@ -1365,6 +1368,7 @@ of every account, in another folder, reads the whole chain again.
 |---|---|
 | `wallet` | The mode of the folder: the network, the width of the fingerprints, the files in use |
 | `descriptors` | The accounts, one descriptor a line with its checksum, readable by its owner only |
+| `index-id` | The id of the index: 32 hex digits, chosen at random at the first start. The node file of its node names it |
 | `wallet-N` | The wallet index: the history of the accounts, the addresses that it watches, and the fingerprints of every address that the chain has paid |
 | `node` | The files of the node that the indexer runs, unless `--node-data` gives another folder |
 
@@ -1375,6 +1379,13 @@ transactions took 71 MB, and one of 400 addresses with 103,451
 transactions 127 MB. Most of it is the set of fingerprints of the
 addresses that the chain has paid: a fingerprint takes about 35 bits on
 mainnet of Bitcoin, where the chain has paid 1.57 billion addresses.
+
+A copy of the folder, such as a backup that is restored or a move to
+another drive, is the same index: its node, in the folder `node` or in
+the folder of `--node-data`, notes the id of `index-id`, so the copy
+runs that node with no question. Two copies cannot run one node at once:
+the second is refused while the first runs. A copy without its folder
+`node` runs a new node, which downloads the chain again.
 
 ### The node of wallet mode
 
@@ -1655,6 +1666,7 @@ It prints these on its standard error, and ends with the exit code 1:
 | `The indexer cannot run PATH: WHY.` | The program `bitcoind` cannot be started |
 | `The indexer cannot run PATH: it cannot be confined: STEP failed (WHY). To run a node yourself instead, give its folder with --node.` | The system has Landlock, and refuses a step of the confinement of the node: "What the node may reach". STEP is a call of the system, such as `landlock_restrict_self`, or `the rule of PATH` |
 | `The indexer cannot use the folder DIR for its node: WHY.` | The data folder of the node cannot be made |
+| `The folder DIR holds the blocks of a node of another network, in BLOCKS, and none of NET. The indexer runs its node of NET in a folder of that network only: give it another folder with --node-data.` | The data folder of the node that the indexer runs, as `--node-data` gives it most often, is the folder of a node of another network: "Its files" |
 | `The node refuses every call of the indexer: its release of Bitcoin Cash Node is past its date of expiry, and the indexer cannot build its index without it. Give the indexer the bitcoind of a newer release with --bitcoind PATH, or update the indexer, whose newer releases download a newer Bitcoin Cash Node.` | The node of the indexer is past its date of expiry at a first start, before it has the chain; the indexer stops it first |
 | `The node ended as it started, and said: LINE` | The node of the indexer ended before its RPC answered; LINE is the last that it wrote, such as `Error: Cannot obtain a lock on directory DIR. Bitcoin Core is probably already running.` |
 | `The build stopped: WHY.` | The first build failed; WHY says how |
