@@ -217,6 +217,7 @@ library
       Haskoin.Indexer.Wallet.Index
       Haskoin.Indexer.Wallet.Input
       Haskoin.Indexer.Wallet.Journal
+      Haskoin.Indexer.Wallet.Kept
       Haskoin.Indexer.Wallet.KeyTable
       Haskoin.Indexer.Wallet.Mode.File
       Haskoin.Indexer.Wallet.Mode.Folder
@@ -240,6 +241,7 @@ library
       Haskoin.Indexer.Wallet.Tip.KeySets
       Haskoin.Indexer.Wallet.View
       Haskoin.Indexer.Wallet.Web.Answers
+      Haskoin.Indexer.Wallet.Web.Handed
       Haskoin.Indexer.Wallet.Web.Published
       Haskoin.Indexer.Wallet.Web.Refusals
       Haskoin.Indexer.Wallet.Window
@@ -309,7 +311,12 @@ library
 executable haskoin-indexer
   main-is: Main.hs
   other-modules:
+      Lines
+      NodeStart
       Progress
+      Serve
+      WalletMode
+      WholeIndex
       Paths_haskoin_indexer
   hs-source-dirs:
       app
@@ -499,6 +506,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.Followed
       Haskoin.Indexer.Wallet.IndexSpec
       Haskoin.Indexer.Wallet.InputSpec
+      Haskoin.Indexer.Wallet.KeptSpec
       Haskoin.Indexer.Wallet.KeyTableSpec
       Haskoin.Indexer.Wallet.MadeChain
       Haskoin.Indexer.Wallet.Mode.FileSpec
@@ -521,6 +529,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.WalletRun
       Haskoin.Indexer.Wallet.WebSpec
       Haskoin.Indexer.Wallet.WindowSpec
+      Haskoin.Indexer.WalletModeSpec
       Haskoin.Indexer.Web.AddressTextSpec
       Haskoin.Indexer.Web.CompressSpec
       Haskoin.Indexer.Web.GateSpec

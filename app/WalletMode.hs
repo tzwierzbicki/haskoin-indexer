@@ -1,0 +1,393 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+
+-- | Wallet mode: the program follows the accounts of one wallet only, on
+-- a node that it prunes as it reads, or on a node that the user runs,
+-- and answers the routes that hw asks about them
+-- ("Haskoin.Indexer.Wallet.Follow").
+--
+-- __The start.__ "Haskoin.Indexer.Wallet.Mode.Start" has decided the mode
+-- from the folder of the index, after its lock. The first start then
+-- reads the accounts of @--descriptors@ ("Haskoin.Indexer.Wallet.Input"),
+-- tests that the folder makes hard links, finds out what the node is,
+-- and asks the question before the first sync
+-- ("Haskoin.Indexer.Wallet.Mode.Question"): before the node of the
+-- indexer is chosen, downloaded or started, but after a node of the
+-- user's is read, since the question says whether the indexer prunes
+-- it. Only once every question is answered does it write
+-- the file of the accounts ("Haskoin.Indexer.Wallet.Kept") and the mode
+-- file, so that a start that stops at a question leaves no wallet index.
+-- A later start reads both, and runs at once.
+--
+-- __The node.__ The node that the indexer runs ("NodeStart") is pruned,
+-- confined, and stopped when the indexer ends, whatever the end
+-- ("Haskoin.Indexer.Managed.Node.withWalletNode"). Its folder may hold
+-- the blocks of another, as the node of a whole index: the question then
+-- says that wallet mode deletes them. A node of the user's
+-- (@--node@) must answer REST, and prune by hand or keep its blocks
+-- ("Haskoin.Indexer.Wallet.Node.Kind"); the first start refuses any other
+-- before its question. Every start refuses a node of the user's that
+-- was loaded from a snapshot and still validates the chain below it.
+--
+-- __Cores.__ The wallet index derives the addresses of its first window,
+-- reads blocks and answers on @--cores@ capabilities, 4 by default,
+-- from its open on: wallet mode builds nothing on every core.
+--
+-- __Stopping.__ As for the whole index ("Serve"), the server stops
+-- first; then the follower, told to stop, ends where it is and turns the
+-- network of the node on again if it turned it off; then its files are
+-- closed, after the last answer; and the node stops last. A failure of
+-- the follower that lasts closes the server, and the program ends with
+-- the code 1, its node stopped.
+module WalletMode
+  ( WalletStart (..),
+    runWalletMode,
+  )
+where
+
+import Control.Concurrent (setNumCapabilities, threadDelay)
+import Control.Concurrent.Async (waitCatch, withAsync)
+import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
+import Control.Exception (bracket, finally)
+import Control.Monad (forM_, unless, void, when)
+import Data.List (isPrefixOf)
+import Data.Maybe (isJust)
+import Data.Text qualified as Text
+import Data.Version (showVersion)
+import Data.Word (Word64)
+import GHC.Clock (getMonotonicTime)
+import GHC.Conc (getNumProcessors)
+import Haskoin.Indexer.Build.Drive (freeBytes)
+import Haskoin.Indexer.Exceptions (trySync)
+import Haskoin.Indexer.FolderLock (folderIdentity)
+import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
+import Haskoin.Indexer.Managed.Answer (saysYes)
+import Haskoin.Indexer.Managed.Choice (NodeChoice (..))
+import Haskoin.Indexer.Managed.Command (NodeSettings (..))
+import Haskoin.Indexer.Managed.Node (Cleared, OthersFolder (..), agreed, checkNodeFolder, describeOtherOwner, describeStartFailure, withWalletNode)
+import Haskoin.Indexer.Managed.Nodes (LinkedNode (..), withLinkedNode)
+import Haskoin.Indexer.Managed.Room (walletIndexShortOf, walletShortOf)
+import Haskoin.Indexer.Managed.Sync (readiness)
+import Haskoin.Indexer.Networks (NetworkFacts (..), WalletNode (..), factsOf)
+import Haskoin.Indexer.Node.Rest (chainInfo, restIsOff)
+import Haskoin.Indexer.Node.Rest.Client (closeConnection, defaultSettings, describeFailure, newConnection)
+import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), describeRpcAddress, describeRpcFailure, newRpc)
+import Haskoin.Indexer.Node.Rpc qualified as Rpc
+import Haskoin.Indexer.Node.Version (NodeVersion)
+import Haskoin.Indexer.Options (Options (..), blocksPath, cookiePath, descriptorsSource, rpcAddressOf, serverCoresOn)
+import Haskoin.Indexer.Follow.Node (RunBy (..), newNode)
+import Haskoin.Indexer.Wallet.Descriptor (Descriptor, accountLabel)
+import Haskoin.Indexer.Wallet.Descriptor.Refusal (inputRefusalText)
+import Haskoin.Indexer.Wallet.Follow (Ended (..), Follower (..), NodeAccess (..), closeFollower, followSettings, followWallet, followerSource, shareWallet)
+import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), caughtUpLine, describeStage, readingLine)
+import Haskoin.Indexer.Wallet.Index (newestHeight, openWallet, peekReaders, quietHooks, walletSettings)
+import Haskoin.Indexer.Wallet.Index qualified as Index
+import Haskoin.Indexer.Wallet.Input (inputAccounts, readSource)
+import Haskoin.Indexer.Wallet.Kept (chainSettings, describeGiven, givenAgain, readKept, writeKept)
+import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Width, generationFolder, newModeFile, seenWidth)
+import Haskoin.Indexer.Wallet.Mode.Folder (hardLinksWork, newModeWriter, writeModeFile)
+import Haskoin.Indexer.Wallet.Mode.Question
+import Haskoin.Indexer.Wallet.Mode.Question qualified as Question
+import Haskoin.Indexer.Wallet.Mode.Start (Refusal (..), describeRefusal, walletHost)
+import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, nodeBlocks)
+import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks (..), NodeKind (..), Validation (..), describeKindRefusal, kindOf)
+import Haskoin.Indexer.Wallet.Rest.Range qualified as Range
+import Haskoin.Indexer.Wallet.Web.Published (Serving (..))
+import Haskoin.Indexer.Web.Answers (nodeAnswers)
+import Haskoin.Indexer.Web.Application (application)
+import Haskoin.Indexer.Web.Compress (compressed)
+import Haskoin.Indexer.Web.Gate (newGate, turnsOn)
+import Haskoin.Indexer.Web.Health (HealthLimits (..), beforeFollowing)
+import Haskoin.Indexer.Web.Limits (defaultLimits)
+import Haskoin.Network.Data (Network (..))
+import Lines (Log, ask, failWith, logLine, say, warn)
+import NodeStart (Preparation (..), prepareNode, startVersion, tellNode)
+import Paths_haskoin_indexer qualified as Paths
+import Serve (Listen (..), Work (..), serveBeside)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory)
+import System.Exit (exitFailure)
+import System.FilePath ((</>))
+import System.IO (hIsTerminalDevice, stdin)
+import System.Posix.Files (fileSize, getFileStatus, setFileCreationMask, setFileMode)
+
+-- | How a start of wallet mode begins.
+data WalletStart
+  = -- | the first start, with the width of the fingerprints of the new
+    -- index
+    FirstStart !Width
+  | -- | a later start, with the mode file of the index
+    LaterStart !ModeFile
+
+-- | Runs wallet mode beside the node of the choice, given the home
+-- folder, the folder of the index and what sets the action of a signal.
+-- Returns when a signal stopped the server.
+runWalletMode :: Options -> Log -> FilePath -> FilePath -> NodeChoice -> WalletStart -> (IO () -> IO ()) -> IO ()
+runWalletMode options logs home index choice start onSignal = do
+  -- The files of the index give every address of the wallet: they are
+  -- its owner's alone, as hw keeps ~/.hw
+  _ <- setFileCreationMask 0o077
+  setFileMode index 0o700
+  accounts <- accountsOf options index start
+  case choice of
+    TheirNode folder -> theirNode options logs index start accounts folder onSignal
+    OwnNode -> ownNode options logs home index start accounts onSignal
+
+-- | The accounts that the index follows: at the first start, those of
+-- @--descriptors@, after the test of hard links; at a later start, those
+-- that the index keeps, which @--descriptors@ may only give again.
+accountsOf :: Options -> FilePath -> WalletStart -> IO [Descriptor]
+accountsOf options index = \case
+  FirstStart _ -> do
+    -- The start refuses a first start without the option
+    given <- maybe (pure []) (readGiven options.network) options.descriptors
+    hardLinksWork index >>= either (failWith . describeRefusal index . NoHardLinks) pure
+    pure given
+  LaterStart _ -> do
+    kept <- readKept options.network index >>= either (\why -> failWith ("The folder " <> index <> " holds a wallet index, and " <> why)) pure
+    forM_ options.descriptors $ \path -> do
+      again <- readGiven options.network path
+      either failWith say (describeGiven (givenAgain kept again))
+    pure kept
+
+-- | The accounts of the file of @--descriptors@, or of the standard
+-- input; or the program ends with a line for each refusal.
+readGiven :: Network -> FilePath -> IO [Descriptor]
+readGiven network path = do
+  read' <- readSource (descriptorsSource path)
+  case either (Left . pure) (inputAccounts network) read' of
+    Right accounts -> pure accounts
+    Left refusals -> mapM_ (warn . Text.unpack . inputRefusalText) refusals >> exitFailure
+
+-- | Wallet mode beside a node that the user runs: see the head of the
+-- module.
+theirNode :: Options -> Log -> FilePath -> WalletStart -> [Descriptor] -> FilePath -> (IO () -> IO ()) -> IO ()
+theirNode options logs index start accounts folder onSignal = do
+  let network = options.network
+  address <- either failWith pure (rpcAddressOf options)
+  rpc <- newRpc address (cookiePath network folder)
+  let described = describeRpcAddress address
+  version <- startVersion network described rpc
+  -- At every start: a node loaded from a snapshot lacks the blocks below it
+  chainValidation rpc >>= \case
+    Left failure -> failWith (describeRpcFailure address failure)
+    Right NotValidated -> failWith (describeKindRefusal InBackground)
+    Right Validated -> pure ()
+  case start of
+    FirstStart _ -> do
+      (node, size) <- usersNode rpc address folder
+      askWallet options logs (firstSync QuestionFacts {accounts = labels accounts, node, chain = max size (factsOf network).walletNode.chain})
+      free <- freeBytes index
+      mapM_ failWith (walletIndexShortOf network index free)
+    LaterStart _ -> pure ()
+  mode <- settle network index start accounts
+  follow options logs index mode accounts Linking {rpc, address, described, version, runBy = RunByUser} onSignal
+
+-- | What wallet mode does with a node of the user's at its first start,
+-- for the question, with the bytes of its blocks; or the program ends
+-- with the refusal of the node.
+usersNode :: Rpc -> RpcAddress -> FilePath -> IO (Node, Word64)
+usersNode rpc address folder = do
+  blocks <- nodeBlocks rpc >>= either (failWith . describeRpcFailure address) pure
+  rest <-
+    bracket (newConnection defaultSettings address.host address.port) closeConnection chainInfo >>= \case
+      Right _ -> pure True
+      Left failure
+        | restIsOff failure -> pure False
+        | otherwise -> failWith ("The node's REST does not answer: " <> describeFailure failure)
+  kind <- either (failWith . describeKindRefusal) pure (kindOf Nothing rest blocks)
+  pure $ case kind of
+    PrunesByHand -> (PrunedNode folder blocks.size, blocks.size)
+    KeepsBlocks -> (uncurry KeptNode (keptMinutes blocks.size), blocks.size)
+
+-- | Wallet mode beside the node that it runs: see the head of the module.
+ownNode :: Options -> Log -> FilePath -> FilePath -> WalletStart -> [Descriptor] -> (IO () -> IO ()) -> IO ()
+ownNode options logs home index start accounts onSignal = do
+  let network = options.network
+  identity <- folderIdentity index
+  let first folder = checkNodeFolder identity network folder >>= nodeQuestion options logs start accounts
+  (folder, program, cleared) <- prepareNode options home index Preparation {short = \folder -> walletShortOf network folder index, first}
+  mode <- settle network index start accounts
+  let settings ports = NodeSettings {binary = program, folder, network, ports}
+  ran <- withLinkedNode readiness settings (withWalletNode (tellNode logs) cleared) $ \linked -> do
+    let address = Rpc.rpcAddress linked.rpc
+        described = describeRpcAddress address
+    version <- startVersion network described linked.rpc
+    follow options logs index mode accounts Linking {rpc = linked.rpc, address, described, version, runBy = RunByIndexer} onSignal
+  either (failWith . describeStartFailure) pure ran
+
+-- | The question of a start with the node that the indexer runs, given
+-- what its folder holds: at the first start, the question before the
+-- first sync; at a later start, a question only for a folder that holds
+-- the blocks of another. The folder that the node may then use.
+nodeQuestion :: Options -> Log -> WalletStart -> [Descriptor] -> Either OthersFolder Cleared -> IO Cleared
+nodeQuestion options logs start accounts checked = case (start, checked) of
+  (FirstStart _, Right cleared) -> cleared <$ askWallet options logs (firstSync (facts IndexersNode))
+  (FirstStart _, Left others) -> do
+    size <- blocksBytes others.folder
+    agreed others <$ askWallet options logs (firstSync (facts (Question.OthersFolder others.folder (describeOtherOwner others.owner) size)))
+  (LaterStart _, Right cleared) -> pure cleared
+  (LaterStart _, Left others) -> do
+    size <- blocksBytes others.folder
+    agreed others <$ askWallet options logs (nodeFolder others.folder (describeOtherOwner others.owner) size)
+  where
+    facts node = QuestionFacts {accounts = labels accounts, node, chain = (factsOf options.network).walletNode.chain}
+    blocksBytes folder = filesBytes (blocksPath options.network folder)
+
+-- | A question of wallet mode: what it says, with the line that waits,
+-- then without it, and the lines of a no, of no terminal, and of a yes
+-- of @--yes@.
+data Question = Question
+  { asked :: !String,
+    text :: !String,
+    no :: !String,
+    cannot :: !String,
+    agreedLine :: !String
+  }
+
+-- | The question before the first sync.
+firstSync :: QuestionFacts -> Question
+firstSync facts = Question (firstSyncQuestion facts) (firstSyncText facts) noFirstSync cannotAskFirstSync agreedFirstSync
+
+-- | The question of a node folder that holds the blocks of another.
+nodeFolder :: FilePath -> String -> Word64 -> Question
+nodeFolder folder owner size = Question (nodeFolderQuestion folder owner size) (nodeFolderText folder owner size) noNodeFolder cannotAskNodeFolder agreedNodeFolder
+
+-- | Asks a question of wallet mode on the terminal, and ends the program
+-- on any answer but a yes. With @--yes@, or without a terminal, the log
+-- keeps the text of the question, then the yes, or the program ends and
+-- names the option.
+askWallet :: Options -> Log -> Question -> IO ()
+askWallet options logs question = do
+  terminal <- hIsTerminalDevice stdin
+  case asking terminal options.yes of
+    Ask -> ask question.asked >>= \answer -> unless (saysYes answer) (failWith question.no)
+    Agreed -> mapM_ (logLine logs) (lines question.text <> [question.agreedLine])
+    CannotAsk -> mapM_ (logLine logs) (lines question.text) >> failWith question.cannot
+
+-- | The mode file of the index. At the first start, it is written with
+-- the file of the accounts before it, once every question is answered,
+-- and before the node starts.
+settle :: Network -> FilePath -> WalletStart -> [Descriptor] -> IO ModeFile
+settle network index start accounts = case start of
+  LaterStart mode -> pure mode
+  FirstStart width -> do
+    let mode = newModeFile network width
+    writeKept network index accounts
+    mode <$ writeModeFile index mode
+
+-- | The RPC of the node, where it answers, which its REST shares, how the
+-- program names it, the version that the node gave at the start, and who
+-- runs the node.
+data Linking = Linking
+  { rpc :: !Rpc,
+    address :: !RpcAddress,
+    described :: !String,
+    version :: !(Maybe NodeVersion),
+    runBy :: !RunBy
+  }
+
+-- | Opens the wallet index of the mode file, follows the node and serves
+-- the answers, until a signal or a failure of the follower that lasts:
+-- see the head of the module.
+follow :: Options -> Log -> FilePath -> ModeFile -> [Descriptor] -> Linking -> (IO () -> IO ()) -> IO ()
+follow options logs index mode accounts linking onSignal = do
+  let network = options.network
+      kinds = addressKinds network
+      generation = index </> generationFolder mode.live
+      limits = (factsOf network).walletNode
+      host = linking.address.host
+      port = linking.address.port
+  cores <- (`serverCoresOn` options) <$> getNumProcessors
+  setNumCapabilities cores
+  createDirectoryIfMissing False generation
+  say ("Opening the wallet index of " <> show (length accounts) <> (if length accounts == 1 then " account" else " accounts") <> " in " <> index <> ".")
+  wallet <- openWallet (walletSettings kinds) (seenWidth mode.width) generation (chainSettings network accounts) quietHooks >>= either (\why -> failWith ("Cannot open the wallet index in " <> generation <> ": " <> why <> ".")) pure
+  readers <- shareWallet network wallet
+  writer <- newModeWriter index mode
+  node <- newNode network linking.rpc linking.version linking.runBy
+  gate <- newGate (turnsOn cores)
+  stop <- newTVarIO False
+  routes <- newConnection defaultSettings host port
+  let serving =
+        Serving
+          { network,
+            node = nodeAnswers beforeFollowing HealthLimits {blockTimeout = options.blockTimeout, txTimeout = options.txTimeout} (showVersion Paths.version) node,
+            readBlock = Range.readBlock routes kinds
+          }
+  source <- followerSource serving readers
+  let access = NodeAccess {node, restHost = host, restPort = port, modeWriter = writer}
+      app = compressed (application (logLine logs) defaultLimits gate source)
+      ready = do
+        say ("Serving the wallet index on " <> walletHost <> ":" <> show options.port <> " with " <> show cores <> " cores.")
+        say ("It follows the node through its RPC at " <> linking.described <> ", its REST interface and its ZeroMQ notifications.")
+      following = withAsync (tellCourse logs readers) $ \_ ->
+        trySync (followWallet (followSettings kinds limits.budget limits.ceiling) access readers (logLine logs) (readTVar stop >>= check)) >>= \case
+          Right StoppedBySignal -> pure Nothing
+          -- Written in the log by the follower
+          Right (EndedFor why) -> pure (Just why)
+          Left failure -> do
+            let why = "Cannot follow the chain: " <> show failure
+            Just why <$ trySync (logLine logs why)
+      halt running = atomically (writeTVar stop True) >> void (waitCatch running)
+  served <- serveBeside logs Listen {host = walletHost, port = options.port, ready} onSignal Work {run = following, halt} app `finally` (closeFollower readers >> closeConnection routes)
+  when (isJust served) exitFailure
+
+-- | Says how the wallet index follows the node, for the whole run. On
+-- the standard output, as the progress of the first build: how far the
+-- index has read the node's chain, once the node's height is known, then
+-- every 30 seconds at most, and once when it has the node's chain. In
+-- the log, each later change of the stage: a node behind the index, and
+-- its end. It peeks at the state that the routes read every half second,
+-- and holds nothing.
+tellCourse :: Log -> Index.Readers Follower -> IO ()
+tellCourse logs readers = reading Nothing
+  where
+    reading :: Maybe Double -> IO ()
+    reading lastLine = do
+      follower <- peekReaders readers
+      now <- getMonotonicTime
+      let newest = newestHeight follower.wallet
+      case follower.stage of
+        Syncing
+          | Just height <- follower.nodeHeight,
+            maybe True (\time -> now - time >= 30) lastLine ->
+              say (readingLine newest height) >> wait >> reading (Just now)
+          | otherwise -> wait >> reading lastLine
+        Following -> say (caughtUpLine newest) >> wait >> following Following
+        Ended _ -> pure ()
+        behind -> say (describeStage behind) >> wait >> following behind
+    following :: Stage -> IO ()
+    following told = do
+      follower <- peekReaders readers
+      case follower.stage of
+        -- The follower writes why in the log
+        Ended _ -> pure ()
+        stage
+          | sameStage stage told -> wait >> following told
+          | otherwise -> logLine logs (describeStage stage) >> wait >> following stage
+    wait = threadDelay 500000
+
+-- | Whether two stages are the same for the log, whatever the heights of
+-- a node behind: a node that downloads its blocks again climbs one at a
+-- time, and its line says so once.
+sameStage :: Stage -> Stage -> Bool
+sameStage a b = case (a, b) of
+  (NodeBehind _ _, NodeBehind _ _) -> True
+  _ -> a == b
+
+-- | The accounts, by their type and their origin, as the question names
+-- them.
+labels :: [Descriptor] -> [String]
+labels = map (Text.unpack . accountLabel)
+
+-- | The bytes of the block and undo files of a folder of blocks, or 0
+-- when it is not there.
+filesBytes :: FilePath -> IO Word64
+filesBytes folder = do
+  there <- doesDirectoryExist folder
+  if not there
+    then pure 0
+    else do
+      names <- filter (\name -> any (`isPrefixOf` name) ["blk", "rev"]) <$> listDirectory folder
+      sum <$> mapM (\name -> fromIntegral . fileSize <$> getFileStatus (folder </> name)) names

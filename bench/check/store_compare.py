@@ -6,8 +6,9 @@
 #   python3 -I bench/check/store_compare.py WORK --indexer BIN
 #       [--chain btc|bch] [--bitcoind DIR] [--image IMAGE] [--ports FIRST]
 #       [--reuse] [--keep] [--mempool-only] [--store-memory SIZE]
-#       [--valkey-memory SIZE]
+#       [--valkey-memory SIZE] [--names PREFIX]
 #   python3 -I bench/check/store_compare.py WORK --stop [--ports FIRST]
+#       [--names PREFIX]
 #
 # WORK is a new folder for everything that the run makes: the node, the
 # database of haskoin-store, the index, the logs and differences.txt.
@@ -21,13 +22,17 @@
 # 4g for haskoin-store and 1g for Valkey by default, so that a run fits a
 # machine of 8 GB beside the node and the indexer. haskoin-store keeps a
 # cache of 1 GB and 64 MB to allocate in for each core of the machine
-# (+RTS -A64m), and is killed at its limit.
+# (+RTS -A64m), and is killed at its limit. The containers are named
+# PREFIX-valkey-FIRST and PREFIX-store-FIRST, with the prefix compare by
+# default: on a machine that others share, a prefix of one's own tells
+# one's containers from theirs.
 #
 # The run:
 #
 # 1. starts a regtest node of its own in WORK/node, on the ports FIRST
 #    (RPC), FIRST + 1 (peers) and FIRST + 5 (its ZeroMQ notifications
-#    sequence), FIRST is 39201 by default, and Valkey on FIRST + 2 and
+#    sequence), FIRST is 39201 by default, with its REST interface for
+#    wallet mode (hw_trial.py --wallet-mode), and Valkey on FIRST + 2 and
 #    haskoin-store on FIRST + 3, a peer of the node that publishes over
 #    its RPC;
 # 2. makes a chain with every case that a wallet meets (`make_chain`).
@@ -122,6 +127,7 @@ IMAGE = option("--image", "localhost/hw-regtest-services")
 STORE_MEMORY = option("--store-memory", "4g")
 VALKEY_MEMORY = option("--valkey-memory", "1g")
 FIRST = int(option("--ports", "39201"))
+NAMES = option("--names", "compare")
 RPC, P2P, VALKEY, STORE, INDEX, ZMQ, MINER = FIRST, FIRST + 1, FIRST + 2, FIRST + 3, FIRST + 4, FIRST + 5, FIRST + 6
 # The user of the RPC that haskoin-store is given: it takes no cookie
 STORE_USER, STORE_PASSWORD = "compare", "compare-store"
@@ -134,7 +140,7 @@ CASH = CHAIN == "bch"
 # The name of the network of both servers, and the client that the node must be
 NET, CLIENT = ("bchreg", "Bitcoin Cash Node") if CASH else ("btcreg", "Satoshi")
 NODE, MINER_NODE = f"{WORK}/node", f"{WORK}/miner"
-CONTAINERS = [f"compare-valkey-{FIRST}", f"compare-store-{FIRST}"]
+CONTAINERS = [f"{NAMES}-valkey-{FIRST}", f"{NAMES}-store-{FIRST}"]
 started = []
 
 
@@ -200,7 +206,7 @@ def start_node():
     """The node that both servers follow: haskoin-store is its peer, and the
     indexer hears its ZeroMQ notifications."""
     notify = f"tcp://127.0.0.1:{ZMQ}"
-    common = [f"-port={P2P}", "-bind=127.0.0.1", "-txindex=1", "-maxtxfee=10", f"-rpcauth={rpc_auth()}"]
+    common = [f"-port={P2P}", "-bind=127.0.0.1", "-txindex=1", "-maxtxfee=10", f"-rpcauth={rpc_auth()}", "-rest=1"]
     if CASH:
         # Bitcoin Cash Node has no channel sequence: the indexer takes both
         # topics on one address. The tokens come at block 116, as in the

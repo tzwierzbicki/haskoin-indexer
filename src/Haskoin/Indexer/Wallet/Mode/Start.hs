@@ -41,10 +41,13 @@
 --   (@--build-memory@, @--build-cores@, @--temp@) is refused.
 -- * A whole index refuses wallet mode: it needs a folder of its own.
 -- * A folder with neither runs the mode that the start asks: the whole
---   index when nothing is said.
---
--- Until the program has an option of wallet mode, it refuses every
--- folder of wallet mode, with the sentence of 'refusalBeforeWalletMode'.
+--   index when nothing is said. The options of wallet mode alone,
+--   without @--wallet@, ask for nothing there, and are refused: an
+--   index remembers its mode from its first start, which must say it.
+--   The first start of wallet mode needs the accounts (@--descriptors@).
+-- * Wallet mode listens on 127.0.0.1 only: its answers are those of one
+--   wallet, and no other machine may ask them. Another @--host@ is
+--   refused, at every start.
 --
 -- The width of a fingerprint is given at the first start only, and
 -- holds for the life of the index: a wider one needs every block again.
@@ -59,7 +62,7 @@ module Haskoin.Indexer.Wallet.Mode.Start
     startOf,
     Refusal (..),
     describeRefusal,
-    refusalBeforeWalletMode,
+    walletHost,
   )
 where
 
@@ -80,24 +83,40 @@ data Holds = Holds
 
 -- | What a start asks.
 data Asked = Asked
-  { -- | Wallet mode, with the width that the start gives, if any;
-    -- 'Nothing' when no option of wallet mode is given.
-    wallet :: !(Maybe (Maybe Width)),
+  { -- | whether it asks for wallet mode, with @--wallet@
+    wallet :: !Bool,
+    -- | the width of a fingerprint that it gives, if any
+    width :: !(Maybe Width),
     network :: !Network,
     -- | the options given that only the whole index takes
-    wholeOnly :: ![String]
+    wholeOnly :: ![String],
+    -- | the options given that only wallet mode takes, but @--wallet@
+    walletOnly :: ![String],
+    -- | whether it gives the accounts of wallet mode
+    accounts :: !Bool,
+    -- | the address that the server listens on
+    host :: !String
   }
   deriving (Eq, Show)
 
--- | What the command line asks. No option asks for wallet mode yet.
+-- | What the command line asks.
 askedOf :: Options -> Asked
 askedOf options =
   Asked
-    { wallet = Nothing,
+    { wallet = options.wallet,
+      width = options.fingerprintBits,
       network = options.network,
       wholeOnly =
-        [name | (name, True) <- [("--build-memory", isJust options.buildMemory), ("--build-cores", isJust options.buildCores), ("--temp", isJust options.temporary)]]
+        [name | (name, True) <- [("--build-memory", isJust options.buildMemory), ("--build-cores", isJust options.buildCores), ("--temp", isJust options.temporary)]],
+      walletOnly =
+        [name | (name, True) <- [("--descriptors", isJust options.descriptors), ("--fingerprint-bits", isJust options.fingerprintBits), ("--yes", options.yes)]],
+      accounts = isJust options.descriptors,
+      host = options.host
     }
+
+-- | The only address that wallet mode listens on: this machine, in IPv4.
+walletHost :: String
+walletHost = "127.0.0.1"
 
 -- | What a start does.
 data Start
@@ -129,6 +148,13 @@ data Refusal
     WholeOnlyAsked ![String]
   | -- | the filesystem of the folder makes no hard link, with the reason
     NoHardLinks !String
+  | -- | options of wallet mode only, without @--wallet@, on a folder of no
+    -- wallet index
+    WalletOnlyAsked ![String]
+  | -- | the first start of wallet mode, without the accounts
+    NoAccounts
+  | -- | wallet mode, asked to listen on this other address
+    OtherHost !String
   deriving (Eq, Show)
 
 -- | What a start does, from what the folder holds and what the start
@@ -141,13 +167,16 @@ startOf holds asked = case holds.modeFile of
     | field : _ <- notActedOn mode -> Refused (DamagedModeFile (NotActedOn field))
     | mode.network.name /= asked.network.name -> Refused (OtherNetwork mode.network asked.network)
     | not (null asked.wholeOnly) -> Refused (WholeOnlyHere asked.wholeOnly)
-    | Just (Just width) <- asked.wallet, width /= mode.width -> Refused (OtherWidth mode.width)
+    | Just width <- asked.width, width /= mode.width -> Refused (OtherWidth mode.width)
+    | asked.host /= walletHost -> Refused (OtherHost asked.host)
     | otherwise -> WalletStart mode
-  Nothing -> case asked.wallet of
-    Nothing -> WholeIndex
-    Just _ | holds.manifest -> Refused WholeIndexThere
-    Just _ | not (null asked.wholeOnly) -> Refused (WholeOnlyAsked asked.wholeOnly)
-    Just width -> FirstWalletStart (fromMaybe defaultWidth width)
+  Nothing
+    | not asked.wallet -> if null asked.walletOnly then WholeIndex else Refused (WalletOnlyAsked asked.walletOnly)
+    | holds.manifest -> Refused WholeIndexThere
+    | not (null asked.wholeOnly) -> Refused (WholeOnlyAsked asked.wholeOnly)
+    | not asked.accounts -> Refused NoAccounts
+    | asked.host /= walletHost -> Refused (OtherHost asked.host)
+    | otherwise -> FirstWalletStart (fromMaybe defaultWidth asked.width)
 
 -- | The sentence of a refusal, given the folder of the index.
 describeRefusal :: FilePath -> Refusal -> String
@@ -160,21 +189,14 @@ describeRefusal folder = \case
   WholeOnlyHere options -> "The folder " <> folder <> " holds a wallet index, which does not take " <> wholeOnly options
   WholeOnlyAsked options -> "Wallet mode does not take " <> wholeOnly options
   NoHardLinks why -> "The filesystem of " <> folder <> " makes no hard link: " <> why <> ". Wallet mode needs hard links for a new first sync beside the index that answers. Give a folder on another filesystem with --dir."
+  WalletOnlyAsked options -> walletOnly options
+  NoAccounts -> "Wallet mode needs the accounts of the wallet at its first start: give them with --descriptors FILE, a file of descriptors or the file of hw exportwallet, or with --descriptors - on standard input."
+  OtherHost host -> "Wallet mode listens on " <> walletHost <> " only, and --host is " <> host <> ": its answers are those of one wallet, which no other machine may ask. Start without --host."
   where
     wholeOnly = \case
       [one] -> one <> ", an option of the whole index only. Start without it."
-      options -> intercalate ", " (init options) <> " or " <> last options <> ", options of the whole index only. Start without them."
-
--- | The sentence that refuses a start while the program runs the whole
--- index only, given the folder of the index, or 'Nothing' for a start of
--- the whole index. The program has no option of wallet mode yet, so it
--- refuses every folder of wallet mode, before it starts a node. A
--- refusal keeps its own sentence only when its advice holds in this
--- version: the others would send the user to a start that this version
--- refuses too, such as one with the network of the index.
-refusalBeforeWalletMode :: FilePath -> Start -> Maybe String
-refusalBeforeWalletMode folder = \case
-  WholeIndex -> Nothing
-  Refused why@BothIndexes -> Just (describeRefusal folder why)
-  Refused why@(DamagedModeFile _) -> Just (describeRefusal folder why)
-  _ -> Just ("The folder " <> folder <> " holds a wallet index, and this version of the indexer cannot run wallet mode. Give another folder with --dir.")
+      options -> listed "or" options <> ", options of the whole index only. Start without them."
+    walletOnly = \case
+      [one] -> one <> " is an option of wallet mode, which the first start of an index asks for with --wallet. Give --wallet with it, in a folder of its own, or start without it."
+      options -> listed "and" options <> " are options of wallet mode, which the first start of an index asks for with --wallet. Give --wallet with them, in a folder of its own, or start without them."
+    listed word options = intercalate ", " (init options) <> " " <> word <> " " <> last options

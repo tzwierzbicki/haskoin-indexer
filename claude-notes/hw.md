@@ -6,8 +6,10 @@ apart from the user's wallet, and what it asks of a server.
 - `hw` keeps everything in `~/.hw`, with no option for another folder,
   and a worktree refuses a command that sets `HOME`. Run it in the image,
   with a scratch folder as its home: `podman run --rm -i --network=host
-  --entrypoint /usr/local/bin/hw -v ~/.local/bin/hw:/usr/local/bin/hw:ro
-  -v SCRATCH:/root localhost/hw-regtest-services COMMAND`.
+  --entrypoint /usr/local/bin/hw -v HW:/usr/local/bin/hw:ro -v
+  SCRATCH:/root localhost/hw-regtest-services COMMAND`. HW is a copy of
+  `~/.local/bin/hw`, which the work on `hw` replaces: note its
+  `sha256sum` and `--version` (not `version`) in the trial's log.
 - Its setup reads 5 lines for one network: the networks, the default
   network, the type, the journal, the server.
 - `bench/check/hw_trial.py` runs a whole trial, on both chains: see
@@ -15,7 +17,15 @@ apart from the user's wallet, and what it asks of a server.
 - `hw sync` refuses a server whose `/health` fails, or says that its
   mempool is `syncing`: the indexer's while it does not hear the node or
   reads its whole mempool, haskoin-store's for 20 s after its chain
-  moves by more than 2 blocks at once.
+  moves by more than 2 blocks at once. Wallet mode just started is `ok`
+  with `mempool.sync` `syncing` until it has read the node's mempool
+  ("still loading"): a trial waits for `synced`.
+- `hw --json addresses [--change]` lists them in `groups[].addresses[]`,
+  one group for each portfolio and network.
+- `hw` 0.10.0 cannot read the database of `testnet4-wallet` (`The stored
+  summary of transaction … does not decode`), nor export it. Its
+  accounts, in a copy of `portfolios.sqlite`: `d_b_account` (`x_pub_key`,
+  `purpose`, `network`) and `d_b_wallet.fingerprint`.
 - A mnemonic goes on standard input (`podman run -i`): the 12 words,
   then an empty line for no passphrase; `newportfolio --existing` asks
   the words twice. Write the output to a file, and show it only after a

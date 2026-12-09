@@ -55,26 +55,35 @@
 -- origin given. An account of which the input gives one chain only is
 -- refused: a wallet uses both, and a change chain added later, once it
 -- has a past in blocks that the node has deleted, costs a new first sync.
+--
+-- 'chainLabel' names a chain in the files of a wallet index by the same
+-- identity, through a hash: a start whose descriptors derive other keys
+-- than the files hold is refused, whatever their text, and the files name
+-- no key.
 module Haskoin.Indexer.Wallet.Account
   ( AccountId,
     accountId,
     ChainId,
     chainId,
+    chainLabel,
     accounts,
   )
 where
 
-import Data.ByteString.Short (ShortByteString, toShort)
+import Data.ByteString qualified as BS
+import Data.ByteString.Short (ShortByteString, fromShort, toShort)
 import Data.List (nubBy, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Serialize (encode)
+import Data.Text (Text)
 import Data.Text qualified as Text
+import Haskoin.Crypto.Hash (sha256)
 import Haskoin.Crypto.Keys.Common (wrapPubKey)
 import Haskoin.Crypto.Keys.Extended (XPubKey (..))
 import Haskoin.Indexer.Wallet.Descriptor (Chain (..), Descriptor (..), ScriptType, branchIndex, scriptName)
 import Haskoin.Indexer.Wallet.Descriptor.Refusal (InputRefusal (..), Refusal (..))
-import Haskoin.Util (encodeSerial)
+import Haskoin.Util (encodeHex, encodeSerial)
 
 -- | What makes an account the same account: the type of its addresses,
 -- and the public key and the chain code of its extended key.
@@ -101,6 +110,16 @@ instance Show ChainId where
 -- | The identity of a chain.
 chainId :: Chain -> ChainId
 chainId chain = ChainId chain.script (keyMaterial chain.key)
+
+-- | The name of a chain in the files of a wallet index: the name of its
+-- type, its branch, and the first 8 bytes of the SHA-256 of what derives
+-- it, its public key and chain code, in hex, such as
+-- @wpkh-0-1f2e3d4c5b6a7988@. Two chains have the same name exactly when
+-- they are the same chain ('chainId'), but once in 2^64 for chains that
+-- differ; the name gives no key, nor any address.
+chainLabel :: Chain -> Text
+chainLabel chain =
+  scriptName chain.script <> Text.pack ("-" <> show (branchIndex chain.branch) <> "-") <> encodeHex (BS.take 8 (encode (sha256 (fromShort (keyMaterial chain.key)))))
 
 -- | The 65 bytes of an extended key that derive its children: its public
 -- key, compressed, and its chain code.

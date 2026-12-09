@@ -340,3 +340,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   filter refuses its calls, the node starts unconfined, with a warning;
   a system that has Landlock but refuses a later step does not start
   it. A node given with `--node` is not confined by the indexer.
+- Wallet mode, with `--wallet` and a file of descriptors: the indexer
+  keeps only the history of the user's own accounts, in an index of a
+  few gigabytes on mainnet, and answers haskoin-wallet for them. The node that it runs prunes each
+  block once the indexer has read it, so that a whole node is not
+  needed; a node given with `--node` may keep or prune its blocks. The
+  first start asks before its first sync, and a later start opens the
+  same index with no option of wallet mode. A node loaded from a
+  snapshot of the unspent outputs is refused until it has validated its
+  whole chain.

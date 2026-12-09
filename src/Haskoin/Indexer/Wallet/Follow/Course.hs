@@ -74,6 +74,8 @@ module Haskoin.Indexer.Wallet.Follow.Course
     -- * Where the follower stands
     Stage (..),
     describeStage,
+    readingLine,
+    caughtUpLine,
 
     -- * A node of the user's that prunes on request
     pruneNotice,
@@ -160,6 +162,19 @@ describeStage = \case
   Following -> "The wallet index follows the node."
   NodeBehind node folded -> "The node is behind the index (its height " <> show node <> ", the index's " <> show folded <> "). The index waits for it."
   Ended why -> "The wallet index stopped. " <> why
+
+-- | The line of the program that says how far the wallet index has read
+-- the node's chain, given the height of its newest block, -1 before the
+-- first, and the height of the node's best block. A proposal.
+readingLine :: Int -> Int -> String
+readingLine newest node
+  | newest < 0 = "The wallet index reads the node's chain: blocks 0 to " <> show node <> "."
+  | otherwise = "The wallet index has read blocks 0 to " <> show newest <> " of 0 to " <> show node <> "."
+
+-- | The line of the program once the wallet index has read the node's
+-- chain, given the height of its newest block. A proposal.
+caughtUpLine :: Int -> String
+caughtUpLine newest = "The wallet index has the node's chain: blocks 0 to " <> show newest <> ". It follows the node."
 
 -- | The line that a start logs when it may prune a node that the indexer
 -- did not start itself, given who runs the node and its kind: a node of

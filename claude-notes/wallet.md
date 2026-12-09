@@ -62,3 +62,6 @@ The start of a node in C: `managed.md`.
   (-1) "Cannot prune blocks because node is not in prune mode.".
 - `withWalletNode` on chosen ports: write `indexer-node` first with them
   and pid 1 (`renderOwnedNodeFile`); the start takes them while free.
+- The node of a running program: its ports are in `NODE/indexer-node`
+  (`nodeRpcOf` of `WalletModeSpec`). On a new chain, Bitcoin Core's
+  `fundrawtransaction` has no fee estimate: give it `fee_rate`.

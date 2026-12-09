@@ -1,7 +1,7 @@
 # The node that the indexer runs
 
 What to know before work on the modules of `Haskoin.Indexer.Managed`, on
-`ownNode` of `app/Main.hs`, on the download of Bitcoin Core or of Bitcoin
+`prepareNode` of `app/NodeStart.hs`, on the download of Bitcoin Core or of Bitcoin
 Cash Node, or on a trial of a start with no `--node`. The design, what was rejected and what was
 tried are in `architecture.md`, "The node that the indexer runs".
 

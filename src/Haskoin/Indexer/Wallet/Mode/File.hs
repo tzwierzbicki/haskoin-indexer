@@ -108,6 +108,7 @@ module Haskoin.Indexer.Wallet.Mode.File
     Width,
     widthOf,
     widthBits,
+    seenWidth,
     defaultWidth,
 
     -- * The generations of the index
@@ -201,6 +202,12 @@ widthOf bits
 -- | The bits of a width.
 widthBits :: Width -> Int
 widthBits (Width bits) = bits
+
+-- | The width of the seen set ("Haskoin.Indexer.Wallet.Seen.Coder") for a
+-- width of the mode file: the same bits. Both take the same seven widths,
+-- so the default of the seen set is never used in its place.
+seenWidth :: Width -> Coder.Width
+seenWidth (Width bits) = fromMaybe Coder.defaultWidth (Coder.widthOfBits bits)
 
 -- | The width when the first start gives none: the default of the seen
 -- set, 64 bits ("Haskoin.Indexer.Wallet.Seen.Coder", where its reasons

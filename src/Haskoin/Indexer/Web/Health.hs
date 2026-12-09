@@ -54,6 +54,22 @@
 -- once it is, and @unknown@ without the node; the transactions held,
 -- which spend an output found nowhere.
 --
+-- == Wallet mode
+--
+-- Wallet mode reads the node's blocks at each start before it follows
+-- the node's messages: the blocks that came while it was stopped, or the
+-- whole chain at its first start. Its report ('beforeFollowing') gives
+-- the node's peers until it has the node's whole mempool, and says that
+-- the mempool is read (@syncing@). haskoin-wallet, from 0.10, refuses a
+-- store whose mempool is read with a sentence of its own, "still loading
+-- its unconfirmed transactions", where a report with no peer made it say
+-- that the store has no peer, for the whole first sync. It still takes
+-- no unconfirmed transaction of its own that the index does not list yet
+-- for one that the network forgot. The report is well then, as that of
+-- haskoin-store while its mempool is read: haskoin-store-data counts the
+-- blocks, the last block, the peers and the database, and not the
+-- mempool.
+--
 -- The bounds of the checks are the defaults of haskoin-store: 3 blocks
 -- behind the headers, a last block of 4 hours and a last transaction of
 -- 30 minutes, which the options of the program change as those of
@@ -63,6 +79,7 @@ module Haskoin.Indexer.Web.Health
     defaultHealthLimits,
     Tips (..),
     healthOf,
+    beforeFollowing,
     warningOf,
   )
 where
@@ -141,6 +158,26 @@ healthOf limits network version now node tips =
     blockTime = fromIntegral tips.blockTime
     ageOf :: Word64 -> Int64
     ageOf time = fromIntegral now - fromIntegral time
+
+-- | The report of wallet mode, from that of 'healthOf' and the node's
+-- state that made it ("Wallet mode" in the head of the module). While
+-- the indexer has not reached the node's messages ('Starting') or reads
+-- its mempool ('Loading'), and has the node's peers and best header: the
+-- node's peers, a mempool that is read, and no warning that the indexer
+-- has not reached its node. Otherwise the report of 'healthOf'.
+beforeFollowing :: NodeState -> HealthCheck -> HealthCheck
+beforeFollowing node check = case (node.stage, node.facts) of
+  (Starting, Just facts) -> reading facts (filter (/= warningOf (describeStage Starting)) check.warnings)
+  (Loading _ _, Just facts) -> reading facts check.warnings
+  _ -> check
+  where
+    reading facts warnings =
+      check
+        { peers = CountHealth {count = fromIntegral facts.connections, min = 1},
+          mempool = readMempool <$> check.mempool,
+          warnings
+        }
+    readMempool pool = MempoolHealth {sources = pool.sources, dirty = pool.dirty, known = pool.known, held = pool.held, sync = MempoolSyncing}
 
 -- | A warning of the report, from a sentence of the log: without its last
 -- period. A warning of haskoin-store has none, and the text of the report

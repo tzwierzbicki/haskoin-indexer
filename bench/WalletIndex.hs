@@ -7,7 +7,7 @@
 -- of the developers. It prints one fact a line, as @name: value@.
 --
 -- > wallet-index window CHAINS FOLDER
--- > wallet-index derive CORES
+-- > wallet-index derive CORES [CAPABILITIES]
 -- > wallet-index lookup CHAINS
 -- > wallet-index match COUNT
 -- > wallet-index block WATCHED FOLDER
@@ -20,7 +20,9 @@
 -- bytes of its files in FOLDER, which must be empty.
 --
 -- @derive@ derives the first window of a chain of an extended public key,
--- 100,000 keys, on CORES cores at once: the time.
+-- 100,000 keys, on CORES cores at once: the time. With CAPABILITIES, it
+-- first sets the capabilities of the runtime to that number, as wallet
+-- mode does with @--cores@ on a runtime started with @-N@.
 --
 -- @lookup@ looks up the keys of 10 million outputs in a window of CHAINS
 -- chains: half of them watched, half not, each kind apart: the time and
@@ -68,7 +70,7 @@ import Data.Serialize (putWord32be, putWord64be, runPut)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word8)
-import GHC.Conc (getAllocationCounter)
+import GHC.Conc (getAllocationCounter, setNumCapabilities)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin.Crypto.Hash (sha256)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
@@ -102,6 +104,7 @@ main =
   getArgs >>= \case
     ["window", chains, folder] | Just n <- readMaybe chains -> windowCost n folder
     ["derive", cores] | Just n <- readMaybe cores -> deriveCost n
+    ["derive", cores, capabilities] | Just n <- readMaybe cores, Just c <- readMaybe capabilities -> setNumCapabilities c >> deriveCost n
     ["lookup", chains] | Just n <- readMaybe chains -> lookupCost n
     ["match", count] | Just n <- readMaybe count -> matchCost n
     ["block", watched, folder] | Just n <- readMaybe watched -> blockCost True n folder
@@ -114,7 +117,7 @@ main =
         Just s <- readMaybe signature,
         Just n <- readMaybe blocks ->
           tipCost net b o s n folder
-    _ -> die "wallet-index window CHAINS FOLDER | derive CORES | lookup CHAINS | match COUNT | block WATCHED FOLDER | block-one WATCHED FOLDER | fold RECORDS CHANGED FOLDER | tip NETWORK BYTES OUTPUTS SIGNATURE BLOCKS FOLDER"
+    _ -> die "wallet-index window CHAINS FOLDER | derive CORES [CAPABILITIES] | lookup CHAINS | match COUNT | block WATCHED FOLDER | block-one WATCHED FOLDER | fold RECORDS CHANGED FOLDER | tip NETWORK BYTES OUTPUTS SIGNATURE BLOCKS FOLDER"
 
 -- | The script of a chain and an index with no key of an account behind
 -- it: a pay to public key hash of the first 20 bytes of a SHA-256.

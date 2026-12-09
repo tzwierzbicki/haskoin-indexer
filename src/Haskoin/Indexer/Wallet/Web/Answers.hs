@@ -48,8 +48,10 @@
 --   the wallet does not follow. haskoin-wallet asks blocks among the 100
 --   newest for their fees, which a tip layer of 100 blocks or more holds.
 -- * __Transactions__ and __raw transactions__: from the mempool, else
---   from the records; a left id is left out; any other id is refused. A
---   spender record has no spender on its outputs.
+--   from the records; a left id is left out, and so is an id that the
+--   routes handed to the node lately ("Haskoin.Indexer.Wallet.Web.Handed");
+--   any other id is refused. A spender record has no spender on its
+--   outputs.
 -- * __Addresses__: the balance, the transactions and the unspent outputs
 --   of the records of the wallet, with the mempool over them, for the
 --   addresses that are answered. The mempool layer is the whole index's,
@@ -61,7 +63,9 @@
 --   the whole index; any other hash is refused. A start at a time is the
 --   search of haskoin-store over the lines of the wallet.
 -- * __Publishing__: a transaction that the records hold is in a block, as
---   the whole index answers; any other goes to the node.
+--   the whole index answers; any other goes to the node, which answers at
+--   once. The routes keep the id of a transaction that the node took for
+--   a while ('handOver').
 -- * @\/health@: "Haskoin.Indexer.Wallet.Web.Published".
 --
 -- == One state for each question
@@ -97,6 +101,7 @@ import Data.List (sortBy)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, listToMaybe)
 import Data.Ord (Down (..))
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU
@@ -118,30 +123,36 @@ import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..), describeReadFailure)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.View
+import Haskoin.Indexer.Wallet.Web.Handed (Handed, handOver, handedNow, newHanded)
 import Haskoin.Indexer.Wallet.Web.Published (Published (..), Serving (..), walletHealth)
 import Haskoin.Indexer.Wallet.Web.Refusals
 import Haskoin.Indexer.Web.Answers (Answers (..), HealthReport (..), Publication (..), NodeAnswers (..), Source (..), searchLastAtOrBefore)
+-- The constructor of a publication that the node took has the name of
+-- the type of a moment of the answers
+import Haskoin.Indexer.Web.Answers qualified as Publication (Publication (..))
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (Balance, BlockData, Spender (..), Transaction, TxRef, Unspent (..), toTransactionWithId)
 import Haskoin.Store.WebCommon (StartParam (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash (..), txHash)
 
--- | The answers of one moment: see the head of the module.
-walletAnswers :: Serving -> Published -> Answers
-walletAnswers serving published =
+-- | The answers of one moment, given the ids that the routes handed to
+-- the node, and those of them that the moment leaves out: see the head
+-- of the module.
+walletAnswers :: Serving -> Handed -> Set TxHash -> Published -> Answers
+walletAnswers serving handed lately published =
   Answers
     { bestBlock = runLookup . bestOf network published,
       blocksAtHeights = \list -> runLookup . blocksAt network published list,
       latestBlocks = \list -> runLookup (blocksAt network published list (takeWhile (> 0) (take 100 [top, top - 1 ..]))),
       blockTransactions = runLookup . blockTransactionsOf serving published,
-      transactions = runLookup . transactionsOf network published,
-      rawTransactions = runLookup . rawOf published,
+      transactions = runLookup . transactionsOf network lately published,
+      rawTransactions = runLookup . rawOf lately published,
       balances = runLookup . balancesOf network published,
       addressTxs = \address -> runLookup . addressTxsOf network published address,
       unspents = \addresses -> runLookup . unspentsOf network published addresses,
       startOf = runLookup . startOf published,
       health = (\report -> report.check) <$> walletHealth serving.node published,
-      publish = publishOf serving.node published
+      publish = publishOf serving.node handed published
     }
   where
     network = serving.network
@@ -153,19 +164,24 @@ walletAnswers serving published =
 -- until it ends ('withReader'); @\/health@ reads no file of the store,
 -- and holds nothing ('peekReaders'). The function must pick the wallet
 -- that the readers find in the value: the hold covers that wallet's
--- files, and no other.
-walletSource :: Serving -> Readers a -> (a -> Published) -> Source
-walletSource serving readers publishedOf =
-  Source
-    { network = serving.network,
-      answering = \question -> withReader readers (question . walletAnswers serving . publishedOf),
-      healthNow = walletHealth serving.node . publishedOf =<< peekReaders readers
-    }
+-- files, and no other. The ids that the routes hand to the node are
+-- kept for all the questions of the source.
+walletSource :: Serving -> Readers a -> (a -> Published) -> IO Source
+walletSource serving readers publishedOf = do
+  handed <- newHanded
+  pure
+    Source
+      { network = serving.network,
+        answering = \question -> do
+          lately <- handedNow handed
+          withReader readers (question . walletAnswers serving handed lately . publishedOf),
+        healthNow = walletHealth serving.node . publishedOf =<< peekReaders readers
+      }
 
 -- | The same moment for every question, through readers of its own: for
 -- a test, or a wallet that does not change.
 fixedWalletSource :: Serving -> Published -> IO Source
-fixedWalletSource serving published = (\readers -> walletSource serving readers id) <$> newReaders (\p -> p.wallet) published
+fixedWalletSource serving published = newReaders (\p -> p.wallet) published >>= \readers -> walletSource serving readers id
 
 -- | A read of the wallet store or of the seen set, in a lookup: what it
 -- cannot read is a file that cannot be read.
@@ -206,10 +222,10 @@ blockTransactionsOf serving published hash = case tipBlockOf published.wallet ha
   where
     overlaid kind txid data' = if kind == Just WalletTx then withMempoolSpenders published.mempool txid data' else data'
 
--- | The transactions of ids, in their order, each once: see the head of
--- the module.
-transactionsOf :: Network -> Published -> [TxHash] -> Lookup [Transaction]
-transactionsOf network published txids = catMaybes <$> forM (nubOrd txids) whole
+-- | The transactions of ids, in their order, each once, given the ids
+-- handed to the node lately: see the head of the module.
+transactionsOf :: Network -> Set TxHash -> Published -> [TxHash] -> Lookup [Transaction]
+transactionsOf network lately published txids = catMaybes <$> forM (nubOrd txids) whole
   where
     whole txid = case pooledTransaction network published.mempool txid of
       Just pooled -> pure (Just pooled)
@@ -217,21 +233,23 @@ transactionsOf network published txids = catMaybes <$> forM (nubOrd txids) whole
         fromStore (walletTxData published.wallet txid) >>= \case
           Just (WalletTx, data') -> pure (Just (toTransactionWithId network txid (withMempoolSpenders published.mempool txid data')))
           Just (SpenderRecord, data') -> pure (Just (toTransactionWithId network txid data'))
-          Nothing -> leftOut published txid
+          Nothing -> leftOut lately published txid
 
--- | The raw transactions of ids, in their order, each once.
-rawOf :: Published -> [TxHash] -> Lookup [ByteString]
-rawOf published txids = catMaybes <$> forM (nubOrd txids) raw
+-- | The raw transactions of ids, in their order, each once, given the
+-- ids handed to the node lately.
+rawOf :: Set TxHash -> Published -> [TxHash] -> Lookup [ByteString]
+rawOf lately published txids = catMaybes <$> forM (nubOrd txids) raw
   where
     raw txid = case pooledRaw published.mempool txid of
       Just bytes -> pure (Just bytes)
-      Nothing -> fromStore (recordOfId published.wallet txid) >>= maybe (leftOut published txid) (\record -> pure (Just record.raw))
+      Nothing -> fromStore (recordOfId published.wallet txid) >>= maybe (leftOut lately published txid) (\record -> pure (Just record.raw))
 
 -- | An id that neither the mempool nor the records hold: left out when it
--- is a left id, refused otherwise.
-leftOut :: Published -> TxHash -> Lookup (Maybe a)
-leftOut published txid
-  | Set.member txid (walletLeft published.wallet) = pure Nothing
+-- is a left id, or one that the routes handed to the node lately (one of
+-- those given), refused otherwise.
+leftOut :: Set TxHash -> Published -> TxHash -> Lookup (Maybe a)
+leftOut lately published txid
+  | Set.member txid (walletLeft published.wallet) || Set.member txid lately = pure Nothing
   | otherwise = refuse (refusedTx txid)
 
 -- | Refuses a question when one of its addresses is refused.
@@ -353,10 +371,14 @@ startOf published = \case
     newest = newestHeight published.wallet
     timeAt height = fmap (\entry -> entry.header.timestamp) <$> fromStore (blockLine published.wallet (fromIntegral height))
 
--- | What becomes of a transaction to publish: see the head of the module.
-publishOf :: NodeAnswers -> Published -> Tx -> IO (Either Failure Publication)
-publishOf node published tx =
+-- | What becomes of a transaction to publish, given where the ids that
+-- the node takes are kept: see the head of the module.
+publishOf :: NodeAnswers -> Handed -> Published -> Tx -> IO (Either Failure Publication)
+publishOf node handed published tx =
   runLookup (fromStore (recordOfId published.wallet (txHash tx))) >>= \case
     Left failure -> pure (Left failure)
     Right (Just _) -> pure (Right InBlock)
-    Right Nothing -> Right <$> node.send tx
+    Right Nothing -> do
+      publication <- node.send tx
+      when (publication == Publication.Published) (handOver handed (txHash tx))
+      pure (Right publication)

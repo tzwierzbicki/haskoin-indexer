@@ -2289,7 +2289,7 @@ comparison with haskoin-store counts these answers apart (decision 4).
 
 The program locks each folder that it writes in, and holds the lock
 while it uses the folder. The code is `Haskoin.Indexer.FolderLock`, and
-`app/Main.hs` takes the locks; the module header gives the details.
+`app/Main.hs` and `app/NodeStart.hs` take the locks; the module header gives the details.
 
 ### The problem
 
@@ -2404,7 +2404,7 @@ Three things must not go wrong:
 ### The design
 
 The code is in `Haskoin.Indexer.Managed`, and the program wires it
-(`ownNode` of `app/Main.hs`). Each module is pure where it can be:
+(`prepareNode` of `app/NodeStart.hs`, then each mode starts the node). Each module is pure where it can be:
 
 | Module | What it does |
 |---|---|
@@ -2592,7 +2592,7 @@ test saw it once under load, when a second indexer had taken the node
 and stopped it.
 
 **Lines that nobody reads.** No line of the program ever stops what the
-program does (`written` in `Main`): a line is for a reader, and a reader
+program does (`written` in `app/Lines.hs`): a line is for a reader, and a reader
 that has left or sleeps must not stop the indexer, nor leave half of it
 running. A line that its output refuses is lost, and one that its output
 does not take within one second is given up. Only the failures of the
@@ -4094,7 +4094,7 @@ made the same 11.1 calls of the system to read. With `+RTS -qm`, which
 stops the moves, the request took 77 µs; but with `-qm` every thread
 that a question starts stays on the core of its question too. So Warp
 starts the thread of each connection on the next core in turn, held
-there (`connectionsInTurn` of `app/Main.hs`), and the threads of the
+there (`connectionsInTurn` of `app/Serve.hs`), and the threads of the
 parts of a question still move: a thread that a held thread starts is
 not held (`threadCapability`), and a page of 200,000 transactions,
 which runs on every core, took 64.7 and 63.4 ms with held connections
@@ -4500,7 +4500,7 @@ instead of 42 MB, the old generation takes some 15 times as long to
 double: the blocks would pass 8 GiB first (an estimate, not measured).
 
 Since then, while it serves, the program makes a major collection every
-10 seconds (`freeReceiveBuffers` in `app/Main.hs`). Under the same load,
+10 seconds (`freeReceiveBuffers` in `app/Serve.hs`). Under the same load,
 the server stayed at 330 MiB, and gave 283,000 answers a second to the
 end. Through 5 minutes of `/health` with 16 clients, it held 333 to 373
 MiB, and 553 MiB for the 18 s that a new block took, where it reached
@@ -4875,13 +4875,21 @@ src/Haskoin/Indexer/
       File       pure: the mode file, its fields, its frame and its refusals
       Start      pure: the mode of a start, or why it is refused
       Folder     input/output: the mode file read and written, one change at a time, the test of hard links
-      Question   pure: the question before the first sync
+      Question   pure: the question before the first sync, and the one of a node folder of another
+    Kept         input/output: the accounts that the index keeps, and the chains that it follows of them
     Node/
       Kind       pure: what wallet mode does with a node, by its own setting, or why it refuses it
       Prune      pure: the height to which the indexer prunes a node, and the node's answers
       Ceiling    pure: when the indexer turns the network of a node off, and on again
       Calls      input/output: the calls of the RPC that these decide, and the flag of the mode file
-app/           the program: the locks of its folders, the node that it runs, the first build with its progress, the follower, the server
+app/           the program
+  Main           the mode of a start, the signals
+  Lines          the lines that it says, warns, logs and asks, each written within a second or given up
+  NodeStart      the locks of the folders, the node that it runs up to its start, the version of a node
+  Serve          the server beside the work that keeps its answers up to date, and their stop
+  WholeIndex     the whole index: the first build with its progress, the follower
+  WalletMode     wallet mode: its accounts, its questions, the follower of the wallet index
+  Progress       the lines of the first build
 cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, sort, join, ids, mark; the room on a drive, reads past the cache and from it only, the start of the node
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
 vendor/        packages of Hackage with a fix that no release has yet, linked by stack.yaml: recv
@@ -5602,6 +5610,23 @@ afterwards.
     the call and `--node`. Checked in `cbits/check/spawn_check.c`, with
     a helper under a filter of its own that refuses the question with
     `ENOSYS`, with `EPERM`, and kills the process that asks.
+28. A node of the user's, given to wallet mode with `--node`, that
+    Bitcoin Core loaded from a snapshot of the unspent outputs
+    (`loadtxoutset`), and that still validates the chain below the
+    snapshot in the background. It is at the tip, but it does not hold
+    the blocks below the snapshot, gives as its `pruneheight` the height
+    above the snapshot although it deleted nothing, deletes nothing
+    below the snapshot on `pruneblockchain`, and sends no ZeroMQ
+    notification of the blocks of the background. Every start of wallet
+    mode with `--node` asks `getchainstates`, and refuses a node with
+    more than one chainstate or one that is not validated, until the
+    validation ends (`validationOf` of `Wallet.Node.Kind`). Bitcoin Cash
+    Node has no snapshot and no such call: its answer "Method not
+    found" is a chain validated from its first block. The node that the
+    indexer runs never loads a snapshot, and is not asked. Checked on the
+    answers of Bitcoin Core 32.1 on testnet4 during and after the
+    validation in the background, and on the answer of Bitcoin Cash
+    Node 29.2.0.
 
 ## Wallet mode
 
@@ -5618,8 +5643,9 @@ start reads it right after it has locked the folder, before it chooses a
 node: the node of the whole index keeps every block, and a node of
 wallet mode deletes them (`Haskoin.Indexer.Wallet.Mode.Start`). The
 first build looks for the file too, before it reads or writes anything,
-for the callers other than the program. This version has no option of
-wallet mode yet, and refuses a folder that holds a mode file.
+for the callers other than the program. The program asks for wallet
+mode with `--wallet` at the first start of an index ("The program in
+wallet mode").
 
 The first start of wallet mode asks before its first sync, as the first
 start of the node of the indexer asks before it runs one: it lists the
@@ -5865,7 +5891,8 @@ as are a node with no REST and a node that has deleted a block that the
 index has not folded. On regtest of both programs, a node with
 `-prune=550` was refused with its line, and a node that keeps its
 blocks was not pruned: the rule gave no height, and a call made anyway
-was refused by the node.
+was refused by the node. A node loaded from a snapshot is refused until it has
+validated the chain below the snapshot: edge case 28.
 
 ### Reading through REST
 
@@ -6810,11 +6837,24 @@ from the whole list, where the whole index reads only the page.
 |---|---|---|
 | `/block/best`, `/block/heights`, `/block/latest` with `notx` | every height, from the lines of `blocks.dat`; `tx` is empty and `outputs` is 0: the store keeps no coinbase, and `hw` reads neither | the same without `notx`, which asks for every id |
 | `/transactions/block/HASH` | a block of the tip layer, read again through the node: each transaction whole, the spenders of the outputs of the wallet transactions | a block below the tip layer, and one that the node no longer holds |
-| `/transactions`, `/transactions/raw` | the mempool, then the records; a left id is left out, as haskoin-store leaves out what it does not hold | any other id |
+| `/transactions`, `/transactions/raw` | the mempool, then the records; a left id is left out, as haskoin-store leaves out what it does not hold, and so is the id of a transaction that the node took from `POST /transactions` in the last 60 s | any other id |
 | `/address/balances`, `/address/ADDRESS/transactions`, `/address/unspent` | a watched address, and an address that was never used | an unknown address, and an address that is not watched and may have been used |
 | a start at a hash | a transaction of the mempool or of the records, a block of the tip layer; no start for a left id | any other hash |
-| `POST /transactions` | a transaction of the records is in a block, as the whole index answers; any other goes to the node | |
-| `/health` | the checks of the whole index on the newest block of the wallet, and the refused addresses and a first sync | |
+| `POST /transactions` | a transaction of the records is in a block, as the whole index answers; any other goes to the node, and the answer goes at once; the routes keep the id of one that the node took for 60 s (`Wallet.Web.Handed`) | |
+| `/health` | the checks of the whole index on the newest block of the wallet, with the node's peers before the indexer follows the node, and the refused addresses and a first sync | |
+
+**A transaction that the routes publish.** The node announces it to the
+follower a moment after it takes it. `hw` asks for it at once, and then
+once a second for 10 s, until the server lists it: haskoin-store and the
+whole index answer the publication without a wait too, and leave out the
+id until they hold it. Wallet mode refuses an id that it does not hold,
+and `hw` took that refusal for a failed sending, although the node had
+the transaction. So the routes keep the id of each transaction that the
+node took from them, for 60 s, six times the wait of `hw`, and leave it
+out until the follower holds it. An answer to the publication that
+waited until the follower held the transaction was rejected: it held
+the readers of the wallet index meanwhile, which the follower waits for
+after an undo, and past its bound the next question was refused again.
 
 A refusal is the error of haskoin-store for an error of the user: status
 400, `{"error":"user-error","message":...}`, and a sentence that names
@@ -6855,8 +6895,28 @@ the last block and at a block before a fold, with and without
 transactions in the mempool; and each refusal with its status and JSON.
 
 **`/health`.** The checks are those of the whole index on the newest
-block of the wallet: during a first sync the best block is below the
-node's headers, so `ok` is false and `hw` waits. The refused addresses
+block of the wallet, with the node's peers and best header, which the
+indexer asks every 10 s from its start, while it reads blocks too
+(`Follow.Node.watchPeers`). During a first sync, and the read of the
+blocks that came while the program was stopped, the best block is below
+the node's best header, so `ok` is false, and `hw` says that the index
+is N blocks behind the chain it knows. Until the indexer has the node's
+whole mempool, the report gives the node's peers, and `syncing` for the
+mempool (`Web.Health.beforeFollowing`): `hw` 0.10 then says that the
+server is still loading its unconfirmed transactions, and syncs nothing,
+as with a whole index that counts no peer then. The report is `ok` in
+that time, as haskoin-store's while its mempool is read:
+haskoin-store-data counts the blocks, the last block, the peers and the
+database, and not the mempool. Counting no peer, as the whole index
+does, made `hw` say "it has no peer, and its last block is 946 days
+old" for the whole of a first sync. Measured on 2026-12-09, on regtest
+and on testnet4 with a mempool of about 50 transactions: `hw` said
+"still loading" for 0.2 s at the end of a first sync, and at a start of
+an index that has its chain, which `hw` took 0.3 s after the port first
+answered.
+The whole index reads a mainnet mempool of 32,000 transactions in 2 s
+("Measured on mainnet" under "The mempool and the node"), and wallet
+mode reads it the same way. The refused addresses
 and a first sync change neither `ok` nor the status: each is a sentence
 of the warnings, one for the addresses that a deleted block paid and
 one for those whose key another address of the wallet has, and a field
@@ -7104,6 +7164,102 @@ the next started again from the folder: 33 minutes in all, under the
 load of other programs, so no timing.
 The last run held 178 MB at most, and the folder holds 127 MB.
 
+### The program in wallet mode
+
+The program `haskoin-indexer` runs both modes, with one path for what
+they share (`app/`): the locks of the folders and the node that it runs
+up to its start, with the program found or downloaded, the question of
+`Managed.Choice` and the room on the drive (`NodeStart`); the server and
+its stop (`Serve`); and the lines that it writes (`Lines`). `Main` reads
+the mode of the folder (`Wallet.Mode.Start`), `WholeIndex` builds and
+follows the whole index, and `WalletMode` runs wallet mode.
+
+**The options.** `--wallet` asks for wallet mode at the first start of
+an index, with the accounts in the file of `--descriptors FILE`, or on
+the standard input with `--descriptors -`; `--fingerprint-bits` gives the
+width of the seen set, 64 bits by default; `--yes` answers the questions
+of wallet mode for a program with no terminal. A later start needs none
+of them: the index keeps its mode in `wallet` and its accounts in
+`descriptors`. An option of wallet mode without `--wallet`, in a folder
+that holds no wallet index, is refused: the mode is chosen once, at the
+first start, and a start that forgot `--wallet` must not build a whole
+index and download an unpruned chain. Wallet mode listens on 127.0.0.1
+only, and refuses another `--host`: its answers are those of one wallet.
+
+**The order of a first start.** The lock, then the mode file, then the
+accounts, read and checked, then the test of hard links. Then what the
+node is: with `--node`, its `getblockchaininfo` and its REST, and the
+refusals of `Wallet.Node.Kind`, before any question; with the node of
+the indexer, what its folder holds (`checkNodeFolder`). Then the question
+before the first sync, then the question of `Managed.Choice` and of a
+download, then the room on the drive (`Managed.Room.walletShortOf`, or
+`walletIndexShortOf` beside a node of the user's, which needs the room of
+the wallet index only; that room counts the key sets of the tip layer at
+their widest, "The key sets on the drive"). Only then does the program write the file of the
+accounts and the mode file, and start the node. A start that a question,
+a refusal or the room stopped leaves no wallet index, and the folder
+still takes either mode. Rejected: the mode file at the yes of the first
+question, which a no to the question of the node would have left behind.
+
+**Why the index keeps its accounts.** The window grows from the keys of
+its chains, and only the extended public keys derive the next ones, so
+the index needs them at every start, after the user has deleted the
+input. `Wallet.Kept` writes them in the form of the input, one descriptor
+a line with its checksum, in a file of mode 0600 in a folder of mode
+0700, as `hw` keeps `~/.hw`, and reads them back through the reader of
+the input, whose checks they pass again. The files of the window name
+each chain by its type, its branch and 8 bytes of the SHA-256 of its key
+(`Wallet.Account.chainLabel`): they name no key, and a file of accounts
+that derives other keys is refused by `openWallet`, never followed with
+the keys of other chains. A later start that gives `--descriptors` again
+goes on when they are the accounts kept, compared by their keys; it is
+refused when one is new, since this version cannot add an account.
+
+**The run.** The program opens the wallet index of the generation of the
+mode file on `--cores` capabilities, 4 by default (below), then serves
+at once: during a first sync, `/health` says how far it is, and the
+routes answer from the blocks read. The follower of wallet mode
+(`followWallet`) runs beside the server, as the follower of the whole
+index does. The follower writes no line of its progress, so the program
+reads its state through the readers, every half second: on the standard
+output, a line when the node's height is known, then one every 30
+seconds at most while the index reads, and one when it has the node's
+chain; then, in the log, a line at each change of the stage, such as a
+node that falls behind the index and catches up again.
+
+**The stop.** On SIGINT or SIGTERM, or when the follower ends on a
+failure that lasts, the server stops first, as for the whole index
+("Serve"). The follower is then told to stop, through a variable of STM,
+and waited for, not cancelled: it ends where it is, turns the node's
+network on again if it turned it off, and closes its connections to the
+node's REST. Then the files of the index are closed, after the last
+answer, then the connection of the routes to the node's REST, and the
+node stops last. Bitcoin Cash Node waits up to 30 seconds for an open
+connection before it stops, so none is left open. A stop by a signal
+ends with the code 0, a failure with the code 1, as in the whole index.
+
+**Tried.** On 2026-12-09, `hw` 0.10.0 ran against wallet mode on the
+regtest chains of Bitcoin Core, with `--node` and with a pruned node,
+and of Bitcoin Cash Node (`bench/check/hw_trial.py --wallet-mode`): a
+payment in and out, a sending through the indexer, a stop and a start
+in the middle, a reorganisation, a replacement on Bitcoin and a coin
+with tokens on Bitcoin Cash; `hw` showed the balance, the transactions
+and the coins that it showed through haskoin-store, and wallet mode gave
+the answers of the whole index. On testnet4, from an empty folder, with
+the release build, for the two accounts of a test wallet:
+
+| | `--node`, a node that keeps its blocks | The node of the indexer, pruned |
+|---|---|---|
+| First sync | to height 165,569 in 171 s | to height 165,570 in 315 s, while the node downloaded the chain from a node of the same machine |
+| Peak resident memory | 223 MB | 220 MB, and 2,587 MB for the node |
+| On the drive | 71 MB | 73 MB, and 3.1 GB for the node |
+
+For 100,000 addresses of each chain of the two accounts, 400,000 in
+all, the balance of each, and the transactions and the unspent outputs
+of each address that has a transaction, were those of the whole index
+at the same block: five transactions of five addresses, spent. A start
+of the first index, which had its chain, followed the node 0.7 s after.
+
 ## Build order
 
 1. **Read the node's files and scan.** Chain map, block and undo readers,
@@ -7187,8 +7343,11 @@ The last run held 178 MB at most, and the folder holds 127 MB.
    given by a wallet index and its mempool, with the refusals and
    `/health`. Its follower and its mempool are written as a library
    ("The follower of wallet mode"), checked on regtest nodes of both
-   programs, and give their state to the routes. The program refuses a
-   folder of wallet mode, and has no option of it yet.
+   programs, and give their state to the routes. The program runs wallet
+   mode ("The program in wallet mode"), with the node that it runs or a
+   node of the user's, and was tried on regtest of both programs with
+   `hw`, and on testnet4. Not written yet: adding an account to an index,
+   a new first sync in place or in the background, and a run on mainnet.
 
 ## Why these choices
 

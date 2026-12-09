@@ -4,7 +4,9 @@
 module Haskoin.Indexer.Wallet.Node.KindSpec (spec) where
 
 import Data.Aeson (decode)
+import Data.ByteString.Lazy (ByteString)
 import Data.Maybe (fromJust)
+import Haskoin.Indexer.Node.Rpc (RpcFailure (..))
 import Haskoin.Indexer.Wallet.Node.Kind
 import Test.Hspec
 
@@ -13,6 +15,7 @@ spec = do
   blocksSpec
   kindSpec
   sentencesSpec
+  snapshotSpec
 
 blocksSpec :: Spec
 blocksSpec = describe "the blocks of a node, from getblockchaininfo" $ do
@@ -63,3 +66,36 @@ sentencesSpec = describe "the refusals of a node" $ do
   it "say which blocks an index lacks after its first sync" $
     describeKindRefusal (UnreadBlocksGone 2002 2000)
       `shouldBe` "The node has deleted its blocks below height 2002, but the index has read the blocks up to height 2000 only: the blocks between are lost to it, and the index needs a new first sync."
+
+-- The answers of Bitcoin Core 32.1 on testnet4, loaded from a snapshot
+-- of height 150,000, and of Bitcoin Cash Node 29.2.0
+snapshotSpec :: Spec
+snapshotSpec = describe "a node loaded from a snapshot" $ do
+  it "is refused while it validates the chain below the snapshot in the background" $
+    validationOf (Right (answer whileValidating)) `shouldBe` Right NotValidated
+  it "is taken once it has validated the chain below the snapshot" $
+    validationOf (Right (answer afterValidation)) `shouldBe` Right Validated
+  it "is no case for a node that never loaded a snapshot" $
+    validationOf (Right (answer neverLoaded)) `shouldBe` Right Validated
+  it "is no case for Bitcoin Cash Node, which has no getchainstates" $
+    validationOf (Left (NodeError (-32601) "Method not found")) `shouldBe` Right Validated
+  it "stays a failure when the call fails otherwise" $
+    validationOf (Left Unauthorised) `shouldBe` Left Unauthorised
+  it "says why the node is refused, and what to do" $
+    describeKindRefusal InBackground
+      `shouldBe` "The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: it does not hold those blocks yet, which wallet mode reads. Start the indexer again when the node has validated its whole chain (getchainstates then gives one chainstate, validated), or give another node."
+  where
+    answer = fromJust . decode
+    -- 20 s after loadtxoutset: the background chainstate at block 4,409,
+    -- then the one of the snapshot
+    whileValidating :: ByteString
+    whileValidating =
+      "{\"headers\": 165564, \"chainstates\": [{\"blocks\": 4409, \"bestblockhash\": \"0000000005da1e3ae33c4a3188434776f7a4fb675ed2e248f18600c985960d26\", \"bits\": \"1c0ffff0\", \"target\": \"000000000ffff000000000000000000000000000000000000000000000000000\", \"difficulty\": 16, \"verificationprogress\": 0.001223520404637391, \"coins_db_cache_bytes\": 419430, \"coins_tip_cache_bytes\": 53162803, \"validated\": true}, {\"blocks\": 150000, \"bestblockhash\": \"0000000000d9877342754dea8ec1eb24631517d38e3443c370465ee53a8b7434\", \"bits\": \"1d00ffff\", \"target\": \"00000000ffff0000000000000000000000000000000000000000000000000000\", \"difficulty\": 1, \"verificationprogress\": 0.9418061669129011, \"coins_db_cache_bytes\": 7969177, \"coins_tip_cache_bytes\": 1010093260, \"snapshot_blockhash\": \"0000000000d9877342754dea8ec1eb24631517d38e3443c370465ee53a8b7434\", \"validated\": false}]}"
+    -- at the end of the validation in the background, before a restart
+    afterValidation :: ByteString
+    afterValidation =
+      "{\"headers\": 165564, \"chainstates\": [{\"blocks\": 165564, \"bestblockhash\": \"000000002cd497c7522ebd16e5f457cca650e2a680019e6c0489d86966a525b8\", \"bits\": \"1d00ffff\", \"target\": \"00000000ffff0000000000000000000000000000000000000000000000000000\", \"difficulty\": 1, \"verificationprogress\": 1, \"coins_db_cache_bytes\": 8388608, \"coins_tip_cache_bytes\": 1063256064, \"snapshot_blockhash\": \"0000000000d9877342754dea8ec1eb24631517d38e3443c370465ee53a8b7434\", \"validated\": true}]}"
+    -- before loadtxoutset
+    neverLoaded :: ByteString
+    neverLoaded =
+      "{\"headers\": 165564, \"chainstates\": [{\"blocks\": 4409, \"bestblockhash\": \"0000000005da1e3ae33c4a3188434776f7a4fb675ed2e248f18600c985960d26\", \"bits\": \"1c0ffff0\", \"target\": \"000000000ffff000000000000000000000000000000000000000000000000000\", \"difficulty\": 16, \"verificationprogress\": 0.001223520574386517, \"coins_db_cache_bytes\": 8388608, \"coins_tip_cache_bytes\": 1063256064, \"validated\": true}]}"

@@ -14,7 +14,16 @@ index: `web.md`.
 - `Wallet.Web.Published` is what one question reads; the follower keeps
   its own value in `Readers` of `Wallet.Index`, and `walletSource` picks
   a `Published` in it. `Web.Answers` also exports a constructor
-  `Published` of `Publication`: import `Publication (NoNode)` alone.
+  `Published` of `Publication`: import it qualified, as `Wallet.Web.Answers`
+  does (`Publication.Published`).
+- After `POST /transactions`, `hw` asks `/transactions?txids=` at once,
+  then each second for 10 s (`listedWithin` of haskoin-wallet's
+  `Store.hs`): an id that the node took must be left out, not refused,
+  until the follower holds it (`Wallet.Web.Handed`).
+- `hw` judges `/health` by `storeRefusal` of haskoin-wallet's `Store.hs`:
+  a report not `ok` gives its reasons (blocks behind, no peer, old
+  block); "still loading" only shows for an `ok` report whose mempool is
+  `syncing`. The report of wallet mode: `Web.Health.beforeFollowing`.
 - A test that a question holds its files must make the follower commit
   (a fold) while the question runs: with no commit, a source that only
   peeks answers alike ("a question while the follower goes on").
@@ -25,6 +34,10 @@ index: `web.md`.
 
 ## The specs
 
+- The routes of one address are `/address/A/transactions` only: a
+  balance is `/address/balances?addresses=A`, the unspent outputs
+  `/address/unspent?addresses=A` (`Web/Routes.hs`). Another path
+  answers an error, which a spec reads as no answer.
 - `Wallet/WebSpec` compares every route with the whole index, byte for
   byte, and `Wallet/RefusalsSpec` pins each refusal. A wallet at a chosen
   state: `followedWhere` of `test/.../Wallet/Followed.hs`, with a

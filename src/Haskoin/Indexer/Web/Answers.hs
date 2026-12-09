@@ -157,15 +157,19 @@ data NodeAnswers = NodeAnswers
     send :: Tx -> IO Publication
   }
 
--- | What the answers ask of a node, with the bounds of @\/health@ and a
--- version of the indexer.
-nodeAnswers :: HealthLimits -> String -> Node -> NodeAnswers
-nodeAnswers limits version node =
+-- | What the answers ask of a node, given what each report of
+-- @\/health@ becomes with the node's state that made it, with the bounds
+-- of @\/health@ and a version of the indexer. The whole index changes
+-- nothing of the report (@const id@), and wallet mode gives the node's
+-- peers before it follows the node
+-- ('Haskoin.Indexer.Web.Health.beforeFollowing').
+nodeAnswers :: (NodeState -> HealthCheck -> HealthCheck) -> HealthLimits -> String -> Node -> NodeAnswers
+nodeAnswers reported limits version node =
   NodeAnswers
     { report = \tips -> do
         now <- epochTime
         known <- readNodeState node
-        pure (healthOf limits (nodeNetwork node) version (fromIntegral (fromEnum now)) known tips),
+        pure (reported known (healthOf limits (nodeNetwork node) version (fromIntegral (fromEnum now)) known tips)),
       send = \tx ->
         sendTransaction (nodeRpc node) tx >>= \case
           Right Taken -> pure Published

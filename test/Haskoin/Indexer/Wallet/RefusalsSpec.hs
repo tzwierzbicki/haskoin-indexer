@@ -28,6 +28,7 @@ import Control.Exception (bracket)
 import Data.Aeson (Value (..), decode, object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString (ByteString)
 import Data.ByteString.Short (toShort)
 import Data.Foldable (toList)
 import Data.ByteString.Lazy qualified as L
@@ -35,6 +36,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as T
+import Data.Serialize (encode)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Follow.Node (NodeState (..), Stage (..))
@@ -54,14 +56,19 @@ import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
 import Haskoin.Indexer.Wallet.WalletRun (Step (..), forcedChain, openedWallet, smallSettings, sourceOf, stepsOf)
 import Haskoin.Indexer.Wallet.Web.Answers (fixedWalletSource, walletPool, walletSource)
 import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..))
+import Haskoin.Indexer.Wallet.Web.Handed (keptAt)
 import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (NoNode), noNode, withAnswers)
+-- The constructor of a publication that the node took has the name of
+-- the type of a moment of the answers
+import Haskoin.Indexer.Web.Answers qualified as Publication (Publication (..))
 import Haskoin.Store.Data (Balance (..))
 import Haskoin.Indexer.Web.Health (defaultHealthLimits, healthOf)
 import Haskoin.Indexer.Web.Limits (defaultLimits)
-import Haskoin.Indexer.WebCalls (Reply (..), get, serveLayers, serveSource)
+import Haskoin.Indexer.WebCalls (Reply (..), get, post, serveLayers, serveSource)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, txHash, txHashToHex)
+import Haskoin.Util (encodeHex)
 import Network.Wai (Application)
 import Test.Hspec
 
@@ -73,6 +80,8 @@ spec = do
     healthSpec
   describe "on blocks made in the test where a block spends the output of a spender record" $ aroundAll (withMade spentBlocks) spenderSpec
   describe "on the regtest chain of Bitcoin Core" $ aroundAll withRegtest transactionSpec
+  describe "on blocks made in the test, a transaction that the routes hand to the node" $ aroundAll (withMade madeBlocks) handedSpec
+  describe "the ids that the routes handed to the node" keptSpec
   describe "a question while the follower goes on" questionSpec
   describe "a stranger's script s with the key of an address of the wallet, by force" strangerSpec
   describe "two addresses of the wallet with different scripts and one key: index 2 has the key of w1, by force" $ aroundAll (withForced [(2, "w1")] [[coinbase 0 "w0"]]) sharedSpec
@@ -179,6 +188,48 @@ transactionSpec = describe "a transaction" $ do
     (.body) <$> get app "/block/best?notx=true"
       `shouldReturn` "{\"hash\":\"612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\",\"height\":240,\"mainchain\":true,\"previous\":\"11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2\",\"time\":1750149400,\"version\":805306368,\"bits\":545259519,\"nonce\":0,\"size\":252,\"tx\":[],\"merkle\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"subsidy\":2500000000,\"fees\":0,\"outputs\":0,\"work\":482,\"weight\":900}"
 
+handedSpec :: SpecWith Small
+handedSpec = do
+  it "leaves out the id of a transaction that the node took from the routes, which it refused before, as the whole index leaves out what it does not hold" $ \made -> do
+    app <- servedWithNode made Nothing (nodeGiving Publication.Published)
+    refusedFirst <- (.status) <$> get app strangerAsked
+    published <- (.status) <$> post app "/transactions" "text/plain" (hexOf strangerTx)
+    leftOutAfter <- mapM (fmap (\reply -> (reply.status, reply.body)) . get app) [strangerAsked, strangerRawAsked]
+    (refusedFirst, published, leftOutAfter) `shouldBe` (400, 202, [(200, "[]"), (200, "[]")])
+  it "still refuses the id of a transaction that the node refused" $ \made -> do
+    app <- servedWithNode made Nothing (nodeGiving (Publication.Refused "bad-txns-inputs-missingorspent"))
+    _ <- post app "/transactions" "text/plain" (hexOf strangerTx)
+    (.status) <$> get app strangerAsked `shouldReturn` 400
+
+keptSpec :: Spec
+keptSpec =
+  it "forgets an id handed over 60 s or more before a time, and keeps one handed over less" $
+    -- At 100 s: 100 - 30 = 70 and 100 - 40 = 60 are not below 60; 100 - 50 = 50 is
+    keptAt 100 (Map.fromList [(first, 30), (second, 40), (third, 50)]) `shouldBe` Map.fromList [(third, 50)]
+  where
+    first = txHash (coinbase 1 "x1")
+    second = txHash (coinbase 2 "x2")
+    third = txHash (coinbase 3 "x3")
+
+-- | A transaction that no block of 'madeBlocks' holds, and that pays no
+-- watched address: it spends the coinbase of block 2, to x2.
+strangerTx :: Tx
+strangerTx = spending [OutPoint (txHash (coinbase 2 "x2")) 0] [("x9", 4999990000)]
+
+-- | The questions for 'strangerTx', and for its raw bytes.
+strangerAsked, strangerRawAsked :: ByteString
+strangerAsked = "/transactions?txids=" <> T.encodeUtf8 (txHashToHex (txHash strangerTx))
+strangerRawAsked = "/transactions/raw?txids=" <> T.encodeUtf8 (txHashToHex (txHash strangerTx))
+
+-- | A transaction in hex, as a client posts it.
+hexOf :: Tx -> L.ByteString
+hexOf = L.fromStrict . T.encodeUtf8 . encodeHex . encode
+
+-- | A node whose report is that of no node, which gives each transaction
+-- handed to it the same fate.
+nodeGiving :: Publication -> NodeAnswers
+nodeGiving publication = NodeAnswers {report = (noNode defaultHealthLimits btcRegTest "0.1.0").report, send = \_ -> pure publication}
+
 spenderSpec :: SpecWith Small
 spenderSpec = it "gives no spender on the output of a spender record, which it does not follow, though block 3 spends it" $ \made -> do
   app <- served made
@@ -196,7 +247,7 @@ questionSpec =
           confirmedOf answers = fmap (map (\balance -> balance.confirmed)) <$> answers.balances [addressOfName btcRegTest "w0"]
       readers <- newReaders (\published -> published.wallet) (moment made.wallet)
       newer <- stepsOf quietHooks (sourceOf made.blocks) made.wallet [Connect one.checked | one <- paying]
-      let source = walletSource (servingOf (noNode defaultHealthLimits btcRegTest "0.1.0") made.blocks) readers id
+      source <- walletSource (servingOf (noNode defaultHealthLimits btcRegTest "0.1.0") made.blocks) readers id
       during <- withAnswers source (\answers -> giveReaders readers (moment newer) >> confirmedOf answers)
       next <- withAnswers source confirmedOf
       -- 1 × 50 coins, then 4 × 50 coins

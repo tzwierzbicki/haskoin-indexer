@@ -3,7 +3,8 @@
 # user of hw sees when the indexer answers in the place of haskoin-store.
 #
 #   python3 -I bench/check/hw_trial.py WORK --hw BIN [--chain btc|bch]
-#       [--ports FIRST] [--image IMAGE]
+#       [--ports FIRST] [--image IMAGE] [--wallet-mode INDEXER [--pruned]]
+#       [--names PREFIX]
 #
 # WORK is the folder of a run of store_compare.py with --keep, whose node,
 # haskoin-store and indexer still run, on the ports FIRST (the node's RPC),
@@ -11,7 +12,9 @@
 # default, as there. --chain is the chain of that run. BIN is the program
 # hw, which runs in the image IMAGE (localhost/hw-regtest-services by
 # default) with a folder of WORK as its home: hw keeps everything in ~/.hw
-# and has no option for another folder.
+# and has no option for another folder. Each command of hw runs in a
+# container of its own, named PREFIX-FIRST-N for its count N, with the
+# prefix hw-trial by default.
 #
 # The trial makes a throwaway wallet of hw, which the indexer alone serves,
 # and checks each step in hw's own answers (--json):
@@ -29,6 +32,29 @@
 # 5. the same wallet in a second home, synced against haskoin-store: the
 #    same balance, transactions and coins as the first.
 #
+# With --wallet-mode, INDEXER is the program haskoin-indexer, and wallet
+# mode serves hw in the place of the whole index. hw writes its accounts
+# with exportwallet, and the trial starts INDEXER with --wallet on them,
+# with --node on the trial's node, which store_compare.py starts with its
+# REST interface, on the port FIRST + 7 and the folder WORK/wallet-index.
+# The trial then also:
+#
+# - stops wallet mode by SIGTERM while a payment to the wallet is in the
+#   mempool, mines its block, and starts wallet mode again: hw sees the
+#   payment confirmed;
+# - on Bitcoin, pays the wallet with a transaction that the node then
+#   replaces with a higher fee (Bitcoin Cash has no replacement): hw sees
+#   the second and not the first;
+# - asks wallet mode and the whole index the balances, the transactions
+#   and the coins of every address that hw gave out, and the wallet's
+#   transactions: the same JSON from both.
+#
+# With --pruned, on Bitcoin only, the trial starts a second node of
+# Bitcoin Core in WORK/pruned, with -prune=1 and -fastprune, which takes
+# the blocks and the transactions of the first through its network, on
+# the ports FIRST + 8 (RPC) and FIRST + 9 (ZeroMQ); wallet mode follows
+# that node and prunes it. The bitcoind of the PATH runs it.
+#
 # The node pays the wallet and mines from a wallet of its own,
 # hw-trial-funds, with generatetoaddress, and keeps the payment of step 3
 # out of its blocks with prioritisetransaction: Bitcoin Cash Node has no
@@ -38,11 +64,11 @@
 # The mnemonic stays in the memory of the script: hw gets it on its
 # standard input, and the sheets that hw writes of it are deleted at
 # once. Every text of hw that the script prints has its words taken out.
-import base64, decimal, http.client, json, math, os, re, shutil, subprocess, sys, time
+import base64, decimal, http.client, json, math, os, re, shutil, signal, subprocess, sys, time
 
 args = sys.argv[1:]
 if not args or args[0].startswith("-"):
-    sys.exit("usage: hw_trial.py WORK --hw BIN [--chain btc|bch] [--ports FIRST] [--image IMAGE]")
+    sys.exit("usage: hw_trial.py WORK --hw BIN [--chain btc|bch] [--ports FIRST] [--image IMAGE] [--wallet-mode INDEXER [--pruned]]")
 WORK = os.path.abspath(args[0])
 
 
@@ -54,17 +80,29 @@ HW = os.path.abspath(option("--hw") or sys.exit("give --hw BIN"))
 CHAIN = option("--chain", "btc")
 IMAGE = option("--image", "localhost/hw-regtest-services")
 FIRST = int(option("--ports", "39201"))
-RPC, STORE, INDEX = FIRST, FIRST + 3, FIRST + 4
+NAMES = option("--names", "hw-trial")
+RPC, P2P, STORE, INDEX = FIRST, FIRST + 1, FIRST + 3, FIRST + 4
+WALLET, PRUNED_RPC, PRUNED_ZMQ = FIRST + 7, FIRST + 8, FIRST + 9
 CASH = CHAIN == "bch"
+INDEXER = option("--wallet-mode") and os.path.abspath(option("--wallet-mode"))
+PRUNED = "--pruned" in args
+if PRUNED and (CASH or not INDEXER):
+    sys.exit("--pruned is for wallet mode on Bitcoin: give --wallet-mode INDEXER, and no --chain bch")
+# The servers that the trial waits for: those that run
+servers = [INDEX, STORE]
 NET = "bchreg" if CASH else "btcreg"
 FUNDS = "hw-trial-funds"
 secret = []  # the words of the mnemonic, kept out of everything printed
+runs = []  # one item for each command of hw, which names its container
 checked = []  # the steps that passed
 
 
-def rpc(method, *params, wallet=None):
-    cookie = open(f"{WORK}/node/regtest/.cookie").read().strip()
-    connection = http.client.HTTPConnection("127.0.0.1", RPC, timeout=600)
+def rpc(method, *params, wallet=None, node=(RPC, "node")):
+    """A call of the RPC of the trial's node, or of another node of WORK:
+    its port and its folder."""
+    port, folder = node
+    cookie = open(f"{WORK}/{folder}/regtest/.cookie").read().strip()
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     body = json.dumps({"jsonrpc": "1.0", "id": 0, "method": method, "params": list(params)}, default=str)
     headers = {"Authorization": "Basic " + base64.b64encode(cookie.encode()).decode()}
     connection.request("POST", f"/wallet/{wallet}" if wallet else "/", body, headers)
@@ -74,15 +112,21 @@ def rpc(method, *params, wallet=None):
     return answer["result"]
 
 
-def served(port, target):
-    """The JSON answer of a server, or None."""
+def asked(port, target):
+    """The status and the bytes of the answer of a server, or None."""
     try:
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
         connection.request("GET", target)
         response = connection.getresponse()
-        return json.loads(response.read()) if response.status == 200 else None
+        return response.status, response.read()
     except OSError:
         return None
+
+
+def served(port, target):
+    """The JSON answer of a server, or None."""
+    answer = asked(port, target)
+    return json.loads(answer[1]) if answer and answer[0] == 200 else None
 
 
 def hidden(text):
@@ -111,7 +155,7 @@ class Wallet:
     """A home of hw in WORK, whose settings name one server."""
 
     def __init__(self, name, port):
-        self.name, self.home = name, f"{WORK}/{name}"
+        self.name, self.home, self.port = name, f"{WORK}/{name}", port
         if os.path.exists(self.home):
             shutil.rmtree(self.home)
         os.makedirs(f"{self.home}/.hw")
@@ -121,7 +165,8 @@ class Wallet:
 
     def run(self, *command, stdin=""):
         """The exit status, the output and the messages of a command of hw."""
-        done = subprocess.run(["podman", "run", "--rm", "-i", "--network=host", "--entrypoint", "/usr/local/bin/hw",
+        runs.append(None)
+        done = subprocess.run(["podman", "run", "--rm", "-i", "--name", f"{NAMES}-{FIRST}-{len(runs)}", "--network=host", "--entrypoint", "/usr/local/bin/hw",
                                "-v", f"{HW}:/usr/local/bin/hw:ro", "-v", f"{self.home}:/root", IMAGE, *command],
                               input=stdin, capture_output=True, text=True)
         return done.returncode, done.stdout, done.stderr
@@ -191,17 +236,20 @@ def height_of(tx):
 # ---------------------------------------------------------------- the node
 
 
-def wait_until_served(txid=None, state=None, ports=(INDEX, STORE)):
+def wait_until_served(txid=None, state=None, ports=None):
     """Waits until each server has the node's best block, and a transaction
     in the state asked: "mempool", or the height of its block; and has its
     mempool, which hw asks in /health before a sync. haskoin-store reads
     the mempool of its node again when the chain moves by more than two
-    blocks at once, and waits 20 seconds for its peers to send it."""
-    for port in ports:
+    blocks at once, and waits 20 seconds for its peers to send it. Wallet
+    mode, just started, may have the node's best block before it has read
+    the node's mempool, which hw refuses: its mempool is not yet synced."""
+    for port in ports or list(servers):
         for _ in range(900):
             best = rpc("getbestblockhash")
             block = served(port, "/block/best?notx=true")
-            loading = (served(port, "/health") or {}).get("mempool", {}).get("sync") == "syncing"
+            sync = (served(port, "/health") or {}).get("mempool", {}).get("sync")
+            loading = sync == "syncing" or (port == WALLET and sync != "synced")
             if block and block["hash"] == best and not loading:
                 found = served(port, f"/transactions?txids={txid}") if txid else None
                 if txid is None or found and (state is None or found[0]["block"].get("height", "mempool") == state):
@@ -255,12 +303,18 @@ def pay_tokens(address):
 # ---------------------------------------------------------------- the steps
 
 
-def receive(index):
+def receive(index, server=None):
     """1. A payment of 1.5 coins, unconfirmed then confirmed."""
     expect("a new wallet syncs with nothing", index.balance(), {"confirmed": 0, "unconfirmed": 0, "spendable": 0, "coins": 0})
     paid = pay(index.receive(), "1.5")
     expect("a payment is unconfirmed", index.balance(), {"confirmed": 0, "unconfirmed": 150_000_000, "spendable": 0, "coins": 1})
-    mine()
+    if server:
+        # its block comes while wallet mode is stopped
+        server.stop()
+        mine()
+        server.start()
+    else:
+        mine()
     expect("the payment is confirmed", index.balance(), {"confirmed": 150_000_000, "unconfirmed": 0, "spendable": 150_000_000, "coins": 1})
     return paid
 
@@ -270,7 +324,7 @@ def send(index, rate):
     answer = index.signed("send", f"{rpc('getnewaddress', wallet=FUNDS)}:0.4", "--fee-rate", rate, "--yes")
     sent, fee = answer["tx"]["txid"], answer["tx"]["fee"]
     [change] = answer["tx"]["myoutputs"].values()
-    expect("the node has the payment that hw sent through the indexer", sent in rpc("getrawmempool"), True)
+    expect("the node has the payment that hw sent through the indexer", reached(sent), True)
     wait_until_served(sent, "mempool")
     left = 150_000_000 - 40_000_000 - fee  # 1.5 coins, less 0.4 and the fee
     expect("the change is what is left", change["value"], left)
@@ -304,7 +358,7 @@ def tokens(index, rate, left):
     address = index.receive()
     paid = pay_tokens(address)
     mine()
-    [unspent] = served(INDEX, f"/address/unspent?addresses={address}")
+    [unspent] = served(index.port, f"/address/unspent?addresses={address}")
     expect("the indexer gives the pkscript of the output with its prefix of tokens", unspent["pkscript"][:2], "ef")
     expect("hw counts the coin with tokens as new, at its 10,000 satoshis", index.sync()["tokencoins"], [10_000])
     coin = next(c for c in index.coins() if c["outpoint"]["txid"] == paid)
@@ -323,6 +377,47 @@ def tokens(index, rate, left):
     mine()
     expect("the node still has the coin with tokens", rpc("gettxout", paid, 0) is not None, True)
     expect("hw is left with the coin with tokens", [(c["outpoint"]["txid"], c["outpoint"]["index"]) for c in index.coins()], [(paid, 0)])
+
+
+def replace(index, left):
+    """A payment of 0.3 coins that the node replaces with a higher fee."""
+    first = rpc("sendtoaddress", index.receive(), "0.3", "", "", False, True, wallet=FUNDS)
+    wait_until_served(first, "mempool")
+    second = rpc("bumpfee", first, wallet=FUNDS)["txid"]
+    wait_until_served(second, "mempool")
+    index.sync()
+    ids = [tx["txid"] for tx in index.txs()]
+    expect("after a replacement, hw has the second payment and not the first", (second in ids, first in ids), (True, False))
+    # 30,000,000 satoshis unconfirmed beside the change
+    expect("after a replacement, the payment counts once", index.balance(),
+           {"confirmed": left, "unconfirmed": 30_000_000, "spendable": left, "coins": 2})
+    mine()
+    expect("the replacement is confirmed", index.balance(),
+           {"confirmed": left + 30_000_000, "unconfirmed": 0, "spendable": left + 30_000_000, "coins": 2})
+
+
+def addresses(index):
+    """The receiving and the change addresses that hw gave out, from the
+    groups of its answer, one for each portfolio and network."""
+    return sorted(a["address"] for change in ([], ["--change"])
+                  for group in index.json("addresses", *change)["groups"] for a in group["addresses"])
+
+
+def against_whole(index):
+    """The answers of wallet mode against those of the whole index."""
+    wait_until_served()
+    listed = addresses(index)
+    given = ",".join(listed)
+    txids = ",".join(sorted(tx["txid"] for tx in index.txs()))
+    # The transactions of an address are a route of one address
+    for name, target in [("balances", f"/address/balances?addresses={given}"),
+                         *[(f"transactions of {a}", f"/address/{a}/transactions") for a in listed],
+                         ("coins", f"/address/unspent?addresses={given}"),
+                         ("wallet transactions", f"/transactions?txids={txids}")]:
+        wallet, whole = asked(WALLET, target), asked(INDEX, target)
+        if wallet != whole:
+            print(f"   {name}: wallet mode {wallet and wallet[1][:300]!r} against the whole index {whole and whole[1][:300]!r}")
+        expect(f"wallet mode gives the {name} of the whole index", wallet == whole and wallet[0], 200)
 
 
 # What hw keeps of its own, which a second home has not: its pending
@@ -358,18 +453,123 @@ def against_store(index):
         expect(f"hw sees the same {name} through haskoin-store", len(found), 0)
 
 
+def reached(txid):
+    """Whether the trial's node has a transaction in its mempool, which
+    may come from the pruned node through the network."""
+    for _ in range(300):
+        if txid in rpc("getrawmempool"):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+# ---------------------------------------------------------------- wallet mode
+
+
+class PrunedNode:
+    """A node of Bitcoin Core in WORK/pruned, with -prune=1, which takes
+    its blocks and transactions from the trial's node. -fastprune gives
+    small files, which a regtest chain fills; -maxtipage keeps the node
+    out of its first download, where it would ask for no transaction,
+    since the trial's blocks have old times."""
+
+    def __init__(self):
+        self.folder = f"{WORK}/pruned"
+        shutil.rmtree(self.folder, ignore_errors=True)
+        os.makedirs(self.folder)
+        with open(f"{self.folder}/bitcoin.conf", "w") as conf:
+            conf.write("[regtest]\nfastprune=1\n")
+        self.log = open(f"{WORK}/pruned.out", "w")
+        self.process = subprocess.Popen(
+            [shutil.which("bitcoind"), "-regtest", f"-datadir={self.folder}", "-prune=1", "-rest=1", "-server=1",
+             "-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1", f"-rpcport={PRUNED_RPC}", "-listen=0", f"-connect=127.0.0.1:{P2P}",
+             "-dnsseed=0", "-fixedseeds=0", "-maxtipage=2000000000", f"-zmqpubsequence=tcp://127.0.0.1:{PRUNED_ZMQ}",
+             "-printtoconsole=0", "-daemon=0"],
+            stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
+        for _ in range(600):
+            try:
+                if rpc("getbestblockhash", node=self.node()) == rpc("getbestblockhash"):
+                    return
+            except (OSError, RuntimeError, ValueError):
+                pass
+            time.sleep(0.2)
+        fail("the pruned node", "it does not have the best block of the trial's node")
+
+    def node(self):
+        return PRUNED_RPC, "pruned"
+
+    def stop(self):
+        try:
+            rpc("stop", node=self.node())
+        except (OSError, RuntimeError, ValueError):
+            self.process.terminate()
+        self.process.wait(120)
+
+
+class WalletMode:
+    """The program in wallet mode, on the accounts that hw exported, and
+    on the trial's node or the pruned node."""
+
+    def __init__(self, index, pruned):
+        self.folder, self.pruned = f"{WORK}/wallet-index", pruned
+        shutil.rmtree(self.folder, ignore_errors=True)
+        if os.path.exists(f"{index.home}/export.jsonl"):
+            os.remove(f"{index.home}/export.jsonl")
+        index.run("exportwallet", "/root/export.jsonl")
+        self.accounts = f"{index.home}/export.jsonl"
+        self.process = None
+        self.start(["--wallet", "--descriptors", self.accounts, "--yes"])
+
+    def start(self, first=()):
+        port, folder = self.pruned.node() if self.pruned else (RPC, "node")
+        out, err = open(f"{WORK}/wallet-index.out", "a"), open(f"{WORK}/wallet-index.err", "a")
+        self.process = subprocess.Popen(
+            [INDEXER, "--net", NET, "--node", f"{WORK}/{folder}", "--node-rpc", f"http://127.0.0.1:{port}",
+             "--dir", self.folder, "--port", str(WALLET), *first],
+            stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        servers.insert(0, WALLET)
+        wait_until_served()
+
+    def stop(self):
+        servers.remove(WALLET)
+        self.process.send_signal(signal.SIGTERM)
+        expect("wallet mode stops with the code 0 on SIGTERM", self.process.wait(120), 0)
+        self.process = None
+
+    def kill(self):
+        """The end of a trial that failed."""
+        if self.process:
+            self.process.send_signal(signal.SIGTERM)
+            self.process.wait(120)
+
+
 def main():
     rate = fee_rate()
-    index = Wallet("hw-index", INDEX)
+    index = Wallet("hw-index", WALLET if INDEXER else INDEX)
     index.new()
     funds()
-    receive(index)
-    sent, block, height, left = send(index, rate)
-    reorganise(index, sent, block, height, left)
-    if CASH:
-        tokens(index, rate, left)
-    against_store(index)
-    print(f"hw trial on {NET}: {len(checked)} checks passed", flush=True)
+    pruned = PrunedNode() if PRUNED else None
+    server = None
+    try:
+        server = WalletMode(index, pruned) if INDEXER else None
+        receive(index, server)
+        sent, block, height, left = send(index, rate)
+        reorganise(index, sent, block, height, left)
+        if CASH:
+            tokens(index, rate, left)
+        if INDEXER and not CASH:
+            replace(index, left)
+        against_store(index)
+        if server:
+            against_whole(index)
+            server.stop()
+    finally:
+        if server:
+            server.kill()
+        if pruned:
+            pruned.stop()
+    print(f"hw trial on {NET}{' in wallet mode' if INDEXER else ''}{' on a pruned node' if PRUNED else ''}: "
+          f"{len(checked)} checks passed", flush=True)
 
 
 if __name__ == "__main__":

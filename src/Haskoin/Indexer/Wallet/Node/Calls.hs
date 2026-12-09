@@ -11,7 +11,8 @@
 -- Portability : POSIX
 --
 -- The calls with which wallet mode drives a node that it prunes: the
--- facts of its blocks, @pruneblockchain@ and @setnetworkactive@. The
+-- facts of its blocks, whether its chain is validated from its first
+-- block, @pruneblockchain@ and @setnetworkactive@. The
 -- rules are pure, apart: "Haskoin.Indexer.Wallet.Node.Kind",
 -- "Haskoin.Indexer.Wallet.Node.Prune" and
 -- "Haskoin.Indexer.Wallet.Node.Ceiling".
@@ -21,6 +22,7 @@
 module Haskoin.Indexer.Wallet.Node.Calls
   ( -- * The node's blocks
     nodeBlocks,
+    chainValidation,
 
     -- * Pruning
     PruneAnswer (..),
@@ -44,12 +46,18 @@ import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reads)
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
 import Haskoin.Indexer.Wallet.Node.Ceiling (LinkFacts (..), countedHeights, isOffline, markOffline)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, blocksOf)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, Validation, blocksOf, validationOf)
 import Haskoin.Indexer.Wallet.Node.Prune (PruneFailure, Reach, checkPruned, notYet, pruneTarget)
 
 -- | The facts of the node's blocks, as it gives them now.
 nodeBlocks :: Rpc -> IO (Either RpcFailure NodeBlocks)
 nodeBlocks rpc = (>>= either (Left . Unreadable) Right . blocksOf) <$> call rpc "getblockchaininfo" []
+
+-- | Whether the node's chain is validated from its first block, or the
+-- node was loaded from a snapshot that it still validates
+-- ('Haskoin.Indexer.Wallet.Node.Kind.validationOf').
+chainValidation :: Rpc -> IO (Either RpcFailure Validation)
+chainValidation rpc = validationOf <$> call rpc "getchainstates" []
 
 -- | What came of a prune.
 data PruneAnswer

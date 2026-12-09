@@ -30,7 +30,7 @@ import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..))
 import Haskoin.Indexer.Follow.Node (NodeState (..), NodeWay (..), RunBy (..), Stage (..))
 import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
 import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (..), lastBlockAtOrBefore, layerAnswers)
-import Haskoin.Indexer.Web.Health (HealthLimits (..), Tips (..), defaultHealthLimits, healthOf)
+import Haskoin.Indexer.Web.Health (HealthLimits (..), Tips (..), beforeFollowing, defaultHealthLimits, healthOf)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), defaultLimits)
 import Haskoin.Indexer.WebCalls
 import Haskoin.Network.Constants (bchRegTest, btcRegTest)
@@ -281,6 +281,18 @@ healthSpec = describe "health" $ do
                  )
   it "is not well while the mempool is read" $ \_ ->
     isOK (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = Loading 1200 5000} tips) `shouldBe` False
+  it "gives in wallet mode the node's 8 peers while the mempool is read, and says that it is read, and is well" $ \_ -> do
+    let health = walletReport following {stage = Loading 1200 5000}
+    (health.peers, (.sync) <$> health.mempool, health.warnings, isOK health)
+      `shouldBe` (CountHealth {count = 8, min = 1}, Just MempoolSyncing, ["The indexer is reading the node's mempool: 1200 of 5000 transactions"], True)
+  it "gives in wallet mode the node's 8 peers while it reads the node's blocks before the node's messages, says that the mempool is read, and does not say that it has not reached the node" $ \_ -> do
+    let health = walletReport following {stage = Starting}
+    (health.peers, health.mempool, health.warnings)
+      `shouldBe` (CountHealth {count = 8, min = 1}, Just MempoolHealth {sources = 0, dirty = True, known = 0, held = 0, sync = MempoolSyncing}, [])
+  it "gives in wallet mode no peer, and says that it has not reached the node, while the node has not answered" $ \_ -> do
+    let health = walletReport following {stage = Starting, facts = Nothing}
+    (health.peers, (.sync) <$> health.mempool, health.warnings)
+      `shouldBe` (CountHealth {count = 0, min = 1}, Just MempoolUnknown, ["The indexer has not reached its node yet"])
   it "says what the node lacks, with no peer, when the node publishes no sequence notifications" $ \_ -> do
     let health = healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {stage = NoSequence} tips
     (health.peers.count, (.sync) <$> health.mempool, health.warnings)
@@ -335,6 +347,9 @@ healthSpec = describe "health" $ do
   where
     following = NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241}, held = 0}
     tips = Tips {height = 240, blockTime = 1750149400, txTime = Just 1750149900}
+    -- The report of wallet mode, with a state of the node
+    walletReport :: NodeState -> HealthCheck
+    walletReport state = beforeFollowing state (healthOf defaultHealthLimits btcRegTest "0.1.0" 1750150000 state tips)
     everyStage =
       [ Starting,
         NoRpc "The RPC at http://127.0.0.1:18443 cannot be reached: Connection refused.",

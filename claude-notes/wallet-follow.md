@@ -62,7 +62,12 @@ follower of wallet mode".
   the index's best block, so the layer keeps what it held and the log
   never says "The indexer has the node's mempool" until the node is level.
 - A loop of wakes shows only in the node's `debug.log`: count the
-  `method=` lines over a quiet window (the trial's `rpcCalls`).
+  `method=` lines over a quiet window (the trial's `rpcCalls`). Wallet
+  mode reads blocks through REST, which only `-debug=http` logs: count
+  `request for /rest/` too.
+- After a failure that may mend, such as a stopped node, the follower
+  pauses 60 s (`retrySeconds`): a trial that stops and starts the node
+  sees the next block up to a minute later (48 to 53 s on regtest).
 
 ## Traps
 

@@ -81,7 +81,7 @@ module Haskoin.Indexer.Wallet.Follow
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (forConcurrently, race)
+import Control.Concurrent.Async (forConcurrently, race, withAsync)
 import Control.Concurrent.STM (STM, atomically)
 import Control.Monad (forM_, replicateM, void)
 import Data.ByteString (ByteString)
@@ -91,7 +91,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin.Indexer.Follow.Loop (Timing (..))
-import Haskoin.Indexer.Follow.Node (Keeper (..), nodeRpc, nodeRunBy, withNodeTiming)
+import Haskoin.Indexer.Follow.Node (Keeper (..), nodeRpc, nodeRunBy, watchPeers, withNodeTiming)
 import Haskoin.Indexer.Follow.Node qualified as Node
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Layers.Mempool (Coin, Mempool)
@@ -217,7 +217,9 @@ run settings access readers logLine asker connections = do
         stageOf <- newIORef Syncing
         link <- newIORef (newNodeLink (On (if turnedOn then Just node.height else Nothing)))
         let env = Env {context, connections, kinds = settings.kinds, rpc, nodeKind = kind, budget = settings.budget, ceiling = settings.ceiling, modeWriter = access.modeWriter, stageOf, link}
-        syncFirst settings env >>= \case
+        -- The node's peers and best header for @\/health@ meanwhile
+        -- ('Haskoin.Indexer.Web.Health.beforeFollowing')
+        withAsync (watchPeers access.node) (\_ -> syncFirst settings env) >>= \case
           Just why -> pure (EndedFor why)
           Nothing -> do
             writeIORef stageOf Following

@@ -111,7 +111,7 @@ steppedAnswers folder = do
   let coins = coinsOf (map coinbaseAt [0 .. length names - 1])
       lookups = noLookups {coins = \outpoints -> pure (Right (Map.restrictKeys coins (Set.fromList outpoints)))}
   run <- followerIn folder lookups (\_ -> pure ()) (madeSource chain)
-  (joined, _) <- serveSource defaultLimits (followerSource serving run.readers)
+  (joined, _) <- serveSource defaultLimits =<< followerSource serving run.readers
   differences <- newIORef []
   let ask step = do
         state <- currentState run
@@ -221,7 +221,7 @@ behindRun folder = do
 -- | What the routes answer through the follower's readers about w0, w1
 -- and w2.
 answeredBy :: Context -> IO Answered
-answeredBy run = withAnswers (followerSource serving run.readers) $ \answers -> do
+answeredBy run = followerSource serving run.readers >>= \source -> withAnswers source $ \answers -> do
   balances <- answers.balances addresses >>= either (fail . show) pure
   txids <- forM addresses $ \address -> map (\ref -> ref.txid) <$> (answers.addressTxs address (Limits 0 0 Nothing) >>= either (fail . show) pure)
   unspent <- map (\one -> one.outpoint) <$> (answers.unspents addresses (Limits 0 0 Nothing) >>= either (fail . show) pure)

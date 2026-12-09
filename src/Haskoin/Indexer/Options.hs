@@ -28,6 +28,14 @@
 -- @--node-rpc@ says otherwise. The indexer asks the node
 -- where it publishes its ZeroMQ notifications, so that no option names
 -- them. "Haskoin.Indexer.Managed.Choice" says which options go together.
+--
+-- Four options are of wallet mode ("Haskoin.Indexer.Wallet.Mode.Start"):
+-- @--wallet@ asks for it at the first start of an index, which then
+-- remembers its mode; @--descriptors@ names the file of the accounts, or
+-- @-@ for standard input, never the accounts themselves: a command line
+-- is shown to every user of the machine; @--fingerprint-bits@ gives the
+-- width of the seen set at the first start; and @--yes@ answers the
+-- questions of wallet mode for a program with no terminal.
 module Haskoin.Indexer.Options
   ( Options (..),
     readOptions,
@@ -38,15 +46,19 @@ module Haskoin.Indexer.Options
     cookiePath,
     rpcAddressOf,
     sizeBytes,
+    descriptorsSource,
   )
 where
 
+import Control.Monad ((<=<))
 import Data.Char (isDigit)
 import Data.List (intercalate)
 import Data.Version (showVersion)
 import Data.Word (Word64)
 import Haskoin.Indexer.Node.Rpc (RpcAddress, parseRpcAddress)
 import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf, knownNetworks, networkNamed)
+import Haskoin.Indexer.Wallet.Input (Source (..))
+import Haskoin.Indexer.Wallet.Mode.File (Width, widthOf)
 import Haskoin.Network.Constants (btc)
 import Haskoin.Network.Data (Network (..))
 import Options.Applicative
@@ -86,7 +98,16 @@ data Options = Options
     -- | the most seconds since the best block for @\/health@
     blockTimeout :: !Word64,
     -- | the most seconds since the last transaction for @\/health@
-    txTimeout :: !Word64
+    txTimeout :: !Word64,
+    -- | whether the start asks for wallet mode: @--wallet@
+    wallet :: !Bool,
+    -- | the file of the accounts of wallet mode, or @-@ for standard
+    -- input: @--descriptors@ ('descriptorsSource')
+    descriptors :: !(Maybe FilePath),
+    -- | the width of a fingerprint of the seen set of a new wallet index
+    fingerprintBits :: !(Maybe Width),
+    -- | whether the questions of wallet mode are answered yes in advance
+    yes :: !Bool
   }
 
 -- | The options of the command line, or the help, the version or an
@@ -142,8 +163,13 @@ parser =
     <*> optional (strOption (long "node-rpc" <> metavar "URL" <> help "with --node, the JSON-RPC of the node, http://[USER:PASSWORD@]HOST[:PORT] (default: http://127.0.0.1 on the port of the network, with the cookie of the node's data folder)"))
     <*> option (positive "count of seconds") (long "block-timeout" <> metavar "SECONDS" <> value (4 * 3600) <> showDefault <> help "/health says that the indexer is not well when its best block is older")
     <*> option (positive "count of seconds") (long "tx-timeout" <> metavar "SECONDS" <> value (30 * 60) <> showDefault <> help "/health says that the last transaction is too old when it is older, as haskoin-store does, but does not count it to say whether the indexer is well")
+    <*> switch (long "wallet" <> help "at the first start of an index, wallet mode: an index of the accounts of --descriptors only, on a node that the indexer prunes as it reads, or on a node that you run; a later start needs no option, the index remembers its mode")
+    <*> optional (strOption (long "descriptors" <> metavar "FILE" <> help "in wallet mode, the accounts: a file of output descriptors, one a line, or the file of hw exportwallet, that only you can read; - for standard input"))
+    <*> optional (option (eitherReader bits) (long "fingerprint-bits" <> metavar "BITS" <> help "at the first start of wallet mode, the width of the fingerprints of the addresses that the chain has paid: 48, 56, 64, 72, 80, 88 or 96 (default: 64); more bits take more room, and refuse fewer addresses by mistake"))
+    <*> switch (long "yes" <> help "in wallet mode, answers yes to its questions, for a program with no terminal: to the accounts that it follows before its first sync, to the pruning of a node that you run, and to the use of a node folder that holds the blocks of another")
   where
     names = intercalate ", " (map (.name) (init knownNetworks)) <> " or " <> (last knownNetworks).name
+    bits = maybe (Left "The width must be 48, 56, 64, 72, 80, 88 or 96 bits.") Right . (widthOf <=< readMaybe)
     size = maybe (Left "The size must be a number of bytes, or of MiB or GiB with M or G, such as 512M or 8G.") Right . sizeBytes
     positive what = eitherReader $ \text -> case readMaybe text of
       Just n | n > 0 -> Right n
@@ -188,3 +214,10 @@ sizeBytes :: String -> Maybe Int
 sizeBytes size = case span isDigit size of
   ("", _) -> Nothing
   (digits, suffix) -> (*) <$> readMaybe digits <*> lookup suffix [("", 1), ("M", 2 ^ (20 :: Int)), ("G", 2 ^ (30 :: Int))]
+
+-- | Where the accounts of @--descriptors@ come from: @-@ is standard
+-- input, anything else a file.
+descriptorsSource :: FilePath -> Source
+descriptorsSource = \case
+  "-" -> FromStandardInput
+  path -> FromFile path

@@ -43,6 +43,13 @@
 -- says yes in advance, which the program may also be given; it then
 -- writes the question in its log, so that a service keeps a record of
 -- what it agreed to.
+--
+-- A node folder that holds the blocks of another, such as the node of a
+-- whole index given with @--node-data@, is a node of the user's: the
+-- question names what the folder holds, and that the indexer will delete
+-- its blocks. At the first start this is part of the question of the
+-- first sync ('OthersFolder'); at a later start, a question of its own
+-- ('nodeFolderQuestion').
 module Haskoin.Indexer.Wallet.Mode.Question
   ( Node (..),
     QuestionFacts (..),
@@ -53,6 +60,12 @@ module Haskoin.Indexer.Wallet.Mode.Question
     noFirstSync,
     cannotAskFirstSync,
     agreedFirstSync,
+    keptMinutes,
+    nodeFolderQuestion,
+    nodeFolderText,
+    noNodeFolder,
+    cannotAskNodeFolder,
+    agreedNodeFolder,
     sizeText,
   )
 where
@@ -69,6 +82,10 @@ data Node
   | -- | A node of the user's that keeps its blocks, with the least and
     -- the most minutes that a read of the whole chain from it takes.
     KeptNode !Int !Int
+  | -- | the node that the indexer runs, in a folder that holds the blocks
+    -- of another: the folder, what holds them in a few words
+    -- ('Haskoin.Indexer.Managed.Node.describeOtherOwner'), and their bytes
+    OthersFolder !FilePath !String !Word64
   deriving (Eq, Show)
 
 -- | What the question says.
@@ -114,16 +131,60 @@ firstSyncText facts =
       <> map ("  " <>) facts.accounts
       <> case facts.node of
         IndexersNode -> ["The node deletes each block once the indexer has read it.", download]
-        PrunedNode folder size ->
-          [ "The node in " <> folder <> " keeps " <> sizeText size <> " of blocks. Wallet mode deletes each block once it has read it; only a new download of the whole chain brings them back, and any other program that reads old blocks of this node stops working.",
-            download
-          ]
+        PrunedNode folder size -> [deletes folder size, download]
+        OthersFolder folder owner size -> holds folder owner : [deletes folder size, download]
         KeptNode least most -> ["An account with transactions that you add after this first sync needs the whole chain read again from your node: " <> sizeText facts.chain <> ", " <> minutes least most <> ", while the indexer goes on answering. An account never used can be added at any time."]
   where
     each = case facts.accounts of
       [_] -> "it"
       _ -> "each"
     download = "An account with transactions that you add after this first sync needs the whole chain downloaded again: " <> sizeText facts.chain <> ", and as long as this first sync. An account never used can be added at any time."
+
+-- | The question of a node folder that holds the blocks of another, at a
+-- start after the first sync: the folder, what holds them in a few words,
+-- and their bytes. The answer is read on the line that waits.
+nodeFolderQuestion :: FilePath -> String -> Word64 -> String
+nodeFolderQuestion folder owner size = nodeFolderText folder owner size <> "Run the node of wallet mode in this folder? [y/N] "
+
+-- | The text of 'nodeFolderQuestion', without the line that waits: what
+-- the log keeps when the option said yes.
+nodeFolderText :: FilePath -> String -> Word64 -> String
+nodeFolderText folder owner size = unlines [holds folder owner, deletes folder size]
+
+-- | What the indexer says after an answer to 'nodeFolderQuestion' that is
+-- not a yes.
+noNodeFolder :: String
+noNodeFolder = "Nothing was started. Give another folder for the node with --node-data, or none for the folder of the index."
+
+-- | What the indexer says when it should ask 'nodeFolderQuestion' and has
+-- no terminal.
+cannotAskNodeFolder :: String
+cannotAskNodeFolder = "The indexer cannot ask whether to run its node in a folder that holds the blocks of another: its standard input is not a terminal. Start it once in a terminal to answer, give --yes to say yes in advance, or give another folder with --node-data."
+
+-- | The line of the log after the text of 'nodeFolderQuestion', when the
+-- option said yes in advance.
+agreedNodeFolder :: String
+agreedNodeFolder = "The option --yes says yes: the node of wallet mode runs in this folder."
+
+-- | The line that names what a node folder holds.
+holds :: FilePath -> String -> String
+holds folder owner = "The folder " <> folder <> " holds " <> owner <> "."
+
+-- | The line of a node of the user's whose blocks wallet mode deletes.
+deletes :: FilePath -> Word64 -> String
+deletes folder size = "The node in " <> folder <> " keeps " <> sizeText size <> " of blocks. Wallet mode deletes each block once it has read it; only a new download of the whole chain brings them back, and any other program that reads old blocks of this node stops working."
+
+-- | The least and the most minutes of a read of so many bytes of blocks
+-- from a node that keeps them, for 'KeptNode': at 490 MB\/s, then at
+-- 141 MB\/s, the fastest and the slowest reads of the whole chain of
+-- testnet4 through REST, with four connections and with one, measured on
+-- 2026-12-07 (@architecture.md@, "Reading through REST"). Rounded up.
+keptMinutes :: Word64 -> (Int, Int)
+keptMinutes bytes = (at 490, at 141)
+  where
+    at megabytesASecond = fromIntegral ((bytes + perMinute - 1) `div` perMinute)
+      where
+        perMinute = megabytesASecond * 60 * 1000000
 
 -- | What the indexer says after an answer that is not a yes.
 noFirstSync :: String
@@ -148,6 +209,7 @@ these = \case
 -- when both are 2 hours or more.
 minutes :: Int -> Int -> String
 minutes least most
+  | most <= 1 = "a minute or less"
   | least >= 120 = "about " <> show (least `div` 60) <> " to " <> show ((most + 59) `div` 60) <> " hours"
   | otherwise = "about " <> show least <> " to " <> show most <> " minutes"
 

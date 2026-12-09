@@ -43,6 +43,25 @@
 -- block; later, a node that has deleted a block that the index has not
 -- folded.
 --
+-- == A node loaded from a snapshot
+--
+-- Bitcoin Core can start from a snapshot of the set of unspent outputs
+-- (@loadtxoutset@): it is at the tip soon, and validates the chain below
+-- the snapshot in the background, in a second chainstate, which
+-- downloads those blocks again. Until that ends, the node does not hold
+-- the blocks below the snapshot, its @pruneheight@ is the height above
+-- the snapshot although it deleted nothing, @pruneblockchain@ deletes
+-- nothing below the snapshot, and ZeroMQ says nothing of the blocks of
+-- the background. A first sync would take the missing blocks for pruned
+-- ones, and a later start would prune nothing. 'validationOf' reads the
+-- answer of @getchainstates@: a node with more than one chainstate, or
+-- one that is not validated, is refused ('InBackground') until it has
+-- validated its whole chain, which @getchainstates@ then shows as one
+-- validated chainstate. Bitcoin Cash Node has neither the call nor the
+-- snapshots: its answer \"Method not found\" means a chain validated from
+-- its first block. The node that the indexer runs never loads a
+-- snapshot, so the program asks only a node of the user's.
+--
 -- Pure: the caller asks the node and its REST.
 module Haskoin.Indexer.Wallet.Node.Kind
   ( -- * The node's blocks
@@ -55,6 +74,10 @@ module Haskoin.Indexer.Wallet.Node.Kind
     KindRefusal (..),
     kindOf,
     describeKindRefusal,
+
+    -- * A node loaded from a snapshot
+    Validation (..),
+    validationOf,
   )
 where
 
@@ -62,6 +85,7 @@ import Data.Aeson (Value, withObject, (.:))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Node.Rpc (RpcFailure (..))
 
 -- | What a node says of its blocks in @getblockchaininfo@, the same
 -- fields on Bitcoin Core and Bitcoin Cash Node.
@@ -123,6 +147,9 @@ data KindRefusal
   | -- | the node has deleted its blocks below the first height, and the
     -- index has folded those up to the second only
     UnreadBlocksGone !BlockHeight !BlockHeight
+  | -- | the node was loaded from a snapshot, and still validates the
+    -- chain below it ('validationOf')
+    InBackground
   deriving (Eq, Show)
 
 -- | What wallet mode does with a node: see the head of the module. The
@@ -155,3 +182,29 @@ describeKindRefusal = \case
     "The node has deleted its blocks below height " <> show lowest <> ", and the first sync of wallet mode reads every block: start the node with -reindex, which downloads them again, or give another node."
   UnreadBlocksGone lowest folded ->
     "The node has deleted its blocks below height " <> show lowest <> ", but the index has read the blocks up to height " <> show folded <> " only: the blocks between are lost to it, and the index needs a new first sync."
+  InBackground ->
+    "The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: it does not hold those blocks yet, which wallet mode reads. Start the indexer again when the node has validated its whole chain (getchainstates then gives one chainstate, validated), or give another node."
+
+-- | Whether a node's chain is validated from its first block: see the
+-- head of the module.
+data Validation
+  = -- | one chainstate, validated
+    Validated
+  | -- | a node loaded from a snapshot, before the end of its validation
+    -- in the background
+    NotValidated
+  deriving (Eq, Show)
+
+-- | What a node's answer to @getchainstates@ says of its chain: an
+-- answer \"Method not found\", the one of Bitcoin Cash Node, is a chain
+-- validated from its first block, and any other failure stays one.
+validationOf :: Either RpcFailure Value -> Either RpcFailure Validation
+validationOf = \case
+  Left (NodeError (-32601) _) -> Right Validated
+  Left failure -> Left failure
+  Right answer -> either (Left . Unreadable) Right (parseEither states answer)
+  where
+    states = withObject "getchainstates" $ \info -> do
+      chainstates <- info .: "chainstates"
+      validated <- mapM (withObject "chainstate" (.: "validated")) chainstates
+      pure (if validated == [True] then Validated else NotValidated)

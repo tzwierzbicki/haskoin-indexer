@@ -74,7 +74,7 @@ import Haskoin.Indexer.Web.Health (warningOf)
 
 -- | The routes of wallet mode over the readers of a follower: see the
 -- head of the module.
-followerSource :: Serving -> Readers Follower -> Source
+followerSource :: Serving -> Readers Follower -> IO Source
 followerSource serving readers = walletSource serving readers webPublishedOf
 
 -- | What a question reads in a value of the follower: its wallet, its

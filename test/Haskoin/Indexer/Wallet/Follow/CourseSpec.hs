@@ -49,6 +49,13 @@ spec = do
     it "undoes blocks of the tip layer alone with no journal" $
       -- the fork at 1041 is above the folded height 1040
       undoable 1041 1040 [] `shouldBe` True
+  describe "the lines of a sync" $ do
+    it "say how far the index has read, and the node's height" $
+      readingLine 1200 5000 `shouldBe` "The wallet index has read blocks 0 to 1200 of 0 to 5000."
+    it "say the node's height alone before the first block" $
+      readingLine (-1) 5000 `shouldBe` "The wallet index reads the node's chain: blocks 0 to 5000."
+    it "say when the index has the node's chain" $
+      caughtUpLine 5000 `shouldBe` "The wallet index has the node's chain: blocks 0 to 5000. It follows the node."
   where
     best :: Text
     best = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"

@@ -6,6 +6,7 @@
 module Haskoin.Indexer.Programs
   ( eventually,
     runsNode,
+    nodesOn,
     stopNodeIn,
     fakeNode,
     tellInto,
@@ -18,6 +19,7 @@ module Haskoin.Indexer.Programs
     withProgram,
     Started (..),
     startIndexer,
+    startAnswering,
     Errors (..),
     withPiped,
     readUntil,
@@ -28,12 +30,13 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, finally, try)
-import Control.Monad (unless, void, when)
+import Control.Monad (filterM, unless, void, when)
 import Data.Aeson (Value (..), decode)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (IORef, atomicModifyIORef')
 import Data.List (isPrefixOf)
+import Data.Maybe (mapMaybe)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
 import Haskoin.Indexer.Managed.Node (NodeEvent (..), NodeFile (..), describeStartFailure, parseNodeFile, runsOn, withManagedNode)
 import Haskoin.Indexer.Managed.Nodes (LinkedNode (..), withLinkedNode)
@@ -43,16 +46,18 @@ import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
 import Network.HTTP.Client (HttpException, defaultManagerSettings, httpLbs, newManager, parseRequest, responseBody)
 import Network.Socket qualified as Socket
-import System.Directory (canonicalizePath, doesFileExist, findExecutable)
+import System.Directory (canonicalizePath, doesFileExist, findExecutable, listDirectory)
 import System.Environment (getEnvironment, getExecutablePath)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (Handle, IOMode (..), hClose, hGetLine, openFile, readFile', withFile)
 import System.Posix.IO (FdOption (..), closeFd, createPipe, fdToHandle, setFdOption)
 import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Signals (sigKILL, sigTERM, signalProcess)
+import System.Posix.Terminal (openPseudoTerminal)
 import System.Posix.Types (Fd, ProcessID)
 import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, getPid, proc, waitForProcess)
 import Test.Hspec (expectationFailure, pendingWith)
+import Text.Read (readMaybe)
 
 -- | Waits for a condition, for so many seconds at most.
 eventually :: Int -> IO Bool -> IO ()
@@ -67,6 +72,14 @@ runsNode :: FilePath -> ProcessID -> IO Bool
 runsNode folder pid = do
   there <- doesFileExist ("/proc" </> show pid </> "cmdline")
   if there then runsOn folder <$> C.readFile ("/proc" </> show pid </> "cmdline") else pure False
+
+-- | The processes that run as a node on a folder: none, once a program
+-- that ran its node there has ended as it should. A process that ends
+-- while the list is read is not in it.
+nodesOn :: FilePath -> IO [ProcessID]
+nodesOn folder = do
+  pids <- mapMaybe readMaybe <$> listDirectory "/proc"
+  filterM (\pid -> either (const False) id <$> try @IOException (runsNode folder pid)) pids
 
 -- | The program in the place of @bitcoind@, which runs until SIGTERM
 -- (@test\/data\/managed\/README.md@).
@@ -170,6 +183,23 @@ startIndexer program home folder word arguments = do
   process <- withFile output WriteMode $ \out -> withFile errors WriteMode $ \err -> startWith program home arguments out err
   pure Started {process, output, errors}
 
+-- | Starts a program as 'startIndexer' does, but with a terminal as its
+-- standard input, on which a user types a line: a program that asks a
+-- question reads it as the answer. The action that closes the terminal
+-- comes with it, once the program has ended.
+startAnswering :: FilePath -> FilePath -> FilePath -> String -> [String] -> String -> IO (Started, IO ())
+startAnswering program home folder word arguments answer = do
+  (user, terminal) <- openPseudoTerminal
+  setFdOption user CloseOnExec True
+  input <- fdToHandle terminal
+  let output = folder </> (word <> ".out")
+      errors = folder </> (word <> ".err")
+  process <- withFile output WriteMode $ \out -> withFile errors WriteMode $ \err -> startFrom (UseHandle input) program home arguments out err
+  -- The program alone holds the terminal's end that it reads
+  hClose input
+  _ <- fdWrite user (C.pack (answer <> "\n"))
+  pure (Started {process, output, errors}, closeFd user)
+
 -- | What a case gives a program as its standard error.
 data Errors
   = -- | the file @WORD.err@ of the folder of the case
@@ -244,19 +274,23 @@ bestServed port = do
 -- | Starts a program with these arguments and this home folder, its
 -- standard output and its standard error to handles.
 startWith :: FilePath -> FilePath -> [String] -> Handle -> Handle -> IO ProcessHandle
-startWith program home arguments out err = do
-  environment <- getEnvironment
+startWith program home arguments out err =
   -- No terminal: the program asks nothing
-  withFile "/dev/null" ReadMode $ \none -> do
-    (_, _, _, process) <-
-      createProcess
-        (proc program arguments)
-          { env = Just (("HOME", home) : filter ((/= "HOME") . fst) environment),
-            std_in = UseHandle none,
-            std_out = UseHandle out,
-            std_err = UseHandle err
-          }
-    pure process
+  withFile "/dev/null" ReadMode $ \none -> startFrom (UseHandle none) program home arguments out err
+
+-- | 'startWith', with a standard input.
+startFrom :: StdStream -> FilePath -> FilePath -> [String] -> Handle -> Handle -> IO ProcessHandle
+startFrom input program home arguments out err = do
+  environment <- getEnvironment
+  (_, _, _, process) <-
+    createProcess
+      (proc program arguments)
+        { env = Just (("HOME", home) : filter ((/= "HOME") . fst) environment),
+          std_in = input,
+          std_out = UseHandle out,
+          std_err = UseHandle err
+        }
+  pure process
 
 -- | Ends a program that a spec started, if it still runs, as a user
 -- does, with SIGTERM: the indexer then stops the node that it runs. The

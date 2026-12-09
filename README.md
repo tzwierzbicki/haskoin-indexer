@@ -35,6 +35,7 @@ run".
 - [Bitcoin Cash](#bitcoin-cash)
 - [Build](#build)
 - [Run](#run)
+- [Wallet mode](#wallet-mode)
 - [Options](#options)
 - [Routes](#routes)
 - [Limits](#limits)
@@ -50,6 +51,10 @@ ZeroMQ notifications, and publishes transactions through the node's RPC.
 haskoin-wallet syncs and publishes with it as with haskoin-store. On
 Bitcoin Cash, it answers the outputs that hold tokens as haskoin-store
 does.
+
+In wallet mode, it indexes the accounts of one wallet only, with the
+whole history of each, and its node deletes each block once the indexer
+has read it: "Wallet mode".
 
 The design is in [architecture.md](architecture.md): the files, the first
 build, how the indexer follows the chain, the tests and the build order.
@@ -1240,6 +1245,208 @@ The locks keep off a second indexer of this machine only. A folder of a
 network filesystem that two machines use is not protected: give each
 machine a folder of its own.
 
+## Wallet mode
+
+Wallet mode indexes the accounts of one wallet only, where the whole
+index answers for every address of the chain. It keeps the whole history
+of each account, and needs neither the room of the whole index nor a
+node that keeps every block: the node that the indexer runs deletes each
+block once the indexer has read it. haskoin-wallet syncs and publishes
+with it as with the whole index, for the addresses of its accounts.
+
+The mode is chosen at the first start of an index, with `--wallet`, and
+kept in the folder of the index: a later start needs no option of wallet
+mode. A folder holds one mode. To index another wallet, or to go back to
+the whole index, give another folder with `--dir`.
+
+### A first start in wallet mode
+
+`--descriptors FILE` gives the accounts: a file of output descriptors,
+one a line, or the file that `hw exportwallet` writes. Each account is
+`pkh(KEY)`, `wpkh(KEY)` or `sh(wpkh(KEY))`, where KEY is an extended
+public key with its origin and both its chains, `/<0;1>/*`, or with one
+line for `/0/*` and one for `/1/*`. A line that starts with `#` is a
+comment. The keys give every address of the wallet, and so its whole
+history: the file must be readable by its owner only (`chmod 600`), and
+`--descriptors -` reads it on the standard input instead. A key never
+goes on the command line, where the history of the shell and `ps` show
+it.
+
+A first start on regtest, where the indexer runs its node, on a machine
+with a `bitcoind` on its `PATH`. The indexer asks two questions, and the
+answers here are `y`:
+
+```console
+$ cat accounts.txt
+wpkh([0d434833/84h/1h/0h]tpubDD7F3M2NNQsKm86zYcfCD8QeTCkYdn92knMsh6AVmro1qkSxbUwrK2QU3p2yysteUPBvFFfxZQQ3zZ8QgkxNC5pntKHL88RW9T8PdVbz53E/<0;1>/*)
+$ chmod 600 accounts.txt
+$ haskoin-indexer --net btcreg --dir index --wallet --descriptors accounts.txt
+Wallet mode follows only this account, and keeps the whole history of it:
+  wpkh [0d434833/84h/1h/0h]
+The node deletes each block once the indexer has read it.
+An account with transactions that you add after this first sync needs the whole chain downloaded again: less than 1 MB, and as long as this first sync. An account never used can be added at any time.
+Start the first sync with this account? [y/N] y
+This machine has Bitcoin Core: /usr/local/bin/bitcoind. If you run a node of btcreg with it, the indexer uses that node only when asked: --node DIR does that, with the data folder of the node.
+Without it, the indexer runs a node of its own, with its files in /home/u/index/node, on a new chain.
+Run a node of its own? [y/N] y
+The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of the PATH: /usr/local/bin/bitcoind.
+Starting the node of the indexer, with its files in /home/u/index/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
+Opening the wallet index of 1 account in index.
+Serving the wallet index on 127.0.0.1:3000 with 4 cores.
+It follows the node through its RPC at http://127.0.0.1:42489, its REST interface and its ZeroMQ notifications.
+The indexer hears the node at tcp://127.0.0.1:37709, and reads its whole mempool.
+The indexer has the node's mempool: 0 transactions.
+The wallet index has the node's chain: blocks 0 to 0. It follows the node.
+```
+
+The first question lists the accounts by their type and their origin. A
+yes starts the first sync: the indexer reads each block of the node's
+chain once, through the node's REST interface, and keeps what pays or
+spends an address of the accounts. A no, or no answer, starts nothing
+and writes nothing in the folder of the index, which can still take
+either mode. `--yes` answers yes in advance, for a program with no
+terminal: without it, such a program stops after the question, with a
+line that names the option. While the first sync runs, the indexer
+writes how far it is every 30 seconds, and `/health` says it too.
+haskoin-wallet does not sync with the indexer meanwhile: `hw sync` says
+`The store at URL says it is not healthy: its index is N blocks behind
+the chain it knows, …`. At each start, once it has the node's chain,
+the indexer reads the node's mempool, and `hw sync` says that the store
+`is still loading its unconfirmed transactions` for that moment.
+
+A new regtest chain has one block. A block mined to the first address of
+the account shows in its balance, with the port of the RPC line above
+(`bitcoin-cli` prints JSON, which is left out here):
+
+```console
+$ bitcoin-cli -regtest -datadir=index/node -rpcport=42489 createwallet w
+$ bitcoin-cli -regtest -datadir=index/node -rpcport=42489 generatetoaddress 1 bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073
+$ curl 'http://127.0.0.1:3000/address/balances?addresses=bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073'
+[{"address":"bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073","confirmed":5000000000,"unconfirmed":0,"utxo":1,"txs":1,"received":5000000000}]
+```
+
+Ctrl-C stops the indexer, then its node:
+
+```console
+^CStopping.
+Stopping the node, which writes its data to the drive first: this can take minutes.
+The node has stopped.
+Stopped.
+```
+
+A later start needs no option of wallet mode, and goes on from the last
+block that the index read:
+
+```console
+$ haskoin-indexer --net btcreg --dir index
+The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of the PATH: /usr/local/bin/bitcoind.
+Starting the node of the indexer, with its files in /home/u/index/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
+Opening the wallet index of 1 account in index.
+Serving the wallet index on 127.0.0.1:3000 with 4 cores.
+It follows the node through its RPC at http://127.0.0.1:42489, its REST interface and its ZeroMQ notifications.
+The indexer hears the node at tcp://127.0.0.1:37709, and reads its whole mempool.
+The indexer has the node's mempool: 0 transactions.
+The wallet index has the node's chain: blocks 0 to 1. It follows the node.
+$ curl 'http://127.0.0.1:3000/address/balances?addresses=bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073'
+[{"address":"bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073","confirmed":5000000000,"unconfirmed":0,"utxo":1,"txs":1,"received":5000000000}]
+```
+
+Choose the accounts with care at the first start: this version cannot
+add an account to an index. At a later start, `--descriptors` may give
+the accounts of the index again, in any form, and the indexer goes on;
+an account that the index does not follow is refused, and a new index
+of every account, in another folder, reads the whole chain again.
+
+### What the folder of a wallet index holds
+
+| File | What it holds |
+|---|---|
+| `wallet` | The mode of the folder: the network, the width of the fingerprints, the files in use |
+| `descriptors` | The accounts, one descriptor a line with its checksum, readable by its owner only |
+| `wallet-N` | The wallet index: the history of the accounts, the addresses that it watches, and the fingerprints of every address that the chain has paid |
+| `node` | The files of the node that the indexer runs, unless `--node-data` gives another folder |
+
+The folder and its files are its owner's only (mode 700 and 600), as
+`~/.hw`: they give every address of the wallet. On testnet4, at the end
+of its first sync, the wallet index of two accounts with five
+transactions took 71 MB, and one of 400 addresses with 103,451
+transactions 127 MB. Most of it is the set of fingerprints of the
+addresses that the chain has paid: a fingerprint takes about 35 bits on
+mainnet of Bitcoin, where the chain has paid 1.57 billion addresses.
+
+### The node of wallet mode
+
+The node that the indexer runs in wallet mode is the one of the whole
+index ("The node that the indexer runs"), with three changes: it
+deletes no block by itself (`prune=1`), and the indexer deletes the
+blocks that it has read, behind its index; it serves the blocks through
+its REST interface; and its cache of coins is 450 MiB. When the node
+holds too many blocks that the index has not read yet, the indexer turns
+the node's network off until it has read them, and on again. Before the
+first start, the indexer compares the free room with the peak that it
+expects of the first sync:
+
+| Network | The node | The wallet index |
+|---|---|---|
+| `btc` | 22 GB | 8 GB |
+| `btctest4` | 2 GB | 1 GB |
+| `bch` | 10 GB | 4 GB |
+| `bchtest4` | 1 GB | 2 GB |
+
+With `--node`, the drive of the index needs the room of the wallet index
+only. The wallet index counts the outputs of its newest blocks, up to
+243, in a file of its folder whose name is deleted at once, so that `ls`
+does not show it: up to about 1.1 GB with blocks of 32 MB of Bitcoin
+Cash, and 0.33 GB at most on Bitcoin. A start deletes what a stop left
+of it.
+
+The program maps that file into its memory. An error of the drive on
+that file ends the program at once, with the signal `SIGBUS` and no
+line of its own: a later start reads those blocks again from the node.
+
+The folder of a node that held the blocks of a whole index can serve
+wallet mode: the first question then says that the node will delete
+them.
+
+With `--node DIR`, wallet mode uses a node that you run. That node must
+answer REST (`rest=1` in its `bitcoin.conf`), and either keep every
+block or delete them only when asked (`prune=1`): a node with
+`prune=550` or more deletes blocks that the indexer has not read yet,
+and is refused. The indexer deletes the blocks of a node with `prune=1`
+as it does with its own, and the first question says so. It never
+deletes a block of a node that keeps them all. A node that Bitcoin Core
+started from a snapshot of the unspent outputs (`loadtxoutset`) is
+refused until it has validated the chain below the snapshot: it does
+not hold those blocks before.
+
+### What wallet mode answers
+
+Wallet mode answers the routes of the whole index ("Routes"), with the
+same JSON, for the addresses of its accounts: the balances, the
+transactions and the unspent outputs, from the blocks and from the
+mempool, and each transaction of the wallet. An address that no block
+has paid is answered as never used, as the whole index answers it. Any
+other address, transaction or block is refused, with the error of
+haskoin-store for an error of the user and a sentence that says why: an
+empty answer would tell haskoin-wallet that an address was never used,
+and hide its coins. `POST /transactions` publishes through the node as
+in the whole index. The id of a transaction that the node took is left
+out of the answers, and not refused, until the indexer hears of the
+transaction from the node, a moment later: haskoin-wallet asks for it
+again until it is listed, as with haskoin-store.
+
+Wallet mode listens on 127.0.0.1 only, and refuses `--host`: its
+answers are those of one wallet, which no other machine may ask.
+
+`--fingerprint-bits` sets the width of the fingerprints, at the first
+start only. A fingerprint of an address that no block paid may be the
+fingerprint of one that a block did: the indexer then refuses that
+address, as one whose history it lacks. With 64 bits, this happens to
+one address in 12 billion on mainnet of Bitcoin; each byte less makes it
+256 times more likely, and takes 8 bits less a fingerprint.
+
 ## Options
 
 | Option | Default | What it gives |
@@ -1250,7 +1457,7 @@ machine a folder of its own.
 | `--bitcoind PATH` | the `bitcoind` of the `PATH`, or the one that the indexer downloads, after a question | The program of the node that the indexer runs: Bitcoin Core on Bitcoin, and Bitcoin Cash Node on Bitcoin Cash. The program of the other chain ends the indexer |
 | `--dir DIR` | `~/.haskoin-indexer/NAME` | The folder of the index: 152 GB for mainnet in December 2026, and 68 GB more for a few minutes every 3 months, while the indexer joins its files. The node that the indexer runs keeps its files in its folder `node`, unless `--node-data` gives another. Its folder `follower` keeps what a start reads, for the next start: the program makes again what is missing in it. Each network has a folder of its own by default. A start refuses an index that was built from the files of another node or of another network, and leaves it as it is ("Messages") |
 | `--temp DIR` | the folder of the index | The folder of the temporary files of the first build. A folder on another drive takes most of the writes away from the drive of the index. One build at a time uses a folder: "One indexer on a folder" |
-| `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine |
+| `--host ADDRESS` | `127.0.0.1` | The address to listen on: `*` for every address of the machine. Wallet mode refuses it |
 | `--port PORT` | `3000` | The port to listen on, the one of haskoin-store |
 | `--build-memory SIZE` | half of the memory available | The memory that the first build may use: bytes, or MiB and GiB with `M` and `G`, such as `8G` |
 | `--build-cores N` | all the cores of the machine | The cores that the first build computes on, and the start of the server, which reads the node's newer blocks; at most those of the machine. Up to N more threads read the node's files ahead of the scan of the blocks: they wait for the drive, or copy from the cache of the system. The walk of the node's files at the start of the build and of the server reads 64 of them at once, whatever N, for the same reason. With 4, a build of the first 300 block files of mainnet used 4 cores at most, but 6.5 in the scan of the blocks |
@@ -1258,6 +1465,10 @@ machine a folder of its own.
 | `--node-rpc URL` | `http://127.0.0.1:PORT`, with the cookie | With `--node` only: the RPC of the node that you run, `http://[USER:PASSWORD@]HOST[:PORT]`. PORT is 8332 for `btc` and `bch`, 48332 for `btctest4`, 28332 for `bchtest4`, and 18443 for `btcreg` and `bchreg`. Without a user, the indexer reads the cookie file of the node's data folder |
 | `--block-timeout SECONDS` | `14400` | `/health` fails when the best block is older: 4 hours, as in haskoin-store |
 | `--tx-timeout SECONDS` | `1800` | `/health` says that no transaction came for that long, but does not fail for it, as haskoin-store does |
+| `--wallet` | the whole index | At the first start of an index, wallet mode: an index of the accounts of `--descriptors` only. A later start needs no option of wallet mode: "Wallet mode" |
+| `--descriptors FILE` | | In wallet mode, the accounts: a file of output descriptors, one a line, or the file of `hw exportwallet`, that only its owner can read; `-` for the standard input. At the first start, and at a later one only to give the same accounts again |
+| `--fingerprint-bits BITS` | `64` | At the first start of wallet mode, the width of the fingerprints of the addresses that the chain has paid: 48, 56, 64, 72, 80, 88 or 96 |
+| `--yes` | | In wallet mode, answers yes to its questions, for a program with no terminal |
 | `--version` | | Prints the version |
 | `--help` | | Prints the options |
 
@@ -1521,3 +1732,43 @@ indexer mends it by itself: it connects again, reads the whole mempool,
 and writes the line `The indexer hears the node at ADDRESS, and reads its
 whole mempool.`, or on Bitcoin Cash `…, and compares its whole mempool
 with the node's.`
+
+In wallet mode ("Wallet mode"), the program prints these lines on its
+standard output, beside those of its node:
+
+| Line | When |
+|---|---|
+| `Wallet mode follows only this account, and keeps the whole history of it: …`, with `Start the first sync with this account? [y/N]`, or `these N accounts` | The first start of wallet mode: the accounts, and what adding one later costs |
+| `The folder DIR holds …. The node in DIR keeps SIZE of blocks. …`, with `Run the node of wallet mode in this folder? [y/N]` | The first start, on a folder of a node that holds the blocks of a whole index |
+| `The option --yes says yes: the first sync starts.`, `The option --yes says yes: the node of wallet mode runs in this folder.` | `--yes` answered a question |
+| `Opening the wallet index of N accounts in DIR.` | Each start, once the node answers |
+| `Serving the wallet index on ADDRESS:PORT with N cores.` | The server listens |
+| `It follows the node through its RPC at URL, its REST interface and its ZeroMQ notifications.` | The server listens |
+| `The wallet index reads the node's chain: blocks 0 to HEIGHT.`, `The wallet index has read blocks 0 to HEIGHT of 0 to HEIGHT.` | The first sync, or a later start that the node passed: when the node's height is known, then every 30 seconds at most |
+| `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block |
+| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node has fewer blocks than the index, as after a reindex |
+
+Wallet mode ends with the exit code 1 after a line on its standard
+error that says why it does not start, and what to do. Among them:
+
+| Line | Why |
+|---|---|
+| `Nothing was started. The indexer starts the first sync after a yes.` | The answer to the first question was not a yes |
+| `The indexer cannot ask whether to start the first sync of wallet mode: its standard input is not a terminal. …` | No terminal, and no `--yes` |
+| `Wallet mode needs the accounts of the wallet at its first start: …` | `--wallet` with no `--descriptors` |
+| `FILE is open to other users (mode MODE), and it holds the keys of the wallet: …` | The file of `--descriptors` is not its owner's only |
+| `The folder DIR holds a whole index: wallet mode needs a folder of its own. Give another folder with --dir.` | `--wallet` on the folder of a whole index |
+| `The folder DIR holds a wallet index, which does not take …` | An option of the whole index, on the folder of a wallet index |
+| `The index follows the accounts of its first start, and this version cannot add one: …` | A later start names an account that the index does not follow |
+| `Wallet mode listens on 127.0.0.1 only, and --host is ADDRESS: …` | `--host` in wallet mode |
+| `The drive of DIR has N GB free, and …` | The drive is too small for the first sync: "The node of wallet mode" |
+| `The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: …` | A node of `--node` that has not validated its whole chain |
+
+While it serves, wallet mode writes on its standard error the lines on
+the node of the whole index, and these:
+
+| Line | When |
+|---|---|
+| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node has fewer blocks than the index, as after an `invalidateblock` or a reindex; the routes answer from the index, without the mempool |
+| `The wallet index follows the node.` | The node is level with the index again |
+| `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |

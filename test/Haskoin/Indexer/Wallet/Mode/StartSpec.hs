@@ -4,6 +4,7 @@
 -- and what the start asks, or why it is refused: one case for each row.
 module Haskoin.Indexer.Wallet.Mode.StartSpec (spec) where
 
+import Data.Maybe (isJust)
 import Haskoin.Indexer.CommandLine (readLine)
 import Haskoin.Indexer.ModeFiles (bits, firstWalletIndex, generation)
 import Haskoin.Indexer.Wallet.Mode.File
@@ -14,9 +15,9 @@ import Test.Hspec
 spec :: Spec
 spec = do
   rowsSpec
+  walletOptionsSpec
   askedSpec
   sentencesSpec
-  beforeWalletModeSpec
 
 rowsSpec :: Spec
 rowsSpec = describe "a start" $ do
@@ -54,25 +55,6 @@ rowsSpec = describe "a start" $ do
     map (startOf both) [asks Nothing [], asks (Just Nothing) []]
       `shouldBe` [Refused BothIndexes, Refused BothIndexes]
 
-beforeWalletModeSpec :: Spec
-beforeWalletModeSpec = describe "a start of this version, which runs the whole index only" $ do
-  it "goes on with a folder that holds a whole index" $
-    refusalBeforeWalletMode "/data/index" (startOf whole (asks Nothing [])) `shouldBe` Nothing
-  it "says that this version cannot run wallet mode, to a folder that holds a wallet index" $
-    refusalBeforeWalletMode "/data/index" (startOf (wallet (Right firstWalletIndex)) (asks Nothing [])) `shouldBe` Just notYet
-  it "says the same to a wallet index of another network, and not to start with the network of the index" $
-    refusalBeforeWalletMode "/data/index" (startOf (wallet (Right ofBitcoin)) (asks Nothing [])) `shouldBe` Just notYet
-  it "says the same to a start with an option of the whole index, and not to start without it" $
-    refusalBeforeWalletMode "/data/index" (startOf (wallet (Right firstWalletIndex)) (asks Nothing ["--temp"])) `shouldBe` Just notYet
-  it "gives the reason of a mode file refused, whose advice holds in any version" $
-    refusalBeforeWalletMode "/data/index" (startOf (wallet (Left CutShort)) (asks Nothing []))
-      `shouldBe` Just "The folder /data/index holds a wallet index, and its file wallet is refused: it is cut short: its last line is not end. Another version of the indexer made it, or the file is damaged: start the version that made it, or build a new index in another folder with --dir."
-  it "names both indexes of a folder that holds both" $
-    refusalBeforeWalletMode "/data/index" (startOf both (asks Nothing []))
-      `shouldBe` Just "The folder /data/index holds both a whole index, in its file manifest, and a wallet index, in its file wallet. The indexer deletes neither: keep the one that you want, or give another folder with --dir."
-  where
-    notYet = "The folder /data/index holds a wallet index, and this version of the indexer cannot run wallet mode. Give another folder with --dir."
-
 -- What the folder of the index holds: nothing, a whole index, a wallet
 -- index with this mode file, or both indexes
 nothing, whole, both :: Holds
@@ -84,9 +66,24 @@ wallet :: Either ModeFileError ModeFile -> Holds
 wallet file = Holds {manifest = False, modeFile = Just file}
 
 -- | A start on regtest that asks this of wallet mode, with these options
--- of the whole index.
+-- of the whole index: 'Nothing' for nothing, or wallet mode with the
+-- accounts and the width that it gives, if any.
 asks :: Maybe (Maybe Width) -> [String] -> Asked
-asks mode options = Asked {wallet = mode, network = btcRegTest, wholeOnly = options}
+asks mode options =
+  Asked
+    { wallet = isJust mode,
+      width = mode >>= id,
+      network = btcRegTest,
+      wholeOnly = options,
+      walletOnly = ["--descriptors" | isJust mode],
+      accounts = isJust mode,
+      host = "127.0.0.1"
+    }
+
+-- | A start on regtest that gives these options of wallet mode, but not
+-- @--wallet@.
+givesOnly :: [String] -> Asked
+givesOnly options = (asks Nothing []) {walletOnly = options, accounts = "--descriptors" `elem` options}
 
 -- | The mode file of a wallet index of Bitcoin. The field network is also
 -- one of Asked: the value is built whole.
@@ -95,12 +92,32 @@ ofBitcoin = ModeFile {network = btc, width = bits 56, live = generation 1, backg
 
 askedSpec :: Spec
 askedSpec = describe "what a command line asks" $ do
-  it "is never wallet mode, which no option asks for yet, and names the options of the whole index that it gives" $
+  it "names the options of the whole index that it gives, and asks for no wallet mode without --wallet" $
     fmap askedOf (readLine ["--net", "btcreg", "--temp", "/scratch", "--build-cores", "4"])
-      `shouldBe` Right Asked {wallet = Nothing, network = btcRegTest, wholeOnly = ["--build-cores", "--temp"]}
+      `shouldBe` Right (asks Nothing ["--build-cores", "--temp"])
   it "names no option of the whole index when it gives none" $
     fmap askedOf (readLine ["--net", "btcreg", "--port", "3001"])
-      `shouldBe` Right Asked {wallet = Nothing, network = btcRegTest, wholeOnly = []}
+      `shouldBe` Right (asks Nothing [])
+  it "asks for wallet mode with --wallet, and names the options of wallet mode that it gives" $
+    fmap askedOf (readLine ["--net", "btcreg", "--wallet", "--descriptors", "-", "--fingerprint-bits", "56", "--yes", "--host", "0.0.0.0"])
+      `shouldBe` Right Asked {wallet = True, width = Just (bits 56), network = btcRegTest, wholeOnly = [], walletOnly = ["--descriptors", "--fingerprint-bits", "--yes"], accounts = True, host = "0.0.0.0"}
+
+walletOptionsSpec :: Spec
+walletOptionsSpec = describe "a start with the options of wallet mode" $ do
+  it "refuses them without --wallet in an empty folder: the first start must say the mode" $
+    startOf nothing (givesOnly ["--descriptors", "--yes"]) `shouldBe` Refused (WalletOnlyAsked ["--descriptors", "--yes"])
+  it "refuses them on a folder that holds a whole index" $
+    startOf whole (givesOnly ["--fingerprint-bits"]) `shouldBe` Refused (WalletOnlyAsked ["--fingerprint-bits"])
+  it "takes them without --wallet on a folder that holds a wallet index, which remembers its mode" $
+    startOf (wallet (Right firstWalletIndex)) (givesOnly ["--descriptors", "--yes"]) `shouldBe` WalletStart firstWalletIndex
+  it "refuses the first start of wallet mode without the accounts" $
+    startOf nothing ((asks (Just Nothing) []) {accounts = False, walletOnly = []}) `shouldBe` Refused NoAccounts
+  it "refuses the first start of wallet mode on another address than 127.0.0.1" $
+    startOf nothing ((asks (Just Nothing) []) {host = "0.0.0.0"}) `shouldBe` Refused (OtherHost "0.0.0.0")
+  it "refuses a later start of wallet mode on another address than 127.0.0.1" $
+    startOf (wallet (Right firstWalletIndex)) ((asks Nothing []) {host = "::1"}) `shouldBe` Refused (OtherHost "::1")
+  it "lets the whole index listen on any address, as before wallet mode" $
+    startOf whole ((asks Nothing []) {host = "0.0.0.0"}) `shouldBe` WholeIndex
 
 sentencesSpec :: Spec
 sentencesSpec = describe "what a refused start says" $ do
@@ -125,6 +142,18 @@ sentencesSpec = describe "what a refused start says" $ do
   it "names several options of the whole index" $
     describeRefusal "/data/index" (WholeOnlyAsked ["--build-memory", "--build-cores", "--temp"])
       `shouldBe` "Wallet mode does not take --build-memory, --build-cores or --temp, options of the whole index only. Start without them."
+  it "names one option of wallet mode given without --wallet" $
+    describeRefusal "/data/index" (WalletOnlyAsked ["--descriptors"])
+      `shouldBe` "--descriptors is an option of wallet mode, which the first start of an index asks for with --wallet. Give --wallet with it, in a folder of its own, or start without it."
+  it "names several options of wallet mode given without --wallet" $
+    describeRefusal "/data/index" (WalletOnlyAsked ["--descriptors", "--fingerprint-bits", "--yes"])
+      `shouldBe` "--descriptors, --fingerprint-bits and --yes are options of wallet mode, which the first start of an index asks for with --wallet. Give --wallet with them, in a folder of its own, or start without them."
+  it "says how to give the accounts at the first start" $
+    describeRefusal "/data/index" NoAccounts
+      `shouldBe` "Wallet mode needs the accounts of the wallet at its first start: give them with --descriptors FILE, a file of descriptors or the file of hw exportwallet, or with --descriptors - on standard input."
+  it "names the address asked, and why wallet mode refuses it" $
+    describeRefusal "/data/index" (OtherHost "0.0.0.0")
+      `shouldBe` "Wallet mode listens on 127.0.0.1 only, and --host is 0.0.0.0: its answers are those of one wallet, which no other machine may ask. Start without --host."
   it "says why wallet mode needs hard links" $
     describeRefusal "/media/usb/index" (NoHardLinks "Operation not permitted")
       `shouldBe` "The filesystem of /media/usb/index makes no hard link: Operation not permitted. Wallet mode needs hard links for a new first sync beside the index that answers. Give a folder on another filesystem with --dir."

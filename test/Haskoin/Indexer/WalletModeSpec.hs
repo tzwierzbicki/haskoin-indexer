@@ -1,0 +1,278 @@
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The program in wallet mode, with the program of this build: its
+-- question before the first sync, a refusal, and a first sync on the
+-- regtest node that it runs, with the @bitcoind@ of the @PATH@ (pending
+-- without one), answered through HTTP, with a transaction that it
+-- publishes, then stopped by a signal.
+--
+-- The wallet is the first wpkh account of the test networks of the wallet
+-- of hw ("Haskoin.Indexer.Wallet.TestKeys"), whose first receiving
+-- address is @bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073@
+-- ("Haskoin.Indexer.Wallet.DeriveSpec").
+module Haskoin.Indexer.WalletModeSpec (spec) where
+
+import Control.Concurrent (threadDelay)
+import Control.Exception (finally, try)
+import Data.Aeson (Value (..), decode, object, (.=))
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString.Lazy.Char8 qualified as LC
+import Data.List (isPrefixOf)
+import Data.Maybe (fromMaybe)
+import Data.Text qualified as Text
+import Haskoin.Indexer.Managed.Command (Ports (..))
+import Haskoin.Indexer.Managed.Node (NodeFile (..), parseOwnedNodeFile)
+import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), call, newRpc)
+import Haskoin.Indexer.Programs
+import Haskoin.Indexer.Wallet.TestKeys (testWpkhKey)
+import Network.HTTP.Client (HttpException, RequestBody (..), defaultManagerSettings, httpLbs, method, newManager, parseRequest, requestBody, responseBody)
+import System.Directory (canonicalizePath, doesPathExist)
+import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
+import System.IO (readFile')
+import System.Posix.Files (setFileMode)
+import System.Posix.Signals (Signal, sigINT, sigTERM, signalProcess)
+import System.Process (ProcessHandle, getPid, waitForProcess)
+import System.Timeout (timeout)
+import Test.Hspec
+
+spec :: Spec
+spec = describe "the program in wallet mode" $ do
+  questionSpec
+  refusalSpec
+  runSpec
+
+-- | The first receiving address of the wallet.
+firstAddress :: String
+firstAddress = "bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073"
+
+-- | Writes the file of the accounts, one descriptor, that only its owner
+-- reads, in a folder, and gives its path.
+accountsIn :: FilePath -> IO FilePath
+accountsIn folder = do
+  let path = folder </> "accounts.txt"
+  writeFile path (Text.unpack ("wpkh([0d434833/84h/1h/0h]" <> testWpkhKey <> "/<0;1>/*)\n"))
+  path <$ setFileMode path 0o600
+
+-- | The lines of the question before the first sync for the wallet, on
+-- regtest, with the node that the indexer runs: a chain of less than
+-- 1 MB.
+questionLines :: [String]
+questionLines =
+  [ "Wallet mode follows only this account, and keeps the whole history of it:",
+    "  wpkh [0d434833/84h/1h/0h]",
+    "The node deletes each block once the indexer has read it.",
+    "An account with transactions that you add after this first sync needs the whole chain downloaded again: less than 1 MB, and as long as this first sync. An account never used can be added at any time."
+  ]
+
+questionSpec :: Spec
+questionSpec = describe "before its first sync" $ do
+  it "stops without a terminal, after the question in its log and a line that names --yes, with the code 1" $
+    withProgram $ \program scratch -> do
+      accounts <- accountsIn scratch
+      fake <- canonicalizePath fakeNode
+      started <- startIndexer program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--wallet", "--descriptors", accounts]
+      code <- waitForProcess started.process
+      errors <- lines <$> readFile' started.errors
+      (code, errors)
+        `shouldBe` (ExitFailure 1, questionLines <> ["The indexer cannot ask whether to start the first sync of wallet mode: its standard input is not a terminal. Start it once in a terminal to answer, or give --yes to say yes in advance."])
+  it "starts no node and makes no wallet index when it stops without a terminal" $
+    withProgram $ \program scratch -> do
+      accounts <- accountsIn scratch
+      fake <- canonicalizePath fakeNode
+      started <- startIndexer program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--wallet", "--descriptors", accounts]
+      _ <- waitForProcess started.process
+      mapM (doesPathExist . ((scratch </> "index") </>)) ["node", "wallet", "descriptors"] `shouldReturn` [False, False, False]
+  it "starts nothing after a no on its terminal, and says so" $
+    withProgram $ \program scratch -> do
+      accounts <- accountsIn scratch
+      fake <- canonicalizePath fakeNode
+      (started, close) <- startAnswering program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--wallet", "--descriptors", accounts] "n"
+      code <- waitForProcess started.process `finally` close
+      errors <- readFile' started.errors
+      exists <- mapM (doesPathExist . ((scratch </> "index") </>)) ["node", "wallet"]
+      (code, errors, exists) `shouldBe` (ExitFailure 1, "Nothing was started. The indexer starts the first sync after a yes.\n", [False, False])
+  it "asks the question on its terminal, on the line that waits for the answer" $
+    withProgram $ \program scratch -> do
+      accounts <- accountsIn scratch
+      fake <- canonicalizePath fakeNode
+      (started, close) <- startAnswering program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--wallet", "--descriptors", accounts] "n"
+      _ <- waitForProcess started.process `finally` close
+      readFile' started.output `shouldReturn` unlines questionLines <> "Start the first sync with this account? [y/N] "
+
+refusalSpec :: Spec
+refusalSpec = describe "a start refused" $
+  it "refuses an option of wallet mode without --wallet, in a folder of no index, with the code 1" $
+    withProgram $ \program scratch -> do
+      accounts <- accountsIn scratch
+      started <- startIndexer program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--descriptors", accounts]
+      code <- waitForProcess started.process
+      errors <- readFile' started.errors
+      (code, errors) `shouldBe` (ExitFailure 1, "--descriptors is an option of wallet mode, which the first start of an index asks for with --wallet. Give --wallet with it, in a folder of its own, or start without it.\n")
+
+runSpec :: Spec
+runSpec = describe "on the regtest node that it runs" $ do
+  it "answers the balance of an address of the wallet that a block paid" $
+    withWallet "y" [] $ \wallet -> do
+      _ <- payFirstAddress wallet
+      -- The coinbase of block 1 of regtest: 50 BTC, 5,000,000,000 sat
+      eventually 60 ((== Just (5000000000, 1)) <$> received wallet.port)
+      received wallet.port `shouldReturn` Just (5000000000, 1)
+  it "leaves out a transaction that it published, from the moment after the publication until it lists it, and lists it within 5 s" $
+    withWallet "y" [] $ \wallet -> do
+      rpc <- nodeRpcOf wallet
+      Right _ <- call rpc "createwallet" [String "w"]
+      Right funds <- call rpc "getnewaddress" []
+      -- A coinbase can be spent 100 blocks after its own
+      Right _ <- call rpc "generatetoaddress" [Number 101, funds]
+      -- 1 BTC to the first address of the wallet, at 2 sat/vB
+      Right created <- call rpc "createrawtransaction" [Array mempty, object [Key.fromString firstAddress .= (1 :: Int)]]
+      Right (Object funded) <- call rpc "fundrawtransaction" [created, object ["fee_rate" .= (2 :: Int)]]
+      Right (Object signed) <- call rpc "signrawtransactionwithwallet" [fromMaybe Null (KeyMap.lookup "hex" funded)]
+      let raw = case KeyMap.lookup "hex" signed of
+            Just (String hex) -> Text.unpack hex
+            _ -> ""
+      Just txid <- publish wallet.port raw
+      -- Every answer before the listing is a list without it: no refusal
+      filter (/= Just []) <$> answersUntilListed wallet.port txid `shouldReturn` [Just [txid]]
+  it "stops on SIGTERM with the code 0, and leaves no node" $
+    withWallet "y" [] $ \wallet -> do
+      code <- stopBy sigTERM wallet.process
+      left <- nodesOn wallet.node
+      (code, left) `shouldBe` (Just ExitSuccess, [])
+  it "answers the same balance after a later start, which needs no option of wallet mode" $
+    withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
+      accounts <- accountsIn scratch
+      first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
+      _ <- payFirstAddress first
+      eventually 60 ((== Just (5000000000, 1)) <$> received first.port)
+      _ <- stopBy sigTERM first.process
+      later <- startWallet program scratch bitcoind "later" []
+      -- 50 BTC: 5,000,000,000 sat
+      (received later.port <* stopBy sigTERM later.process) `shouldReturn` Just (5000000000, 1)
+  it "stops on SIGINT right after the start of its node, with the code 0, and leaves no node" $
+    withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
+      accounts <- accountsIn scratch
+      port <- freePort
+      let node = scratch </> "index" </> "node"
+      withPiped program (scratch </> "home") scratch "start" (arguments scratch bitcoind port <> ["--wallet", "--descriptors", accounts, "--yes"]) ErrorsToFile $ \process output -> do
+        readUntil "Starting the node of the indexer" output
+        code <- stopBy sigINT process
+        left <- nodesOn node
+        (code, left) `shouldBe` (Just ExitSuccess, [])
+
+-- | The program in wallet mode, once it has the node's chain.
+data Wallet = Wallet
+  { process :: ProcessHandle,
+    -- | the port where it answers
+    port :: Int,
+    -- | the data folder of its node
+    node :: FilePath
+  }
+
+-- | Runs a case beside the program at the first start of wallet mode, once
+-- it has the node's chain, the question answered on its terminal with a
+-- line, with more arguments.
+withWallet :: String -> [String] -> (Wallet -> IO ()) -> IO ()
+withWallet answer more check = withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
+  accounts <- accountsIn scratch
+  port <- freePort
+  (started, close) <- startAnswering program (scratch </> "home") scratch "start" (arguments scratch bitcoind port <> ["--wallet", "--descriptors", accounts] <> more) answer
+  let wallet = Wallet {process = started.process, port, node = scratch </> "index" </> "node"}
+  flip finally (stopStarted started >> close) $ do
+    caughtUp started.output
+    check wallet
+
+-- | Starts the program, with more arguments, and waits until it has the
+-- node's chain.
+startWallet :: FilePath -> FilePath -> FilePath -> String -> [String] -> IO Wallet
+startWallet program scratch bitcoind word more = do
+  port <- freePort
+  started <- startIndexer program (scratch </> "home") scratch word (arguments scratch bitcoind port <> more)
+  caughtUp started.output
+  pure Wallet {process = started.process, port, node = scratch </> "index" </> "node"}
+
+-- | The arguments of every start of the cases: regtest, the folders of
+-- the scratch folder, the bitcoind of the PATH, and the port.
+arguments :: FilePath -> FilePath -> Int -> [String]
+arguments scratch bitcoind port = ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", bitcoind, "--port", show port]
+
+-- | Waits until the standard output of the program, in a file, says that
+-- the wallet index has the node's chain: 120 seconds at most.
+caughtUp :: FilePath -> IO ()
+caughtUp output = eventually 120 (any ("The wallet index has the node's chain" `isPrefixOf`) . lines <$> readFile' output)
+
+-- | The RPC of the node of the program, by the ports that its file of
+-- the node notes.
+nodeRpcOf :: Wallet -> IO Rpc
+nodeRpcOf wallet = do
+  Just (_, noted) <- parseOwnedNodeFile <$> readFile' (wallet.node </> "indexer-node")
+  newRpc RpcAddress {host = "127.0.0.1", port = noted.ports.rpc, user = Nothing} (wallet.node </> "regtest" </> ".cookie")
+
+-- | Mines one block on the node of the program to the first address of
+-- the wallet, through the node's RPC: whether the node took the call.
+payFirstAddress :: Wallet -> IO Bool
+payFirstAddress wallet = do
+  rpc <- nodeRpcOf wallet
+  either (const False) (const True) <$> call rpc "generatetoaddress" [Number 1, String (Text.pack firstAddress)]
+
+-- | Publishes a transaction in hex through the program: the id that its
+-- answer gives, if it gives one.
+publish :: Int -> String -> IO (Maybe String)
+publish port raw = do
+  manager <- newManager defaultManagerSettings
+  request <- parseRequest ("http://127.0.0.1:" <> show port <> "/transactions")
+  answer <- httpLbs request {method = "POST", requestBody = RequestBodyLBS (LC.pack raw)} manager
+  pure $ case decode (responseBody answer) of
+    Just (Object published) | Just (String txid) <- KeyMap.lookup "txid" published -> Just (Text.unpack txid)
+    _ -> Nothing
+
+-- | The ids of the transactions that the program answers for an id, if
+-- it answers with a list.
+transactionIds :: Int -> String -> IO (Maybe [String])
+transactionIds port txid = do
+  manager <- newManager defaultManagerSettings
+  request <- parseRequest ("http://127.0.0.1:" <> show port <> "/transactions?txids=" <> txid)
+  answer <- httpLbs request manager
+  pure $ case decode (responseBody answer) of
+    Just (Array txs) -> traverse idOf (foldr (:) [] txs)
+    _ -> Nothing
+  where
+    idOf = \case
+      Object tx | Just (String found) <- KeyMap.lookup "txid" tx -> Just (Text.unpack found)
+      _ -> Nothing
+
+-- | The answers of the program for an id, asked every 50 ms until it
+-- lists that transaction alone, 100 times at most.
+answersUntilListed :: Int -> String -> IO [Maybe [String]]
+answersUntilListed port txid = asked (100 :: Int)
+  where
+    asked left = do
+      answer <- transactionIds port txid
+      if answer == Just [txid] || left <= 1
+        then pure [answer]
+        else (answer :) <$> (threadDelay 50000 >> asked (left - 1))
+
+-- | What the program answers of the first address of the wallet: its
+-- satoshis received and its count of transactions, if it answers.
+received :: Int -> IO (Maybe (Integer, Integer))
+received port = do
+  manager <- newManager defaultManagerSettings
+  request <- parseRequest ("http://127.0.0.1:" <> show port <> "/address/balances?addresses=" <> firstAddress)
+  answer <- try @HttpException (httpLbs request manager)
+  pure $ case decode . responseBody =<< either (const Nothing) Just answer of
+    Just [Object balance]
+      | Just (Number satoshis) <- KeyMap.lookup "received" balance,
+        Just (Number count) <- KeyMap.lookup "txs" balance ->
+          Just (truncate satoshis, truncate count)
+    _ -> Nothing
+
+-- | Sends a signal to a program, and waits 60 seconds at most for its
+-- end: its exit code.
+stopBy :: Signal -> ProcessHandle -> IO (Maybe ExitCode)
+stopBy signal process = do
+  Just pid <- getPid process
+  signalProcess signal pid
+  timeout 60000000 (waitForProcess process)

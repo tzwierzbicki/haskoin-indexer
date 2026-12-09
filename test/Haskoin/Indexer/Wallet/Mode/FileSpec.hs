@@ -6,6 +6,7 @@ module Haskoin.Indexer.Wallet.Mode.FileSpec (spec) where
 
 import Haskoin.Indexer.ModeFiles (bits, firstWalletFile, firstWalletIndex, generation)
 import Haskoin.Indexer.Wallet.Mode.File
+import Haskoin.Indexer.Wallet.Seen.Coder qualified as Coder
 import Haskoin.Network.Constants (btc, btcRegTest)
 import Test.Hspec
 
@@ -140,5 +141,7 @@ partsSpec = describe "the parts of a mode file" $ do
     fmap generationFolder (generationOf 0) `shouldBe` Nothing
   it "has 64 bits by default" $
     widthBits defaultWidth `shouldBe` 64
+  it "gives the seen set the bits of each of its seven widths" $
+    map (Coder.widthBits . seenWidth . bits) [48, 56, 64, 72, 80, 88, 96] `shouldBe` [48, 56, 64, 72, 80, 88, 96]
   it "says that a file that cannot be read cannot be read, with the reason of the system" $
     describeModeFileError (Unreadable "is a directory") `shouldBe` "it cannot be read: is a directory"

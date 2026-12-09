@@ -2,13 +2,15 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 
 -- | The command line of the program, read as the program reads it: the
--- network, the options of the node, of @\/health@ and of the cores, and
--- where the files of the node are.
+-- network, the options of the node, of @\/health@, of the cores and of
+-- wallet mode, and where the files of the node are.
 module Haskoin.Indexer.OptionsSpec (spec) where
 
 import Haskoin.Indexer.CommandLine (readLine)
+import Haskoin.Indexer.ModeFiles (bits)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..))
 import Haskoin.Indexer.Options
+import Haskoin.Indexer.Wallet.Input (Source (..))
 import Haskoin.Network.Constants (bch, bchRegTest, bchTest4, btc, btcRegTest, btcTest4)
 import Test.Hspec
 
@@ -19,6 +21,7 @@ spec = do
   nodeSpec
   healthSpec
   pathSpec
+  walletSpec
 
 networkSpec :: Spec
 networkSpec = describe "the network" $ do
@@ -93,3 +96,20 @@ pathSpec = describe "the files of the node" $ do
   it "are in the folders of Bitcoin Cash Node for Bitcoin Cash, which are those of Bitcoin Core" $
     [(blocksPath network "/data", cookiePath network "/data") | network <- [bch, bchTest4, bchRegTest]]
       `shouldBe` [("/data/blocks", "/data/.cookie"), ("/data/testnet4/blocks", "/data/testnet4/.cookie"), ("/data/regtest/blocks", "/data/regtest/.cookie")]
+
+walletSpec :: Spec
+walletSpec = describe "the options of wallet mode" $ do
+  it "ask for nothing of wallet mode by default" $
+    ((\options -> (options.wallet, options.descriptors, options.fingerprintBits, options.yes)) <$> readLine []) `shouldBe` Right (False, Nothing, Nothing, False)
+  it "ask for wallet mode with --wallet" $
+    ((.wallet) <$> readLine ["--wallet"]) `shouldBe` Right True
+  it "read the accounts from the file of --descriptors" $
+    (descriptorsSource <$> ((.descriptors) =<< either (const Nothing) Just (readLine ["--descriptors", "/home/u/w.jsonl"]))) `shouldBe` Just (FromFile "/home/u/w.jsonl")
+  it "read the accounts from the standard input with --descriptors -" $
+    (descriptorsSource <$> ((.descriptors) =<< either (const Nothing) Just (readLine ["--descriptors", "-"]))) `shouldBe` Just FromStandardInput
+  it "give the width of the fingerprints of --fingerprint-bits" $
+    ((.fingerprintBits) <$> readLine ["--fingerprint-bits", "56"]) `shouldBe` Right (Just (bits 56))
+  it "refuse a width that is not a whole count of bytes from 48 to 96 bits, and name the seven" $
+    either Just (const Nothing) (readLine ["--fingerprint-bits", "60"]) `shouldBe` Just "option --fingerprint-bits: The width must be 48, 56, 64, 72, 80, 88 or 96 bits."
+  it "say yes in advance with --yes" $
+    ((.yes) <$> readLine ["--yes"]) `shouldBe` Right True

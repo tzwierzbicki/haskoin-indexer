@@ -229,6 +229,7 @@ module Haskoin.Indexer.Follow.Node
 
     -- * Following it
     withNodeTiming,
+    watchPeers,
     Keeper (..),
     wholeIndex,
     applyChanges,
@@ -1263,8 +1264,7 @@ listen node queue = forever $ do
 -- it serves much of that node's mempool and new blocks.
 watchFacts :: (String -> IO ()) -> Node -> Maybe NodeVersion -> Maybe Int64 -> IO String
 watchFacts logLine node before warned = do
-  answer <- either (const Nothing) Just <$> nodeFacts node.rpc
-  atomically (modifyTVar' node.state (\now -> NodeState {stage = now.stage, facts = fst <$> answer, held = now.held}))
+  answer <- askFacts node
   version <- either (const Nothing) Just <$> nodeVersion node.rpc
   case wrongClient (describeRpcAddress (rpcAddress node.rpc)) node.network =<< version of
     Just refusal -> pure refusal
@@ -1275,6 +1275,22 @@ watchFacts logLine node before warned = do
       mapM_ (logLine . fst) news
       seconds (if isJust (version <|> before) then 10 else 1)
       watchFacts logLine node (version <|> before) (maybe warned (Just . snd) news)
+
+-- | Asks the node every 10 s for its peers and its best header, for
+-- @\/health@, and for nothing else, until it is cancelled: for wallet
+-- mode, which reads the node's blocks at its start before it follows the
+-- node ('withNodeTiming' then asks them, with the node's version).
+watchPeers :: Node -> IO ()
+watchPeers node = forever (askFacts node >> seconds 10)
+
+-- | Asks the node for its peers and its best header, and keeps them in
+-- its state, or no facts when it does not answer; gives them, with the
+-- second that the node's release expires if it names one.
+askFacts :: Node -> IO (Maybe (NodeFacts, Maybe Word64))
+askFacts node = do
+  answer <- either (const Nothing) Just <$> nodeFacts node.rpc
+  atomically (modifyTVar' node.state (\now -> NodeState {stage = now.stage, facts = fst <$> answer, held = now.held}))
+  pure answer
 
 -- | The line that warns that the node's release of Bitcoin Cash Node
 -- expires soon, or has expired, given who runs the node, the second now,
