@@ -30,6 +30,8 @@ The start of a node in C: `managed.md`.
   checks `Calls.networkRefusal` on the `nodeFacts` of the same request,
   as `pruneDue` and `turnOnIfOff` do: `--node-rpc` may reach a node of
   another network, also one swapped in under a running program.
+- A new prune passes `Env.pruneRight` to `pruneTo`: on a node of the
+  user's it is the claim of `Wallet.Node.Claim`, held again at each call.
 
 ## The literals of the tests
 
@@ -71,6 +73,9 @@ The start of a node in C: `managed.md`.
   and pid 1 (`renderOwnedNodeFile`); the start takes them while free.
 - A call of `Wallet.Node.Calls` on a real bitcoind: `withRegtestNode`
   of `Managed/WalletNodeSpec.bitcoindSpec`.
+- The program beside a node of the user's with `prune=1`:
+  `withPruningUserNode` of `Programs`. `withUserNode` passes `-prune=0`,
+  which wins over a `prune=1` of `bitcoin.conf`.
 - A node of another network under a running program: a signet node in an
   empty folder starts at once (`-signet -connect=0 -listen=0 -dnsseed=0
   -fixedseeds=0`) on the port of the stopped one; `-rpcauth` on both

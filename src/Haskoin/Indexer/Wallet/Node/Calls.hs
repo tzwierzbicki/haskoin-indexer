@@ -39,6 +39,10 @@ module Haskoin.Indexer.Wallet.Node.Calls
     PruneAnswer (..),
     pruneDue,
     pruneTo,
+    claimUsersNode,
+    claimRefusalNow,
+    othersClaim,
+    nodeLogPath,
 
     -- * The network
     linkFacts,
@@ -50,19 +54,26 @@ module Haskoin.Indexer.Wallet.Node.Calls
 where
 
 import Data.Aeson (Value (..), toJSON)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bifunctor (bimap, first)
 import Data.Functor ((<&>))
+import Data.Maybe (isNothing)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call, callMany, describeRpcAddress, describeRpcFailure, rpcAddress)
+import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), RpcFailure (..), call, callMany, describeRpcAddress, describeRpcFailure, rpcAddress)
+import Haskoin.Indexer.Options (cookiePath)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reads)
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
 import Haskoin.Indexer.Wallet.Node.Ceiling (LinkFacts (..), OnAgain (..), countedHeights, isOffline, markOffline, onAgain)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Validation, blocksOf, validationOf)
+import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace (..), PruneRight (..), claimNode, claimedPlace, folderRefusal, othersFile, peekClaim)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..), Validation, blocksOf, validationOf)
 import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal, nodeChainOf)
 import Haskoin.Indexer.Wallet.Node.Prune (PruneFailure, Reach, checkPruned, notYet, pruneTarget)
 import Haskoin.Network.Data (Network)
+import System.Directory (canonicalizePath)
+import System.FilePath (takeDirectory)
 
 -- | The facts of the node's blocks, as it gives them now.
 nodeBlocks :: Rpc -> IO (Either RpcFailure NodeBlocks)
@@ -107,28 +118,92 @@ data PruneAnswer
     OtherNetwork !String
   | -- | the node did, and holds less than it was asked to keep
     Failed !PruneFailure
+  | -- | the node is the user's, and was not asked: the index cannot
+    -- claim it ("Haskoin.Indexer.Wallet.Node.Claim"), with the sentence
+    NotClaimed !String
   deriving (Eq, Show)
 
 -- | Prunes a node of the network when the rule says so
 -- ('Haskoin.Indexer.Wallet.Node.Prune.pruneTarget'), given the budget,
 -- the hold of a new first sync, and where the index stands: 'Nothing'
 -- when it does not.
-pruneDue :: Network -> Rpc -> Word64 -> Maybe BlockHeight -> Reach -> IO (Maybe PruneAnswer)
-pruneDue network rpc budget hold reach =
+pruneDue :: Network -> PruneRight -> Rpc -> Word64 -> Maybe BlockHeight -> Reach -> IO (Maybe PruneAnswer)
+pruneDue network right rpc budget hold reach =
   nodeFacts rpc >>= \case
     Left failure -> pure (Just (CallFailed failure))
     Right (chain, node) -> case networkRefusal network rpc chain of
       Just why -> pure (Just (OtherNetwork why))
-      Nothing -> traverse (pruneTo rpc) (pruneTarget budget hold reach node)
+      Nothing -> traverse (pruneTo right rpc) (pruneTarget budget hold reach node)
 
 -- | Asks the node to delete its blocks up to a height, and reads back the
--- lowest height that it holds then.
-pruneTo :: Rpc -> BlockHeight -> IO PruneAnswer
-pruneTo rpc height =
-  call rpc "pruneblockchain" [toJSON height] >>= \case
-    Left (NodeError code message) | notYet code message -> pure (NotYet message)
-    Left failure -> pure (CallFailed failure)
-    Right _ -> either CallFailed (either Failed Pruned . checkPruned height) <$> nodeBlocks rpc
+-- lowest height that it holds then. A node of the user's is claimed again
+-- first ("Haskoin.Indexer.Wallet.Node.Claim"): a claim that another index
+-- took, or that cannot be written, leaves the node as it is.
+pruneTo :: PruneRight -> Rpc -> BlockHeight -> IO PruneAnswer
+pruneTo right rpc height =
+  held >>= \case
+    Left why -> pure (NotClaimed why)
+    Right () ->
+      call rpc "pruneblockchain" [toJSON height] >>= \case
+        Left (NodeError code message) | notYet code message -> pure (NotYet message)
+        Left failure -> pure (CallFailed failure)
+        Right _ -> either CallFailed (either Failed Pruned . checkPruned height) <$> nodeBlocks rpc
+  where
+    held = case right of
+      IndexersNode -> pure (Right ())
+      UsersNode claim -> fmap (const ()) <$> claimNode (claimedPlace claim)
+      NoPrune -> pure (Left "The node keeps its blocks: the indexer does not prune it.")
+
+-- | Claims a node of the user's that prunes on request for an index
+-- ("Haskoin.Indexer.Wallet.Node.Claim"), once its log path shows that
+-- the folder is the node's, on this machine: the right to prune it, or
+-- the sentence that refuses it.
+claimUsersNode :: Network -> Rpc -> ClaimPlace -> IO (Either String PruneRight)
+claimUsersNode network rpc place =
+  nodeFolderRefusal network rpc place >>= \case
+    Just why -> pure (Left why)
+    Nothing -> fmap UsersNode <$> claimNode place
+
+-- | Why the first start refuses a node of the user's that prunes on
+-- request, before its question and before it writes anything: the node
+-- cannot be claimed, or another index claimed it. Reads, and writes
+-- nothing: the follower claims the node.
+claimRefusalNow :: Network -> Rpc -> ClaimPlace -> IO (Maybe String)
+claimRefusalNow network rpc place =
+  nodeFolderRefusal network rpc place >>= \case
+    Just why -> pure (Just why)
+    Nothing -> peekClaim place
+
+-- | Why a node of the network that prunes on request is another index's,
+-- from the file of its claim: before the blocks that the node deleted
+-- refuse it, since the other index deleted them. Reads, and writes
+-- nothing. 'Nothing' for a node of another network, a node that does not
+-- prune on request, or a node that the RPC does not describe.
+othersClaim :: Network -> Rpc -> ClaimPlace -> IO (Maybe String)
+othersClaim network rpc place =
+  nodeFacts rpc >>= \case
+    Right (chain, NodeBlocks {pruning = ByHand _}) | isNothing (networkRefusal network rpc chain) -> othersFile place
+    _ -> pure Nothing
+
+-- | Why the folder of a node of the user's is not one that the indexer
+-- can claim it in: see 'Haskoin.Indexer.Wallet.Node.Claim.folderRefusal'.
+nodeFolderRefusal :: Network -> Rpc -> ClaimPlace -> IO (Maybe String)
+nodeFolderRefusal network rpc place =
+  nodeLogPath rpc >>= \case
+    Left failure -> pure (Just (describeRpcFailure (rpcAddress rpc) failure))
+    Right logPath -> do
+      logged <- canonicalizePath logPath
+      networkFolder <- canonicalizePath (takeDirectory (cookiePath network place.folder))
+      pure (folderRefusal (rpcAddress rpc).host place.folder networkFolder logged)
+
+-- | Where the node writes its log (@getrpcinfo@): in the folder of its
+-- network's files, unless its owner moved it.
+nodeLogPath :: Rpc -> IO (Either RpcFailure FilePath)
+nodeLogPath rpc =
+  call rpc "getrpcinfo" [] <&> \case
+    Right (Object fields) | Just (String path) <- KeyMap.lookup "logpath" fields -> Right (T.unpack path)
+    Right _ -> Left (Unreadable "the answer to getrpcinfo has no logpath")
+    Left failure -> Left failure
 
 -- | The facts of the ceiling, given the reader's count of the bytes that
 -- it has read between two heights, both included, the height of the

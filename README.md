@@ -1431,6 +1431,27 @@ started from a snapshot of the unspent outputs (`loadtxoutset`) is
 refused until it has validated the chain below the snapshot: it does
 not hold those blocks before.
 
+A node of `--node` with `prune=1` serves one wallet index. Each index
+deletes the blocks that it has read, so a second index on the node would
+lose the blocks that it has not read yet. Before the indexer deletes a
+block of such a node, it writes the id of its index (the file `index-id`
+of the folder of the index) in the file `indexer-wallet` of the node's
+folder `DIR`, and it checks that file again before each deletion. A
+start of another index on that node is refused with the exit code 1,
+before its question. Of two first starts at the same moment, one claims
+the node, and the other stops with the same sentence when its first sync
+starts. Only you free the node: delete `indexer-wallet` once
+the index that it names is deleted, or follows another node. A node that
+keeps its blocks serves any number of indexes, and the indexer writes
+nothing in its folder.
+
+The indexer deletes the blocks of a node with `prune=1` only when it can
+write that file. The node's RPC must be on the loopback (`localhost`,
+`127.0.0.1` or `::1`), the indexer must be able to write in `DIR`, and
+`DIR` must be the node's data folder: the node must write its log there
+(no `-debuglogfile` elsewhere). Otherwise the start is refused, with the
+reason.
+
 Each start, with either node, refuses a node of another network than
 `--net`, by its block 0 and the name of its chain: with `--node`, before
 any question and before any file of the index. This is not the refusal

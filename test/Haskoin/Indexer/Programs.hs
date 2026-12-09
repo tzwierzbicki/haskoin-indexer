@@ -15,6 +15,7 @@ module Haskoin.Indexer.Programs
     freePort,
     withBitcoind,
     withUserNode,
+    withPruningUserNode,
     mine,
     builtIndexer,
     withProgram,
@@ -39,7 +40,8 @@ import Data.IORef (IORef, atomicModifyIORef')
 import Data.List (isPrefixOf)
 import Data.Maybe (mapMaybe)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
-import Haskoin.Indexer.Managed.Node (NodeEvent (..), NodeFile (..), describeStartFailure, parseNodeFile, runsOn, withManagedNode)
+import Haskoin.Indexer.Managed.IndexId (newIndexId)
+import Haskoin.Indexer.Managed.Node (NodeEvent (..), NodeFile (..), checkNodeFolder, describeStartFailure, parseNodeFile, runsOn, withManagedNode, withWalletNode)
 import Haskoin.Indexer.Managed.Nodes (LinkedNode (..), withLinkedNode)
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (Rpc, call)
@@ -142,6 +144,18 @@ withUserNode :: FilePath -> (LinkedNode -> IO ()) -> IO ()
 withUserNode folder action = withBitcoind $ \binary -> do
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
   withLinkedNode readiness settings (withManagedNode (const (pure ())) folder) action
+    >>= either (expectationFailure . describeStartFailure) pure
+
+-- | 'withUserNode', with a node that deletes its blocks on request
+-- (@prune=1@) and answers REST: the arguments of the node of wallet
+-- mode. Its folder holds the node file of that node too, which a start
+-- with @--node@ does not read.
+withPruningUserNode :: FilePath -> (LinkedNode -> IO ()) -> IO ()
+withPruningUserNode folder action = withBitcoind $ \binary -> do
+  let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
+  index <- newIndexId
+  cleared <- checkNodeFolder index btcRegTest folder >>= either (\_ -> fail ("the folder " <> folder <> " is not free for a node")) pure
+  withLinkedNode readiness settings (withWalletNode (const (pure ())) cleared (pure [])) action
     >>= either (expectationFailure . describeStartFailure) pure
 
 -- | Mines blocks on a regtest node of Bitcoin Core, to an output that

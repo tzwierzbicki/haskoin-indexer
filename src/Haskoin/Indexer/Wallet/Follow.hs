@@ -22,7 +22,9 @@
 --    the node from the node's own setting
 --    ("Haskoin.Indexer.Wallet.Node.Kind"): a node that keeps its blocks,
 --    whose journal keeps the folds of the 288 newest blocks, or a node
---    pruned by hand, which it prunes behind its folds;
+--    pruned by hand, which it prunes behind its folds; it claims a node
+--    of the user's that it prunes for the index, or refuses it
+--    ("Haskoin.Indexer.Wallet.Node.Claim");
 -- 2. it turns the node's network on, if the mode file says that the
 --    indexer turned it off and the node prunes by hand; on a node that
 --    does not, it only clears the flag
@@ -109,13 +111,13 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently, race, withAsync)
 import Control.Concurrent.STM (STM, atomically)
-import Control.Monad (forM_, replicateM, unless, void, when)
+import Control.Monad (forM_, join, replicateM, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.Either (isRight)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
@@ -138,8 +140,9 @@ import Haskoin.Indexer.Managed.Sync (chainState)
 import Haskoin.Indexer.Wallet.Index (JournalKeep (..), Point, Readers, Wallet, closeWallet, newReaders, newestHeight, peekReaders, setJournalKeep, walletCarried, walletStore, withReader)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
-import Haskoin.Indexer.Wallet.Node.Calls (nodeFacts, turnOnIfOff)
+import Haskoin.Indexer.Wallet.Node.Calls (claimUsersNode, nodeFacts, othersClaim, turnOnIfOff)
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..))
+import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace, PruneRight, RightNeeded (..), othersFile, rightNeeded)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..))
 import Haskoin.Indexer.Wallet.Store (storeHeight)
 import Haskoin.Network.Data (Network)
@@ -184,7 +187,11 @@ data NodeAccess = NodeAccess
     restPort :: !Int,
     -- | the mode file of the index, whose flag says that the indexer
     -- turned the node's network off
-    modeWriter :: !ModeWriter
+    modeWriter :: !ModeWriter,
+    -- | where a node of the user's is claimed for the index before the
+    -- follower prunes it ("Haskoin.Indexer.Wallet.Node.Claim"); 'Nothing'
+    -- for the node that the indexer runs
+    claimPlace :: !(Maybe ClaimPlace)
   }
 
 -- | How the follower ended.
@@ -236,14 +243,14 @@ run settings access readers logLine asker connections = do
   why <-
     checkNode settings access context asker >>= \case
       Left why -> pure why
-      Right (uptime, kind, since) -> do
-        when (isJust since) $ logLine "The indexer turned the node's network on again: it had turned it off before it stopped."
-        mapM_ logLine (pruneNotice (nodeRunBy access.node) kind)
+      Right checked -> do
+        when (isJust checked.since) $ logLine "The indexer turned the node's network on again: it had turned it off before it stopped."
+        mapM_ logLine (pruneNotice (nodeRunBy access.node) checked.kind)
         start <- currentState context
         give context start {stage = Syncing}
         stageOf <- newIORef Syncing
-        link <- newIORef (newNodeLink (On since) uptime)
-        let env = Env {context, indexNetwork = nodeNetwork access.node, connections, kinds = settings.kinds, rpc = nodeRpc access.node, nodeKind = kind, budget = settings.budget, ceiling = settings.ceiling, modeWriter = access.modeWriter, stageOf, link}
+        link <- newIORef (newNodeLink (On checked.since) checked.uptime)
+        let env = Env {context, indexNetwork = nodeNetwork access.node, connections, kinds = settings.kinds, rpc = nodeRpc access.node, nodeKind = checked.kind, pruneRight = checked.right, budget = settings.budget, ceiling = settings.ceiling, modeWriter = access.modeWriter, stageOf, link}
         -- The node's peers and best header for @\/health@ meanwhile
         -- ('Haskoin.Indexer.Web.Health.beforeFollowing')
         withAsync (watchPeers access.node) (\_ -> syncFirst settings again env) >>= \case
@@ -262,24 +269,44 @@ run settings access readers logLine asker connections = do
   give context follower {stage = Ended why}
   pure (EndedFor why)
 
+-- | What steps 1 and 2 of the head of the module find of the node.
+data Checked = Checked
+  { uptime :: !Uptime,
+    kind :: !NodeKind,
+    -- | who may prune the node
+    right :: !PruneRight,
+    -- | the node's height when the indexer turned its network on again,
+    -- 'Nothing' when it did not
+    since :: !(Maybe BlockHeight)
+  }
+
 -- | Steps 1 and 2 of the head of the module, at a start and after each
--- restart of the node: the node's uptime and kind, and the node's height
--- when the indexer turned its network on again ('Nothing' when it did
--- not); or why the follower refuses the node. The journal of the next
--- folds keeps what the kind needs from then on.
-checkNode :: FollowSettings -> NodeAccess -> Context -> Connection -> IO (Either String (Uptime, NodeKind, Maybe BlockHeight))
+-- restart of the node: the node checked, and a node of the user's that
+-- prunes on request claimed for the index before any call that changes
+-- the node ("Haskoin.Indexer.Wallet.Node.Claim"); or why the follower
+-- refuses the node. The journal of the next folds keeps what the kind
+-- needs from then on.
+checkNode :: FollowSettings -> NodeAccess -> Context -> Connection -> IO (Either String Checked)
 checkNode settings access context asker = do
   let rpc = nodeRpc access.node
       network = nodeNetwork access.node
   start <- currentState context
-  startLook settings context (nodeRunBy access.node) network rpc asker start.wallet >>= \case
-    Left why -> pure (Left why)
-    Right (uptime, kind, node) -> do
-      turnedOn <- (== Right True) <$> turnOnIfOff network access.modeWriter FirstNode rpc
-      follower <- currentState context
-      -- The stage before the look, if a wait for the node's blocks changed it
-      give context follower {wallet = setJournalKeep (if kind == KeepsBlocks then Newest 288 else ToPruneHeight) follower.wallet, stage = start.stage}
-      pure (Right (uptime, kind, if turnedOn then Just node.height else Nothing))
+  startLook settings context (nodeRunBy access.node) access.claimPlace network rpc asker start.wallet >>= \case
+    -- Another index's claim says why its node lacks blocks
+    Left why -> Left . fromMaybe why . join <$> traverse (othersClaim network rpc) access.claimPlace
+    Right (uptime, kind, node) ->
+      rightOf (rightNeeded access.claimPlace kind) >>= \case
+        Left why -> pure (Left why)
+        Right right -> do
+          turnedOn <- (== Right True) <$> turnOnIfOff network access.modeWriter FirstNode rpc
+          follower <- currentState context
+          -- The stage before the look, if a wait for the node's blocks changed it
+          give context follower {wallet = setJournalKeep (if kind == KeepsBlocks then Newest 288 else ToPruneHeight) follower.wallet, stage = start.stage}
+          pure (Right Checked {uptime, kind, right, since = if turnedOn then Just node.height else Nothing})
+      where
+        rightOf = \case
+          Given right -> pure (Right right)
+          ToClaim place -> claimUsersNode network rpc place
 
 -- | The node after a restart, or another node in its place, checked as a
 -- start checks it ('checkNode'): a node that the start refuses ends the
@@ -293,10 +320,10 @@ checkedAgain settings access asker env = do
   env.context.logLine restartLine
   checkNode settings access env.context asker >>= \case
     Left why -> pure (Left why)
-    Right (uptime, kind, since) -> do
-      when (kind /= env.nodeKind) $ mapM_ env.context.logLine (pruneNotice (nodeRunBy access.node) kind)
-      modifyIORef' env.link (relinked (On since) uptime)
-      pure (Right env {nodeKind = kind})
+    Right checked -> do
+      when (checked.kind /= env.nodeKind) $ mapM_ env.context.logLine (pruneNotice (nodeRunBy access.node) checked.kind)
+      modifyIORef' env.link (relinked (On checked.since) checked.uptime)
+      pure (Right env {nodeKind = checked.kind, pruneRight = checked.right})
 
 -- | The node at step 1 of the head of the module, given who runs it: its
 -- uptime first, so that a restart after this look shows at the next;
@@ -306,9 +333,12 @@ checkedAgain settings access asker env = do
 -- user's, of the network, lacks the first blocks of a new first sync
 -- ('Haskoin.Indexer.Wallet.Follow.Course.blocksGoneAt'): the stage says
 -- so meanwhile, which the log and @\/health@ tell, until the user starts
--- the node again with @-reindex@.
-startLook :: FollowSettings -> Context -> RunBy -> Network -> Rpc -> Connection -> Wallet -> IO (Either String (Uptime, NodeKind, NodeBlocks))
-startLook settings context runBy network rpc asker wallet = do
+-- the node again with @-reindex@. Not when the node's folder, given, says
+-- that it serves another wallet index, which deletes those blocks again:
+-- the follower refuses the node then, with the sentence of the claim
+-- ("Haskoin.Indexer.Wallet.Node.Claim").
+startLook :: FollowSettings -> Context -> RunBy -> Maybe ClaimPlace -> Network -> Rpc -> Connection -> Wallet -> IO (Either String (Uptime, NodeKind, NodeBlocks))
+startLook settings context runBy claimPlace network rpc asker wallet = do
   uptime <- nodeUptime rpc
   facts <- nodeFacts rpc
   rest <- chainInfo asker
@@ -320,12 +350,15 @@ startLook settings context runBy network rpc asker wallet = do
     (Left why, _, _) -> again why
     (_, Left failure, _) -> again (describeRpcFailure (rpcAddress rpc) failure)
     (_, Right (chain, node), _)
-      | Just lowest <- blocksGoneAt runBy network described folded (isRight rest) chain node -> do
-          follower <- currentState context
-          let stage = BlocksGone lowest
-          when (follower.stage /= stage) (give context follower {stage})
-          pause settings.behindSeconds
-          startLook settings context runBy network rpc asker wallet
+      | Just lowest <- blocksGoneAt runBy network described folded (isRight rest) chain node ->
+          maybe (pure Nothing) othersFile claimPlace >>= \case
+            Just why -> pure (Left why)
+            Nothing -> do
+              follower <- currentState context
+              let stage = BlocksGone lowest
+              when (follower.stage /= stage) (give context follower {stage})
+              pause settings.behindSeconds
+              startLook settings context runBy claimPlace network rpc asker wallet
     -- A REST that fails matters only to a node that the start would take
     (_, Right (chain, node), Left failure)
       | not (restIsOff failure),
@@ -336,7 +369,7 @@ startLook settings context runBy network rpc asker wallet = do
     again why = do
       context.logLine why
       pause settings.retrySeconds
-      startLook settings context runBy network rpc asker wallet
+      startLook settings context runBy claimPlace network rpc asker wallet
 
 -- | Step 3 of the head of the module: the index brought to the node's
 -- best block, before the notifications. The follower's state at the

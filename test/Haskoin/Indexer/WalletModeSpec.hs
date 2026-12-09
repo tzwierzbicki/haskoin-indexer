@@ -43,6 +43,7 @@ spec :: Spec
 spec = describe "the program in wallet mode" $ do
   questionSpec
   refusalSpec
+  claimSpec
   runSpec
 
 -- | The first receiving address of the wallet.
@@ -116,6 +117,19 @@ refusalSpec = describe "a start refused" $ do
         port <- freePort
         started <- startIndexer program (scratch </> "home") scratch "start" ["--net", "btctest4", "--dir", scratch </> "index", "--node", node.folder, "--node-rpc", "http://" <> cookie <> "@127.0.0.1:" <> show node.ports.rpc, "--port", show port, "--wallet", "--descriptors", accounts, "--yes"]
         timeout 60000000 (waitForProcess started.process) `finally` stopStarted started `shouldReturn` Just (ExitFailure 1)
+  it "refuses, before its question and with the code 1, a node of the user's with prune=1 that another wallet index serves, and writes nothing in the folder of the index" $
+    withPrunedNode $ \program scratch node -> do
+      writeFile (node.folder </> "indexer-wallet") "index 0a1b2c3d4e5f60718293a4b5c6d7e8f9\n"
+      started <- startBeside program scratch node
+      code <- timeout 60000000 (waitForProcess started.process) `finally` stopStarted started
+      errors <- readFile' started.errors
+      exists <- mapM (doesPathExist . ((scratch </> "index") </>)) ["index-id", "wallet"]
+      let file = node.folder </> "indexer-wallet"
+      (code, errors, exists)
+        `shouldBe` ( Just (ExitFailure 1),
+                     "The node in " <> node.folder <> " deletes its blocks on request (prune=1), and serves the wallet index 0a1b2c3d4e5f60718293a4b5c6d7e8f9: its file " <> file <> " says so. Such a node serves one wallet index only: each index deletes the blocks that it has read, which another may not have read yet. Give this index a node that keeps its blocks (no prune setting), which serves any number of indexes, or another node. If the index 0a1b2c3d4e5f60718293a4b5c6d7e8f9 is deleted, or follows another node now, delete " <> file <> " to free this node: the file index-id in the folder of an index holds its id.\n",
+                     [False, False]
+                   )
   it "refuses an option of wallet mode without --wallet, in a folder of no index, with the code 1" $
     withProgram $ \program scratch -> do
       accounts <- accountsIn scratch
@@ -134,6 +148,30 @@ refusalSpec = describe "a start refused" $ do
       code <- waitForProcess started.process
       (,,) code <$> readFile' started.errors <*> listDirectory node
         `shouldReturn` (ExitFailure 1, "The folder " <> node <> " holds the blocks of a node of another network, in " <> node <> "/blocks, and none of btcreg. The indexer runs its node of btcreg in a folder of that network only: give it another folder with --node-data.\n", ["blocks"])
+
+claimSpec :: Spec
+claimSpec = describe "beside a node of the user's that deletes its blocks on request" $ do
+  it "claims a free node for its index: the file indexer-wallet of the node's folder names the id of the index" $
+    withPrunedNode $ \program scratch node -> do
+      started <- startBeside program scratch node
+      let file = node.folder </> "indexer-wallet"
+      eventually 60 (doesPathExist file) `finally` stopStarted started
+      identity <- readFile' (scratch </> "index" </> "index-id")
+      readFile' file `shouldReturn` ("index " <> identity)
+
+-- | Runs a case with the built program, a scratch folder, and a regtest
+-- node of the user's that deletes its blocks on request and answers REST.
+withPrunedNode :: (FilePath -> FilePath -> LinkedNode -> IO ()) -> IO ()
+withPrunedNode action = withProgram $ \program scratch -> withPruningUserNode (scratch </> "node") (action program scratch)
+
+-- | Starts the first sync of a new index of btcreg beside a node of the
+-- user's, with the answer yes.
+startBeside :: FilePath -> FilePath -> LinkedNode -> IO Started
+startBeside program scratch node = do
+  accounts <- accountsIn scratch
+  cookie <- takeWhile (/= '\n') <$> readFile' (node.folder </> "regtest" </> ".cookie")
+  port <- freePort
+  startIndexer program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--node", node.folder, "--node-rpc", "http://" <> cookie <> "@127.0.0.1:" <> show node.ports.rpc, "--port", show port, "--wallet", "--descriptors", accounts, "--yes"]
 
 runSpec :: Spec
 runSpec = describe "on the regtest node that it runs" $ do

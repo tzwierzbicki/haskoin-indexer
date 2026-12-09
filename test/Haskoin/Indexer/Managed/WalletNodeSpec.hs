@@ -34,6 +34,7 @@ import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Offline (..), Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (currentMode, newModeWriter)
 import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer (..), nodeBlocks, pruneDue, pruneTo, setNetworkActive, turnOnIfOff)
+import Haskoin.Indexer.Wallet.Node.Claim (PruneRight (..))
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
 import Haskoin.Indexer.Wallet.Node.Prune (Reach (..))
 import Haskoin.Network.Constants (btcRegTest, btcTest4)
@@ -225,7 +226,7 @@ bitcoindSpec = describe "a bitcoind that wallet mode runs" $ do
   it "prunes by hand, takes a chain too short for pruning as not yet, and turns its network off" $ do
     answer <- withRegtestNode $ \_ rpc _ -> do
       blocks <- nodeBlocks rpc
-      pruned <- pruneTo rpc 0
+      pruned <- pruneTo IndexersNode rpc 0
       off <- setNetworkActive rpc False
       active <- networkActive rpc
       pure (fmap (.pruning) blocks, pruned, off, active)
@@ -235,7 +236,7 @@ bitcoindSpec = describe "a bitcoind that wallet mode runs" $ do
       writer <- newModeWriter folder firstWalletIndex {offline = Offline {first = True, second = False}}
       off <- setNetworkActive rpc False
       turned <- turnOnIfOff btcTest4 writer FirstNode rpc
-      pruned <- pruneDue btcTest4 rpc 0 Nothing (Folded 100)
+      pruned <- pruneDue btcTest4 IndexersNode rpc 0 Nothing (Folded 100)
       active <- networkActive rpc
       mode <- currentMode writer
       let refusal = "The node at http://127.0.0.1:" <> show ports.rpc <> " follows the chain \"regtest\" (block 0: 0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206), not the chain of --net btctest4, \"testnet4\" (block 0: 00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043). Give the indexer a node of btctest4 (--node, --node-rpc), or give --net the network of that node."

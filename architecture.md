@@ -5975,6 +5975,47 @@ blocks was not pruned: the rule gave no height, and a call made anyway
 was refused by the node. A node loaded from a snapshot is refused until it has
 validated the chain below the snapshot: edge case 28.
 
+**One wallet index on a node of the user's that prunes on request.**
+Each index prunes the node behind its own folds. A second index on the
+node finds deleted blocks that it has not read, and needs a new first
+sync, which the node serves only once it has downloaded the chain again.
+The locks of the indexer do not cover this: they hold the folder of an
+index, and the node that the indexer runs, whose node file names its
+index. So the follower claims such a node (`Wallet.Node.Claim`): the
+file `indexer-wallet` of the node's data folder names the id of the
+index, in the line `index ID` of the node file of a wallet index. The
+claim is made at each start and after each restart of the node, before
+any call that changes the node, and again before each
+`pruneblockchain`: `pruneTo` takes the right to prune, which only the
+claim gives for a node of the user's.
+
+- Two starts at the same moment: each writes the file whole under a name
+  of its own, then links it to `indexer-wallet`, which fails when the
+  file is there. One link wins, and both read back the same file.
+- The first start refuses a claimed node before its question, by a read
+  that writes nothing. On a node that the other index has pruned, the
+  claim is said, not the blocks that the node lacks (`othersClaim`): a
+  `-reindex` would not let this index use the node. So the follower
+  reads the file before it waits for a node of the user's that lacks the
+  first blocks of a new first sync, and refuses such a node instead.
+- Only the user releases a claim, by deleting the file: an index cannot
+  tell that another is gone for good. A file deleted under a running
+  index is claimed again at its next prune.
+- A node that keeps its blocks serves any number of indexes: nothing is
+  written in its folder. The node that the indexer runs is not claimed:
+  its node file names its index already.
+- A node that the indexer cannot claim is never pruned, and the start is
+  refused: an RPC that is not on the loopback, a folder in which the
+  indexer cannot write, or a folder that is not the node's. The node's
+  log path tells the last (`logpath` of `getrpcinfo`, in the folder of
+  the network's files on Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0),
+  so a node with `-debuglogfile` elsewhere is refused too.
+
+Rejected: a lock (`flock`) on a file of the node's folder, which holds
+only while an index runs, when the deleted blocks are lost for good, also
+to an index that is stopped; and the node file `indexer-node`, whose pid
+and ports the indexer reads as those of its own node.
+
 ### Reading through REST
 
 Wallet mode reads the blocks, and the outputs that they spend, through

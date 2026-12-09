@@ -118,6 +118,7 @@ import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter)
 import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer, linkFacts, networkRefusal, nodeFacts, pruneDue, turnOff, turnOn)
 import Haskoin.Indexer.Wallet.Node.Calls qualified as Calls (PruneAnswer (..))
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..), LinkStep (..), linkStep)
+import Haskoin.Indexer.Wallet.Node.Claim (PruneRight)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..), newSyncAdvice)
 import Haskoin.Indexer.Wallet.Node.Network (firstBlockRefusal)
 import Haskoin.Indexer.Wallet.Node.Prune (Reach (..), describePruneFailure)
@@ -137,6 +138,9 @@ data Env = Env
     kinds :: !AddressKinds,
     rpc :: !Rpc,
     nodeKind :: !NodeKind,
+    -- | who may prune the node: a node of the user's is claimed for the
+    -- index first ("Haskoin.Indexer.Wallet.Node.Claim")
+    pruneRight :: !PruneRight,
     -- | the budget and the ceiling of the node's blocks, in bytes
     budget :: !Word64,
     ceiling :: !Word64,
@@ -288,7 +292,7 @@ behind env facts = do
   case journalBottom (journalHeights store) of
     Just bottom | env.nodeKind == PrunesByHand, now.behindAt /= Just height -> do
       modifyIORef' env.link (\nodeLink -> nodeLink {behindAt = Just height})
-      pruned <$> pruneDue env.indexNetwork env.rpc env.budget Nothing (Behind (nodeHeightOf bottom))
+      pruned <$> pruneDue env.indexNetwork env.pruneRight env.rpc env.budget Nothing (Behind (nodeHeightOf bottom))
     _ -> pure (Right ())
 
 -- | The node was behind, and is no longer: the mempool swept, then the
@@ -304,12 +308,14 @@ journalHeights :: Store -> [Int]
 journalHeights store = [entry.height | entry <- storeJournal store]
 
 -- | What a prune answered: a failure that lasts when the node holds less
--- than it was asked to keep, or is not a node of the network; else
--- nothing, and the next prune tries again.
+-- than it was asked to keep, is not a node of the network, or is a node
+-- of the user's that the index cannot claim; else nothing, and the next
+-- prune tries again.
 pruned :: Maybe PruneAnswer -> Either Halt ()
 pruned = \case
   Just (Calls.Failed failure) -> Left (Lasting (describePruneFailure failure))
   Just (Calls.OtherNetwork why) -> Left (Lasting why)
+  Just (Calls.NotClaimed why) -> Left (Lasting why)
   _ -> Right ()
 
 -- | Follows the node's chain, which is not behind: undoes the index's
@@ -386,7 +392,7 @@ deliver env height block = do
 pruneAfterFold :: Env -> IO ()
 pruneAfterFold env = when (env.nodeKind == PrunesByHand) $ do
   follower <- currentState env.context
-  answer <- pruneDue env.indexNetwork env.rpc env.budget Nothing (Folded (nodeHeightOf (storeHeight (walletStore follower.wallet))))
+  answer <- pruneDue env.indexNetwork env.pruneRight env.rpc env.budget Nothing (Folded (nodeHeightOf (storeHeight (walletStore follower.wallet))))
   case answer of
     Just (Calls.Pruned bottom) -> currentState env.context >>= \now -> give env.context now {wallet = setPrunedBelow (indexHeight bottom) now.wallet}
     Just (Calls.CallFailed failure) -> env.context.logLine ("The indexer could not prune the node, and tries again after the next fold: " <> describeRpcFailure (rpcAddress env.rpc) failure)

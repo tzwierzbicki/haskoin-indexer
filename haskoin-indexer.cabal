@@ -227,6 +227,7 @@ library
       Haskoin.Indexer.Wallet.NewSync
       Haskoin.Indexer.Wallet.Node.Calls
       Haskoin.Indexer.Wallet.Node.Ceiling
+      Haskoin.Indexer.Wallet.Node.Claim
       Haskoin.Indexer.Wallet.Node.Kind
       Haskoin.Indexer.Wallet.Node.Network
       Haskoin.Indexer.Wallet.Node.Prune
@@ -520,6 +521,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.NewSyncSpec
       Haskoin.Indexer.Wallet.Node.CallsSpec
       Haskoin.Indexer.Wallet.Node.CeilingSpec
+      Haskoin.Indexer.Wallet.Node.ClaimSpec
       Haskoin.Indexer.Wallet.Node.KindSpec
       Haskoin.Indexer.Wallet.Node.NetworkSpec
       Haskoin.Indexer.Wallet.Node.PruneSpec

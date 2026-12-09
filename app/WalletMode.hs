@@ -116,7 +116,8 @@ import Haskoin.Indexer.Wallet.NewSync (newGeneration, seenOnly)
 import Haskoin.Indexer.Wallet.Mode.Question
 import Haskoin.Indexer.Wallet.Mode.Question qualified as Question
 import Haskoin.Indexer.Wallet.Mode.Start (Refusal (..), describeRefusal, walletHost)
-import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, networkRefusal, nodeBlocks, nodeFacts)
+import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, claimRefusalNow, networkRefusal, nodeBlocks, nodeFacts, othersClaim)
+import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace (..))
 import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks (..), NodeKind (..), Validation (..), describeKindRefusal, kindOf)
 import Haskoin.Indexer.Wallet.Rest.Range qualified as Range
 import Haskoin.Indexer.Wallet.Web.Published (Serving (..))
@@ -201,17 +202,25 @@ theirNode options logs index start accounts folder onSignal = do
     Left failure -> failWith (describeRpcFailure address failure)
     Right NotValidated -> failWith (describeKindRefusal InBackground)
     Right Validated -> pure ()
-  let factsWith newSync = (\(node, size) -> QuestionFacts {accounts = labels accounts, node, chain = max size (factsOf network).walletNode.chain}) <$> usersNode newSync rpc address folder
+  identity <- indexIdFor index start
+  let place = ClaimPlace {folder, index = identity}
+      factsWith newSync = (\(node, size) -> QuestionFacts {accounts = labels accounts, node, chain = max size (factsOf network).walletNode.chain}) <$> usersNode newSync rpc address folder
   case start of
     FirstStart _ -> do
-      askWallet options logs . firstSync =<< factsWith False
+      -- Another index's claim says why its node lacks blocks
+      othersClaim network rpc place >>= mapM_ failWith
+      facts <- factsWith False
+      -- Before the question: a node that prunes on request serves one index
+      case facts.node of
+        PrunedNode {} -> claimRefusalNow network rpc place >>= mapM_ failWith
+        _ -> pure ()
+      askWallet options logs (firstSync facts)
       free <- freeBytes index
       mapM_ failWith (walletIndexShortOf network index free)
     LaterStart _ -> pure ()
-  identity <- indexIdFor index start
   mode <- settle options logs index start accounts identity (factsWith True)
   writer <- newModeWriter index mode
-  follow options logs index writer accounts Linking {rpc, address, described, version, runBy = RunByUser} onSignal
+  follow options logs index writer accounts Linking {rpc, address, described, version, runBy = RunByUser, claimPlace = Just place} onSignal
 
 -- | The checks of a node at every start, with either node, before any
 -- other question to it and any call that changes it: its program and
@@ -269,7 +278,7 @@ ownNode options logs home index start accounts onSignal = do
     let address = Rpc.rpcAddress linked.rpc
         described = describeRpcAddress address
     version <- checkedVersion network address linked.rpc
-    follow options logs index writer accounts Linking {rpc = linked.rpc, address, described, version, runBy = RunByIndexer} onSignal
+    follow options logs index writer accounts Linking {rpc = linked.rpc, address, described, version, runBy = RunByIndexer, claimPlace = Nothing} onSignal
   either (failWith . describeStartFailure) pure ran
 
 -- | The question of a start with the node that the indexer runs, given
@@ -381,7 +390,10 @@ data Linking = Linking
     address :: !RpcAddress,
     described :: !String,
     version :: !(Maybe NodeVersion),
-    runBy :: !RunBy
+    runBy :: !RunBy,
+    -- | where the follower claims a node of the user's before it prunes
+    -- it ("Haskoin.Indexer.Wallet.Node.Claim")
+    claimPlace :: !(Maybe ClaimPlace)
   }
 
 -- | Opens the wallet index of the mode file, follows the node and serves
@@ -412,7 +424,7 @@ follow options logs index writer accounts linking onSignal = do
             readBlock = Range.readBlock routes kinds
           }
   source <- followerSource serving readers
-  let access = NodeAccess {node, restHost = host, restPort = port, modeWriter = writer}
+  let access = NodeAccess {node, restHost = host, restPort = port, modeWriter = writer, claimPlace = linking.claimPlace}
       app = compressed (application (logLine logs) defaultLimits gate source)
       ready = do
         say ("Serving the wallet index on " <> walletHost <> ":" <> show options.port <> " with " <> show cores <> " cores.")

@@ -352,6 +352,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   whole chain. A node of another network than `--net` is refused at each
   start, and again when the node restarts under a running indexer, with
   its kind: wallet mode never prunes it or turns its network off or on.
+  A node given with `--node` that prunes on request (`prune=1`) serves one
+  wallet index: the index notes its id in the node's folder before it
+  prunes the node, and another index is refused there.
 - A new first sync of a wallet index in its folder, with
   `--new-sync-in-place`: after a question, the index reads the whole
   chain again, which the node that the indexer runs downloads again
