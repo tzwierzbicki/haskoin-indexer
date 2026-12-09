@@ -1799,7 +1799,7 @@ block`. It writes these lines too:
 
 | Line | When |
 |---|---|
-| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node has fewer blocks than the index, as after an `invalidateblock` or a reindex; the routes answer from the index, without the mempool. The second height is that of the newest block of the index |
+| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node has fewer blocks than the index, as after an `invalidateblock` or a reindex; the routes answer from the index, without the mempool, and leave out a transaction of the node's mempool asked by its id, as one that they do not know. `hw sync` then shows the confirmed balance, and a pending transaction that spends an unconfirmed one as in conflict, until the node is level again. The second height is that of the newest block of the index |
 | `The wallet index follows the node.` | The node is level with the index again |
 | `The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start.` | The node's uptime grew otherwise than the time since the last look; also after the computer slept. A node that a start refuses then stops wallet mode, with the line of the start |
 | `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |

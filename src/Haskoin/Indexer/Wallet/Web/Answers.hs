@@ -48,10 +48,11 @@
 --   the wallet does not follow. haskoin-wallet asks blocks among the 100
 --   newest for their fees, which a tip layer of 100 blocks or more holds.
 -- * __Transactions__ and __raw transactions__: from the mempool, else
---   from the records; a left id is left out, and so is an id that the
---   routes handed to the node lately ("Haskoin.Indexer.Wallet.Web.Handed");
---   any other id is refused. A spender record has no spender on its
---   outputs.
+--   from the records; a left id is left out, and so are an id that the
+--   routes handed to the node lately ("Haskoin.Indexer.Wallet.Web.Handed")
+--   and an id of the node's mempool while the node is behind the index
+--   ("Haskoin.Indexer.Wallet.Follow.Web"); any other id is refused. A
+--   spender record has no spender on its outputs.
 -- * __Addresses__: the balance, the transactions and the unspent outputs
 --   of the records of the wallet, with the mempool over them, for the
 --   addresses that are answered. The mempool layer is the whole index's,
@@ -59,8 +60,10 @@
 --   of that, an answer takes only what pays or spends the wallet's
 --   script ('walletPool').
 -- * __A start at a hash__: a transaction of the mempool or of the
---   records, a block of the tip layer, or no start for a left id, as in
---   the whole index; any other hash is refused. A start at a time is the
+--   records, a block of the tip layer, or no start for a left id and for
+--   an id of the node's mempool while the node is behind, as the whole
+--   index has none for a hash that it does not know; any other hash is
+--   refused. A start at a time is the
 --   search of haskoin-store over the lines of the wallet.
 -- * __Publishing__: a transaction that the records hold is in a block, as
 --   the whole index answers; any other goes to the node, which answers at
@@ -245,12 +248,19 @@ rawOf lately published txids = catMaybes <$> forM (nubOrd txids) raw
       Nothing -> fromStore (recordOfId published.wallet txid) >>= maybe (leftOut lately published txid) (\record -> pure (Just record.raw))
 
 -- | An id that neither the mempool nor the records hold: left out when it
--- is a left id, or one that the routes handed to the node lately (one of
--- those given), refused otherwise.
+-- is unanswered ('unanswered'), or one that the routes handed to the node
+-- lately (one of those given), refused otherwise.
 leftOut :: Set TxHash -> Published -> TxHash -> Lookup (Maybe a)
 leftOut lately published txid
-  | Set.member txid (walletLeft published.wallet) || Set.member txid lately = pure Nothing
+  | unanswered published txid || Set.member txid lately = pure Nothing
   | otherwise = refuse (refusedTx txid)
+
+-- | Whether the answers leave an id out, and do not refuse it, as
+-- haskoin-store leaves out an id that it does not know: a left id, or an
+-- id of the node's mempool that the answers leave out while the node is
+-- behind the index.
+unanswered :: Published -> TxHash -> Bool
+unanswered published txid = Set.member txid (walletLeft published.wallet) || hasTx published.heldBack txid
 
 -- | Refuses a question when one of its addresses is refused.
 checkAddresses :: Network -> Published -> [Address] -> Lookup ()
@@ -361,7 +371,7 @@ startOf published = \case
           Nothing -> case tipBlockOf published.wallet (BlockHash hash) of
             Just tip -> pure (Just (AtBlock (fromIntegral tip.height)))
             Nothing
-              | Set.member (TxHash hash) (walletLeft published.wallet) -> pure Nothing
+              | unanswered published (TxHash hash) -> pure Nothing
               | otherwise -> refuse (refusedStart (TxHash hash))
   StartParamHeight {height} -> pure (Just (AtBlock (fromIntegral height)))
   StartParamTime {time}

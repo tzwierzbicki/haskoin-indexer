@@ -6918,9 +6918,9 @@ from the whole list, where the whole index reads only the page.
 |---|---|---|
 | `/block/best`, `/block/heights`, `/block/latest` with `notx` | every height, from the lines of `blocks.dat`; `tx` is empty and `outputs` is 0: the store keeps no coinbase, and `hw` reads neither | the same without `notx`, which asks for every id |
 | `/transactions/block/HASH` | a block of the tip layer, read again through the node: each transaction whole, the spenders of the outputs of the wallet transactions | a block below the tip layer, and one that the node no longer holds |
-| `/transactions`, `/transactions/raw` | the mempool, then the records; a left id is left out, as haskoin-store leaves out what it does not hold, and so is the id of a transaction that the node took from `POST /transactions` in the last 60 s | any other id |
+| `/transactions`, `/transactions/raw` | the mempool, then the records; a left id is left out, as haskoin-store leaves out what it does not hold, and so are the id of a transaction that the node took from `POST /transactions` in the last 60 s, and an id of the node's mempool while the node is behind the index | any other id |
 | `/address/balances`, `/address/ADDRESS/transactions`, `/address/unspent` | a watched address, and an address that was never used | an unknown address, and an address that is not watched and may have been used |
-| a start at a hash | a transaction of the mempool or of the records, a block of the tip layer; no start for a left id | any other hash |
+| a start at a hash | a transaction of the mempool or of the records, a block of the tip layer; no start for a left id, nor for an id of the node's mempool while the node is behind the index | any other hash |
 | `POST /transactions` | a transaction of the records is in a block, as the whole index answers; any other goes to the node, and the answer goes at once; the routes keep the id of one that the node took for 60 s (`Wallet.Web.Handed`) | |
 | `/health` | the checks of the whole index on the newest block of the wallet, with the node's peers before the indexer follows the node, and the refused addresses and a first sync | |
 
@@ -7200,29 +7200,39 @@ step stops the index, as a failure that lasts: after a commit, it says
 that the files do not read back, and no wallet in memory matches them.
 The next start opens what was committed.
 
-**What the routes read.** A question takes from the follower's state
-its wallet and its mempool layer. A pending entry is in no answer, since
-the outputs that it spends are not all known. While the node is behind
-the index, the answers read no mempool: the balances, the transactions
-and the unspent outputs come from the wallet's blocks only. The node's
-mempool then belongs to its older chain, and may hold again
-transactions that blocks of the index above the node confirm, which the
-answers would count twice, or that spend outputs that those blocks
-spent; a balance without its unconfirmed part is safer than a wrong
-one. The layer keeps the node's transactions, and nothing is published
-or dropped for this: once the node is level, the sweep takes out those
-that its blocks confirmed, and the answers read the mempool again.
-Meanwhile an address that only the node's mempool pays reads as never
-used, as each balance reads without its unconfirmed part. While the
-follower reads
-the node's chain by height, at a first sync and at each start,
-`/health` names a first sync: the wallet's newest height, and the
-node's best height, which the follower records before it reads the
-blocks. A node that is behind the index, and a
+**What the routes read.** A question takes from the follower's state its
+wallet and its mempool layer. A pending entry is in no answer, since the
+outputs that it spends are not all known. While the node is behind the
+index, the answers read no mempool: the balances, the transactions and
+the unspent outputs come from the wallet's blocks only. The node's
+mempool then belongs to its older chain, and may hold again transactions
+that blocks of the index above the node confirm, which the answers would
+count twice, or that spend outputs that those blocks spent; a balance
+without its unconfirmed part is safer than a wrong one. The layer keeps
+the node's transactions, and nothing is published or dropped for this:
+once the node is level, the sweep takes out those that its blocks
+confirmed, and the answers read the mempool again. Meanwhile an address
+that only the node's mempool pays reads as never used, as each balance
+reads without its unconfirmed part. An id of the node's mempool is then
+left out of an answer that asks for it, and not refused (`heldBack` of
+`Wallet.Web.Published`): `hw` asks for the parents of its pending
+transactions at each sync (`recordStanding`), and took the refusal,
+which says that the id is unknown, for a failure of the sync. A list
+that starts at such an id starts at its newest entry. What `hw` 0.10.0
+then sees, checked on regtest with a pending transaction that spends the
+unconfirmed change of a payment P: its sync succeeds and shows the
+balance of the blocks alone, as before P; P, which the answers leave
+out, is dead in its history (`deadTransactions`); and the pending
+transaction is in conflict (`deadAmong`). Once the node is level, the
+next sync shows P unconfirmed again and the pending transaction out of
+conflict. While the follower reads the node's chain by height, at a
+first sync and at each start, `/health` names a first sync: the wallet's
+newest height, and the node's best height, which the follower records
+before it reads the blocks. A node that is behind the index, and a
 follower that ended, are each a warning of `/health`, with the
-follower's sentence: for a node behind, its height and the height of
-the newest block of the index, which the user compares with it, and
-not the height of the last fold, which decides that the node is behind.
+follower's sentence: for a node behind, its height and the height of the
+newest block of the index, which the user compares with it, and not the
+height of the last fold, which decides that the node is behind.
 
 **Checked on regtest.** A throwaway program drove a regtest node of each
 program, 60 rounds each, and a pruned node of Bitcoin Core, 40 rounds:

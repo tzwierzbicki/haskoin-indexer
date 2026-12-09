@@ -44,7 +44,13 @@
 --   ('Haskoin.Indexer.Wallet.Follow.Steps.sweepStep') has taken out those
 --   that its blocks confirmed. Meanwhile an address that only the node's
 --   mempool pays reads as never used, as each balance reads without its
---   unconfirmed part.
+--   unconfirmed part. An id of the node's mempool is left out of an
+--   answer that asks for it, as haskoin-store leaves out an id that it
+--   does not know, and not refused
+--   ('Haskoin.Indexer.Wallet.Web.Published.heldBack'): haskoin-wallet
+--   asks for the parents of its pending transactions at each sync, and a
+--   refusal, which says that the id is unknown, fails the sync. A list
+--   that starts at such an id starts at its newest entry.
 -- * __A first sync__ while the stage is
 --   'Haskoin.Indexer.Wallet.Follow.Course.Syncing': the newest height of
 --   the wallet, and the node's best height as last read. That stage also
@@ -78,24 +84,31 @@ followerSource :: Serving -> Readers Follower -> IO Source
 followerSource serving readers = walletSource serving readers webPublishedOf
 
 -- | What a question reads in a value of the follower: its wallet, its
--- mempool layer, except while the node is behind, a first sync and its
--- warnings (the head of the module). The pending entries are not in the
--- answers: their spent outputs are not all known.
+-- mempool layer, except while the node is behind, when the answers leave
+-- the ids of the layer out instead, a first sync and its warnings (the
+-- head of the module). The pending entries are not in the answers: their
+-- spent outputs are not all known.
 webPublishedOf :: Follower -> Published
 webPublishedOf follower =
   Published
     { wallet = follower.wallet,
-      mempool = answeredMempool follower,
+      mempool = answered,
+      heldBack,
       firstSync = syncOf follower,
       warnings = warningsOf follower.stage
     }
+  where
+    (answered, heldBack) = mempoolsOf follower
 
--- | The mempool that the answers read: none while the node is behind the
--- index (the head of the module).
-answeredMempool :: Follower -> Mempool
-answeredMempool follower = case follower.stage of
-  NodeBehind _ _ -> emptyMempool (mempoolNetwork follower.pool.layer)
-  _ -> follower.pool.layer
+-- | The mempool that the answers read, and the one whose ids they leave
+-- out: none and the layer while the node is behind the index, the layer
+-- and none otherwise (the head of the module).
+mempoolsOf :: Follower -> (Mempool, Mempool)
+mempoolsOf follower = case follower.stage of
+  NodeBehind _ _ -> (none, follower.pool.layer)
+  _ -> (follower.pool.layer, none)
+  where
+    none = emptyMempool (mempoolNetwork follower.pool.layer)
 
 -- | A first sync that runs, while the follower reads the node's chain.
 syncOf :: Follower -> Maybe FirstSync

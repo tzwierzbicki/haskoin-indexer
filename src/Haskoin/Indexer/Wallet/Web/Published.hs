@@ -96,6 +96,11 @@ data Published = Published
     wallet :: !Wallet,
     -- | the mempool of the node, as the whole index keeps it
     mempool :: !Mempool,
+    -- | The mempool of the node that the answers leave out, while the
+    -- node is behind the index; empty otherwise. An id that it holds is
+    -- left out of an answer, never refused
+    -- ("Haskoin.Indexer.Wallet.Follow.Web").
+    heldBack :: !Mempool,
     -- | a first sync that runs, if one does
     firstSync :: !(Maybe FirstSync),
     -- | the warnings of the follower, a sentence each without its last

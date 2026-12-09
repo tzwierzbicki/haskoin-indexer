@@ -26,11 +26,13 @@ import Data.Set qualified as Set
 import Data.Text.Encoding qualified as T
 import Data.Word (Word64)
 import Haskoin.Address (addrToText)
-import Haskoin.Indexer.Answers (Limits (..))
+import Haskoin.Indexer.Answers (Limits (..), Start)
+import Haskoin.Indexer.Hex qualified as Hex
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
-import Haskoin.Indexer.Layers.Mempool (memberIds)
+import Haskoin.Indexer.Layers.Mempool (emptyMempool, memberIds)
 import Haskoin.Indexer.Node.Rest.Client qualified as Rest
 import Haskoin.Indexer.RegtestData (withFolderOf)
+import Haskoin.Indexer.Settled.Index (Failure (..))
 import Haskoin.Indexer.Wallet.Follow (closeFollower, followerSource, webPublishedOf)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..))
 import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, coinsOf, entriesOf, follows, followerIn, madeSource, noLookups)
@@ -47,8 +49,9 @@ import Haskoin.Indexer.Web.Health (defaultHealthLimits)
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Indexer.WebCalls (Reply (..), get, serveSource)
 import Haskoin.Network.Constants (btcRegTest)
-import Haskoin.Store.Data (Balance (..), TxRef (..), Unspent (..))
-import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, txHash)
+import Haskoin.Store.Data (Balance (..), Transaction (..), TxRef (..), Unspent (..))
+import Haskoin.Store.WebCommon (StartParam (..))
+import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash (..), txHash)
 import Test.Hspec
 
 spec :: Spec
@@ -77,6 +80,18 @@ spec = do
         run.behind.unspent `shouldBe` [OutPoint {hash = txHash payW1, index = 0}]
       it "keeps T and its child in the mempool layer while the node is behind" $ \run ->
         run.kept `shouldBe` sort [txHash payW1, txHash payW2]
+      -- hw asks for the parents of its pending transactions at each sync:
+      -- a refusal says that the id is unknown, and fails the sync
+      it "leaves the child of T out of the transactions asked by id while the node is behind, and does not refuse it" $ \run ->
+        run.childAsked `shouldBe` Right []
+      it "leaves the child of T out of the raw transactions asked by id while the node is behind, and does not refuse it" $ \run ->
+        run.childRaw `shouldBe` Right []
+      -- As the whole index, which has no start at a hash that it does not
+      -- know: the list starts at its newest entry
+      it "gives no start to a list that starts at the child of T while the node is behind, and does not refuse it" $ \run ->
+        run.childStart `shouldBe` Right Nothing
+      it "still refuses, while the node is behind, an id that neither the index nor the node's mempool holds" $ \run ->
+        run.otherAsked `shouldBe` Left (Refusal "The transaction 1111111111111111111111111111111111111111111111111111111111111111 is refused: the indexer keeps only the transactions of the addresses that it watches, and those of the mempool.")
       it "counts T once and its child again in the balances once the node is level and the sweep has run" $ \run ->
         run.level.balances `shouldBe` [balanceOf "w0" 0 0 0 2 5000000000, balanceOf "w1" 0 0 0 2 4999990000, balanceOf "w2" 0 4999980000 1 1 4999980000]
       it "lists T once and its child again among the transactions once the node is level" $ \run ->
@@ -115,7 +130,7 @@ steppedAnswers folder = do
   differences <- newIORef []
   let ask step = do
         state <- currentState run
-        (fixed, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = state.wallet, mempool = state.pool.layer, firstSync = Nothing, warnings = []}
+        (fixed, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = state.wallet, mempool = state.pool.layer, heldBack = emptyMempool btcRegTest, firstSync = Nothing, warnings = []}
         found <- forM questions $ \question -> do
           (mine, theirs) <- (,) <$> get joined question <*> get fixed question
           pure [(step, question) | mine /= theirs || mine.status /= 200]
@@ -171,6 +186,15 @@ data Answered = Answered
 data BehindRun = BehindRun
   { behind :: Answered,
     kept :: [TxHash],
+    -- | the ids that the routes answer for the child of T while the node
+    -- is behind, or their refusal
+    childAsked :: Either Failure [TxHash],
+    -- | the raw transactions that the routes answer for the child of T,
+    -- the start of a list at the child of T, and the ids answered for an
+    -- id that nothing holds, while the node is behind; or their refusal
+    childRaw :: Either Failure [ByteString],
+    childStart :: Either Failure (Maybe Start),
+    otherAsked :: Either Failure [TxHash],
     level :: Answered
   }
 
@@ -211,12 +235,28 @@ behindRun folder = do
   give run read' {stage = NodeBehind 0 2}
   currentState run >>= \follower -> () <$ takeEntries run follower (entriesOf [payW1, payW2])
   behind <- answeredBy run
+  childAsked <- askedById run [txHash payW2]
+  childRaw <- askedOf run (\answers -> answers.rawTransactions [txHash payW2])
+  childStart <- askedOf run (\answers -> answers.startOf (startAt (txHash payW2)))
+  otherAsked <- askedById run [Hex.txHash "1111111111111111111111111111111111111111111111111111111111111111"]
   kept <- (\follower -> sort (memberIds follower.pool.layer)) <$> currentState run
   writeIORef nodePool [payW2]
   currentState run >>= sweepStep run >>= either fail (\swept -> give run swept {stage = Following})
   level <- answeredBy run
   closeFollower run.readers
-  pure BehindRun {behind, kept, level}
+  pure BehindRun {behind, kept, childAsked, childRaw, childStart, otherAsked, level}
+  where
+    startAt (TxHash hash) = StartParamHash {hash}
+
+-- | One question to the routes, through the follower's readers.
+askedOf :: Context -> (Answers -> IO a) -> IO a
+askedOf run question = followerSource serving run.readers >>= \source -> withAnswers source question
+
+-- | The ids of the transactions that the routes answer for ids, through
+-- the follower's readers, or their refusal.
+askedById :: Context -> [TxHash] -> IO (Either Failure [TxHash])
+askedById run txids = followerSource serving run.readers >>= \source -> withAnswers source $ \answers ->
+  fmap (map (\tx -> tx.txid)) <$> answers.transactions txids
 
 -- | What the routes answer through the follower's readers about w0, w1
 -- and w2.

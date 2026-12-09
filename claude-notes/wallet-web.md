@@ -16,10 +16,10 @@ index: `web.md`.
   a `Published` in it. `Web.Answers` also exports a constructor
   `Published` of `Publication`: import it qualified, as `Wallet.Web.Answers`
   does (`Publication.Published`).
-- After `POST /transactions`, `hw` asks `/transactions?txids=` at once,
-  then each second for 10 s (`listedWithin` of haskoin-wallet's
-  `Store.hs`): an id that the node took must be left out, not refused,
-  until the follower holds it (`Wallet.Web.Handed`).
+- `hw` asks ids after `POST /transactions` (`listedWithin`) and, at each
+  sync, the parents of its pending transactions (`recordStanding`): a
+  refusal fails `hw sync`. An id that the node took (`Wallet.Web.Handed`)
+  or the layer of a node behind holds (`heldBack`) is left out: `leftOut`.
 - `hw` judges `/health` by `storeRefusal` of haskoin-wallet's `Store.hs`:
   a report not `ok` gives its reasons (blocks behind, no peer, old
   block); "still loading" only shows for an `ok` report whose mempool is

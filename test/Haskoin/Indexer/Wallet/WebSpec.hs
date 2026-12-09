@@ -29,6 +29,7 @@ import Haskoin.Block.Common (blockHashToHex)
 import Haskoin.Indexer.Answers (TxList (..))
 import Haskoin.Indexer.Answers qualified as Whole
 import Haskoin.Indexer.Layers (Layers (..))
+import Haskoin.Indexer.Layers.Mempool (emptyMempool)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), child, fromChainOf, mempoolOn, spend)
 import Haskoin.Indexer.Node.Rest.Client qualified as Rest
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), bitcoinRegtest, cashRegtest, withFolderOf)
@@ -104,7 +105,7 @@ withState fixture wanted pooledAt action = do
                   node = noNode defaultHealthLimits fixture.network "0.1.0",
                   readBlock = \hash -> pure (if Map.member hash rest.spent then Right (checkedOf rest hash) else Left (Failed (Rest.NotFound "not available (pruned data)")))
                 }
-        (mine, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool, firstSync = Nothing, warnings = []}
+        (mine, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool, heldBack = emptyMempool fixture.network, firstSync = Nothing, warnings = []}
         walletTxs <- recordsOfKind WalletTx wallet
         spenders <- recordsOfKind SpenderRecord wallet
         action
