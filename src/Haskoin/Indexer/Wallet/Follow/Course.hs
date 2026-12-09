@@ -60,6 +60,23 @@
 -- ('pruneNotice'); the node that the indexer runs is pruned with no word,
 -- as always.
 --
+-- == A restart of the node
+--
+-- A node of the user's may restart under a running program with other
+-- settings, or another node may take its place on the same port. The
+-- follower takes the node's uptime (@uptime@) with its chain at each
+-- look. The uptime of a node that runs grows as the clock does: when it
+-- grew otherwise between two looks, less after a restart, more on a node
+-- that ran before, the follower takes the node for restarted
+-- ('restarted'). It then checks the node again as a start does: its
+-- chain ("Haskoin.Indexer.Wallet.Node.Network") and its kind
+-- ("Haskoin.Indexer.Wallet.Node.Kind"). A node that the start would
+-- refuse ends the follower, with the sentence of the start. The node
+-- counts its uptime on the clock of the system, and the indexer the time
+-- between two looks on a clock that stops while the computer sleeps:
+-- after a sleep, the follower checks a node that did not restart, which
+-- costs a few calls.
+--
 -- Pure: "Haskoin.Indexer.Wallet.Follow.Chain" asks the node.
 module Haskoin.Indexer.Wallet.Follow.Course
   ( -- * The node's chain
@@ -80,18 +97,28 @@ module Haskoin.Indexer.Wallet.Follow.Course
 
     -- * A node of the user's that prunes on request
     pruneNotice,
+
+    -- * A restart of the node
+    Uptime (..),
+    uptimeOf,
+    restarted,
+    restartLine,
+    nodeAtStart,
   )
 where
 
-import Data.Aeson (Value, withObject, (.:))
+import Data.Aeson (Value (..), withObject, (.:))
 import Data.Aeson.Types (parseEither)
 import Data.IntSet qualified as IntSet
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin.Block.Common (BlockHash)
+import Data.Bifunctor (first)
+import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, NodeKind (..), blocksOf)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, NodeKind (..), blocksOf, describeKindRefusal, kindOf)
+import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal)
+import Haskoin.Network.Data (Network)
 import Numeric (readHex)
 
 -- | What the node says of its chain in @getblockchaininfo@.
@@ -186,6 +213,46 @@ readingLine newest node
 -- chain, given the height of its newest block. A proposal.
 caughtUpLine :: Int -> String
 caughtUpLine newest = "The wallet index has the node's chain: blocks 0 to " <> show newest <> ". It follows the node."
+
+-- | The node's uptime at a look: its seconds since it started, and the
+-- second of the look on the monotonic clock of the indexer.
+data Uptime = Uptime
+  { seconds :: !Double,
+    at :: !Double
+  }
+  deriving (Eq, Show)
+
+-- | The node's seconds since it started, from its answer to @uptime@.
+uptimeOf :: Value -> Either String Double
+uptimeOf = \case
+  Number seconds -> Right (realToFrac seconds)
+  _ -> Left "the answer to uptime is not a number"
+
+-- | Whether the node restarted between two looks, or another node took
+-- its place: its uptime grew more or less than the time between them,
+-- by more than 5 seconds. The node counts whole seconds, so 1 second
+-- apart is rounding; the rest leaves room for a slow answer, or a pause
+-- of the indexer between the answer and its clock. A smaller margin
+-- would take a slow answer for a restart, and run the start again; this
+-- one misses only the restart of a node that had run less than 5
+-- seconds at the earlier look. See the head of the module.
+restarted :: Uptime -> Uptime -> Bool
+restarted before now = abs ((now.seconds - before.seconds) - (now.at - before.at)) > 5
+
+-- | The line of the log when the follower takes the node for restarted.
+-- A proposal.
+restartLine :: String
+restartLine = "The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start."
+
+-- | What the follower does with the node at its start, and again after
+-- a restart of the node, given the network of the index, how the node is
+-- named, the folded height, whether the node's REST answers, and what
+-- the node says of its chain and of its blocks: the node's kind, or the
+-- sentence that refuses it, the one of the start of the program. A node
+-- of another network is refused whatever its kind.
+nodeAtStart :: Network -> String -> Maybe BlockHeight -> Bool -> NodeChain -> NodeBlocks -> Either String NodeKind
+nodeAtStart network node folded rest chain blocks =
+  maybe (first describeKindRefusal (kindOf folded rest blocks)) Left (chainRefusal network node chain)
 
 -- | The line that a start logs when it may prune a node that the indexer
 -- did not start itself, given who runs the node and its kind: a node of

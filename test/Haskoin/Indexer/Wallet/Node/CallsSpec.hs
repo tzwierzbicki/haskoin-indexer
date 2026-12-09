@@ -13,6 +13,7 @@ import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Offline (..), Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (currentMode, newModeWriter)
 import Haskoin.Indexer.Wallet.Node.Calls
+import Haskoin.Network.Constants (btcRegTest)
 import System.FilePath ((</>))
 import System.IO (readFile')
 import Test.Hspec
@@ -34,7 +35,7 @@ spec = describe "the network of a node" $ do
   it "is not turned on at a start when the mode file has no mark, and the node is not asked" $
     withFolderOf [] $ \folder -> do
       writer <- newModeWriter folder firstWalletIndex
-      (turnOnIfOff writer FirstNode =<< unreachable folder) `shouldReturn` Right False
+      (turnOnIfOff btcRegTest writer FirstNode =<< unreachable folder) `shouldReturn` Right False
   where
     -- Nothing listens on port 1, and the folder has no cookie
     unreachable :: FilePath -> IO Rpc

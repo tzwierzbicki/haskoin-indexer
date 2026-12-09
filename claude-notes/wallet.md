@@ -24,6 +24,13 @@ The start of a node in C: `managed.md`.
   an empty piece: `readPrivate` of `Haskoin.Indexer.Wallet.Input` catches
   it.
 
+## Calls that change the node
+
+- A call that changes the node (`pruneblockchain`, `setnetworkactive`)
+  checks `Calls.networkRefusal` on the `nodeFacts` of the same request,
+  as `pruneDue` and `turnOnIfOff` do: `--node-rpc` may reach a node of
+  another network, also one swapped in under a running program.
+
 ## The literals of the tests
 
 - Keys, and the helpers `parsed` and `chainOf`:
@@ -62,6 +69,12 @@ The start of a node in C: `managed.md`.
   (-1) "Cannot prune blocks because node is not in prune mode.".
 - `withWalletNode` on chosen ports: write `indexer-node` first with them
   and pid 1 (`renderOwnedNodeFile`); the start takes them while free.
+- A call of `Wallet.Node.Calls` on a real bitcoind: `withRegtestNode`
+  of `Managed/WalletNodeSpec.bitcoindSpec`.
+- A node of another network under a running program: a signet node in an
+  empty folder starts at once (`-signet -connect=0 -listen=0 -dnsseed=0
+  -fixedseeds=0`) on the port of the stopped one; `-rpcauth` on both
+  gives them one user for `--node-rpc`.
 - The node of a running program: its ports are in `NODE/indexer-node`
   (`nodeRpcOf` of `WalletModeSpec`). On a new chain, Bitcoin Core's
   `fundrawtransaction` has no fee estimate: give it `fee_rate`.

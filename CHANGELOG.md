@@ -349,4 +349,6 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   same index with no option of wallet mode, also in a copy of its
   folder, such as a backup that is restored. A node loaded from a
   snapshot of the unspent outputs is refused until it has validated its
-  whole chain.
+  whole chain. A node of another network than `--net` is refused at each
+  start, and again when the node restarts under a running indexer, with
+  its kind: wallet mode never prunes it or turns its network off or on.

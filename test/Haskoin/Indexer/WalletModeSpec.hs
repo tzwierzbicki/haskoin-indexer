@@ -24,6 +24,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text qualified as Text
 import Haskoin.Indexer.Managed.Command (Ports (..))
 import Haskoin.Indexer.Managed.Node (NodeFile (..), parseOwnedNodeFile)
+import Haskoin.Indexer.Managed.Nodes (LinkedNode (..))
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Programs
 import Haskoin.Indexer.Wallet.TestKeys (testWpkhKey)
@@ -104,6 +105,17 @@ questionSpec = describe "before its first sync" $ do
 
 refusalSpec :: Spec
 refusalSpec = describe "a start refused" $ do
+  -- The node answers REST, so that only its network can refuse it
+  it "refuses a node of another network than --net, a regtest node of the user's for btctest4, with the code 1 within 60 s" $
+    withProgram $ \program scratch -> do
+      createDirectoryIfMissing True (scratch </> "node")
+      writeFile (scratch </> "node" </> "bitcoin.conf") "rest=1\n"
+      withUserNode (scratch </> "node") $ \node -> do
+        accounts <- accountsIn scratch
+        cookie <- takeWhile (/= '\n') <$> readFile' (node.folder </> "regtest" </> ".cookie")
+        port <- freePort
+        started <- startIndexer program (scratch </> "home") scratch "start" ["--net", "btctest4", "--dir", scratch </> "index", "--node", node.folder, "--node-rpc", "http://" <> cookie <> "@127.0.0.1:" <> show node.ports.rpc, "--port", show port, "--wallet", "--descriptors", accounts, "--yes"]
+        timeout 60000000 (waitForProcess started.process) `finally` stopStarted started `shouldReturn` Just (ExitFailure 1)
   it "refuses an option of wallet mode without --wallet, in a folder of no index, with the code 1" $
     withProgram $ \program scratch -> do
       accounts <- accountsIn scratch

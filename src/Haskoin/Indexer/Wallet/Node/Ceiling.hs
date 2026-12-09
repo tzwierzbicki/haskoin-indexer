@@ -59,6 +59,16 @@
 -- start after a crash turns on the network of a node of the user's
 -- ("Haskoin.Indexer.Wallet.Node.Calls").
 --
+-- A start turns on only a network that the indexer turned off: on a node
+-- that prunes by hand ('onAgain'). A node that keeps its blocks, or
+-- prunes them by itself, has restarted since the indexer turned its
+-- network off: the indexer turns off only a node with @prune=1@, and a
+-- node reads that setting only when it starts. A node starts with its
+-- network on, whatever @setnetworkactive@ said before, so its network is
+-- on, unless its owner turned it off. The start clears the flag, and
+-- does not call the node. The flag may also be of another node, one
+-- that the folder of the index followed before.
+--
 -- Pure.
 module Haskoin.Indexer.Wallet.Node.Ceiling
   ( Link (..),
@@ -71,6 +81,8 @@ module Haskoin.Indexer.Wallet.Node.Ceiling
     -- * The flag of the mode file
     isOffline,
     markOffline,
+    OnAgain (..),
+    onAgain,
   )
 where
 
@@ -149,3 +161,20 @@ markOffline :: Reads -> Bool -> Offline -> Offline
 markOffline node off offline = case node of
   FirstNode -> Offline {first = off, second = offline.second}
   SecondNode -> Offline {first = offline.first, second = off}
+
+-- | What a start does with the flag of a node whose network the indexer
+-- turned off.
+data OnAgain
+  = -- | turns the node's network on, then clears the flag
+    TurnOnAgain
+  | -- | clears the flag, and does not call the node
+    ClearOnly
+  deriving (Eq, Show)
+
+-- | What a start does with the flag of a node whose network the indexer
+-- turned off, given how the node deletes its blocks now: see the head of
+-- the module.
+onAgain :: Pruning -> OnAgain
+onAgain = \case
+  ByHand _ -> TurnOnAgain
+  _ -> ClearOnly

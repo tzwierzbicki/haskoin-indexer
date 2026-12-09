@@ -1432,6 +1432,18 @@ started from a snapshot of the unspent outputs (`loadtxoutset`) is
 refused until it has validated the chain below the snapshot: it does
 not hold those blocks before.
 
+Each start, with either node, refuses a node of another network than
+`--net`, by its block 0 and the name of its chain: with `--node`, before
+any question and before any file of the index. This is not the refusal
+of a folder of `--node-data` that holds the blocks of another network
+("Its files"): that one reads the files of a folder before the indexer
+starts its node there; this one asks a node that answers. The indexer
+checks it again while it runs: when the node restarts, or another node
+answers on its port, the indexer checks the node's network and its kind
+as at a start, and stops on a node that a start refuses. It also stops
+before it would prune, or turn off or on the network of, a node of
+another network.
+
 ### What wallet mode answers
 
 Wallet mode answers the routes of the whole index ("Routes"), with the
@@ -1775,6 +1787,7 @@ error that says why it does not start, and what to do. Among them:
 | `Wallet mode listens on 127.0.0.1 only, and --host is ADDRESS: …` | `--host` in wallet mode |
 | `The drive of DIR has N GB free, and …` | The drive is too small for the first sync: "The node of wallet mode" |
 | `The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: …` | A node of `--node` that has not validated its whole chain |
+| `The node at URL follows the chain "NAME" (block 0: HASH), not the chain of --net NET, "NAME" (block 0: HASH). Give the indexer a node of NET (--node, --node-rpc), or give --net the network of that node.` | `--node-rpc` reaches a node of another network, such as a node of regtest for `--net btctest4` |
 
 While it serves, wallet mode writes on its standard error the lines on
 the node of the whole index, but for what it does about new blocks
@@ -1788,4 +1801,5 @@ block`. It writes these lines too:
 |---|---|
 | `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node has fewer blocks than the index, as after an `invalidateblock` or a reindex; the routes answer from the index, without the mempool. The second height is that of the newest block of the index |
 | `The wallet index follows the node.` | The node is level with the index again |
+| `The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start.` | The node's uptime grew otherwise than the time since the last look; also after the computer slept. A node that a start refuses then stops wallet mode, with the line of the start |
 | `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |

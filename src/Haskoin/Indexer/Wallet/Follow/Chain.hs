@@ -19,8 +19,12 @@
 --
 -- == The design
 --
--- 'catchUp' asks the node for its chain (@getblockchaininfo@), and then:
+-- 'catchUp' asks the node for its chain (@getblockchaininfo@) and its
+-- uptime, and then:
 --
+-- * stops, when the node restarted since the last look
+--   ('Haskoin.Indexer.Wallet.Follow.Course.restarted'): the follower then
+--   checks it again as a start does ('Restarted');
 -- * nothing, when the index ends at the node's best block;
 -- * waits, when the node is behind ("Haskoin.Indexer.Wallet.Follow.Course"),
 --   and prunes it at each new best block past the budget, to the block
@@ -47,6 +51,13 @@
 -- index has read every block that the node has
 -- ("Haskoin.Indexer.Wallet.Node.Ceiling").
 --
+-- The node is a node of the network of the index at the start
+-- ("Haskoin.Indexer.Wallet.Node.Network"). It is checked again before
+-- each call that changes it, a prune or its network turned off or on,
+-- in the request that decides the call; and a block read at height 0
+-- must be the network's first block. Each is a failure that lasts:
+-- another node took the place of the node of the start.
+--
 -- A block that the tip layer holds is read again from the node when
 -- addresses enter the window: the node still has it, since the index
 -- prunes only up to its folded height, and a node deletes a file of
@@ -70,9 +81,10 @@ module Haskoin.Indexer.Wallet.Follow.Chain
     Env (..),
     NodeLink (..),
     newNodeLink,
+    relinked,
     Halt (..),
     catchUp,
-    chainFacts,
+    nodeUptime,
 
     -- * Re-reads
     restSource,
@@ -97,25 +109,29 @@ import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.Rest (hashAtHeight)
 import Haskoin.Indexer.Node.Rest.Client (Connection, describeFailure)
-import Haskoin.Indexer.Node.Rpc (Rpc, call, describeRpcFailure, rpcAddress)
+import Haskoin.Indexer.Node.Rpc (Rpc, call, callMany, describeRpcFailure, rpcAddress)
 import Haskoin.Indexer.Wallet.Follow.Course
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index (BlockSource, newestHash, newestHeight, setPrunedBelow, walletStore)
 import Haskoin.Indexer.Wallet.Mode.File (Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter)
-import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer, linkFacts, nodeBlocks, pruneDue, turnOff, turnOn)
+import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer, linkFacts, networkRefusal, nodeFacts, pruneDue, turnOff, turnOn)
 import Haskoin.Indexer.Wallet.Node.Calls qualified as Calls (PruneAnswer (..))
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..), LinkStep (..), linkStep)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..), newIndexAdvice)
+import Haskoin.Indexer.Wallet.Node.Network (firstBlockRefusal)
 import Haskoin.Indexer.Wallet.Node.Prune (Reach (..), describePruneFailure)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
 import Haskoin.Indexer.Wallet.Rest.Range (End (..), Position (..), describeEnd, describeReadFailure, firstPosition, readBlock, readRange)
 import Haskoin.Indexer.Wallet.Journal (JournalEntry (..))
 import Haskoin.Indexer.Wallet.Store (Store, entryAt, storeHeight, storeJournal, storeLastEntry)
+import Haskoin.Network.Data (Network)
 
 -- | What the blocks of the follower need.
 data Env = Env
   { context :: !Context,
+    -- | the network of the index, of which the node must be a node
+    indexNetwork :: !Network,
     -- | the connections to the node's REST, with which blocks are read
     connections :: ![Connection],
     kinds :: !AddressKinds,
@@ -150,14 +166,23 @@ data NodeLink = NodeLink
     checked :: !Double,
     -- | the node's height when the follower last pruned it while it was
     -- behind
-    behindAt :: !(Maybe Int)
+    behindAt :: !(Maybe Int),
+    -- | the node's uptime at the last look, to tell a restart
+    uptime :: !Uptime
   }
 
 -- | What the follower knows of the node's network at a start: as the
 -- indexer set it, on since the node's height when it turned it on
--- again.
-newNodeLink :: Link -> NodeLink
-newNodeLink network = NodeLink {network, sizes = IntMap.empty, seeded = False, checked = 0, behindAt = Nothing}
+-- again; with the node's uptime at the start.
+newNodeLink :: Link -> Uptime -> NodeLink
+newNodeLink network uptime = NodeLink {network, sizes = IntMap.empty, seeded = False, checked = 0, behindAt = Nothing, uptime}
+
+-- | What the follower knows of the node after a restart: the network as
+-- the indexer set it again, and the uptime of the new look. The bytes of
+-- the blocks that the index read, the last look at the ceiling and the
+-- last prune stay: the restart changed none of them.
+relinked :: Link -> Uptime -> NodeLink -> NodeLink
+relinked network uptime nodeLink = NodeLink {network, sizes = nodeLink.sizes, seeded = nodeLink.seeded, checked = nodeLink.checked, behindAt = nodeLink.behindAt, uptime}
 
 -- | Why the blocks of the follower stopped, with the sentence.
 data Halt
@@ -165,6 +190,9 @@ data Halt
     Lasting !String
   | -- | for now: a later try may go on
     Retry !String
+  | -- | The node restarted, or another node took its place: the
+    -- follower checks it again as a start does, before it goes on.
+    Restarted
   deriving (Eq, Show)
 
 instance Exception Halt
@@ -177,9 +205,27 @@ indexHeight = fromIntegral
 nodeHeightOf :: Int -> BlockHeight
 nodeHeightOf = fromIntegral . max 0
 
--- | What the node says of its chain now.
-chainFacts :: Rpc -> IO (Either String ChainFacts)
-chainFacts rpc = (>>= chainFactsOf) . first (describeRpcFailure (rpcAddress rpc)) <$> call rpc "getblockchaininfo" []
+-- | What the node says of its chain now, with its uptime, in one
+-- request.
+chainFacts :: Rpc -> IO (Either String (ChainFacts, Uptime))
+chainFacts rpc = do
+  answers <- callMany rpc [("getblockchaininfo", []), ("uptime", [])]
+  at <- getMonotonicTime
+  pure $ case first (describeRpcFailure (rpcAddress rpc)) answers of
+    Right [info, seconds] -> do
+      facts <- first (describeRpcFailure (rpcAddress rpc)) info >>= chainFactsOf
+      uptime <- first (describeRpcFailure (rpcAddress rpc)) seconds >>= uptimeOf
+      pure (facts, Uptime {seconds = uptime, at})
+    Right _ -> Left "The node gave another count of answers than was asked."
+    Left why -> Left why
+
+-- | The node's uptime now: at a start of the follower, before anything
+-- else is asked, so that a restart after it shows in the next look.
+nodeUptime :: Rpc -> IO (Either String Uptime)
+nodeUptime rpc = do
+  answer <- call rpc "uptime" []
+  at <- getMonotonicTime
+  pure ((\seconds -> Uptime {seconds, at}) <$> (first (describeRpcFailure (rpcAddress rpc)) answer >>= uptimeOf))
 
 -- | Reads again a block of the tip layer, for
 -- 'Haskoin.Indexer.Wallet.Index.enterKeys'.
@@ -193,16 +239,18 @@ catchUp :: Env -> IO (Either Halt ())
 catchUp env =
   chainFacts env.rpc >>= \case
     Left why -> pure (Left (Retry why))
-    Right facts -> do
+    Right (facts, uptime) -> do
       follower <- currentState env.context
+      before <- readIORef env.link
+      modifyIORef' env.link (\nodeLink -> nodeLink {uptime})
       let wallet = follower.wallet
       if
+        | restarted before.uptime uptime -> pure (Left Restarted)
         | isBehind facts ((\line -> line.work) <$> storeLastEntry (walletStore wallet)) -> behind env facts
         | NodeBehind _ _ <- follower.stage -> caughtUp env facts follower >>= either (pure . Left) (const (catchUp env))
         | Just facts.best == newestHash wallet -> do
             settled env facts
-            checkCeiling env
-            pure (Right ())
+            try (checkCeiling env)
         | otherwise -> do
             -- The node's height before its blocks: @\/health@ says how far
             -- a first sync is from it
@@ -240,7 +288,7 @@ behind env facts = do
   case journalBottom (journalHeights store) of
     Just bottom | env.nodeKind == PrunesByHand, now.behindAt /= Just height -> do
       modifyIORef' env.link (\nodeLink -> nodeLink {behindAt = Just height})
-      pruned <$> pruneDue env.rpc env.budget Nothing (Behind (nodeHeightOf bottom))
+      pruned <$> pruneDue env.indexNetwork env.rpc env.budget Nothing (Behind (nodeHeightOf bottom))
     _ -> pure (Right ())
 
 -- | The node was behind, and is no longer: the mempool swept, then the
@@ -256,11 +304,12 @@ journalHeights :: Store -> [Int]
 journalHeights store = [entry.height | entry <- storeJournal store]
 
 -- | What a prune answered: a failure that lasts when the node holds less
--- than it was asked to keep; else nothing, and the next prune tries
--- again.
+-- than it was asked to keep, or is not a node of the network; else
+-- nothing, and the next prune tries again.
 pruned :: Maybe PruneAnswer -> Either Halt ()
 pruned = \case
   Just (Calls.Failed failure) -> Left (Lasting (describePruneFailure failure))
+  Just (Calls.OtherNetwork why) -> Left (Lasting why)
   _ -> Right ()
 
 -- | Follows the node's chain, which is not behind: undoes the index's
@@ -315,9 +364,12 @@ undoTo env fork = do
     committing (disconnectStep env.context follower) >> undoTo env fork
 
 -- | A block read: its step, the folds that it made due, the prune after
--- them, and a look at the ceiling at most once a second. Throws a halt.
+-- them, and a look at the ceiling at most once a second. A block 0 that
+-- is not the first block of the network is refused, whatever the node
+-- said of its chain before. Throws a halt.
 deliver :: Env -> BlockHeight -> CheckedBlock -> IO ()
 deliver env height block = do
+  when (height == 0) $ mapM_ (throwIO . Lasting) (firstBlockRefusal env.indexNetwork block.hash)
   follower <- currentState env.context
   connected <- connectStep env.context follower block >>= either (throwIO . Retry) pure
   when (env.nodeKind == PrunesByHand) $
@@ -334,7 +386,7 @@ deliver env height block = do
 pruneAfterFold :: Env -> IO ()
 pruneAfterFold env = when (env.nodeKind == PrunesByHand) $ do
   follower <- currentState env.context
-  answer <- pruneDue env.rpc env.budget Nothing (Folded (nodeHeightOf (storeHeight (walletStore follower.wallet))))
+  answer <- pruneDue env.indexNetwork env.rpc env.budget Nothing (Folded (nodeHeightOf (storeHeight (walletStore follower.wallet))))
   case answer of
     Just (Calls.Pruned bottom) -> currentState env.context >>= \now -> give env.context now {wallet = setPrunedBelow (indexHeight bottom) now.wallet}
     Just (Calls.CallFailed failure) -> env.context.logLine ("The indexer could not prune the node, and tries again after the next fold: " <> describeRpcFailure (rpcAddress env.rpc) failure)
@@ -343,14 +395,16 @@ pruneAfterFold env = when (env.nodeKind == PrunesByHand) $ do
 -- | The ceiling, on a node that the indexer prunes: turns its network off
 -- when the bytes that the index has not read pass it, and on once the
 -- index has read every block that the node has
--- ("Haskoin.Indexer.Wallet.Node.Ceiling").
+-- ("Haskoin.Indexer.Wallet.Node.Ceiling"). Throws a halt that lasts when
+-- the node is not a node of the network.
 checkCeiling :: Env -> IO ()
 checkCeiling env = when (env.nodeKind == PrunesByHand) $ do
   now <- getMonotonicTime
   modifyIORef' env.link (\nodeLink -> nodeLink {checked = now})
-  nodeBlocks env.rpc >>= \case
+  nodeFacts env.rpc >>= \case
     Left _ -> pure ()
-    Right node -> do
+    Right (chain, _) | Just why <- networkRefusal env.indexNetwork env.rpc chain -> throwIO (Lasting why)
+    Right (_, node) -> do
       follower <- currentState env.context
       let lowest = case node.pruning of
             ByHand height -> indexHeight height

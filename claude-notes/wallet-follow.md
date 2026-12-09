@@ -79,8 +79,8 @@ follower of wallet mode".
 
 ## Traps
 
-- The follower takes the node's kind from the node at each start
-  (`Wallet.Node.Kind.kindOf`): a node of the user's changed to `prune=1`
+- The follower takes the node's kind from the node at each start and
+  restart (`Course.nodeAtStart`): a node of the user's changed to `prune=1`
   between two starts is pruned with no question, with the line of
   `Course.pruneNotice`. Who runs the node: `Follow.Node.nodeRunBy`.
 - With the hints way (Bitcoin Cash Node), a node behind makes every wake
@@ -91,6 +91,9 @@ follower of wallet mode".
   `Chain.committing` retries it. Its exception ends the follower: the
   files did not read back. A failed merge is no halt: `foldSteps` keeps
   the wallet that `mergeSeenSteps` gives back, never the one before.
+- A check of the node at a start goes in `Follow.checkNode`, which also
+  runs after a restart of the node (`Chain.Restarted`, `checkedAgain`)
+  in place: leaving `withNodeTiming` for it left `/health` with 0 peers.
 - What `/health` says comes from the stage and `nodeHeight` of the
   given state, not from `Env.stageOf`: a change of either must be given
   (`Chain.setStage`, `settled`), or a first sync reads as finished or

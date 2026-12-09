@@ -11,18 +11,29 @@
 -- Portability : POSIX
 --
 -- The calls with which wallet mode drives a node that it prunes: the
--- facts of its blocks, whether its chain is validated from its first
--- block, @pruneblockchain@ and @setnetworkactive@. The
--- rules are pure, apart: "Haskoin.Indexer.Wallet.Node.Kind",
+-- facts of its blocks, the chain that it follows, whether its chain is
+-- validated from its first block, @pruneblockchain@ and
+-- @setnetworkactive@. The rules are pure, apart:
+-- "Haskoin.Indexer.Wallet.Node.Kind",
+-- "Haskoin.Indexer.Wallet.Node.Network",
 -- "Haskoin.Indexer.Wallet.Node.Prune" and
 -- "Haskoin.Indexer.Wallet.Node.Ceiling".
 --
 -- Each call goes through the RPC of "Haskoin.Indexer.Node.Rpc", the same
--- on both programs.
+-- on both programs. A call that changes the node, @pruneblockchain@ or
+-- @setnetworkactive@, follows a look at the node's chain in the same
+-- request as the facts that decide it ('pruneDue', 'turnOnIfOff'; and
+-- "Haskoin.Indexer.Wallet.Follow.Chain" before 'turnOff' and 'turnOn'):
+-- a node of another network is never changed, also one that replaced
+-- the node of the start under a running program.
 module Haskoin.Indexer.Wallet.Node.Calls
   ( -- * The node's blocks
     nodeBlocks,
     chainValidation,
+
+    -- * The node's network
+    nodeFacts,
+    networkRefusal,
 
     -- * Pruning
     PruneAnswer (..),
@@ -39,19 +50,41 @@ module Haskoin.Indexer.Wallet.Node.Calls
 where
 
 import Data.Aeson (Value (..), toJSON)
+import Data.Bifunctor (bimap, first)
+import Data.Functor ((<&>))
 import Data.Text (Text)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call)
+import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call, callMany, describeRpcAddress, describeRpcFailure, rpcAddress)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reads)
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
-import Haskoin.Indexer.Wallet.Node.Ceiling (LinkFacts (..), countedHeights, isOffline, markOffline)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, Validation, blocksOf, validationOf)
+import Haskoin.Indexer.Wallet.Node.Ceiling (LinkFacts (..), OnAgain (..), countedHeights, isOffline, markOffline, onAgain)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Validation, blocksOf, validationOf)
+import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal, nodeChainOf)
 import Haskoin.Indexer.Wallet.Node.Prune (PruneFailure, Reach, checkPruned, notYet, pruneTarget)
+import Haskoin.Network.Data (Network)
 
 -- | The facts of the node's blocks, as it gives them now.
 nodeBlocks :: Rpc -> IO (Either RpcFailure NodeBlocks)
 nodeBlocks rpc = (>>= either (Left . Unreadable) Right . blocksOf) <$> call rpc "getblockchaininfo" []
+
+-- | The node's chain ("Haskoin.Indexer.Wallet.Node.Network") and the
+-- facts of its blocks, in one request.
+nodeFacts :: Rpc -> IO (Either RpcFailure (NodeChain, NodeBlocks))
+nodeFacts rpc =
+  callMany rpc [("getblockhash", [Number 0]), ("getblockchaininfo", [])] <&> \case
+    Right [hashAnswer, infoAnswer] -> do
+      hash <- hashAnswer
+      info <- infoAnswer
+      first Unreadable ((,) <$> nodeChainOf hash info <*> blocksOf info)
+    Right _ -> Left (Unreadable "two answers were asked")
+    Left failure -> Left failure
+
+-- | The sentence that refuses the node when it is not a node of the
+-- network, given its chain
+-- ('Haskoin.Indexer.Wallet.Node.Network.chainRefusal').
+networkRefusal :: Network -> Rpc -> NodeChain -> Maybe String
+networkRefusal network rpc = chainRefusal network (describeRpcAddress (rpcAddress rpc))
 
 -- | Whether the node's chain is validated from its first block, or the
 -- node was loaded from a snapshot that it still validates
@@ -69,19 +102,24 @@ data PruneAnswer
     NotYet !Text
   | -- | the RPC failed, or the node refused for another reason
     CallFailed !RpcFailure
+  | -- | the node is not a node of the network, and was not asked: the
+    -- sentence that refuses it
+    OtherNetwork !String
   | -- | the node did, and holds less than it was asked to keep
     Failed !PruneFailure
   deriving (Eq, Show)
 
--- | Prunes the node when the rule says so
+-- | Prunes a node of the network when the rule says so
 -- ('Haskoin.Indexer.Wallet.Node.Prune.pruneTarget'), given the budget,
 -- the hold of a new first sync, and where the index stands: 'Nothing'
 -- when it does not.
-pruneDue :: Rpc -> Word64 -> Maybe BlockHeight -> Reach -> IO (Maybe PruneAnswer)
-pruneDue rpc budget hold reach =
-  nodeBlocks rpc >>= \case
+pruneDue :: Network -> Rpc -> Word64 -> Maybe BlockHeight -> Reach -> IO (Maybe PruneAnswer)
+pruneDue network rpc budget hold reach =
+  nodeFacts rpc >>= \case
     Left failure -> pure (Just (CallFailed failure))
-    Right node -> traverse (pruneTo rpc) (pruneTarget budget hold reach node)
+    Right (chain, node) -> case networkRefusal network rpc chain of
+      Just why -> pure (Just (OtherNetwork why))
+      Nothing -> traverse (pruneTo rpc) (pruneTarget budget hold reach node)
 
 -- | Asks the node to delete its blocks up to a height, and reads back the
 -- lowest height that it holds then.
@@ -121,11 +159,26 @@ turnOn writer node rpc =
     Left failure -> pure (Left failure)
 
 -- | At a start and at a clean stop: turns a node's network on when the
--- mode file says that the indexer turned it off. Whether it did.
-turnOnIfOff :: ModeWriter -> Reads -> Rpc -> IO (Either RpcFailure Bool)
-turnOnIfOff writer node rpc = do
+-- mode file says that the indexer turned it off, and the node is a node
+-- of the network that prunes by hand; on a node of the network that does
+-- not, only clears the flag
+-- ('Haskoin.Indexer.Wallet.Node.Ceiling.onAgain'). The node is asked how
+-- it deletes its blocks at the time of the call. On a node of another
+-- network, it neither calls nor clears, and gives the sentence that
+-- refuses the node. Whether it turned the network on.
+turnOnIfOff :: Network -> ModeWriter -> Reads -> Rpc -> IO (Either String Bool)
+turnOnIfOff network writer node rpc = do
   mode <- currentMode writer
-  if isOffline node mode.offline then (True <$) <$> turnOn writer node rpc else pure (Right False)
+  if not (isOffline node mode.offline)
+    then pure (Right False)
+    else
+      nodeFacts rpc >>= \case
+        Left failure -> pure (Left (describeRpcFailure (rpcAddress rpc) failure))
+        Right (chain, blocks)
+          | Just why <- networkRefusal network rpc chain -> pure (Left why)
+          | otherwise -> case onAgain blocks.pruning of
+              TurnOnAgain -> bimap (describeRpcFailure (rpcAddress rpc)) (const True) <$> turnOn writer node rpc
+              ClearOnly -> Right False <$ changeMode writer (const (pure True)) (withOffline node False)
 
 -- | The change of the mode file that sets the flag of a node.
 withOffline :: Reads -> Bool -> ModeFile -> ModeFile

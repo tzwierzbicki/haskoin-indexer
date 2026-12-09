@@ -100,6 +100,12 @@ data NetworkFacts = NetworkFacts
     subfolder :: !(Maybe FilePath),
     -- | the port of the RPC of the node when its configuration names none
     rpcPort :: !Int,
+    -- | The name of the chain in the node's answer to @getblockchaininfo@:
+    -- @main@, @testnet4@, @test4@ or @regtest@. Two networks of one
+    -- program may share their first block: the chipnet of Bitcoin Cash
+    -- Node starts from the first block of its testnet4, and names itself
+    -- @chip@.
+    chainName :: !Text,
     -- | the program that serves the network, whose files the readers are
     -- checked against
     client :: !Client,
@@ -384,6 +390,7 @@ allFacts =
         fileMagic = 0xf9beb4d9,
         subfolder = Nothing,
         rpcPort = 8332,
+        chainName = "main",
         client = bitcoinCore,
         regtest = False,
         ownNode = OwnNode {arguments = ["-chain=main"], room = Need {node = 910, build = 338}},
@@ -395,6 +402,7 @@ allFacts =
         fileMagic = 0x1c163f28,
         subfolder = Just "testnet4",
         rpcPort = 48332,
+        chainName = "testnet4",
         client = bitcoinCore,
         regtest = False,
         ownNode = OwnNode {arguments = ["-chain=testnet4"], room = Need {node = 15, build = 4}},
@@ -406,6 +414,7 @@ allFacts =
         fileMagic = 0xfabfb5da,
         subfolder = Just "regtest",
         rpcPort = 18443,
+        chainName = "regtest",
         client = bitcoinCore,
         regtest = True,
         ownNode = OwnNode {arguments = ["-chain=regtest"], room = Need {node = 0, build = 0}},
@@ -417,6 +426,7 @@ allFacts =
         fileMagic = 0xf9beb4d9,
         subfolder = Nothing,
         rpcPort = 8332,
+        chainName = "main",
         client = bitcoinCashNode,
         regtest = False,
         ownNode = OwnNode {arguments = cashChain "main" <> ["-nowallet"], room = Need {node = 254, build = 113}},
@@ -428,6 +438,7 @@ allFacts =
         fileMagic = 0xcd22a792,
         subfolder = Just "testnet4",
         rpcPort = 28332,
+        chainName = "test4",
         client = bitcoinCashNode,
         regtest = False,
         ownNode = OwnNode {arguments = cashChain "testnet4" <> ["-nowallet"], room = Need {node = 1, build = 1}},
@@ -439,6 +450,7 @@ allFacts =
         fileMagic = 0xfabfb5da,
         subfolder = Just "regtest",
         rpcPort = 18443,
+        chainName = "regtest",
         client = bitcoinCashNode,
         regtest = True,
         ownNode = OwnNode {arguments = cashChain "regtest" <> ["-nowallet"], room = Need {node = 0, build = 0}},

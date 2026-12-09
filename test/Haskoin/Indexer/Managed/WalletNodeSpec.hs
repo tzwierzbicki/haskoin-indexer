@@ -26,13 +26,17 @@ import Haskoin.Indexer.Managed.IndexId (IndexId, newIndexId, parseIndexId)
 import Haskoin.Indexer.Managed.Node
 import Haskoin.Indexer.Managed.Spawn (Child (..), Program (..), startChild)
 import Haskoin.Indexer.Managed.Sync (readiness)
-import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
+import Haskoin.Indexer.ModeFiles (firstWalletIndex)
+import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
 import Haskoin.Indexer.Programs (eventually, fakeNode, freePort, lifeOnly, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
-import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer (..), nodeBlocks, pruneTo, setNetworkActive)
+import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Offline (..), Reads (..))
+import Haskoin.Indexer.Wallet.Mode.Folder (currentMode, newModeWriter)
+import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer (..), nodeBlocks, pruneDue, pruneTo, setNetworkActive, turnOnIfOff)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
-import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Indexer.Wallet.Node.Prune (Reach (..))
+import Haskoin.Network.Constants (btcRegTest, btcTest4)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, findExecutable)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.FilePath ((</>))
@@ -203,23 +207,42 @@ killSpec = describe "a kill of the indexer with SIGKILL" $ do
       (running, taken == Right noted.ports, told, gone) `shouldBe` (True, True, [Found folder, Stopping, Stopped], True)
 
 bitcoindSpec :: Spec
-bitcoindSpec = describe "a bitcoind that wallet mode runs" $
+bitcoindSpec = describe "a bitcoind that wallet mode runs" $ do
   it "prunes by hand, takes a chain too short for pruning as not yet, and turns its network off" $ do
-    program <- maybe (pendingWith "the machine has no bitcoind on its PATH" >> pure "") pure =<< findExecutable "bitcoind"
-    withFolderOf [] $ \scratch -> do
-      folder <- canonicalizePath scratch
-      ownIndex <- newIndexId
-      Right cleared <- checkNodeFolder ownIndex btcRegTest (folder </> "node")
-      let settings ports = NodeSettings {binary = program, folder = folder </> "node", network = btcRegTest, ports}
-          rpcOf ports = newRpc RpcAddress {host = "127.0.0.1", port = ports.rpc, user = Nothing} (cookiePath btcRegTest (folder </> "node"))
-      answer <- withWalletNode (const (pure ())) cleared settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
-        rpc <- rpcOf (nodePorts node)
-        blocks <- nodeBlocks rpc
-        pruned <- pruneTo rpc 0
-        off <- setNetworkActive rpc False
-        info <- call rpc "getnetworkinfo" []
-        pure (fmap (.pruning) blocks, pruned, off, fmap (\case Object fields -> KeyMap.lookup "networkactive" fields; _ -> Nothing) info)
-      answer `shouldBe` Right (Right (ByHand 0), NotYet "Blockchain is too short for pruning.", Right (), Right (Just (Bool False)))
+    answer <- withRegtestNode $ \_ rpc _ -> do
+      blocks <- nodeBlocks rpc
+      pruned <- pruneTo rpc 0
+      off <- setNetworkActive rpc False
+      active <- networkActive rpc
+      pure (fmap (.pruning) blocks, pruned, off, active)
+    answer `shouldBe` Right (Right (ByHand 0), NotYet "Blockchain is too short for pruning.", Right (), Right (Just (Bool False)))
+  it "is neither turned on, nor its flag cleared, nor pruned, for an index of another network" $ do
+    answer <- withRegtestNode $ \folder rpc ports -> do
+      writer <- newModeWriter folder firstWalletIndex {offline = Offline {first = True, second = False}}
+      off <- setNetworkActive rpc False
+      turned <- turnOnIfOff btcTest4 writer FirstNode rpc
+      pruned <- pruneDue btcTest4 rpc 0 Nothing (Folded 100)
+      active <- networkActive rpc
+      mode <- currentMode writer
+      let refusal = "The node at http://127.0.0.1:" <> show ports.rpc <> " follows the chain \"regtest\" (block 0: 0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206), not the chain of --net btctest4, \"testnet4\" (block 0: 00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043). Give the indexer a node of btctest4 (--node, --node-rpc), or give --net the network of that node."
+      pure (off, turned == Left refusal, pruned == Just (OtherNetwork refusal), active, mode.offline)
+    answer `shouldBe` Right (Right (), True, True, Right (Just (Bool False)), Offline {first = True, second = False})
+  where
+    -- Runs an action beside a bitcoind of regtest that wallet mode runs,
+    -- given the scratch folder, the node's RPC and its ports
+    withRegtestNode :: (FilePath -> Rpc -> Ports -> IO a) -> IO (Either StartFailure a)
+    withRegtestNode action = do
+      program <- maybe (pendingWith "the machine has no bitcoind on its PATH" >> pure "") pure =<< findExecutable "bitcoind"
+      withFolderOf [] $ \scratch -> do
+        folder <- canonicalizePath scratch
+        ownIndex <- newIndexId
+        Right cleared <- checkNodeFolder ownIndex btcRegTest (folder </> "node")
+        let settings ports = NodeSettings {binary = program, folder = folder </> "node", network = btcRegTest, ports}
+            rpcOf ports = newRpc RpcAddress {host = "127.0.0.1", port = ports.rpc, user = Nothing} (cookiePath btcRegTest (folder </> "node"))
+        withWalletNode (const (pure ())) cleared settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
+          rpc <- rpcOf (nodePorts node)
+          action folder rpc (nodePorts node)
+    networkActive rpc = fmap (\case Object fields -> KeyMap.lookup "networkactive" fields; _ -> Nothing) <$> call rpc "getnetworkinfo" []
 
 -- | Runs a case on a new folder of a node, with the id of its index, the
 -- events that the indexer tells, and a way to run an action

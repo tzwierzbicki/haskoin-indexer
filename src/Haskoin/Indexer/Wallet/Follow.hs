@@ -17,13 +17,17 @@
 --
 -- 'followWallet' is the one entry. At a start:
 --
--- 1. it turns the node's network on, if the mode file says that the
---    indexer turned it off ("Haskoin.Indexer.Wallet.Node.Calls");
--- 2. it decides the kind of the node from the node's own setting
+-- 1. it refuses a node of another network than the index's
+--    ("Haskoin.Indexer.Wallet.Node.Network"), and decides the kind of
+--    the node from the node's own setting
 --    ("Haskoin.Indexer.Wallet.Node.Kind"): a node that keeps its blocks,
 --    whose journal keeps the folds of the 288 newest blocks, or a node
---    pruned by hand, which it prunes behind its folds; on a node of the
---    user's, it says so once in the log
+--    pruned by hand, which it prunes behind its folds;
+-- 2. it turns the node's network on, if the mode file says that the
+--    indexer turned it off and the node prunes by hand; on a node that
+--    does not, it only clears the flag
+--    ("Haskoin.Indexer.Wallet.Node.Calls"); on a node of the user's that
+--    it prunes, it says once in the log that it does
 --    ('Haskoin.Indexer.Wallet.Follow.Course.pruneNotice');
 -- 3. it reads the node's chain by height, from the index's newest block
 --    to the node's best ("Haskoin.Indexer.Wallet.Follow.Chain"), and
@@ -40,6 +44,12 @@
 -- brings the index to the node's best block again. The same order runs
 -- after each loss of the notifications: the follower of the node reads
 -- the whole mempool again, after the best block.
+--
+-- When the node restarted, or another node took its place
+-- ('Haskoin.Indexer.Wallet.Follow.Course.restarted'), it runs steps 1
+-- and 2 again, in place: a node that a start refuses ends it with the
+-- sentence of the start; else it goes on with the kind of the node now,
+-- and stays subscribed to the notifications.
 --
 -- It ends when the caller's signal of a stop comes, with the node's
 -- network turned on again if the indexer turned it off, or with a
@@ -83,24 +93,27 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently, race, withAsync)
 import Control.Concurrent.STM (STM, atomically)
-import Control.Monad (forM_, replicateM, void)
+import Control.Monad (forM_, replicateM, void, when)
 import Data.ByteString (ByteString)
-import Data.IORef (newIORef, writeIORef)
+import Data.Either (isRight)
+import Data.IORef (modifyIORef', newIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Word (Word64)
+import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Follow.Loop (Timing (..))
-import Haskoin.Indexer.Follow.Node (Keeper (..), nodeRpc, nodeRunBy, watchPeers, withNodeTiming)
+import Haskoin.Indexer.Follow.Node (Keeper (..), nodeNetwork, nodeRpc, nodeRunBy, watchPeers, withNodeTiming)
 import Haskoin.Indexer.Follow.Node qualified as Node
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Layers.Mempool (Coin, Mempool)
 import Haskoin.Indexer.Node.Rest (chainInfo, restIsOff, spentCoins)
 import Haskoin.Indexer.Node.Rest.Client (Connection, closeConnection, defaultSettings, describeFailure, newConnection)
-import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcFailure, mempoolEntries, rpcAddress)
+import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcAddress, describeRpcFailure, mempoolEntries, rpcAddress)
 import Haskoin.Indexer.Node.Sequence (Change (..))
 import Haskoin.Indexer.Wallet.Follow.Chain
-import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage, pruneNotice)
+import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), Uptime, describeStage, nodeAtStart, pruneNotice, restartLine)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Follow.TipTxids (holdsTxid)
@@ -108,9 +121,9 @@ import Haskoin.Indexer.Wallet.Follow.Web (followerSource, webPublishedOf)
 import Haskoin.Indexer.Wallet.Index (JournalKeep (..), Point, Readers, Wallet, closeWallet, newReaders, peekReaders, setJournalKeep, walletStore, withReader)
 import Haskoin.Indexer.Wallet.Mode.File (Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter)
-import Haskoin.Indexer.Wallet.Node.Calls (nodeBlocks, turnOnIfOff)
+import Haskoin.Indexer.Wallet.Node.Calls (nodeFacts, turnOnIfOff)
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..))
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), describeKindRefusal, kindOf)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..))
 import Haskoin.Indexer.Wallet.Store (storeHeight)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint, TxHash)
@@ -188,7 +201,7 @@ followWallet settings access readers logLine stop = do
   asker <- open
   others <- replicateM (settings.connections - 1) open
   ended <- either (const StoppedBySignal) id <$> race (atomically stop) (run settings access readers logLine asker (asker : others))
-  _ <- turnOnIfOff access.modeWriter FirstNode (nodeRpc access.node)
+  _ <- turnOnIfOff (nodeNetwork access.node) access.modeWriter FirstNode (nodeRpc access.node)
   mapM_ closeConnection (asker : others)
   pure ended
 
@@ -201,78 +214,123 @@ closeFollower readers = peekReaders readers >>= \follower -> closeWallet followe
 -- node and every connection: see the head of the module.
 run :: FollowSettings -> NodeAccess -> Readers Follower -> (String -> IO ()) -> Connection -> [Connection] -> IO Ended
 run settings access readers logLine asker connections = do
-  let rpc = nodeRpc access.node
-      context = Context {readers, point = settings.point, source = restSource asker settings.kinds, lookups = nodeLookups rpc connections, logLine}
-  turnedOn <-
-    turnOnIfOff access.modeWriter FirstNode rpc >>= \case
-      Right True -> True <$ logLine "The indexer turned the node's network on again: it had turned it off before it stopped."
-      _ -> pure False
-  start <- currentState context
-  ended <-
-    nodeKind settings logLine rpc asker start.wallet >>= \case
-      Left why -> pure (EndedFor why)
-      Right (kind, node) -> do
+  let context = Context {readers, point = settings.point, source = restSource asker settings.kinds, lookups = nodeLookups (nodeRpc access.node) connections, logLine}
+      again = checkedAgain settings access asker
+  why <-
+    checkNode settings access context asker >>= \case
+      Left why -> pure why
+      Right (uptime, kind, since) -> do
+        when (isJust since) $ logLine "The indexer turned the node's network on again: it had turned it off before it stopped."
         mapM_ logLine (pruneNotice (nodeRunBy access.node) kind)
-        give context start {wallet = setJournalKeep (if kind == KeepsBlocks then Newest 288 else ToPruneHeight) start.wallet, stage = Syncing}
+        start <- currentState context
+        give context start {stage = Syncing}
         stageOf <- newIORef Syncing
-        link <- newIORef (newNodeLink (On (if turnedOn then Just node.height else Nothing)))
-        let env = Env {context, connections, kinds = settings.kinds, rpc, nodeKind = kind, budget = settings.budget, ceiling = settings.ceiling, modeWriter = access.modeWriter, stageOf, link}
+        link <- newIORef (newNodeLink (On since) uptime)
+        let env = Env {context, indexNetwork = nodeNetwork access.node, connections, kinds = settings.kinds, rpc = nodeRpc access.node, nodeKind = kind, budget = settings.budget, ceiling = settings.ceiling, modeWriter = access.modeWriter, stageOf, link}
         -- The node's peers and best header for @\/health@ meanwhile
         -- ('Haskoin.Indexer.Web.Health.beforeFollowing')
-        withAsync (watchPeers access.node) (\_ -> syncFirst settings env) >>= \case
-          Just why -> pure (EndedFor why)
-          Nothing -> do
+        withAsync (watchPeers access.node) (\_ -> syncFirst settings again env) >>= \case
+          Left why -> pure why
+          Right synced -> do
             writeIORef stageOf Following
             -- Given at once: @\/health@ no longer names a first sync
-            synced <- currentState context
-            give context synced {stage = Following}
-            either EndedFor id <$> withNodeTiming logLine access.node (keeperOf env) (followLoop settings env False)
-  case ended of
-    EndedFor why -> do
-      logLine why
-      follower <- currentState context
-      give context follower {stage = Ended why}
-    StoppedBySignal -> pure ()
-  pure ended
+            follower <- currentState context
+            give context follower {stage = Following}
+            either id id <$> withNodeTiming logLine access.node (keeperOf synced) (followLoop settings again synced False)
+  logLine why
+  follower <- currentState context
+  give context follower {stage = Ended why}
+  pure (EndedFor why)
 
--- | The kind of the node and its blocks, or why the follower refuses it.
--- Asked again after a pause while the node does not answer.
-nodeKind :: FollowSettings -> (String -> IO ()) -> Rpc -> Connection -> Wallet -> IO (Either String (NodeKind, NodeBlocks))
-nodeKind settings logLine rpc asker wallet = do
-  blocks <- nodeBlocks rpc
+-- | Steps 1 and 2 of the head of the module, at a start and after each
+-- restart of the node: the node's uptime and kind, and the node's height
+-- when the indexer turned its network on again ('Nothing' when it did
+-- not); or why the follower refuses the node. The journal of the next
+-- folds keeps what the kind needs from then on.
+checkNode :: FollowSettings -> NodeAccess -> Context -> Connection -> IO (Either String (Uptime, NodeKind, Maybe BlockHeight))
+checkNode settings access context asker = do
+  let rpc = nodeRpc access.node
+      network = nodeNetwork access.node
+  start <- currentState context
+  startLook settings context.logLine network rpc asker start.wallet >>= \case
+    Left why -> pure (Left why)
+    Right (uptime, kind, node) -> do
+      turnedOn <- (== Right True) <$> turnOnIfOff network access.modeWriter FirstNode rpc
+      follower <- currentState context
+      give context follower {wallet = setJournalKeep (if kind == KeepsBlocks then Newest 288 else ToPruneHeight) follower.wallet}
+      pure (Right (uptime, kind, if turnedOn then Just node.height else Nothing))
+
+-- | The node after a restart, or another node in its place, checked as a
+-- start checks it ('checkNode'): a node that the start refuses ends the
+-- follower with the sentence of the start. Else the follower goes on in
+-- place with the kind of the node now: the subscription to the
+-- notifications stays, and so does what the follower knows of the blocks
+-- that the index read ('relinked'). A kind that changed to one that
+-- prunes by hand is said in the log, as at a start.
+checkedAgain :: FollowSettings -> NodeAccess -> Connection -> Env -> IO (Either String Env)
+checkedAgain settings access asker env = do
+  env.context.logLine restartLine
+  checkNode settings access env.context asker >>= \case
+    Left why -> pure (Left why)
+    Right (uptime, kind, since) -> do
+      when (kind /= env.nodeKind) $ mapM_ env.context.logLine (pruneNotice (nodeRunBy access.node) kind)
+      modifyIORef' env.link (relinked (On since) uptime)
+      pure (Right env {nodeKind = kind})
+
+-- | The node at step 1 of the head of the module: its uptime first, so
+-- that a restart after this look shows at the next; then its network,
+-- its kind and its blocks; or why the follower refuses it, in the
+-- sentence of the start of the program. Asked again after a pause while
+-- the node does not answer.
+startLook :: FollowSettings -> (String -> IO ()) -> Network -> Rpc -> Connection -> Wallet -> IO (Either String (Uptime, NodeKind, NodeBlocks))
+startLook settings logLine network rpc asker wallet = do
+  uptime <- nodeUptime rpc
+  facts <- nodeFacts rpc
   rest <- chainInfo asker
   let height = storeHeight (walletStore wallet)
       folded = if height >= 0 then Just (fromIntegral height) else Nothing
-  case (blocks, rest) of
-    (Left failure, _) -> again (describeRpcFailure (rpcAddress rpc) failure)
-    (_, Left failure) | not (restIsOff failure) -> again ("The node's REST does not answer: " <> describeFailure failure)
-    (Right node, _) -> pure (either (Left . describeKindRefusal) (Right . (,node)) (kindOf folded (either (const False) (const True) rest) node))
+      decided chain node answers = nodeAtStart network (describeRpcAddress (rpcAddress rpc)) folded answers chain node
+  case (uptime, facts, rest) of
+    (Left why, _, _) -> again why
+    (_, Left failure, _) -> again (describeRpcFailure (rpcAddress rpc) failure)
+    -- A REST that fails matters only to a node that the start would take
+    (_, Right (chain, node), Left failure)
+      | not (restIsOff failure),
+        Right _ <- decided chain node True ->
+          again ("The node's REST does not answer: " <> describeFailure failure)
+    (Right seen, Right (chain, node), _) -> pure ((seen,,node) <$> decided chain node (isRight rest))
   where
     again why = do
       logLine why
       pause settings.retrySeconds
-      nodeKind settings logLine rpc asker wallet
+      startLook settings logLine network rpc asker wallet
 
--- | Steps 3 of the head of the module: the index brought to the node's
--- best block, before the notifications. 'Nothing' at the node's best
--- block, or a failure that lasts.
-syncFirst :: FollowSettings -> Env -> IO (Maybe String)
-syncFirst settings env =
+-- | Step 3 of the head of the module: the index brought to the node's
+-- best block, before the notifications. The follower's state at the
+-- node's best block, or the sentence of a failure that lasts. After a
+-- restart of the node, the node is checked again ('checkedAgain', given)
+-- and the sync goes on.
+syncFirst :: FollowSettings -> (Env -> IO (Either String Env)) -> Env -> IO (Either String Env)
+syncFirst settings again env =
   guardedCatchUp env >>= \case
     Right () -> do
       follower <- currentState env.context
       case follower.stage of
-        NodeBehind _ _ -> pause settings.behindSeconds >> syncFirst settings env
-        _ -> pure Nothing
-    Left (Retry why) -> env.context.logLine why >> pause settings.retrySeconds >> syncFirst settings env
-    Left (Lasting why) -> pure (Just why)
+        NodeBehind _ _ -> pause settings.behindSeconds >> syncFirst settings again env
+        _ -> pure (Right env)
+    Left (Retry why) -> env.context.logLine why >> pause settings.retrySeconds >> syncFirst settings again env
+    Left Restarted -> again env >>= either (pure . Left) (syncFirst settings again)
+    Left (Lasting why) -> pure (Left why)
 
 -- | The loop of the follower, on the wakes of the follower of the node:
 -- after each, the index is brought to the node's best block, or waits
 -- for a node that is behind, which the next block that it connects
 -- wakes again. After a failure that may mend, it tries again after a
 -- pause. The block that a wake names is not used: the node's best block
--- is read again, which a wake follows anyway.
+-- is read again, which a wake follows anyway. After a restart of the
+-- node, the node is checked again ('checkedAgain', given), and the index
+-- brought to its best block at once. It ends with the sentence of a
+-- failure that lasts.
 --
 -- While the node is behind, a wake waits 'behindSeconds' first. The
 -- follower of the node may wake the loop at once, again and again, then:
@@ -282,21 +340,31 @@ syncFirst settings env =
 -- is a wake. On regtest, that loop called the node's RPC some 2,000
 -- times a second. A second still prunes the node soon after each new
 -- best block, and sees soon that it is level.
-followLoop :: FollowSettings -> Env -> Bool -> Timing -> IO Ended
-followLoop settings env retrying timing = do
+followLoop :: FollowSettings -> (Env -> IO (Either String Env)) -> Env -> Bool -> Timing -> IO String
+followLoop settings again env retrying timing = do
   woke <-
     if retrying
       then Right () <$ pause settings.retrySeconds
       else settings.beforeWake >> (void <$> guarded timing.wake)
-  either (pure . Left . Retry) (const (guardedCatchUp env)) woke >>= \case
-    Right () -> do
-      follower <- currentState env.context
-      case follower.stage of
-        NodeBehind _ _ -> pause settings.behindSeconds
-        _ -> pure ()
-      followLoop settings env False timing
-    Left (Retry why) -> env.context.logLine why >> followLoop settings env True timing
-    Left (Lasting why) -> pure (EndedFor why)
+  either (pure . Left . Retry) (const (guardedCatchUp env)) woke >>= afterCatchUp settings again env timing
+
+-- | What 'followLoop' does after a catch-up: waits for the next wake, or
+-- tries again after a pause, or checks the node again after a restart
+-- and catches up at once, or ends.
+afterCatchUp :: FollowSettings -> (Env -> IO (Either String Env)) -> Env -> Timing -> Either Halt () -> IO String
+afterCatchUp settings again env timing = \case
+  Right () -> do
+    follower <- currentState env.context
+    case follower.stage of
+      NodeBehind _ _ -> pause settings.behindSeconds
+      _ -> pure ()
+    followLoop settings again env False timing
+  Left (Retry why) -> env.context.logLine why >> followLoop settings again env True timing
+  Left Restarted ->
+    again env >>= \case
+      Left why -> pure why
+      Right checked -> guardedCatchUp checked >>= afterCatchUp settings again checked timing
+  Left (Lasting why) -> pure why
 
 -- | 'catchUp', with an exception that is not a stop taken as a failure
 -- that may mend.

@@ -1,11 +1,16 @@
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | When wallet mode turns the network of a node off, and on again.
 module Haskoin.Indexer.Wallet.Node.CeilingSpec (spec) where
 
+import Data.Aeson (decode)
+import Data.ByteString.Lazy (ByteString)
+import Data.Maybe (fromJust)
 import Haskoin.Indexer.Wallet.Mode.File (Offline (..), Reads (..))
 import Haskoin.Indexer.Wallet.Node.Ceiling
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..), blocksOf)
 import Test.Hspec
 
 spec :: Spec
@@ -13,6 +18,7 @@ spec = do
   stepSpec
   countSpec
   flagSpec
+  onAgainSpec
 
 stepSpec :: Spec
 stepSpec = describe "the network of a pruned node" $ do
@@ -75,3 +81,19 @@ flagSpec = describe "the flag of the mode file" $ do
     isOffline FirstNode Offline {first = True, second = False} `shouldBe` True
   it "says that the second node is not" $
     isOffline SecondNode Offline {first = True, second = False} `shouldBe` False
+
+-- What a start does when the flag says that the indexer turned the
+-- network of a node off, by the node's answer to getblockchaininfo then
+onAgainSpec :: Spec
+onAgainSpec = describe "a network that the indexer turned off" $ do
+  it "is turned on again on a node that prunes by hand" $
+    onAgainOf "{\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":3121,\"automatic_pruning\":false}" `shouldBe` Right TurnOnAgain
+  -- The indexer turns off only a node with prune=1, which a node reads
+  -- when it starts, and a node starts with its network on
+  it "is not turned on on a node that keeps its blocks now: the flag is only cleared" $
+    onAgainOf "{\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":false}" `shouldBe` Right ClearOnly
+  it "is not turned on on a node that prunes by itself now: the flag is only cleared" $
+    onAgainOf "{\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":3121,\"automatic_pruning\":true,\"prune_target_size\":576716800}" `shouldBe` Right ClearOnly
+  where
+    onAgainOf :: ByteString -> Either String OnAgain
+    onAgainOf answer = (\blocks -> onAgain blocks.pruning) <$> blocksOf (fromJust (decode answer))

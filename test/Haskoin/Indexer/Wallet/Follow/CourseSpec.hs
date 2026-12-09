@@ -4,7 +4,9 @@
 module Haskoin.Indexer.Wallet.Follow.CourseSpec (spec) where
 
 import Control.Monad (forM_)
-import Data.Aeson (Value, object, (.=))
+import Data.Aeson (Value (..), decode, object, (.=))
+import Data.ByteString.Lazy (ByteString)
+import Data.Maybe (fromJust)
 import Data.Text (Text)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Hex (blockHash)
@@ -16,7 +18,10 @@ import Haskoin.Indexer.Wallet.Follow.Steps (Context (..), Follower (..), current
 import Haskoin.Indexer.Wallet.Index (walletStore)
 import Haskoin.Indexer.Wallet.MadeChain (Made (..))
 import Haskoin.Indexer.Wallet.Store (storeHeight)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..))
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..), blocksOf)
+import Haskoin.Indexer.Wallet.Node.Network (nodeChainOf)
+import Haskoin.Network.Constants (btcRegTest, btcTest4)
+import Haskoin.Network.Data (Network)
 import Test.Hspec
 
 spec :: Spec
@@ -70,6 +75,34 @@ spec = do
     it "undoes blocks of the tip layer alone with no journal" $
       -- the fork at 1041 is above the folded height 1040
       undoable 1041 1040 [] `shouldBe` True
+  describe "restarted" $ do
+    it "is false for a node whose uptime grew as the time between two looks" $
+      -- 1030 - 1000 = 30 s of uptime, 80 - 50 = 30 s between the looks
+      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 1030, at = 80} `shouldBe` False
+    it "is false for an uptime 5 s short, which rounding and a slow answer explain" $
+      -- 1025 - 1000 = 25 s of uptime, 30 s between the looks
+      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 1025, at = 80} `shouldBe` False
+    it "is true for an uptime 6 s short" $
+      -- 1024 - 1000 = 24 s of uptime, 30 s between the looks
+      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 1024, at = 80} `shouldBe` True
+    it "is true for a node whose uptime fell" $
+      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 3, at = 80} `shouldBe` True
+    it "is true for a node whose uptime grew less than the time between two looks" $
+      -- 20 - 3 = 17 s of uptime, 30 s between the looks
+      restarted Uptime {seconds = 3, at = 50} Uptime {seconds = 20, at = 80} `shouldBe` True
+    it "is true for another node that ran before, whose uptime grew more than the time between two looks" $
+      -- 9000 - 1000 = 8000 s of uptime, 30 s between the looks
+      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 9000, at = 80} `shouldBe` True
+  describe "nodeAtStart, at a start and after a restart of the node" $ do
+    it "follows a node of the network that prunes by hand, and prunes it" $
+      atStart btcRegTest regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":2001,\"automatic_pruning\":false}"
+        `shouldBe` Right PrunesByHand
+    it "refuses a node that prunes by itself now, with the sentence of the start" $
+      atStart btcRegTest regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":2001,\"automatic_pruning\":true,\"prune_target_size\":576716800}"
+        `shouldBe` Left "The node deletes its old blocks by itself (prune=550 or more): wallet mode needs prune=1, or no pruning. A node that prunes by itself deletes blocks that the indexer has not read yet."
+    it "refuses a node of another network, whatever its kind" $
+      atStart btcTest4 regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":false}"
+        `shouldBe` Left "The node at http://127.0.0.1:18443 follows the chain \"regtest\" (block 0: 0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206), not the chain of --net btctest4, \"testnet4\" (block 0: 00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043). Give the indexer a node of btctest4 (--node, --node-rpc), or give --net the network of that node."
   describe "the lines of a sync" $ do
     it "say how far the index has read, and the node's height" $
       readingLine 1200 5000 `shouldBe` "The wallet index has read blocks 0 to 1200 of 0 to 5000."
@@ -78,6 +111,16 @@ spec = do
     it "say when the index has the node's chain" $
       caughtUpLine 5000 `shouldBe` "The wallet index has the node's chain: blocks 0 to 5000. It follows the node."
   where
+    -- The node's answers to getblockhash 0 and getblockchaininfo, after
+    -- a fold of blocks 0 to 2000, with its REST on
+    atStart :: Network -> Text -> ByteString -> Either String NodeKind
+    atStart network genesis said = do
+      let answer = fromJust (decode said)
+      chain <- nodeChainOf (String genesis) answer
+      blocks <- blocksOf answer
+      nodeAtStart network "http://127.0.0.1:18443" (Just 2000) True chain blocks
+    regtestGenesis :: Text
+    regtestGenesis = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
     best :: Text
     best = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
     info :: Text -> Value

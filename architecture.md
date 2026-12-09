@@ -5910,9 +5910,51 @@ bytes, not on the node's size: full blocks of Bitcoin Cash put the
 node's own 288 blocks above 8 GB. The indexer writes `offline first` in
 the mode file before it turns the network off, and clears it after it
 turns it on again, so that a start after a crash turns the network of a
-node of the user's on again (`turnOnIfOff` of `Calls`). The bytes read
+node of the user's on again (`turnOnIfOff` of `Calls`). A start turns on
+only a network that the indexer turned off, on a node of its network
+that prunes by hand, which it asks at that moment (`onAgain` of
+`Ceiling`). On a node that keeps its blocks, or prunes them by itself,
+it clears the flag and calls nothing: the indexer turns off only a node
+with `prune=1`, a node reads that setting only when it starts, and a
+node starts with its network on, so such a node has restarted since,
+and its network is on unless its owner turned it off. The bytes read
 are the sizes of the blocks that the follower has read, through a
 function that `linkFacts` takes (`Wallet.Follow.Chain`).
+
+**The node's network.** The whole index refuses the files of another
+network by their magic bytes and their first block. Wallet mode reads
+its node through RPC and REST only, and `--node-rpc` reaches any node: a
+wrong port, or a user and a password that two nodes share. A node of
+another network answers every call; its blocks link from a block 0 whose
+previous hash is zeros; and a payment to a key of the wallet reads as a
+payment to an address of `--net`. The index would answer for another
+chain, and on a node with `prune=1` the indexer would delete that node's
+blocks and turn its network off. So each start of wallet mode, with
+either node, asks `getblockhash 0` and `getblockchaininfo` right after
+the check of the program and its version, and refuses a node whose block
+0 is not the first block of `--net` (from haskoin-core) or whose `chain`
+is not the name of `--net` (`chainName` of `Haskoin.Indexer.Networks`:
+`main`, `testnet4`, `test4`, `regtest`), with the code 1 (`chainRefusal`
+of `Wallet.Node.Network`). With a node of the user's, that is before any
+other question to the node, the question to the user, and the files that
+the first start writes (`settle`: the accounts, the id of the index and
+the mode file). The node that the indexer runs starts after them, since
+its folder notes the id of the index, and with the `-chain` of `--net`:
+the check runs once it answers. This check asks a node that answers; it
+is not the refusal of a data folder that holds only the blocks of
+another network (`otherNetworkBlocks`, above), which reads the files of
+a folder before a node runs in it. The block 0 does not tell every
+network apart: the chipnet of Bitcoin Cash Node starts from the block 0
+of its testnet4, and names itself `chip`. Bitcoin and Bitcoin Cash share
+the block 0 of mainnet and the name of regtest: the check of the program
+tells them apart.
+
+The follower checks again, since a node may be replaced under a
+running program: at its start and after each restart of the node that
+it notices (below); before each call that changes the node, in the
+request that decides it (`pruneDue`, the ceiling, `turnOnIfOff`); and
+on the block that it reads at height 0, which must be the first block
+of `--net`. Each refusal ends the follower with its sentence.
 
 **A node of the user's.** The indexer never starts, stops or configures
 it: its own setting decides (`kindOf` of `Kind`), from
@@ -7039,11 +7081,13 @@ feature, with the pure rules apart:
   mode") over the readers of the follower, and what a question reads in
   its state.
 
-**A start.** It turns the node's network on, if the mode file says that
-the indexer turned it off; decides the node's kind from its own setting
-(a node that keeps its blocks: the journal keeps the folds of the 288
+**A start.** It refuses a node of another network ("The node's
+network" above), and decides the node's kind from its own setting (a
+node that keeps its blocks: the journal keeps the folds of the 288
 newest; a node pruned by hand: the indexer prunes it behind its folds,
-and on a node of the user's says so once in the log); reads the node's
+and on a node of the user's says so once in the log); turns the node's
+network on, if the mode file says that the indexer turned it off and
+the node prunes by hand ("The ceiling" above); reads the node's
 chain by height to its best block, or waits while the node is behind;
 and only then subscribes to the node's notifications,
 through the follower of the node of the whole index
@@ -7058,6 +7102,27 @@ the node's files; while the RPC does not answer, wallet mode reads no
 block, since it asks the RPC for the node's chain. The lines of the
 troubles of the node say so in the words of each mode
 (`Follow.Node.BlocksFrom`).
+
+**A restart of the node.** A node of the user's may restart under a
+running program with other settings, such as a prune target, or another
+node may answer on its port. The follower asks the node's `uptime` with
+its chain at each wake, and its uptime first at a start. The uptime of a
+node that runs grows as the clock does: when it grew otherwise between
+two looks, by more than 5 seconds, less after a restart, more on a node
+that ran before, the follower checks the node again as a start does
+(`restarted` of `Follow.Course`): the node's network, its kind and its
+flag. A node that a start refuses ends the follower with the sentence of
+the start, and the program with code 1. Else the follower goes on in
+place, with the kind of the node now, and keeps what it knows of the
+blocks that the index read. It stays subscribed to the node's
+notifications, whose follower reads the whole mempool again, as after
+each loss of the notifications. A start again from the first step would
+leave the follower of the notifications for a time, and `/health` would
+count no peer while the node is behind. The node counts its uptime on
+the clock of the system, and the follower on a clock that stops while
+the computer sleeps: after a sleep, the follower checks a node that did
+not restart, which costs a few calls. The check of the program in
+`Follow.Node.watchFacts` sees only a node of another program.
 
 **The chain.** At each wake, the follower asks the node for its chain
 (`getblockchaininfo`):

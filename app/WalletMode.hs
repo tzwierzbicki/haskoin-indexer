@@ -30,6 +30,15 @@
 -- ("Haskoin.Indexer.Wallet.Node.Kind"); the first start refuses any other
 -- before its question. Every start refuses a node of the user's that
 -- was loaded from a snapshot and still validates the chain below it.
+-- Every start, with either node, first refuses a node of another network
+-- than @--net@ ('checkedVersion'), before any other question to the node
+-- and any call that changes it; with a node of the user's, also before
+-- the question and the files that 'settle' writes. The node that the
+-- indexer runs starts after them, since its folder notes the id of the
+-- index, with the chain of @--net@: its check runs once it answers. That
+-- check asks a node that answers; a data folder that holds only the
+-- blocks of another network is refused before, by its files
+-- ("NodeStart").
 --
 -- __Cores.__ The wallet index derives the addresses of its first window,
 -- reads blocks and answers on @--cores@ capabilities, 4 by default,
@@ -91,7 +100,7 @@ import Haskoin.Indexer.Wallet.Mode.Folder (hardLinksWork, newModeWriter, writeMo
 import Haskoin.Indexer.Wallet.Mode.Question
 import Haskoin.Indexer.Wallet.Mode.Question qualified as Question
 import Haskoin.Indexer.Wallet.Mode.Start (Refusal (..), describeRefusal, walletHost)
-import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, nodeBlocks)
+import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, networkRefusal, nodeBlocks, nodeFacts)
 import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks (..), NodeKind (..), Validation (..), describeKindRefusal, kindOf)
 import Haskoin.Indexer.Wallet.Rest.Range qualified as Range
 import Haskoin.Indexer.Wallet.Web.Published (Serving (..))
@@ -168,7 +177,7 @@ theirNode options logs index start accounts folder onSignal = do
   address <- either failWith pure (rpcAddressOf options)
   rpc <- newRpc address (cookiePath network folder)
   let described = describeRpcAddress address
-  version <- startVersion network described rpc
+  version <- checkedVersion network address rpc
   -- At every start: a node loaded from a snapshot lacks the blocks below it
   chainValidation rpc >>= \case
     Left failure -> failWith (describeRpcFailure address failure)
@@ -183,6 +192,19 @@ theirNode options logs index start accounts folder onSignal = do
     LaterStart _ -> pure ()
   mode <- settle network index start accounts =<< indexIdFor index start
   follow options logs index mode accounts Linking {rpc, address, described, version, runBy = RunByUser} onSignal
+
+-- | The checks of a node at every start, with either node, before any
+-- other question to it and any call that changes it: its program and
+-- its version ('startVersion'), then its network
+-- ("Haskoin.Indexer.Wallet.Node.Network"). The version; or the program
+-- ends with the refusal.
+checkedVersion :: Network -> RpcAddress -> Rpc -> IO (Maybe NodeVersion)
+checkedVersion network address rpc = do
+  version <- startVersion network (describeRpcAddress address) rpc
+  nodeFacts rpc >>= \case
+    Left failure -> failWith (describeRpcFailure address failure)
+    Right (chain, _) -> mapM_ failWith (networkRefusal network rpc chain)
+  pure version
 
 -- | What wallet mode does with a node of the user's at its first start,
 -- for the question, with the bytes of its blocks; or the program ends
@@ -213,7 +235,7 @@ ownNode options logs home index start accounts onSignal = do
   ran <- withLinkedNode readiness settings (withWalletNode (tellNode logs) cleared) $ \linked -> do
     let address = Rpc.rpcAddress linked.rpc
         described = describeRpcAddress address
-    version <- startVersion network described linked.rpc
+    version <- checkedVersion network address linked.rpc
     follow options logs index mode accounts Linking {rpc = linked.rpc, address, described, version, runBy = RunByIndexer} onSignal
   either (failWith . describeStartFailure) pure ran
 
