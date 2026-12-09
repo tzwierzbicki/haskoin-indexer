@@ -86,13 +86,15 @@ import Control.Exception (bracket)
 import Control.Monad (forM, forM_, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Haskoin.Indexer.Build.Drive (writeDurably)
 import Haskoin.Indexer.Files.Blocks qualified as Blocks
-import Haskoin.Indexer.Scan.AddressKey (AddressKey)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKeySize)
 import Haskoin.Indexer.Wallet.Index (ChainSetting (..), WalletSettings (..))
+import Haskoin.Indexer.Wallet.KeyTable (bytesWords, wordsKey)
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (closeSnapshot, openSnapshot, seenAmong)
 import Haskoin.Indexer.Wallet.Seen.Writer (linkInto)
@@ -148,7 +150,7 @@ newGeneration settings width before after chains others =
         (n, line) : _ -> do
           old <- ExceptT (readKeys before n line.end)
           pure (line.used, old)
-        [] -> pure (-1, [])
+        [] -> pure (-1, BS.empty)
       let held keys = do
             seen <- bracket (openSnapshot (storeSeen store)) closeSnapshot (`seenAmong` keys)
             other <- others keys
@@ -165,9 +167,10 @@ newGeneration settings width before after chains others =
       lift (writeFrozen before after (storeManifest store).blocks)
       forM_ (zip [0 ..] lines') $ \(n, (chain, old, u)) -> lift $ do
         let end = u + window.lookahead
-            kept = take (end + 1) old
-        derived <- deriveKeys settings.cores chain.source (length kept) (end + 1 - length kept)
-        appendKeys after n 0 (kept <> map snd derived)
+            kept = BS.take ((end + 1) * addressKeySize) old
+            count = BS.length kept `div` addressKeySize
+        derived <- deriveKeys settings.cores chain.source count (end + 1 - count)
+        appendKeys after n 0 (kept <> derived)
       lift (writeWindow after [ChainLine {label = chain.label, used = u, end = u + window.lookahead} | (chain, _, u) <- lines'])
       left <- ExceptT (readIds before "left-ids")
       recent <- ExceptT (readIds before "recent-ids")
@@ -179,10 +182,11 @@ newGeneration settings width before after chains others =
       lift (when (not (Set.null ids)) (writeCarried after Carried {reach, ids}))
 
 -- | The keys of a chain from an index: those of the generation before
--- while it has them, then derived.
-keysWith :: [AddressKey] -> KeySource -> KeySource
+-- while it has them (12 bytes a key, as its file holds them), then
+-- derived.
+keysWith :: ByteString -> KeySource -> KeySource
 keysWith old source from count =
-  let have = zip [from ..] (take count (drop from old))
+  let have = [(i, wordsKey (bytesWords old (i * addressKeySize))) | i <- [from .. min (from + count) (BS.length old `div` addressKeySize) - 1]]
    in have <> source (from + length have) (count - length have)
 
 -- | Writes the frozen lines of a new generation: the lines of

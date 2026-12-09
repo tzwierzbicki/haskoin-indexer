@@ -234,7 +234,7 @@ import Haskoin.Indexer.Files.Address.Record (AddressData (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
-import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, emptyTable, insertKeys)
+import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, emptyTable, insertKeys, packKeys)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
@@ -412,18 +412,18 @@ startWallet settings folder chains hooks store = do
         throwE "the chains of the wallet are not those of its files"
       forM (zip3 [0 ..] chains saved) $ \(n, chain, line) -> do
         keys <- ExceptT (readKeys folder n line.end)
-        pure ChainStart {source = chain.source, scripts = chain.scripts, used = line.used, keys = zip [0 ..] keys}
+        pure ChainStart {source = chain.source, scripts = chain.scripts, used = line.used, keys}
     -- A first window derived now would not be checked against the seen
     -- set: a key that a folded block paid would pass for whole
     Nothing | storeHeight store >= 0 -> throwE "the wallet store holds blocks, but its file window is missing"
     Nothing -> lift $ do
       starts <- forM (zip [0 ..] chains) $ \(n, chain) -> do
         keys <- deriveKeys settings.cores chain.source 0 settings.window.lookahead
-        appendKeys folder n 0 (map snd keys)
+        appendKeys folder n 0 keys
         hooks.point (WroteFile (keysName n))
         pure ChainStart {source = chain.source, scripts = chain.scripts, used = -1, keys}
       let first = newWindow settings.window starts
-          shared = withShared first [key | start <- starts, (_, key) <- start.keys] Map.empty
+          shared = withShared first [key | n <- [0 .. chainCount first - 1], (_, key) <- chainKeys first n] Map.empty
       -- Before the window, as 'saveSmall' writes them
       unless (Map.null shared) $ writeUnknown folder shared >> hooks.point (WroteFile "unknown")
       writeWindowOf folder (map (\chain -> chain.label) chains) first
@@ -595,7 +595,7 @@ saveSmall hooks before grown = do
       after = grown {unknown = withShared grown.watched (concatMap snd added) grown.unknown}
   when (before.unknown /= after.unknown) $ writeUnknown folder after.unknown >> hooks.point (WroteFile "unknown")
   forM_ added $ \(n, keys) -> do
-    appendKeys folder n (chainEnd before.watched n + 1) keys
+    appendKeys folder n (chainEnd before.watched n + 1) (packKeys keys)
     hooks.point (WroteFile (keysName n))
   when (ends before.watched /= ends after.watched) $ writeWindowOf folder after.labels after.watched >> hooks.point (WroteFile "window")
   pure after

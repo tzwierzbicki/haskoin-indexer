@@ -79,7 +79,7 @@ import Haskoin.Indexer.Wallet.Derive (addressKeys, chainScript)
 import Haskoin.Indexer.Wallet.Descriptor (Chain, Descriptor (..), parseDescriptor)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
-import Haskoin.Indexer.Wallet.KeyTable (tableCount)
+import Haskoin.Indexer.Wallet.KeyTable (packKeys, tableCount)
 import Haskoin.Indexer.Wallet.Rest.Block (BlockOutput (..), CheckedBlock (..))
 import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
 import Haskoin.Indexer.Wallet.Store (storeFolder, storeHeight, storeWalletIds)
@@ -131,7 +131,7 @@ syntheticKey chain index = scriptKey (syntheticScript chain index)
 -- | A window of chains of 100,001 synthetic keys each.
 windowOf :: Int -> Window
 windowOf chains =
-  newWindow windowSettings [ChainStart {source = source n, scripts = Just . syntheticScript n, used = 0, keys = source n 0 100001} | n <- [0 .. chains - 1]]
+  newWindow windowSettings [ChainStart {source = source n, scripts = Just . syntheticScript n, used = 0, keys = packKeys (map snd (source n 0 100001))} | n <- [0 .. chains - 1]]
   where
     source chain from count = [(i, syntheticKey chain i) | i <- [from .. from + count - 1]]
 
@@ -149,7 +149,7 @@ windowCost chains folder = do
   line "keys" (tableCount (windowTable window))
   line "array bytes" (windowBytes window)
   line "live heap bytes held" (after - before)
-  forM_ [0 .. chains - 1] $ \n -> appendKeys folder n 0 (map snd (chainKeys window n))
+  forM_ [0 .. chains - 1] $ \n -> appendKeys folder n 0 (packKeys (map snd (chainKeys window n)))
   names <- filter (`notElem` [".", ".."]) <$> getDirectoryContents folder
   sizes <- mapM (\name -> fromIntegral . fileSize <$> getFileStatus (folder </> name)) names
   line "drive bytes" (sum sizes :: Int)
@@ -184,7 +184,7 @@ deriveCost cores = do
   chain <- accountChain
   (keys, time) <- timed (deriveKeys cores (chainSource chain) 0 100000)
   line "cores" cores
-  line "keys" (length keys)
+  line "keys" (BS.length keys `div` 12)
   seconds "seconds" time
   printf' "microseconds of the cores a key" (time * fromIntegral cores / 100000 * 1e6)
   where

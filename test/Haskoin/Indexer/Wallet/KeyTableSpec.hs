@@ -2,6 +2,7 @@
 
 module Haskoin.Indexer.Wallet.KeyTableSpec (spec) where
 
+import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
 import Data.Serialize (putWord32be, putWord64be, runPut)
 import Data.Word (Word32)
@@ -32,6 +33,22 @@ spec = do
   describe "wordsKey" $
     it "gives back the key of its words" $
       wordsKey (keyWords (keyAt 7)) `shouldBe` keyAt 7
+  describe "insertBytes" $ do
+    it "gives the keys of strings the ranks of their order: the 58th of 100, in the second of two strings, at rank 57" $
+      let table = insertBytes emptyTable [packKeys (map keyAt [0 .. 49]), packKeys (map keyAt [50 .. 99])]
+          (a, b, c) = keyWords (keyAt 57)
+       in firstRank table a b c `shouldBe` 57
+    it "adds after the keys that the table holds: key 12 at rank 12 after keys 0 to 9" $
+      let table = insertBytes (insertKeys emptyTable (map (keyWords . keyAt) [0 .. 9])) [packKeys (map keyAt [10 .. 19])]
+          (a, b, c) = keyWords (keyAt 12)
+       in firstRank table a b c `shouldBe` 12
+    it "holds 100,001 keys in 3,297,164 bytes, as from their words" $
+      -- 12 bytes a key: 1,200,012; 262,144 slots of 8 bytes: 2,097,152
+      tableBytes (insertBytes emptyTable [packKeys (map keyAt [0 .. 100000])]) `shouldBe` 3297164
+  describe "packKeys" $
+    it "gives 12 bytes a key in their order: the second key of three at bytes 12 to 23" $
+      -- keyAt 1: 2654435761 = 0x9e3779b1, big-endian, then 1 in 8 bytes
+      BS.take 12 (BS.drop 12 (packKeys (map keyAt [0, 1, 2]))) `shouldBe` BS.pack [0x9e, 0x37, 0x79, 0xb1, 0, 0, 0, 0, 0, 0, 0, 1]
   where
     hundred = insertKeys emptyTable (map (keyWords . keyAt) [0 .. 99])
 

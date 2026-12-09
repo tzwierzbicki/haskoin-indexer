@@ -131,21 +131,23 @@ keysName chain = "window-" <> show chain <> ".dat"
 keysPath :: FilePath -> Int -> FilePath
 keysPath folder chain = folder </> keysName chain
 
--- | Writes keys of a chain from an index on, and has them written to the
--- drive: the keys of indexes 0 to that index must be there.
-appendKeys :: FilePath -> Int -> Int -> [AddressKey] -> IO ()
-appendKeys folder chain from keys = do
+-- | Writes keys of a chain from an index on, 12 bytes a key
+-- ('Haskoin.Indexer.Wallet.KeyTable.packKeys'), and has them written to
+-- the drive: the keys of indexes 0 to that index must be there.
+appendKeys :: FilePath -> Int -> Int -> BS.ByteString -> IO ()
+appendKeys folder chain from bytes = do
   let path = keysPath folder chain
-      bytes = BS.concat [SBS.fromShort key | AddressKey key <- keys]
   there <- doesFileExist path
   when (not there) (BS.writeFile path BS.empty)
   bracket (openFd path WriteOnly defaultFileFlags) closeFd $ \fd -> do
     unsafeUseAsCStringLen bytes (\(p, n) -> writeAt path fd (from * addressKeySize) (castPtr p) n)
     fileSynchronise fd
 
--- | The keys of indexes 0 to an end of a chain, after its file is cut to
--- them. Refused: a file with fewer.
-readKeys :: FilePath -> Int -> Int -> IO (Either String [AddressKey])
+-- | The keys of indexes 0 to an end of a chain, 12 bytes a key, after its
+-- file is cut to them: the bytes of the file, as
+-- 'Haskoin.Indexer.Wallet.Window.newWindow' takes them. Refused: a file
+-- with fewer.
+readKeys :: FilePath -> Int -> Int -> IO (Either String BS.ByteString)
 readKeys folder chain end = do
   let path = keysPath folder chain
       size = (end + 1) * addressKeySize
@@ -158,8 +160,7 @@ readKeys folder chain end = do
         then pure (Left (path <> " holds fewer keys than the file window says"))
         else do
           when (now > size) (setFileSize path (fromIntegral size) >> syncFile path)
-          bytes <- BS.readFile path
-          pure (Right [AddressKey (SBS.toShort (BS.take addressKeySize (BS.drop (n * addressKeySize) bytes))) | n <- [0 .. end]])
+          Right . BS.take size <$> BS.readFile path
 
 -- | Why an address is refused.
 data Unknown

@@ -19,6 +19,7 @@ module Haskoin.Indexer.Wallet.NewSyncSpec (spec) where
 import Control.Exception (bracket)
 import Data.Bits ((.&.))
 import Data.ByteString qualified as BS
+import Data.ByteString.Short (fromShort)
 import Data.Maybe (fromJust)
 import Data.Set qualified as Set
 import Haskoin.Address (Address)
@@ -27,7 +28,7 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..), decodeEntry, entrySize)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
 import Haskoin.Indexer.Layers.Mempool (emptyMempool)
 import Haskoin.Indexer.RegtestData (withFolderOf)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, madeSource)
 import Haskoin.Indexer.Wallet.Index (ChainSetting (..), Wallet, WalletSettings, closeWallet, quietHooks, walletSeen, walletStore)
 import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, keyOfName)
@@ -37,7 +38,7 @@ import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Seen.State (SeenState (..))
 import Haskoin.Indexer.Wallet.Store (storeManifest)
 import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..))
-import Haskoin.Indexer.Wallet.Store.Small (Carried (..), ChainLine (..), readCarried, readIds, readWindow, writeIds)
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..), ChainLine (..), readCarried, readIds, readKeys, readWindow, writeIds)
 import Haskoin.Indexer.Wallet.WalletRun (Step (..), namedChain, openedWallet, smallSettings, stepsOf)
 import Haskoin.Indexer.Wallet.Web.Refusals (Standing (..), standingsOf)
 import Haskoin.Network.Constants (btcRegTest)
@@ -79,6 +80,12 @@ startSpec = describe "the window of the new generation" $ do
     withBefore $ \(old, next) -> do
       newGeneration settings defaultWidth old next [chain] (holding ["w7"]) `shouldReturn` Right ()
       readWindow next `shouldReturn` Right (Just [ChainLine {label = "w", used = 10, end = 13}])
+  it "writes the keys of each chain to its end in the order of their indexes: those of the generation before, then derived ones" $
+    -- w0 to w6 from the generation before, whose window ended at w6; w7
+    -- to w13 derived: 14 keys × 12 bytes = 168 bytes
+    withBefore $ \(old, next) -> do
+      _ <- newGeneration settings defaultWidth old next [chain] (holding ["w7"])
+      readKeys next 0 13 `shouldReturn` Right (BS.concat [fromShort bytes | n <- [0 .. 13 :: Int], let AddressKey bytes = key ("w" <> show n)])
   it "starts a chain that the generation before did not have from no use" $
     withBefore $ \(old, next) -> do
       newGeneration settings defaultWidth old next [chain, namedChain kinds "v"] seenOnly `shouldReturn` Right ()

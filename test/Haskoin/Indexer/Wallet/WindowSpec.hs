@@ -5,6 +5,7 @@ module Haskoin.Indexer.Wallet.WindowSpec (spec) where
 
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
+import Haskoin.Indexer.Wallet.KeyTable (packKeys)
 import Haskoin.Indexer.Wallet.MadeChain (keyOfName, scriptOf, tokenPrefix)
 import Haskoin.Indexer.Wallet.Window
 import Haskoin.Network.Constants (bchRegTest, btcRegTest)
@@ -82,12 +83,12 @@ spec = do
     -- its script, and whose other indexes are names of its own
     listed name =
       let keyAt i = if i == 0 then keyOfName kinds name else keyOfName kinds ("l" <> show i)
-       in ChainStart {source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = \i -> Just (scriptOf (if i == 0 then name else "l" <> show i)), used = -1, keys = [(i, keyAt i) | i <- [0 .. 9]]}
+       in ChainStart {source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = \i -> Just (scriptOf (if i == 0 then name else "l" <> show i)), used = -1, keys = packKeys [keyAt i | i <- [0 .. 9]]}
     -- The chain of the names w0, w1..., but the indexes of a list, which
     -- have the key of another name and keep their own script
     startWith others =
       let keyAt i = maybe (w i) (keyOfName kinds) (lookup i others)
-       in ChainStart {source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = \i -> Just (scriptOf ("w" <> show i)), used = -1, keys = [(i, keyAt i) | i <- [0 .. 9]]}
+       in ChainStart {source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = \i -> Just (scriptOf ("w" <> show i)), used = -1, keys = packKeys [keyAt i | i <- [0 .. 9]]}
 
 -- | The key of the address of the name w and an index.
 w :: Int -> AddressKey

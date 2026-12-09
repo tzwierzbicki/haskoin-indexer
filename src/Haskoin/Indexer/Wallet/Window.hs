@@ -142,7 +142,7 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, outputKey)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Wallet.KeyTable
 import Haskoin.Script.CashToken (splitTokenData)
 
@@ -172,24 +172,30 @@ type KeySource = Int -> Int -> [(Int, AddressKey)]
 type ScriptSource = Int -> Maybe ByteString
 
 -- | A chain as the window starts with it: its keys and its scripts, its
--- @u@ (-1 when no index is used), and its first keys, from index 0 to
--- its end, which must reach @u@ + lookahead.
+-- @u@ (-1 when no index is used), and its first keys, of indexes 0 to its
+-- end, which must reach @u@ + lookahead: 12 bytes a key ('packKeys'), as
+-- the file of the chain holds them. Not a list: a start of 6 chains of
+-- 100,000 keys held 77 MB of them (measured on 2026-12-09).
 data ChainStart = ChainStart
   { source :: KeySource,
     scripts :: ScriptSource,
     used :: !Int,
-    keys :: ![(Int, AddressKey)]
+    keys :: !ByteString
   }
 
--- | The keys of so many indexes of a chain from an index, derived on
--- so many cores at once, each a part of the indexes: the first window of
--- a chain, 100,001 keys of an extended public key, takes seconds on one
--- core. The keys of a part are evaluated on its core.
-deriveKeys :: Int -> KeySource -> Int -> Int -> IO [(Int, AddressKey)]
+-- | The keys of so many indexes of a chain from an index, 12 bytes a key
+-- ('packKeys'), derived on so many cores at once, each a part of the
+-- indexes: the first window of a chain, 100,000 keys of an extended
+-- public key, takes seconds on one core. Each part packs its keys on its
+-- core as it derives them, so that no list of them stays. An index that
+-- BIP 32 gives no key (1 in 2^127) has no bytes: the keys after it then
+-- stand one index lower, as the file of the chain and a later start have
+-- them.
+deriveKeys :: Int -> KeySource -> Int -> Int -> IO ByteString
 deriveKeys cores source from count = do
   let size = max 1 ((count + cores - 1) `div` max 1 cores)
       parts = [(start, min size (from + count - start)) | start <- [from, from + size .. from + count - 1]]
-  concat <$> forConcurrently parts (\(start, n) -> let keys = source start n in evaluate (foldr (\(i, AddressKey key) done -> i `seq` key `seq` done) () keys) >> pure keys)
+  BS.concat <$> forConcurrently parts (\(start, n) -> evaluate (packKeys (map snd (source start n))))
 
 -- | A chain of the window.
 data ChainState = ChainState
@@ -215,26 +221,26 @@ data Window = Window
   }
 
 -- | A window of chains. The end of a chain is the last index of its keys
--- (or @u@ + lookahead, if its keys stop before).
+-- (or @u@ + lookahead, if its keys stop before). The keys of every chain
+-- go into the table at once, which is made at its size: one run of ranks
+-- for each chain that has keys.
 newWindow :: WindowSettings -> [ChainStart] -> Window
 newWindow settings starts =
-  foldl' addRuns empty (zip [0 ..] [start.keys | start <- starts])
+  Window
+    { settings,
+      sources = V.fromList [start.source | start <- starts],
+      scriptSources = V.fromList [start.scripts | start <- starts],
+      -- Each state is evaluated here: a lazy one would hold the keys of
+      -- its chain until the first use
+      chains = V.fromList (foldr (\state rest -> state `seq` state : rest) [] [ChainState {used = start.used, end = max (start.used + settings.lookahead) (count - 1), far = IntSet.empty} | (start, count) <- zip starts counts]),
+      table = insertBytes emptyTable [start.keys | start <- starts],
+      runRanks = VU.fromList [first | (_, first) <- runs],
+      runChains = VU.fromList [chain | (chain, _) <- runs],
+      runIndexes = VU.fromList [0 | _ <- runs]
+    }
   where
-    empty =
-      Window
-        { settings,
-          sources = V.fromList [start.source | start <- starts],
-          scriptSources = V.fromList [start.scripts | start <- starts],
-          -- Each state is evaluated here: a lazy one would hold the keys
-          -- of its chain until the first use
-          chains = V.fromList (foldr (\state rest -> state `seq` state : rest) [] [ChainState {used = start.used, end = max (start.used + settings.lookahead) (lastIndex start.keys), far = IntSet.empty} | start <- starts]),
-          table = emptyTable,
-          runRanks = VU.empty,
-          runChains = VU.empty,
-          runIndexes = VU.empty
-        }
-    lastIndex keys = if null keys then -1 else fst (last keys)
-    addRuns window (chain, keys) = addKeys chain keys window
+    counts = [BS.length start.keys `div` addressKeySize | start <- starts]
+    runs = [(chain, first) | (chain, first, count) <- zip3 [0 ..] (scanl (+) 0 counts) counts, count > 0]
 
 -- | The window with keys of a chain added, each with the next rank: a
 -- new run at each index that does not follow the one before.

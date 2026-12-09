@@ -67,6 +67,7 @@ module Haskoin.Indexer.Wallet.KeyTable
   ( KeyTable,
     emptyTable,
     insertKeys,
+    insertBytes,
     tableCount,
     tableBytes,
     rankKey,
@@ -76,6 +77,7 @@ module Haskoin.Indexer.Wallet.KeyTable
     wordsKey,
     bytesWords,
     vectorWords,
+    packKeys,
 
     -- * Lookups
     firstRank,
@@ -84,16 +86,19 @@ module Haskoin.Indexer.Wallet.KeyTable
   )
 where
 
-import Control.Monad (forM_)
+import Control.Monad (foldM_, forM_)
 import Control.Monad.ST (ST, runST)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Builder qualified as BB
+import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SBS
 import Data.ByteString.Unsafe qualified as BS (unsafeIndex)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Word (Word32, Word64, Word8)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 
 -- | The set: see the head of the module.
 data KeyTable = KeyTable
@@ -133,14 +138,29 @@ slotsFor n = until (>= 2 * n) (* 2) 8
 insertKeys :: KeyTable -> [(Word32, Word32, Word32)] -> KeyTable
 insertKeys table new
   | null new = table
-  | otherwise = runST $ do
-      keys <- appendWords table.keys new
-      let count = VS.length keys `div` 3
-          size = slotsFor count
-          kept = size == VS.length table.slots
-      slots <- if kept then VS.thaw table.slots else VSM.replicate size 0
-      forM_ [if kept then table.count else 0 .. count - 1] (place slots (size - 1) keys)
-      KeyTable count keys <$> VS.unsafeFreeze slots
+  | otherwise = runST (appendWords table.keys new >>= placed table)
+
+-- | The set with the keys of strings added, 12 bytes each ('packKeys'),
+-- each with the next rank, in their order: 'insertKeys' with no value of
+-- the heap for each key. For the window of a start, whose keys come from
+-- files: a list of them held 100 bytes a key, and one 'insertKeys' a chain
+-- copied the arrays at each chain.
+insertBytes :: KeyTable -> [ByteString] -> KeyTable
+insertBytes table pieces
+  | all BS.null pieces = table
+  | otherwise = runST (appendBytes table.keys pieces >>= placed table)
+
+-- | The set of the words of keys that follow those of a set: its slots
+-- copied when their count still suits, else made anew, and each new rank
+-- placed, in the order of the ranks.
+placed :: KeyTable -> VS.Vector Word32 -> ST s KeyTable
+placed table keys = do
+  let count = VS.length keys `div` 3
+      size = slotsFor count
+      kept = size == VS.length table.slots
+  slots <- if kept then VS.thaw table.slots else VSM.replicate size 0
+  forM_ [if kept then table.count else 0 .. count - 1] (place slots (size - 1) keys)
+  KeyTable count keys <$> VS.unsafeFreeze slots
 
 -- | The words of keys after those of an array, in a new array of their
 -- exact size. Rejected: @old VS.++ VS.fromList ...@, which the rules of
@@ -153,6 +173,20 @@ appendWords old new = do
   VS.copy (VSM.take (VS.length old) array) old
   forM_ (zip [VS.length old, VS.length old + 3 ..] new) $ \(i, (a, b, c)) ->
     VSM.unsafeWrite array i a >> VSM.unsafeWrite array (i + 1) b >> VSM.unsafeWrite array (i + 2) c
+  VS.unsafeFreeze array
+
+-- | The words of keys after those of an array, from strings of 12 bytes a
+-- key, in a new array of their exact size.
+appendBytes :: VS.Vector Word32 -> [ByteString] -> ST s (VS.Vector Word32)
+appendBytes old pieces = do
+  let counts = [BS.length piece `div` addressKeySize | piece <- pieces]
+  array <- VSM.new (VS.length old + 3 * sum counts)
+  VS.copy (VSM.take (VS.length old) array) old
+  let write at piece n = do
+        let (a, b, c) = bytesWords piece (n * addressKeySize)
+        VSM.unsafeWrite array at a >> VSM.unsafeWrite array (at + 1) b >> VSM.unsafeWrite array (at + 2) c
+      copyPiece at (piece, count) = forM_ [0 .. count - 1] (\n -> write (at + 3 * n) piece n) >> pure (at + 3 * count)
+  foldM_ copyPiece (VS.length old) (zip pieces counts)
   VS.unsafeFreeze array
 
 -- | Puts a rank in the first empty slot of the path of its key.
@@ -177,6 +211,12 @@ wordsKey :: (Word32, Word32, Word32) -> AddressKey
 wordsKey (a, b, c) = AddressKey (SBS.pack (concatMap bytesOf [a, b, c]))
   where
     bytesOf w = [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]]
+
+-- | The bytes of keys, 12 a key, in their order: as the file of a chain
+-- of the window holds them, and as 'insertBytes' takes them. Built as the
+-- list is read: a key that is read is no longer held.
+packKeys :: [AddressKey] -> ByteString
+packKeys keys = BL.toStrict (BB.toLazyByteString (foldMap (\(AddressKey key) -> BB.shortByteString key) keys))
 
 -- | The words of the 12 bytes of a string from an offset, which must
 -- hold them: not checked.

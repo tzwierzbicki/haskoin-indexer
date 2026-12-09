@@ -186,9 +186,9 @@ Read a file before any work on what its line names.
   build the value with its constructor. A module that reads `.field` of a
   type of this library imports the type with `(..)`.
 - For a timing, compile a throwaway program apart: `stack exec -- ghc -O2
-  -optc-O2 -threaded -XGHC2024 -isrc -Icbits -outputdir DIR prog.hs cbits/*.c`.
-  In a release tree, `-package haskoin-indexer` links its built library
-  instead; `vector` then needs `-package-id` (`ghc-pkg field vector id`).
+  -optc-O2 -threaded -XGHC2024 -isrc -Icbits -outputdir DIR prog.hs cbits/*.c`;
+  `app/Main.hs` needs a stub `Paths_haskoin_indexer` (`version`). A release tree:
+  `-package haskoin-indexer`, and for `vector` `-package-id` (`ghc-pkg field vector id`).
 - Run every program on mainnet data in `systemd-run --user --scope -p
   MemoryMax=40G -p MemorySwapMax=0`: a leak outside it stops the session too.
 - Timings that read or write the drive drift slower run after run, also

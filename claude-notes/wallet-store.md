@@ -80,6 +80,10 @@ index".
 - A lookup loop local to its function and called not in tail position
   makes a closure at each call (40 bytes): `probe` in `KeyTable` is at
   the top level. `wallet-index lookup` prints the bytes of a lookup.
+- The memory of a start, with no node: a program apart that calls
+  `readKept`, `chainSettings` and `openWallet` on a copy of an index;
+  `+RTS -hT` names the closures without a profiling build. Compare
+  `Private_Dirty` and `LazyFree` of `smaps_rollup`, not the resident size.
 - Time `wallet-index derive N` with `+RTS -NN`: under `-N` on many
   cores the collections stop every thread, and it runs 2 times slower.
 - `wallet-index tip` times a growth that reads back from the drive the

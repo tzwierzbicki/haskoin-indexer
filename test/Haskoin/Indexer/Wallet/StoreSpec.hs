@@ -23,6 +23,7 @@ import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
 import Haskoin.Indexer.RestNode (RestChain (..), loadRestChain)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.Journal (JournalEntry (..), decodeJournal, encodeJournal)
+import Haskoin.Indexer.Wallet.KeyTable (packKeys)
 import Haskoin.Indexer.Wallet.MadeChain (keyOfName)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), decodeRecord, encodeRecord)
 import Haskoin.Indexer.Wallet.Rest.Block (checkBlock)
@@ -105,7 +106,7 @@ spec = do
       writeIds folder "left-ids" Set.empty
       (,,) <$> readWindow folder <*> readUnknown folder <*> readIds folder "left-ids" `shouldReturn` (Right (Just lines'), Right unknown, Right Set.empty)
     it "a start cuts the keys of a chain past the end that the window gives" $ withFolderOf [] $ \folder -> do
-      appendKeys folder 0 0 (map (\n -> keyOfName kinds ("w" <> show n)) [0 .. 9 :: Int])
+      appendKeys folder 0 0 (packKeys (map (\n -> keyOfName kinds ("w" <> show n)) [0 .. 9 :: Int]))
       _ <- readKeys folder 0 4
       BS.length <$> BS.readFile (folder </> "window-0.dat") `shouldReturn` 60
 

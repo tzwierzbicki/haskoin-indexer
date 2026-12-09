@@ -6548,6 +6548,15 @@ refuse it alone, and it is not a use. The file `unknown` holds these
 keys, 13 bytes each: the key and the reason (0: the seen set held it;
 1: two watched addresses with different scripts have it, below).
 
+A start reads `window-N.dat` of each chain as bytes and makes the table
+of all chains once, at its size, from them; a first start derives the
+keys of each part of a chain into bytes on its core. No value of the
+heap is made for a key, so the start holds the window and the bytes of
+its files, and no more ("Measured", the start). Rejected: a list of the
+keys of each chain, 100 bytes a key on the heap, which took 3 accounts
+to a peak of 59 MB for a window of 24 MB, and copied the arrays of the
+table at each chain.
+
 **The whole script.** A key is 12 bytes of the SHA-256 of a script, so a
 stranger's script can have the key of a watched address: about 1 in
 10^14 for an account, against the 4 billion outputs of a chain, and some
@@ -6836,6 +6845,27 @@ build, at a load of 1.5 to 2.2, A B B A:
   20, 2.9 MB a chain, as 2 million keys fill more of their slots, a
   power of two; the live heap held the same, within 34 kB. On the
   drive, 12 bytes a key: 1.2 MB a chain, 24.0 MB for 20.
+- **The start.** On 2026-12-09, on regtest, an index of 3 accounts (6
+  chains of 100,000 keys and more, 600,006 keys): the window takes 24.0
+  MB, 40 bytes a watched address (12 of key, and 2^21 slots of 8 bytes,
+  the power of two at least twice the keys), so each account of 200,000
+  addresses adds 5.6 to 8.8 MB, by the power of two. The opening of the
+  wallet alone, with 4 threads of the runtime, in a build with `-O1` as
+  the release: before the keys stayed bytes, 557.5 MB allocated, a
+  largest live heap of 58.9 MB and 191 MiB that the runtime held; after,
+  32.1 MB, 24.1 MB and 56 MiB. A first start, which derives the keys:
+  81.7 MB and 241 MiB before, 31.3 MB and 115 MiB after. The program
+  that follows its node, 15 s after it has the node's chain: 217 and 219
+  MB resident before, of which 135 and 139 MB of pages that the runtime
+  freed lazily (`LazyFree` in `/proc/PID/smaps_rollup`: the system takes
+  them back only when it needs memory); 81 and 83 MB after, 3 to 5 MB
+  of them freed lazily; the largest live heap 59.1 MB before and 25.7
+  MB after. The memory that the program writes itself stays 49 to 53 MB
+  (`Private_Dirty`): the live heap, 25 MB, 24 MB of it the window, and
+  the runtime's areas of allocation, 4 MB for each thread of the runtime
+  that runs (14 MB less with `+RTS -A1m`, which the program does not
+  set: the whole index allocates more). The binary is 24 to 27 MB more
+  of pages that the system shares with its cache of files.
 - **The derivation.** The first window of a chain of an extended public
   key, 100,000 keys: 2.05 s on one core, 20 µs a key, and 0.72 to 0.75 s
   on four, each with as many threads of the runtime (`-N1`, `-N4`). With

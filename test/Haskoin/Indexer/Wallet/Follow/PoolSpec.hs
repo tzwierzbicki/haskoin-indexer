@@ -22,6 +22,7 @@ import Haskoin.Indexer.MempoolTxs
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Indexer.Wallet.Follow.Pool
 import Haskoin.Indexer.Wallet.MadeChain (scriptOf)
+import Haskoin.Indexer.Wallet.KeyTable (packKeys)
 import Haskoin.Indexer.Wallet.Window (ChainStart (..), Window, WindowSettings (..), newWindow)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..))
@@ -112,4 +113,4 @@ spec = do
     watching given =
       newWindow
         WindowSettings {lookahead = length given, gap = 1, growth = 1}
-        [ChainStart {source = \_ _ -> [], scripts = \index -> snd <$> lookup index (zip [0 ..] given), used = -1, keys = zip [0 ..] (map fst given)}]
+        [ChainStart {source = \_ _ -> [], scripts = \index -> snd <$> lookup index (zip [0 ..] given), used = -1, keys = packKeys (map fst given)}]
