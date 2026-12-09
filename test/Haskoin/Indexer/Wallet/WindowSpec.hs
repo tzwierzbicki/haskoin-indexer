@@ -25,8 +25,19 @@ spec = do
     it "grows the window in whole steps of 4 to reach u + 10: u 2 makes it end at 13" $
       -- 2 + 10 = 12 is 3 past 9: one step of 4
       chainEnd (noteUses fresh [w 2]).window 0 `shouldBe` 13
-    it "names the keys that entered: those of indexes 10 to 13" $
-      (noteUses fresh [w 2]).entered `shouldBe` map w [10 .. 13]
+    it "names the keys that entered: those of indexes 10 to 13, all new" $
+      (noteUses fresh [w 2]).entered `shouldBe` Entered {new = map w [10 .. 13], joined = []}
+    it "names a key that another chain watched with the same script as joined when the window reaches it: w12" $
+      (noteUses (newWindow settings [start, listed "w12"]) [w 2]).entered `shouldBe` Entered {new = map w [10, 11, 13], joined = [w 12]}
+    it "counts no use of a key that addresses with different scripts share: a use of w1, which index 2 has too, leaves u at -1" $
+      chainUsed (noteUses (newWindow settings [startWith [(2, "w1")]]) [w 1]).window 0 `shouldBe` (-1)
+    it "forgets the use past the gap of a key that a growth makes shared: u reaches 5, not 8" $
+      -- The use of w8 is past the gap of -1. The use of w2 grows the
+      -- window to 13, and index 12 has the key of w8: no use of it counts
+      -- any more. The use of w5 is within the gap 3 of 2, and 8 is not
+      -- within that of 5 any more
+      let used = foldl (\window key -> (noteUses window [key]).window) (newWindow settings [startWith [(12, "w8")]]) [w 8, w 2, w 5]
+       in chainUsed used 0 `shouldBe` 5
     it "says that u moved, and only then" $
       ((noteUses fresh [w 2]).moved, (noteUses fresh [w 6]).moved, (noteUses fresh [w 20]).moved) `shouldBe` (True, False, False)
     it "never moves u down: a use of 1 after u is 2 leaves it at 2" $
@@ -67,6 +78,11 @@ spec = do
     twoChains = newWindow settings [start, start]
     forced = newWindow settings [startWith [(3, "s")]]
     start = startWith []
+    -- A chain whose index 0 is the address of a name, with its key and
+    -- its script, and whose other indexes are names of its own
+    listed name =
+      let keyAt i = if i == 0 then keyOfName kinds name else keyOfName kinds ("l" <> show i)
+       in ChainStart {source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = \i -> Just (scriptOf (if i == 0 then name else "l" <> show i)), used = -1, keys = [(i, keyAt i) | i <- [0 .. 9]]}
     -- The chain of the names w0, w1..., but the indexes of a list, which
     -- have the key of another name and keep their own script
     startWith others =

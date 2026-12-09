@@ -49,6 +49,10 @@ index".
   (`later`, `Wallet/Followed.hs`; Bitcoin Core's chains only). Compare
   with the whole index only what `answered` there holds: watched, not
   unknown. A kind that rises or an unknown key: by hand in `CasesSpec`.
+- The seen set holds every output key of a folded block, watched or
+  not: ask it only about `Entered.new`, never a key that joined. A
+  spec of refusals checks `walletUnknown`: `addressTxRefs` of `View`
+  answers an unknown key too.
 - `closeWallet` of any wallet of a store closes every generation: close
   one wallet of a chain, once (`bracket` around the first open). A spec
   that leaves its wallets open leaks hundreds of descriptors, and CI has

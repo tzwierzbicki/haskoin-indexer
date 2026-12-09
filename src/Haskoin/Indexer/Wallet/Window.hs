@@ -43,10 +43,18 @@
 -- The keys of every chain are in one 'KeyTable', each with a rank; the
 -- chain and the index of a rank come from the __runs__ of the table: each
 -- growth of a chain adds one run of ranks of consecutive indexes. A key
--- that several chains derive (two descriptors of one account) has a rank
--- for each, and a use of it counts for each ('ownersOf'). A key
--- __enters__ the window when it becomes watched for the first time: one
--- that another chain watched already does not enter again.
+-- that several addresses have has a rank for each, and a use of it
+-- counts for each ('ownersOf'). An address __enters__ the window when its
+-- chain reaches it, whatever other address had its key before: so the
+-- @u@ of a chain never depends on which chain watched a key first. A key
+-- that no address had is __new__: the caller looks for its past in the
+-- blocks. A key that another address had has __joined__: the wallet
+-- holds its past, whose uses the caller counts again for the new
+-- address, as a start counts them from the records. A growth gives both
+-- kinds as an t'Entered'. The descriptors
+-- give no two chains one address (one account given twice is followed
+-- once, "Haskoin.Indexer.Wallet.Account"), but the window does not rely
+-- on it.
 --
 -- == The whole script
 --
@@ -69,7 +77,10 @@
 -- can choose the addresses of a wallet). 'sharedAmong' finds such a key
 -- among keys added to the window, even when the key was watched before,
 -- and the caller refuses it. No script matches a key whose addresses
--- have different scripts, so no output is counted for it from then on.
+-- have different scripts, so no output is counted for it from then on,
+-- and it counts for no use ('noteUses'): the uses that it had moved @u@
+-- where they reached, and its far uses are dropped. A start, which counts
+-- the uses again from the records, then finds the same @u@.
 --
 -- Deriving a key of an extended public key costs 20 µs on one core
 -- (measured on 2026-12-08), so the first window of a chain, 100,000
@@ -112,6 +123,8 @@ module Haskoin.Indexer.Wallet.Window
 
     -- * Uses
     Grown (..),
+    Entered (..),
+    noneEntered,
     noteUses,
   )
 where
@@ -122,6 +135,7 @@ import Control.Exception (evaluate)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Containers.ListUtils (nubOrd)
+import Data.List (partition)
 import Data.Maybe (isJust)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
@@ -387,30 +401,60 @@ scriptAt window scripts bytes start = ownsScript window key (plainScript (VS.uns
 -- refuses them. Costs a derivation for each address of a key that more
 -- than one address has, and a lookup for the others.
 sharedAmong :: Window -> [AddressKey] -> [AddressKey]
-sharedAmong window keys = nubOrd [key | key <- keys, differ (map (scriptOfOwner window) (ownersOf window key))]
-  where
-    differ (first : rest@(_ : _)) = any (/= first) rest
-    differ _ = False
+sharedAmong window keys = nubOrd [key | key <- keys, isShared window key]
+
+-- | Whether the watched addresses of a key have different scripts.
+-- Derives the script of each when the key has several addresses.
+isShared :: Window -> AddressKey -> Bool
+isShared window key = case map (scriptOfOwner window) (ownersOf window key) of
+  first : rest@(_ : _) -> any (/= first) rest
+  _ -> False
 
 -- | A window after uses: the new window, whether a @u@ moved, and the
--- keys that entered it, each once, in the order of the chains and of
--- their indexes.
+-- keys that addresses brought into it.
 data Grown = Grown
   { window :: !Window,
     moved :: !Bool,
-    entered :: ![AddressKey]
+    entered :: !Entered
   }
 
+-- | The keys that addresses brought into a window (the head of the
+-- module), each once in a growth, in the order of the chains and of
+-- their indexes.
+data Entered = Entered
+  { -- | keys that no address of the window had: the caller looks for
+    -- their past in the blocks
+    new :: ![AddressKey],
+    -- | keys that other addresses had already, with one script: the
+    -- caller counts their uses so far for the new addresses too. Not
+    -- the keys that the new addresses share with other scripts, which
+    -- count for no use.
+    joined :: ![AddressKey]
+  }
+  deriving (Eq, Show)
+
+instance Semigroup Entered where
+  a <> b = Entered {new = a.new <> b.new, joined = a.joined <> b.joined}
+
+instance Monoid Entered where
+  mempty = Entered {new = [], joined = []}
+
+-- | Whether no key entered.
+noneEntered :: Entered -> Bool
+noneEntered entered = null entered.new && null entered.joined
+
 -- | The window after uses of addresses: each key paid by a wallet
--- transaction counts as a use of every chain that watches it. @u@ of
+-- transaction counts as a use of every address that has it, but a key
+-- that addresses with different scripts share ('sharedAmong'). @u@ of
 -- each chain moves as far as its used indexes reach by steps of at most
 -- the gap; a chain whose end falls short of @u@ + lookahead grows by
 -- whole steps of 'growth'.
 noteUses :: Window -> [AddressKey] -> Grown
-noteUses window keys = foldl' grow Grown {window = window {chains = advanced}, moved, entered = []} [0 .. V.length advanced - 1]
+noteUses window keys = foldl' grow Grown {window = window {chains = advanced}, moved, entered = mempty} [0 .. V.length advanced - 1]
   where
     settings = window.settings
-    uses = foldl' (\acc (chain, index) -> IntSet.insert (index * width + chain) acc) IntSet.empty (concatMap (ownersOf window) keys)
+    owners = [owner | key <- keys, not (isShared window key), owner <- ownersOf window key]
+    uses = foldl' (\acc (chain, index) -> IntSet.insert (index * width + chain) acc) IntSet.empty owners
     width = V.length window.chains
     usesOf chain = [code `div` width | code <- IntSet.toList uses, code `mod` width == chain]
     advanced = V.imap (\chain state -> advance state (usesOf chain)) window.chains
@@ -427,7 +471,18 @@ noteUses window keys = foldl' grow Grown {window = window {chains = advanced}, m
           short = state.used + settings.lookahead - state.end
           steps = (short + settings.growth - 1) `div` settings.growth
           end' = state.end + steps * settings.growth
-          new = (acc.window.sources V.! chain) (state.end + 1) (end' - state.end)
-          fresh = nubOrd [key | (_, key) <- new, not (isWatched acc.window key)]
-          window' = (addKeys chain new acc.window) {chains = acc.window.chains V.// [(chain, state {end = end'})]}
-       in if short <= 0 then acc else Grown {window = window', moved = acc.moved, entered = acc.entered <> fresh}
+          added = (acc.window.sources V.! chain) (state.end + 1) (end' - state.end)
+          (fresh, known) = partition (not . isWatched acc.window) (nubOrd (map snd added))
+          window' = (addKeys chain added acc.window) {chains = acc.window.chains V.// [(chain, state {end = end'})]}
+          (shared, joined) = partition (isShared window') known
+       in if short <= 0 then acc else Grown {window = withoutFarUses window' shared, moved = acc.moved, entered = acc.entered <> Entered {new = fresh, joined}}
+
+-- | A window whose chains forget the far uses of the addresses of keys:
+-- of keys that addresses with different scripts came to share, which
+-- count for no use from then on. An index of a chain has one key, so its
+-- far use came from that key.
+withoutFarUses :: Window -> [AddressKey] -> Window
+withoutFarUses window keys = window {chains = V.imap forget window.chains}
+  where
+    dropped = [(chain, index) | key <- keys, (chain, index) <- ownersOf window key]
+    forget chain state = state {far = foldr IntSet.delete state.far [index | (c, index) <- dropped, c == chain]}

@@ -26,10 +26,13 @@
 --   the next pass.
 -- * 'enterKeys': the blocks of the tip layer from the earliest
 --   whose key sets hold one of the keys to the newest are read again
---   through the caller's 'BlockSource', each in passes; then the
---   caller's pass over its mempool, in t'Hooks'; then the keys that the
---   seen set holds become unknown, refused alone. Uses that the reads
---   find make more keys enter: one more round for them. The effects of
+--   through the caller's 'BlockSource', each in passes; then the store
+--   gives a use for each key that joined and has a record, as a start
+--   counts it; then the caller's pass over its mempool, in t'Hooks';
+--   then the new keys that the seen set holds become unknown, refused
+--   alone. The store holds the past of a key that joined, t'Entered'.
+--   Uses that these find make more keys enter: one more round for them.
+--   The effects of
 --   the blocks read are computed after the last round: a key of a later
 --   round may have been paid in a block before the earliest of this one
 --   and spent after it, and its payment is kept only when that round
@@ -341,9 +344,9 @@ data Point
 
 -- | What the caller adds to the steps: the action at each point of a
 -- write, and its pass over the mempool in 'enterKeys': given the window
--- and the keys that entered it, and whether the tip layer recorded
--- something for them, the watched keys that wallet transactions of the
--- mempool pay (its uses).
+-- and the keys that entered it, new or joined, and whether the tip layer
+-- recorded something for them, the watched keys that wallet transactions
+-- of the mempool pay (its uses).
 data Hooks = Hooks
   { point :: Point -> IO (),
     mempoolUses :: Window -> [AddressKey] -> Bool -> IO [AddressKey]
@@ -358,8 +361,10 @@ quietHooks = Hooks {point = \_ -> pure (), mempoolUses = \_ _ _ -> pure []}
 -- width. The window of each chain is read from its files, or derived on
 -- several cores for a new index; the uses that the address records of
 -- the store hold move each @u@ as far as they reach, and the keys that
--- enter are checked against the seen set. The tip layer is empty: the
--- caller reads the blocks above 'storeHeight' with 'connectBlock'.
+-- enter go through 'enterKeys': the new ones are checked against the
+-- seen set, and those that joined count their records. The tip layer is
+-- empty: the caller reads the blocks above 'storeHeight' with
+-- 'connectBlock'.
 --
 -- Refused, with the reason: a store that does not open, files of the
 -- window of other chains than these, a store that holds blocks without
@@ -415,7 +420,7 @@ startWallet settings folder chains hooks store = do
   let wallet = Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, tipIds = emptyTable, prunedBelow = -1, recent, left}
       grown = noteUses window [address.key | address <- addresses]
       noSource _ = pure (Left "no block is read again at a start")
-  entered <- if null grown.entered then pure wallet {watched = grown.window} else ExceptT (enterKeys hooks noSource wallet {watched = grown.window} Nothing grown.entered)
+  entered <- if noneEntered grown.entered then pure wallet {watched = grown.window} else ExceptT (enterKeys hooks noSource wallet {watched = grown.window} Nothing grown.entered)
   lift (saveSmall hooks wallet entered)
 
 -- | Writes the file @window@ of a window.
@@ -497,7 +502,7 @@ useKeys :: Hooks -> BlockSource -> Wallet -> [AddressKey] -> IO (Either String W
 useKeys hooks source wallet keys = runExceptT $ do
   let grown = noteUses wallet.watched keys
       moved = wallet {watched = grown.window}
-  after <- if null grown.entered then pure moved else ExceptT (enterKeys hooks source moved Nothing grown.entered)
+  after <- if noneEntered grown.entered then pure moved else ExceptT (enterKeys hooks source moved Nothing grown.entered)
   lift (saveSmall hooks wallet after)
 
 -- | Ids that an answer may show from now on, of transactions of the
@@ -567,7 +572,7 @@ withShared window keys unknown = foldr (\key -> Map.insertWith (\_ old -> old) k
 -- reads again add are among the recent ids, on the drive, when it
 -- returns; the window and the unknown addresses are the caller's to
 -- write.
-enterKeys :: Hooks -> BlockSource -> Wallet -> Maybe Int -> [AddressKey] -> IO (Either String Wallet)
+enterKeys :: Hooks -> BlockSource -> Wallet -> Maybe Int -> Entered -> IO (Either String Wallet)
 enterKeys hooks source wallet current keys = runExceptT $ do
   (entered, from) <- enterRounds hooks source wallet current keys
   -- The effects of the blocks read again, now that every round kept
@@ -577,29 +582,32 @@ enterKeys hooks source wallet current keys = runExceptT $ do
 
 -- | The rounds of 'enterKeys', without the effects: the wallet, and the
 -- earliest block of the tip layer that a round read again.
-enterRounds :: Hooks -> BlockSource -> Wallet -> Maybe Int -> [AddressKey] -> ExceptT String IO (Wallet, Maybe Int)
-enterRounds hooks source wallet current keys = do
-  let earliest = Seq.findIndexL (\block -> Just block.height /= current && holdsAny block keys) wallet.tip
+enterRounds :: Hooks -> BlockSource -> Wallet -> Maybe Int -> Entered -> ExceptT String IO (Wallet, Maybe Int)
+enterRounds hooks source wallet current entered = do
+  let keys = entered.new <> entered.joined
+      earliest = Seq.findIndexL (\block -> Just block.height /= current && holdsAny block keys) wallet.tip
   -- 1. The tip layer, again from the earliest block that holds a key
   (afterTip, moreTip, found) <- case earliest of
-    Nothing -> pure (wallet, [], False)
-    Just from -> foldM (rereadAt source current) (wallet, [], False) [from .. Seq.length wallet.tip - 1]
-  -- 2. The mempool
+    Nothing -> pure (wallet, mempty, False)
+    Just from -> foldM (rereadAt source current) (wallet, mempty, False) [from .. Seq.length wallet.tip - 1]
+  -- 2. The store: a record of a key that joined is a use, as at a start
+  stored <- forM entered.joined $ \key -> maybe [] (const [key]) <$> ExceptT (addressOf wallet.store key)
+  -- 3. The mempool
   uses <- lift (hooks.mempoolUses afterTip.watched keys found)
-  let grown = noteUses afterTip.watched uses
+  let grown = noteUses afterTip.watched (concat stored <> uses)
       afterPool = afterTip {watched = grown.window}
-  -- 3. The seen set
-  seen <- ExceptT (bracket (openSnapshot (storeSeen wallet.store)) closeSnapshot (`seenAmong` keys))
+  -- 4. The seen set, for the new keys only
+  seen <- if null entered.new then pure [] else ExceptT (bracket (openSnapshot (storeSeen wallet.store)) closeSnapshot (`seenAmong` entered.new))
   let marked = afterPool {unknown = foldr (\key -> Map.insertWith (\_ old -> old) key SeenWhenEntered) afterPool.unknown seen}
       more = moreTip <> grown.entered
-  if null more
+  if noneEntered more
     then pure (marked, earliest)
     else fmap (\later -> (min <$> earliest <*> later) <|> earliest <|> later) <$> enterRounds hooks source marked current more
 
 -- | Reads a block of the tip layer again, in passes: the wallet, the
 -- keys that entered meanwhile, and whether it keeps more than before: a
 -- new record, or a spender record that became a wallet transaction.
-rereadAt :: BlockSource -> Maybe Int -> (Wallet, [AddressKey], Bool) -> Int -> ExceptT String IO (Wallet, [AddressKey], Bool)
+rereadAt :: BlockSource -> Maybe Int -> (Wallet, Entered, Bool) -> Int -> ExceptT String IO (Wallet, Entered, Bool)
 rereadAt source current (wallet, entered, found) at = do
   let block = Seq.index wallet.tip at
   if Just block.height == current
@@ -615,8 +623,8 @@ rereadAt source current (wallet, entered, found) at = do
 -- | Passes over a block until one keeps nothing new and moves no @u@,
 -- with no 'enterKeys' between them: the wallet with the window after its
 -- uses, the kinds, and the keys that entered.
-settle :: Wallet -> CheckedBlock -> Kinds -> (Wallet, Kinds, [AddressKey])
-settle wallet block = go wallet []
+settle :: Wallet -> CheckedBlock -> Kinds -> (Wallet, Kinds, Entered)
+settle wallet block = go wallet mempty
   where
     go w entered kinds =
       let kinds' = passBlock w.watched [storeWalletIds w.store, w.tipIds] block kinds
@@ -669,7 +677,7 @@ connectBlock hooks source wallet block = runExceptT $ do
         if kinds' == kinds && not grown.moved
           then pure w'
           else do
-            w'' <- if null grown.entered then pure w' else ExceptT (enterKeys hooks source w' (Just height) grown.entered)
+            w'' <- if noneEntered grown.entered then pure w' else ExceptT (enterKeys hooks source w' (Just height) grown.entered)
             loop w'' kinds'
       withKinds w kinds = case w.tip of
         rest :|> top -> withTipIds w {tip = rest :|> (top {kinds, records = recordsOf entry block kinds} :: TipBlock)}

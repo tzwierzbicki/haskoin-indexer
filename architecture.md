@@ -6393,7 +6393,19 @@ address, for each chain that derives it. A use farther than 1,000 past
 start finds it again in the address records of the store. `u` never
 goes down, also when its block leaves the chain. The window grows by
 whole steps of 1,000 keys, so its end is `u` + 100,000 or up to 999
-past it; a key enters the window once, when the first chain watches it.
+past it.
+
+An address enters the window when its chain reaches it, whatever other
+address had its key before, so the `u` of a chain never depends on
+which chain watched a key first. A key that no address had is _new_:
+its past is in blocks that the index did not read for it (below). A key
+that another address with the same script had _joins_: the wallet holds
+its past, and its uses so far count for the new address too, as a start
+counts them from the address records: the record of the store, the
+blocks of the tip layer read again, and the mempool. Two chains have one
+address only when two accounts derive one script, which the descriptors
+do not give: the same account in another form is followed once ("The
+same account in another form"). The window does not rely on it.
 
 The keys of all chains are in one table of 12-byte keys
 (`Haskoin.Indexer.Wallet.KeyTable`): the three words of each key by its
@@ -6420,7 +6432,7 @@ A growth appends its keys to `window-N.dat` and has them on the drive
 before it writes `window`; keys past the end that `window` gives are
 cut at a start. A start refuses a store that holds blocks when `window`
 is missing: a window derived again would not be checked against the
-seen set below. When a key enters the window, the index checks it
+seen set below. When a new key enters the window, the index checks it
 against the seen set: a key that a folded block paid is _unknown_. Its
 history is in blocks that the store did not keep for it, so the answers
 refuse it alone, and it is not a use. The file `unknown` holds these
@@ -6449,7 +6461,10 @@ Two watched addresses with different scripts and one key (about 1 in
 10^18 for four chains, and nobody chooses the addresses of an account)
 cannot share one record, and no script matches such a key: when the
 second of them is added to the window, the key becomes unknown with the
-reason 1, written before the window, as every unknown key is.
+reason 1, written before the window, as every unknown key is. Such a
+key counts for no use: the uses that it had moved `u` where they
+reached, and those past the gap are dropped. A start, which counts the
+uses again from the address records, then finds the same `u`.
 
 #### The tip layer
 
@@ -6471,12 +6486,14 @@ A block is read in passes until a pass keeps nothing new and moves no
 `u`: a child before its parent, which Bitcoin Cash allows, is kept at
 the second pass. When a pass makes keys enter the window, before the
 next pass: every block of the layer from the earliest whose key sets
-hold one of them is read again, in passes, through the node; then the
-caller's pass over its mempool; then the keys that the seen set holds
-become unknown. Uses that these find make more keys enter: one more
-round for them. What the blocks read again change for each address is
-computed after the last round: a key of a later round may have been paid
-before the earliest block of the first, and spent after it.
+hold one of them is read again, in passes, through the node; then each
+key that joined and has an address record in the store has a use; then
+the caller's pass over its mempool; then the new keys that the seen set
+holds become unknown. Uses that these find make more keys enter: one
+more round for them. What the blocks read again change for each
+address is computed after the last round: a key of a later round may
+have been paid before the earliest block of the first, and spent after
+it.
 
 The tip layer folds when it holds 244 blocks: the oldest 144 go to the
 store, and 100 stay, as in the whole index.

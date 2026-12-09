@@ -276,6 +276,64 @@ spec = do
       again <- openedWallet (smallSettings kinds) folder [forcedChain kinds "w" [(2, "w1")]] quietHooks
       closeWallet again
       walletUnknown again `shouldBe` Map.fromList [(keyOfName kinds "w1", SharedKey)]
+    it "gives no use to an address of the key after a start: u stays 4, the index of w4" $ withFolderOf [] $ \folder -> do
+      -- w1 then w4 are paid: u is 4, and index 5 enters with the key of
+      -- w1, which makes it unknown. The fold at height 5 puts both
+      -- payments in the store, whose address records a start reads the
+      -- uses of; w5 was never paid
+      ran <- ranForced [(5, "w1")] ([[cb 0 "w1"], [cb 1 "w4"]] <> settled [2 .. 6]) folder
+      closeWallet ran.wallet
+      again <- openedWallet (smallSettings kinds) folder [forcedChain kinds "w" [(5, "w1")]] quietHooks
+      closeWallet again
+      chainUsed (walletWindow again) 0 `shouldBe` 4
+
+  describe "an address of a list that is also w5 of the chain w, paid before w5 enters the window of w" $ do
+    -- The list holds the script of w5. w5 is paid at height 0, when the
+    -- window of w is w0 to w2; then w1 and w3 are paid, and w5 enters the
+    -- window of w at height 2, within the gap 3 of w3. The list watched
+    -- its key from the start. With one chain, the read again of height 0
+    -- would count the payment when w5 enters
+    it "counts the payment as a use of w5: u of the chain w is 5" $ withFolderOf [] $ \folder -> do
+      ran <- ranListed [[cb 0 "w5"], [cb 1 "w1"], [cb 2 "w3"]] folder
+      closeWallet ran.wallet
+      chainUsed (walletWindow ran.wallet) 0 `shouldBe` 5
+    it "follows w8, which the gap of w5 reaches: the coinbase of height 3 pays it" $ withFolderOf [] $ \folder -> do
+      ran <- ranListed [[cb 0 "w5"], [cb 1 "w1"], [cb 2 "w3"], [cb 3 "w8"]] folder
+      refs <- addressTxRefs ran.wallet (named "w8") >>= orFail
+      closeWallet ran.wallet
+      [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(3, 0)]
+
+  describe "an address of a list that is also w5 of the chain w, paid in a block that a fold took before w5 enters the window of w" $ do
+    -- w5 is paid at height 0, which the fold at height 5 takes. w1 is
+    -- paid at height 6 and w3 at height 7: w5 enters the window of w,
+    -- and the store holds its payment
+    it "counts the payment as a use of w5: u of the chain w is 5" $ withFolderOf [] $ \folder -> do
+      ran <- ranListed foldedW5 folder
+      closeWallet ran.wallet
+      chainUsed (walletWindow ran.wallet) 0 `shouldBe` 5
+    it "keeps w5 known, since the store holds its past: no address is unknown" $ withFolderOf [] $ \folder -> do
+      ran <- ranListed foldedW5 folder
+      closeWallet ran.wallet
+      walletUnknown ran.wallet `shouldBe` Map.empty
+    it "gives the chain w the same u after a start: 5" $ withFolderOf [] $ \folder -> do
+      ran <- ranListed foldedW5 folder
+      closeWallet ran.wallet
+      again <- openedWallet (smallSettings kinds) folder [namedChain kinds "w", listedChain "l" [scriptOf "w5"]] quietHooks
+      closeWallet again
+      chainUsed (walletWindow again) 0 `shouldBe` 5
+
+  describe "an address of a list that is also w5 of the chain w, which only a transaction of the caller's mempool pays" $
+    -- The caller's pass over its mempool gives a use to w5 whenever it is
+    -- asked about it; no block pays w5. w1 and w3 are paid at heights 1
+    -- and 2, and w5 enters the window of w at height 2, within the gap 3
+    -- of w3
+    it "asks the mempool about w5 when it enters the window of w, and counts the use: u of the chain w is 5" $ withFolderOf [] $ \folder -> do
+      let hooks = quietHooks {mempoolUses = \_ keys _ -> pure (filter (== keyOfName kinds "w5") keys)}
+          made = madeChain kinds Map.empty genesisPrev 0 0 [[cb 0 "x0"], [cb 1 "w1"], [cb 2 "w3"]]
+      wallet <- openedWallet (smallSettings kinds) folder [namedChain kinds "w", listedChain "l" [scriptOf "w5"]] hooks
+      done <- stepsOf hooks (sourceOfMade made) wallet (map (Connect . (.checked)) made)
+      closeWallet done
+      chainUsed (walletWindow done) 0 `shouldBe` 5
 
   describe "a use in the mempool that makes a key enter the window, which a block of the tip layer paid" $ do
     -- The coinbase of height 0 pays w0: the window is w0 to w3. The
@@ -382,6 +440,19 @@ ranMade network folder settings blocks = ranBlocks [namedChain (addressKinds net
 -- small settings.
 ranForced :: [(Int, String)] -> [[Tx]] -> FilePath -> IO Ran
 ranForced forced blocks folder = ranBlocks [forcedChain kinds "w" forced] folder (smallSettings kinds) (madeChain kinds Map.empty genesisPrev 0 0 blocks) []
+  where
+    kinds = addressKinds btcRegTest
+
+-- | w5 paid at height 0, then blocks that pay no watched address, until
+-- w1 at height 6 and w3 at height 7.
+foldedW5 :: [[Tx]]
+foldedW5 = [[cb 0 "w5"]] <> settled [1 .. 5] <> [[cb 6 "w1"], [cb 7 "w3"]]
+
+-- | The wallet of the chain w and of a list that holds the script of w5,
+-- in that order, that followed blocks made from the first block, on
+-- Bitcoin, with the small settings.
+ranListed :: [[Tx]] -> FilePath -> IO Ran
+ranListed blocks folder = ranBlocks [namedChain kinds "w", listedChain "l" [scriptOf "w5"]] folder (smallSettings kinds) (madeChain kinds Map.empty genesisPrev 0 0 blocks) []
   where
     kinds = addressKinds btcRegTest
 
