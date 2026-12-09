@@ -122,6 +122,7 @@ import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Follow.Loop (Timing (..))
+import Haskoin.Indexer.Exceptions (finallyEach)
 import Haskoin.Indexer.Follow.Node (Keeper (..), RunBy (..), nodeNetwork, nodeRpc, nodeRunBy, watchPeers, withNodeTiming)
 import Haskoin.Indexer.Follow.Node qualified as Node
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
@@ -224,10 +225,10 @@ followWallet settings access readers logLine stop = do
   let open = newConnection defaultSettings access.restHost access.restPort
   asker <- open
   others <- replicateM (settings.connections - 1) open
-  ended <- either (const StoppedBySignal) id <$> race (atomically stop) (run settings access readers logLine asker (asker : others))
-  _ <- turnOnIfOff (nodeNetwork access.node) access.modeWriter FirstNode (nodeRpc access.node)
-  mapM_ closeConnection (asker : others)
-  pure ended
+  -- On every way out, a failure of the follower too: a node of the user's
+  -- whose network the ceiling turned off would stay offline
+  (either (const StoppedBySignal) id <$> race (atomically stop) (run settings access readers logLine asker (asker : others)))
+    `finallyEach` [void (turnOnIfOff (nodeNetwork access.node) access.modeWriter FirstNode (nodeRpc access.node)), mapM_ closeConnection (asker : others)]
 
 -- | Closes the files of every wallet that the readers were given: after
 -- the follower and the last answer.
@@ -383,6 +384,7 @@ syncFirst settings again env =
       follower <- currentState env.context
       case follower.stage of
         NodeBehind _ _ -> pause settings.behindSeconds >> syncFirst settings again env
+        NodeDisagrees _ -> pause settings.retrySeconds >> syncFirst settings again env
         _ -> pure (Right env)
     Left (Retry why) -> env.context.logLine why >> pause settings.retrySeconds >> syncFirst settings again env
     Left Restarted -> again env >>= either (pure . Left) (syncFirst settings again)
@@ -423,9 +425,10 @@ afterCatchUp settings again ending env timing = \case
   Right () -> do
     follower <- currentState env.context
     case follower.stage of
-      NodeBehind _ _ -> pause settings.behindSeconds
-      _ -> ending
-    followLoop settings again ending env False timing
+      NodeBehind _ _ -> pause settings.behindSeconds >> followLoop settings again ending env False timing
+      -- No wake is due: the node may agree again with no new block
+      NodeDisagrees _ -> followLoop settings again ending env True timing
+      _ -> ending >> followLoop settings again ending env False timing
   Left (Retry why) -> env.context.logLine why >> followLoop settings again ending env True timing
   Left Restarted ->
     again env >>= \case

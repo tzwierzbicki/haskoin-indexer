@@ -212,6 +212,7 @@ library
       Haskoin.Indexer.Wallet.Follow.Chain
       Haskoin.Indexer.Wallet.Follow.Course
       Haskoin.Indexer.Wallet.Follow.Pool
+      Haskoin.Indexer.Wallet.Follow.Statement
       Haskoin.Indexer.Wallet.Follow.Steps
       Haskoin.Indexer.Wallet.Follow.TipTxids
       Haskoin.Indexer.Wallet.Follow.Web
@@ -504,6 +505,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.Follow.MergeSpec
       Haskoin.Indexer.Wallet.Follow.PoolSpec
       Haskoin.Indexer.Wallet.Follow.ReadersSpec
+      Haskoin.Indexer.Wallet.Follow.StatementSpec
       Haskoin.Indexer.Wallet.Follow.StepsSpec
       Haskoin.Indexer.Wallet.Follow.StopsSpec
       Haskoin.Indexer.Wallet.Follow.TipTxidsSpec

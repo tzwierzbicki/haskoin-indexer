@@ -125,6 +125,7 @@ warningsOf :: Stage -> [Text]
 warningsOf stage = case stage of
   NodeBehind _ _ -> [warningOf (describeStage stage)]
   BlocksGone _ -> [warningOf (describeStage stage)]
+  NodeDisagrees _ -> [warningOf (describeStage stage)]
   Ended _ -> [warningOf (describeStage stage)]
   _ -> []
 

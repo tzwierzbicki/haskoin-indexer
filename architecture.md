@@ -7182,10 +7182,18 @@ running program with other settings, such as a prune target, or another
 node may answer on its port. The follower asks the node's `uptime` with
 its chain at each wake, and its uptime first at a start. The uptime of a
 node that runs grows as the clock does: when it grew otherwise between
-two looks, by more than 5 seconds, less after a restart, more on a node
-that ran before, the follower checks the node again as a start does
-(`restarted` of `Follow.Course`): the node's network, its kind and its
-flag. A node that a start refuses ends the follower with the sentence of
+two looks, less after a restart, more on a node that ran before, the
+follower checks the node again as a start does (`restarted` of
+`Follow.Course`): the node's network, its kind and its flag. The node
+counts whole seconds, and counted them at a moment between the ask and
+the answer: so the follower notes the time of both, and its margin is
+1 second plus the time that the answers took. A node replaced 3 seconds
+after the old one started always shows, and a slow answer is no
+restart. A fixed margin of 5 seconds missed a node replaced up to 6
+seconds after the old one started, as when a node dies at once and
+another starts; and a margin that the slowest answer needs misses more.
+A failure to reach the node between two looks needs no rule of its own:
+the same node, back, has the same start, and another has another. A node that a start refuses ends the follower with the sentence of
 the start, and the program with code 1. Else the follower goes on in
 place, with the kind of the node now, and keeps what it knows of the
 blocks that the index read. It stays subscribed to the node's
@@ -7219,9 +7227,10 @@ not restart, which costs a few calls. The check of the program in
   which wakes the follower at once; without it, a regtest node behind
   was called some 2,000 times a second;
 - else the two chains part at the highest height where both hold the
-  same block. The index undoes its blocks above it, through the tip layer
-  and then the journal, and reads the node's from there with four
-  connections. A fork below the journal is a failure that lasts: only a
+  same block, by the hashes that the RPC names. The index undoes its
+  blocks above it, through the tip layer and then the journal, and reads
+  the node's from there with four connections, up to the best block that
+  the RPC named. A fork below the journal is a failure that lasts: only a
   new first sync can go on ("A new first sync in place"), and no answer
   is ever wrong meanwhile.
 
@@ -7233,6 +7242,50 @@ wrong answer. A block that the tip layer holds is read again when keys
 enter the window: the node still has it, since the index prunes only up
 to its folded height, and the node deletes a file only when every block
 in it is at or below the height asked.
+
+**One statement of the chain for each step.** The follower asks the RPC
+for the node's best block, and reads the blocks through REST by height.
+An honest node answers both from one chain state, but for the instant
+between two requests when its tip moves. A node whose REST and RPC
+disagree, broken or behind a proxy (`--node-rpc` may name another
+machine, over plain HTTP), could name by height the blocks of another
+branch: the index then undid its blocks to the fork that REST gave, read
+that branch past the RPC's best height and folded it, for good. So the
+best block that the RPC names, and its height, decide a step
+(`Follow.Statement`), and REST carries only the bytes, each checked
+against its hash:
+
+- the fork is found on the RPC's hashes (`getblockhash`, in batches of
+  32 heights), and the index undoes only blocks that the RPC no longer
+  names;
+- each block must have the hash that the RPC names for its height before
+  it is connected, and so before any fold; the hashes come in batches of
+  500 heights;
+- no height above the best block is read (the top of `Rest.Range`);
+- each batch asks the best height too, and holds only while the RPC
+  names the best block there: a chain that holds that block at that
+  height holds its ancestors below it. A batch that does not is a node
+  that moved, and the next step reads its best block again.
+
+A block of another hash, or a REST chain that ends or turns below the
+best block, is a disagreement. It is read again at once, from a new
+best block: the race of a tip that moves gives another best block, and
+agrees. The same disagreement under the same best block twice in a row
+is a stage of the follower: `/health` warns of it, the log says it once,
+the index stays where it is and answers as it stands, and asks again
+every minute. The first sync is a step like the others: under such a
+REST, it stops at the first block of another hash. Rejected: a check of
+REST's hash at the best height alone, before the undo. A REST that names
+the best block right and another branch below it passes it, and its
+blocks would be connected, and folded, before the end of the reading.
+
+The index does not check the proof of work of a header: a block must
+have the hash that the node names, and the node checked it. The work of
+the index's blocks is the sum of the work that their headers claim
+(`headerWork` of their bits, in the tip layer), and the node's comes
+from its RPC (`chainwork` of `getblockchaininfo`); `isBehind` compares
+the two. Since each block that the index connects is one that the RPC
+names, both count the work of one chain.
 
 **The mempool.** The mempool layer holds every transaction of the
 node's mempool whose spent outputs are found, not only the wallet's: an
@@ -7273,7 +7326,11 @@ from the wallet of the last merge that committed, which it gives the
 readers; the next fold runs that merge again. An exception of such a
 step stops the index, as a failure that lasts: after a commit, it says
 that the files do not read back, and no wallet in memory matches them.
-The next start opens what was committed.
+The next start opens what was committed. On every way out of the
+follower, a failure too, the indexer turns the node's network on again
+if it had turned it off, and closes its connections (`finallyEach` of
+`Exceptions`): a node of the user's would stay offline otherwise. A
+failure of these closes does not hide the one that ended the follower.
 
 **What the routes read.** A question takes from the follower's state its
 wallet and its mempool layer. A pending entry is in no answer, since the

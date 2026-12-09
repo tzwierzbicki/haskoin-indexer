@@ -66,8 +66,9 @@
 -- settings, or another node may take its place on the same port. The
 -- follower takes the node's uptime (@uptime@) with its chain at each
 -- look. The uptime of a node that runs grows as the clock does: when it
--- grew otherwise between two looks, less after a restart, more on a node
--- that ran before, the follower takes the node for restarted
+-- grew otherwise between two looks, by more than the node's whole seconds
+-- and the time of the answers explain, less after a restart, more on a
+-- node that ran before, the follower takes the node for restarted
 -- ('restarted'). It then checks the node again as a start does: its
 -- chain ("Haskoin.Indexer.Wallet.Node.Network") and its kind
 -- ("Haskoin.Indexer.Wallet.Node.Kind"). A node that the start would
@@ -218,6 +219,11 @@ data Stage
     -- node to download them again, started with @-reindex@ by the user,
     -- and prunes nothing.
     BlocksGone !Int
+  | -- | The node's REST and its RPC name different chains under the same
+    -- best block, twice in a row: the sentence
+    -- ("Haskoin.Indexer.Wallet.Follow.Statement"). The index stays where
+    -- it is, answers as it stands, and asks again after a pause.
+    NodeDisagrees !String
   | -- | The follower ended for good, for this reason: the answers stay
     -- those of its last state.
     Ended !String
@@ -238,6 +244,7 @@ describeStage = \case
   Following -> "The wallet index follows the node."
   NodeBehind node folded -> "The node is behind the index (its height " <> show node <> ", the index's " <> show folded <> "). The index waits for it."
   BlocksGone lowest -> "The node has deleted its blocks below height " <> show lowest <> ", and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it."
+  NodeDisagrees why -> "The node's REST and its RPC disagree. " <> why <> " The index stays where it is, and asks the node again after a pause."
   Ended why -> "The wallet index stopped. " <> why
 
 -- | The line of the program that says how far the wallet index has read
@@ -253,11 +260,13 @@ readingLine newest node
 caughtUpLine :: Int -> String
 caughtUpLine newest = "The wallet index has the node's chain: blocks 0 to " <> show newest <> ". It follows the node."
 
--- | The node's uptime at a look: its seconds since it started, and the
--- second of the look on the monotonic clock of the indexer.
+-- | The node's uptime at a look: its whole seconds since it started,
+-- and when the indexer asked and when the answer came, on its monotonic
+-- clock. The node counted its seconds at a moment between the two.
 data Uptime = Uptime
   { seconds :: !Double,
-    at :: !Double
+    asked :: !Double,
+    answered :: !Double
   }
   deriving (Eq, Show)
 
@@ -268,15 +277,27 @@ uptimeOf = \case
   _ -> Left "the answer to uptime is not a number"
 
 -- | Whether the node restarted between two looks, or another node took
--- its place: its uptime grew more or less than the time between them,
--- by more than 5 seconds. The node counts whole seconds, so 1 second
--- apart is rounding; the rest leaves room for a slow answer, or a pause
--- of the indexer between the answer and its clock. A smaller margin
--- would take a slow answer for a restart, and run the start again; this
--- one misses only the restart of a node that had run less than 5
--- seconds at the earlier look. See the head of the module.
+-- its place: its start moved on the indexer's clock by more than one
+-- node of the same start can explain. The node counts whole seconds
+-- from a start that stays where it is, so its uptime grows as the clock
+-- between the moments it counted them, within less than a second; each
+-- of those moments lies between the ask and the answer of its look.
+-- The start moves, by the asks, less than 1 second plus the time that
+-- the earlier answer took, forward, and plus the time that the later one
+-- took, backward. A move of that or more is another start. A node
+-- replaced 3 seconds after the old one started, plus the time of the two
+-- answers, always shows; one replaced 2 seconds after shows but for a
+-- chance about the time of the answers in a second. A slow answer, whose
+-- time counts, is no restart. The rule of a fixed margin that this one
+-- replaces, 5 seconds, missed a node replaced up to 6 seconds after the
+-- old one started. A failure to reach the node between the looks changes
+-- nothing: the same node, back, has the same start. See the head of the
+-- module.
 restarted :: Uptime -> Uptime -> Bool
-restarted before now = abs ((now.seconds - before.seconds) - (now.at - before.at)) > 5
+restarted before now = moved >= 1 + took before || moved <= -(1 + took now)
+  where
+    moved = (now.asked - before.asked) - (now.seconds - before.seconds)
+    took uptime = uptime.answered - uptime.asked
 
 -- | The line of the log when the follower takes the node for restarted.
 -- A proposal.

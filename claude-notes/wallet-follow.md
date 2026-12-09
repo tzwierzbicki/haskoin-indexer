@@ -83,6 +83,9 @@ follower of wallet mode".
   sync: the first wake can come before the whole read, and on a quiet
   chain no wake comes after it. Run it from the keeper's `replaceMempool`
   and `mendMempool` too, as `Follow.endNewSync` runs (`keeperOf`).
+- `Follow.Chain` connects a REST block only when the RPC's `getblockhash`
+  names it (`Follow.Statement`): a trial that serves REST from another
+  source than the node's RPC ends in the stage `NodeDisagrees`.
 - The follower takes the node's kind from the node at each start and
   restart (`Course.nodeAtStart`): a node of the user's changed to `prune=1`
   between two starts is pruned with no question, with the line of

@@ -1869,6 +1869,7 @@ standard output, beside those of its node:
 | `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block |
 | `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node has fewer blocks than the index, as after a reindex. The second height is that of the newest block of the index |
 | `The node has deleted its blocks below height HEIGHT, and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it.` | A new first sync, on a node of `--node` with `prune=1` |
+| `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |
 
 Wallet mode ends with the exit code 1 after a line on its standard
 error that says why it does not start, and what to do. Among them:
@@ -1901,7 +1902,8 @@ block`. It writes these lines too:
 | Line | When |
 |---|---|
 | `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node has fewer blocks than the index, as after an `invalidateblock` or a reindex; the routes answer from the index, without the mempool, and leave out a transaction of the node's mempool asked by its id, as one that they do not know. `hw sync` then shows the confirmed balance, and a pending transaction that spends an unconfirmed one as in conflict, until the node is level again. The second height is that of the newest block of the index |
-| `The wallet index follows the node.` | The node is level with the index again |
+| `The wallet index follows the node.` | The node is level with the index again, or its REST and RPC agree again |
+| `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |
 | `The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start.` | The node's uptime grew otherwise than the time since the last look; also after the computer slept. A node that a start refuses then stops wallet mode, with the line of the start |
 | `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |
 | `The wallet index stopped. The node's chain parts from the index's above height HEIGHT, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync-in-place.` | The node reorganised its chain deeper than the index can undo: "A new first sync" |

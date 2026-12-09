@@ -50,7 +50,8 @@
 --
 -- A second thread only listens: it reads the channel as fast as the node
 -- writes, into a queue, so that the node drops nothing while the loop
--- follows a block, and it connects again when the connection ends. A
+-- follows a block, and it connects again when the connection ends. It
+-- says at once that the connection ended, in the stage and the log. A
 -- third asks the node every 10 s, and every second until the node first
 -- gives its version, for its peers and its best header, for
 -- @\/health@, and for its version, which the log warns of when it changes
@@ -622,7 +623,7 @@ withNodeTiming logLine node keeper action = do
     HintsWay -> do
       hinted <- newHinted logLine node keeper queue
       pure (wakeHinted hinted, hinted.retry)
-  withAsync (listen node queue) $ \_ ->
+  withAsync (listen logLine node queue) $ \_ ->
     race (watchFacts logLine node node.version Nothing) $
       action Timing {wake = fst wakes, pause = writeIORef (snd wakes) True >> seconds retrySeconds}
 
@@ -1258,9 +1259,14 @@ compareWith inChain txids mempool =
 
 -- | Listens to the notifications of the node that its way follows, into
 -- a queue, and connects again 'followSeconds' after the connection ends:
--- see the head of the module.
-listen :: Node -> TQueue Heard -> IO Void
-listen node queue = forever $ do
+-- see the head of the module. It sets the stage of a connection that
+-- ended at once, given a log, and so writes its line then: the loop reads
+-- the queue only at its next wake, which may come after a pause of the
+-- follower, and the lines of what the follower did meanwhile would come
+-- first. The loop finds the stage set when it reads the end, and writes
+-- nothing again.
+listen :: (String -> IO ()) -> Node -> TQueue Heard -> IO Void
+listen logLine node queue = forever $ do
   zmqNotifications node.rpc >>= \case
     Left failure -> unlinked (failedStage node failure)
     Right published -> case addressOf published of
@@ -1280,7 +1286,7 @@ listen node queue = forever $ do
       HintsWay -> (hintTopics, first NoHints . hintsAddress)
     tell = atomically . writeTQueue queue
     heard message = when (message.topic `elem` topics) (tell (Message message))
-    unlinked stage = tell (Unlinked stage) >> seconds followSeconds
+    unlinked stage = setNodeStage logLine node stage >> tell (Unlinked stage) >> seconds followSeconds
     seconds' :: Double -> IO ()
     seconds' count = threadDelay (round (count * 1000000))
     reasonOf e = case fromException e of

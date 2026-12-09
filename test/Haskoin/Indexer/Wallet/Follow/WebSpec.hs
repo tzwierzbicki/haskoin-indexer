@@ -65,6 +65,9 @@ spec = do
       withState (\state -> (webPublishedOf state {stage = Syncing, nodeHeight = Just 9}).firstSync) `shouldReturn` Just FirstSync {height = 2, nodeHeight = 9}
     it "warns while the node is behind the index, with the sentence of the follower without its last period" $
       withState (\state -> (webPublishedOf state {stage = NodeBehind 5 7}).warnings) `shouldReturn` ["The node is behind the index (its height 5, the index's 7). The index waits for it"]
+    it "warns while the node's REST and RPC disagree, with the sentence of the follower without its last period" $
+      withState (\state -> (webPublishedOf state {stage = NodeDisagrees "Its REST: The node has no block at height 7 yet."}).warnings)
+        `shouldReturn` ["The node's REST and its RPC disagree. Its REST: The node has no block at height 7 yet. The index stays where it is, and asks the node again after a pause"]
     it "warns once the follower ended, with its reason" $
       withState (\state -> (webPublishedOf state {stage = Ended "A failure that lasts."}).warnings) `shouldReturn` ["The wallet index stopped. A failure that lasts"]
     it "warns while a new first sync carries the ids of the index before it, with the height that the sync has read and the one that it must read" $

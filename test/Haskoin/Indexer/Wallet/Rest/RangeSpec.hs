@@ -62,6 +62,14 @@ spec = do
       (heights, end) <- readHeights rest (constantly (staleView rest)) 1 (positionAt 208 "06b8cf5a791e175dcf6be22b644cd90289ccba9cac99a2d1cabbb3e617a33da0")
       (heights, end) `shouldBe` ([], (positionAt 208 "06b8cf5a791e175dcf6be22b644cd90289ccba9cac99a2d1cabbb3e617a33da0", Reorganised))
 
+  describe "readRange up to a top" $ do
+    it "gives the blocks up to the top, asks no height above it, and stops after it, with the hash of the block at the top" $ do
+      rest <- loadRestChain bitcoinRegtest
+      asked <- newIORef []
+      (given, end) <- readWith (\path -> modifyIORef' asked (path :) >> pure (nodeAnswer rest (mainView rest) path)) rest 4 (positionAt 236 "35ef8cb3dec35a16f262605e8e0cfc41361190e688e92393bfee897a508ebbc7") 238
+      above <- filter (`elem` ["/rest/blockhashbyheight/239.bin", "/rest/blockhashbyheight/240.bin"]) <$> readIORef asked
+      (map fst given, end, above) `shouldBe` ([236, 237, 238], (positionAt 239 "6295a55cc615e472ba40ee0d5cbaa122139414873c944e35b4f0059fc6f6c5ed", AtBest), [])
+
   describe "readRange when the chain changes" $ do
     it "stops at the first block that does not follow the block given before it, when the node's chain no longer holds that block" $ do
       -- Block 205 of the main chain is given, then the node changes to the
@@ -167,22 +175,23 @@ readHeights rest view = readHeightsWith rest view (const (pure ()))
 readHeightsWith :: RestChain -> IO View -> (BS.ByteString -> IO ()) -> Int -> Position -> IO ([BlockHeight], (Position, End))
 readHeightsWith rest view afterAnswer count start =
   fmap (\(blocks, end) -> (map fst blocks, end)) $
-    readWith (\path -> do now <- view; let answer = nodeAnswer rest now path in answer <$ afterAnswer path) rest count start
+    readWith (\path -> do now <- view; let answer = nodeAnswer rest now path in answer <$ afterAnswer path) rest count start maxBound
 
 -- | 'readHeights' from a node that changes its answer to each path.
 readHeightsAnswering :: RestChain -> IO View -> (BS.ByteString -> Answer -> Answer) -> Int -> Position -> IO ([BlockHeight], (Position, End))
 readHeightsAnswering rest view change count start =
   fmap (\(blocks, end) -> (map fst blocks, end)) $
-    readWith (\path -> change path . (\now -> nodeAnswer rest now path) <$> view) rest count start
+    readWith (\path -> change path . (\now -> nodeAnswer rest now path) <$> view) rest count start maxBound
 
--- | Reads from a position with so many connections to a server, and keeps
--- the facts of each block that it gives.
-readWith :: (BS.ByteString -> IO Answer) -> RestChain -> Int -> Position -> IO ([(BlockHeight, Facts)], (Position, End))
-readWith answers rest count start =
+-- | Reads from a position up to a top height ('maxBound' for none) with
+-- so many connections to a server, and keeps the facts of each block that
+-- it gives.
+readWith :: (BS.ByteString -> IO Answer) -> RestChain -> Int -> Position -> BlockHeight -> IO ([(BlockHeight, Facts)], (Position, End))
+readWith answers rest count start top =
   withServer answers $ \server ->
     bracket (replicateM count (newConnection defaultSettings "127.0.0.1" server.port)) (mapM_ closeConnection) $ \connections -> do
       given <- newIORef []
-      end <- readRange connections (addressKinds rest.fixture.network) start (\height block -> modifyIORef' given ((height, restFacts block) :))
+      end <- readRange connections (addressKinds rest.fixture.network) start top (\height block -> modifyIORef' given ((height, restFacts block) :))
       (,end) . reverse <$> readIORef given
 
 -- | Reads the whole chain of a fixture with so many connections, and
@@ -191,7 +200,7 @@ sameAsTheWholeIndex :: Fixture -> Int -> Expectation
 sameAsTheWholeIndex fixture count = do
   rest <- loadRestChain fixture
   asked <- take (length rest.chain) <$> loadAskedFrom fixture
-  (given, _) <- readWith (\path -> pure (nodeAnswer rest (mainView rest) path)) rest count firstPosition
+  (given, _) <- readWith (\path -> pure (nodeAnswer rest (mainView rest) path)) rest count firstPosition maxBound
   given `shouldBe` zip [0 ..] (map (wholeFacts fixture . snd) asked)
 
 -- | What wallet mode needs of a block, in the records of the whole index.

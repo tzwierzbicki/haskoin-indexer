@@ -27,7 +27,10 @@
 --
 -- 'readRange' reads with several connections at once, each in a thread of
 -- its own, each taking the next height, and gives the blocks to an action
--- in the order of the heights. A thread takes a height only within a
+-- in the order of the heights, up to a top that the caller gives: the
+-- best block that the node's RPC names
+-- ("Haskoin.Indexer.Wallet.Follow.Statement"). No thread takes a height
+-- above it, and the reading ends there ('AtBest'). A thread takes a height only within a
 -- window as wide as the count of connections above the block that the
 -- action takes next. So at most that many blocks wait in memory, besides
 -- the one that the action has: the memory is bounded by the count of
@@ -123,7 +126,9 @@ firstPosition = Position {height = 0, previous = either error id (decode (BS.rep
 
 -- | Why a reading stopped at its position.
 data End
-  = -- | the node has no block at this height: the end of its chain, for
+  = -- | the reading reached the top that the caller gave
+    AtBest
+  | -- | the node has no block at this height: the end of its chain, for
     -- now
     AtTip
   | -- | The node deleted the block or its spent outputs: the height is
@@ -146,6 +151,7 @@ data End
 -- | A sentence that says why a reading stopped at a position.
 describeEnd :: Position -> End -> String
 describeEnd position = \case
+  AtBest -> "The reading reached height " <> show (position.height - 1) <> ", the best block that the node's RPC names."
   AtTip -> "The node has no block at height " <> show position.height <> " yet."
   Pruned words' -> "The node deleted the block at height " <> show position.height <> ": " <> T.unpack words' <> "."
   Missing words' -> "The node does not have the block at height " <> show position.height <> ": " <> T.unpack words' <> "."
@@ -182,16 +188,17 @@ readBlock connection kinds hash = runExceptT $ do
 
 -- | Reads the blocks of the node's chain from a position on, in order,
 -- with these connections at once, and gives each to an action with its
--- height, until a height that it cannot read: that position and why.
+-- height, up to a top height, or until a height that it cannot read: that
+-- position and why.
 --
 -- The action runs in the thread of the caller. An exception of it, or of
 -- the caller, stops the reading and the requests that run.
-readRange :: [Connection] -> AddressKinds -> Position -> (BlockHeight -> CheckedBlock -> IO ()) -> IO (Position, End)
-readRange [] _ start _ = pure (start, Stopped (Failed (Unreachable "no connection to read with")))
-readRange connections@(asker : _) kinds start deliver = go start Nothing
+readRange :: [Connection] -> AddressKinds -> Position -> BlockHeight -> (BlockHeight -> CheckedBlock -> IO ()) -> IO (Position, End)
+readRange [] _ start _ _ = pure (start, Stopped (Failed (Unreachable "no connection to read with")))
+readRange connections@(asker : _) kinds start top deliver = go start Nothing
   where
     go position again = do
-      (at, stop) <- inOrder connections kinds position deliver
+      (at, stop) <- inOrder connections kinds position top deliver
       case stop of
         -- The node may have moved between two requests: once more
         Unlinked named
@@ -241,8 +248,8 @@ data Stop
 
 -- | One pass of 'readRange': the blocks in order from a position, read by a
 -- thread for each connection within the window, until one cannot be given.
-inOrder :: [Connection] -> AddressKinds -> Position -> (BlockHeight -> CheckedBlock -> IO ()) -> IO (Position, Stop)
-inOrder connections kinds start deliver = do
+inOrder :: [Connection] -> AddressKinds -> Position -> BlockHeight -> (BlockHeight -> CheckedBlock -> IO ()) -> IO (Position, Stop)
+inOrder connections kinds start top deliver = do
   next <- newTVarIO start.height
   given <- newTVarIO start.height
   -- No thread takes a height at or above one whose reading failed
@@ -254,8 +261,9 @@ inOrder connections kinds start deliver = do
           height <- readTVar next
           bound <- readTVar limit
           lowest <- readTVar given
-          check (height >= bound || height < lowest + window)
-          if height >= bound then pure Nothing else Just height <$ writeTVar next (height + 1)
+          let stops = height >= bound || height > top
+          check (stops || height < lowest + window)
+          if stops then pure Nothing else Just height <$ writeTVar next (height + 1)
         case taken of
           Nothing -> pure ()
           Just height -> do
@@ -264,7 +272,10 @@ inOrder connections kinds start deliver = do
               modifyTVar' done (Map.insert height result)
               either (const (modifyTVar' limit (min height))) (const (pure ())) result
             reader connection
-      giver position = do
+      giver position
+        | position.height > top = pure (position, Ended AtBest)
+        | otherwise = giving position
+      giving position = do
         result <- atomically $ do
           found <- Map.lookup position.height <$> readTVar done
           maybe retry (\one -> one <$ modifyTVar' done (Map.delete position.height)) found

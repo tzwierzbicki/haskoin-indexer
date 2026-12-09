@@ -80,23 +80,41 @@ spec = do
       -- the fork at 1041 is above the folded height 1040
       undoable 1041 1040 [] `shouldBe` True
   describe "restarted" $ do
+    -- An answer takes 0.01 s but where said otherwise. In the cases of a
+    -- replaced node, the node's clock is the indexer's, and each uptime
+    -- is the node's whole seconds then less those of its start.
     it "is false for a node whose uptime grew as the time between two looks" $
       -- 1030 - 1000 = 30 s of uptime, 80 - 50 = 30 s between the looks
-      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 1030, at = 80} `shouldBe` False
-    it "is false for an uptime 5 s short, which rounding and a slow answer explain" $
-      -- 1025 - 1000 = 25 s of uptime, 30 s between the looks
-      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 1025, at = 80} `shouldBe` False
-    it "is true for an uptime 6 s short" $
-      -- 1024 - 1000 = 24 s of uptime, 30 s between the looks
-      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 1024, at = 80} `shouldBe` True
-    it "is true for a node whose uptime fell" $
-      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 3, at = 80} `shouldBe` True
-    it "is true for a node whose uptime grew less than the time between two looks" $
-      -- 20 - 3 = 17 s of uptime, 30 s between the looks
-      restarted Uptime {seconds = 3, at = 50} Uptime {seconds = 20, at = 80} `shouldBe` True
+      restarted (Uptime 1000 50 50.01) (Uptime 1030 80 80.01) `shouldBe` False
+    it "is false for an uptime almost 1 s short, which the node's whole seconds explain" $
+      -- 80 - 50 = 30 s of uptime, 80.99 - 50 = 30.99 s between the asks
+      restarted (Uptime 50 50 50.01) (Uptime 80 80.99 81) `shouldBe` False
+    it "is false for a node that never stopped and answered 8 s late" $
+      -- 1030 - 1000 = 30 s of uptime, counted when asked: 80 - 50 = 30 s
+      -- between the asks; the answer came at 88
+      restarted (Uptime 1000 50 50.01) (Uptime 1030 80 88) `shouldBe` False
+    it "is true for a node replaced 2 s after the old one started" $
+      -- the old one started at 100: 0 s at 100.5; the new one at 102:
+      -- 130 - 102 = 28 s at 130.2. 29.7 s between the asks, 28 s of uptime
+      restarted (Uptime 0 100.5 100.51) (Uptime 28 130.2 130.21) `shouldBe` True
+    it "is true for a node replaced 6 s after the old one started" $
+      -- the old one started at 100: 0 s at 100.5; the new one at 106:
+      -- 130 - 106 = 24 s at 130.2
+      restarted (Uptime 0 100.5 100.51) (Uptime 24 130.2 130.21) `shouldBe` True
+    it "is true for a node replaced 60 s after the old one started" $
+      -- the old one started at 100: 0 s at 100.5; the new one at 160:
+      -- 190 - 160 = 30 s at 190.2
+      restarted (Uptime 0 100.5 100.51) (Uptime 30 190.2 190.21) `shouldBe` True
+    it "is false for the same node back after the indexer could not reach it" $
+      -- looks that failed between 50 and 140: 1090 - 1000 = 90 s of
+      -- uptime, 140 - 50 = 90 s between the asks
+      restarted (Uptime 1000 50 50.01) (Uptime 1090 140 140.01) `shouldBe` False
+    it "is true for a node with a short uptime after the indexer could not reach it" $
+      -- looks that failed between 50 and 140: 20 s of uptime at 140
+      restarted (Uptime 1000 50 50.01) (Uptime 20 140 140.01) `shouldBe` True
     it "is true for another node that ran before, whose uptime grew more than the time between two looks" $
       -- 9000 - 1000 = 8000 s of uptime, 30 s between the looks
-      restarted Uptime {seconds = 1000, at = 50} Uptime {seconds = 9000, at = 80} `shouldBe` True
+      restarted (Uptime 1000 50 50.01) (Uptime 9000 80 80.01) `shouldBe` True
   describe "nodeAtStart, at a start and after a restart of the node" $ do
     it "follows a node of the network that prunes by hand, and prunes it" $
       atStart btcRegTest regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":2001,\"automatic_pruning\":false}"

@@ -478,10 +478,12 @@ tellCourse logs readers = reading Nothing
 
 -- | Whether two stages are the same for the log, whatever the heights of
 -- a node behind: a node that downloads its blocks again climbs one at a
--- time, and its line says so once.
+-- time, and its line says so once. A disagreement of the node's REST and
+-- RPC is said once too, whatever its blocks.
 sameStage :: Stage -> Stage -> Bool
 sameStage a b = case (a, b) of
   (NodeBehind _ _, NodeBehind _ _) -> True
+  (NodeDisagrees _, NodeDisagrees _) -> True
   _ -> a == b
 
 -- | The accounts, by their type and their origin, as the question names

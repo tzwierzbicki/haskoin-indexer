@@ -21,13 +21,18 @@
 -- again: Linux releases the descriptor even when its close fails, and a
 -- second close could close a file that another thread opened under the
 -- same number meanwhile.
+--
+-- The closes after an action run also when the action fails, as in a
+-- @finally@; but a close that fails then must not hide the action's
+-- failure, which says what went wrong: 'finallyEach'.
 module Haskoin.Indexer.Exceptions
   ( trySync,
     closeEach,
+    finallyEach,
   )
 where
 
-import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, fromException, mask, throwIO, try)
 
 -- | An action, or the exception that it threw, unless the exception came
 -- from another thread: a stop is not caught.
@@ -45,3 +50,14 @@ closeEach closes =
   mapM trySync closes >>= \outcomes -> case [failure | Left failure <- outcomes] of
     first : _ -> throwIO first
     [] -> pure ()
+
+-- | Runs an action, then each close of a list ('closeEach'), also when the
+-- action threw, a stop included. The action's failure is thrown after the
+-- closes, whatever they did; the failure of a close only after an action
+-- that did not fail.
+finallyEach :: IO a -> [IO ()] -> IO a
+finallyEach action closes =
+  mask $ \restore ->
+    try (restore action) >>= \case
+      Left (failure :: SomeException) -> trySync (closeEach closes) >> throwIO failure
+      Right value -> value <$ closeEach closes
