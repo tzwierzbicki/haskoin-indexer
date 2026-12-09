@@ -13,6 +13,7 @@
 -- > wallet-index block WATCHED FOLDER
 -- > wallet-index block-one WATCHED FOLDER
 -- > wallet-index fold RECORDS CHANGED FOLDER
+-- > wallet-index tip NETWORK BYTES OUTPUTS SIGNATURE BLOCKS FOLDER
 --
 -- @window@ builds the window of CHAINS chains of 100,001 keys each: the
 -- bytes of its arrays, the live bytes of the heap that it holds, and the
@@ -43,6 +44,19 @@
 -- @fold@ folds 144 blocks into a store that holds RECORDS transactions
 -- of 1,000 watched addresses already, CHANGED of the 144 blocks paying a
 -- watched address: the time of the fold and the bytes it writes.
+--
+-- @tip@ connects BLOCKS blocks of about BYTES bytes each to a wallet of 2
+-- chains of 100,000 keys, on NETWORK (@btc@ or @bch@), with the tip layer
+-- of the program (100 blocks kept, folds of 144), which keeps them all
+-- when BLOCKS is 243 or less. Each transaction spends one coin, with an
+-- input script of SIGNATURE bytes, and pays OUTPUTS addresses, each its
+-- own, that no chain watches; the transactions are the same in every
+-- block, but the coinbase. Then a use of index 999 makes 1,000 keys
+-- enter the window, which are looked for in every block of the layer.
+-- It prints the bytes of the key sets of the layer, the live bytes of the
+-- heap, the resident memory (anonymous, of files, and the largest), the
+-- time of a connection, and the time of the growth: what the tip layer
+-- costs in blocks at the limits of a network.
 module Main (main) where
 
 import Control.Exception (evaluate)
@@ -70,8 +84,9 @@ import Haskoin.Indexer.Wallet.Store (storeFolder, storeHeight, storeWalletIds)
 import Haskoin.Indexer.Wallet.Store.Small (appendKeys)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.Window
-import Haskoin.Network.Constants (btc)
-import Haskoin.Transaction.Common (OutPoint (..), TxOut (..), txHash)
+import Haskoin.Network.Constants (bch, btc)
+import Haskoin.Network.Data (Network)
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 import Measure (line, seconds, statusBytes, timed)
 import Data.Serialize (encode)
 import System.Directory (getDirectoryContents)
@@ -92,7 +107,14 @@ main =
     ["block", watched, folder] | Just n <- readMaybe watched -> blockCost True n folder
     ["block-one", watched, folder] | Just n <- readMaybe watched -> blockCost False n folder
     ["fold", records, changed, folder] | Just r <- readMaybe records, Just c <- readMaybe changed -> foldCost r c folder
-    _ -> die "wallet-index window CHAINS FOLDER | derive CORES | lookup CHAINS | match COUNT | block WATCHED FOLDER | block-one WATCHED FOLDER | fold RECORDS CHANGED FOLDER"
+    ["tip", network, bytes, outputs, signature, blocks, folder]
+      | Just net <- lookup network [("btc", btc), ("bch", bch)],
+        Just b <- readMaybe bytes,
+        Just o <- readMaybe outputs,
+        Just s <- readMaybe signature,
+        Just n <- readMaybe blocks ->
+          tipCost net b o s n folder
+    _ -> die "wallet-index window CHAINS FOLDER | derive CORES | lookup CHAINS | match COUNT | block WATCHED FOLDER | block-one WATCHED FOLDER | fold RECORDS CHANGED FOLDER | tip NETWORK BYTES OUTPUTS SIGNATURE BLOCKS FOLDER"
 
 -- | The script of a chain and an index with no key of an account behind
 -- it: a pay to public key hash of the first 20 bytes of a SHA-256.
@@ -275,3 +297,55 @@ foldCost records changed folder = do
       case [value | ["wchar:", value] <- map words (lines content)] of
         value : _ | Just bytes <- readMaybe value -> pure (bytes :: Int)
         _ -> die "/proc/self/io has no wchar"
+
+-- | The mode @tip@: see the head of the module.
+tipCost :: Network -> Int -> Int -> Int -> Int -> FilePath -> IO ()
+tipCost network bytes outputs signature blocks folder = do
+  let kinds = addressKinds network
+      settings = walletSettings kinds
+      chains = [namedChain kinds "receiving" "w", namedChain kinds "change" "v"]
+      -- A transaction: its version and lock time, its input (outpoint,
+      -- script and sequence), the counts, and its outputs of 34 bytes
+      size = 8 + 40 + signature + 1 + 34 * outputs + 4
+      count = max 1 ((bytes - 200) `div` size)
+      coin t = OutPoint {hash = txHash (coinbaseOf t 7 "x" 5000000000), index = 0}
+      spendable = Map.fromList [(coin t, TxOut {value = 5000000000, script = scriptOf ("x" <> show t)}) | t <- [0 .. count - 1]]
+      body =
+        [ Tx
+            { version = 2,
+              inputs = [TxIn {outpoint = coin t, script = BS.replicate signature 0x51, sequence = maxBound}],
+              outputs = [TxOut {value = 1000, script = scriptOf ("p" <> show t <> "." <> show o)} | o <- [0 .. outputs - 1]],
+              witness = [],
+              locktime = 0
+            }
+        | t <- [0 .. count - 1]
+        ]
+      noReread _ = pure (Left "no read again")
+      connect (prev, wallet, time) height = do
+        made <- evaluate (madeBlock kinds spendable prev (fromIntegral height) (coinbaseOf height 0 "x" 5000000000 : body))
+        checked <- evaluate made.checked
+        when (height == 0) $ do
+          line "block bytes" (BS.length checked.bytes)
+          line "outputs of a block" (VS.length checked.outputs)
+          line "spent outputs of a block" (VS.length checked.inputs)
+        (connected, spent) <- timed (connectBlock quietHooks noReread wallet checked >>= either die pure)
+        pure (made.hash, connected, time + spent)
+  _ <- evaluate (Map.size spendable + sum [length tx.outputs | tx <- body])
+  made <- liveBytes
+  line "live heap bytes with the transactions made" made
+  wallet <- openWallet settings defaultWidth folder chains quietHooks >>= either die pure
+  (_, full, connectTime) <- foldM connect (genesisPrev, wallet, 0) [0 .. blocks - 1]
+  let tip = walletTip full
+  line "blocks in the tip layer" (length tip)
+  line "bytes of the key sets of the tip layer" (sum [BS.length block.outputKeys + BS.length block.spentKeys | block <- tip])
+  live <- liveBytes
+  line "live heap bytes" live
+  forM_ [("resident anonymous bytes", "RssAnon"), ("resident file bytes", "RssFile"), ("largest resident bytes", "VmHWM")] $ \(name, field) ->
+    statusBytes field >>= line name
+  tenths "milliseconds to connect a block" (connectTime / fromIntegral blocks * 1e3)
+  (grown, growTime) <- timed (useKeys quietHooks noReread full [keyOfName kinds "w999"] >>= either die pure)
+  line "keys that entered the window" (chainEnd (walletWindow grown) 0 - chainEnd (walletWindow full) 0)
+  tenths "milliseconds of the growth" (growTime * 1e3)
+  closeWallet grown
+  where
+    tenths name value = putStrLn (name <> ": " <> show (fromIntegral (round (value * 10) :: Int) / 10 :: Double))

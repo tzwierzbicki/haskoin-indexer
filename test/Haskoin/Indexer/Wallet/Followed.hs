@@ -9,9 +9,16 @@
 -- account: a chain of scripts given in a list stands for the public key
 -- of an account ('listedChain'). The addresses paid on the main chain are
 -- put in the order of their first payment, and dealt to two chains, as
--- receiving and change addresses, and to none: each watched address is
--- then in the window before its first payment, with a lookahead of 3,
--- and the wallet pays addresses that it does not watch.
+-- receiving and change addresses, and to none: the wallet pays addresses
+-- that it does not watch. With a lookahead of 3, each address of a chain
+-- is in the window before its first payment, but, in a chain of four
+-- addresses or more, the first one paid, which is moved to index 3
+-- ('lateOf'): it enters the window after the block that first paid it.
+-- That block is read again when the tip layer holds it; when it was
+-- folded, the address is unknown. A comparison with the whole index
+-- checks the addresses that the wallet answers ('answered'). The chains
+-- of Bitcoin Cash Node have two addresses each: no address of theirs
+-- enters late.
 --
 -- The wallet follows the node as it went ('historyOf'): the main chain,
 -- and each branch that the node connected then left, connected after the
@@ -27,8 +34,10 @@ module Haskoin.Indexer.Wallet.Followed
     -- * Its addresses
     paidInOrder,
     dealt,
+    lateOf,
     watchedOf,
     watched,
+    answered,
 
     -- * The node's history
     historyOf,
@@ -41,6 +50,7 @@ module Haskoin.Indexer.Wallet.Followed
   )
 where
 
+import Control.Exception (bracket)
 import Control.Monad (foldM)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
@@ -56,19 +66,21 @@ import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock, checkBlock, describeBlockFailure)
 import Haskoin.Indexer.Wallet.WalletRun
-import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
+import Haskoin.Indexer.Wallet.Window (WindowSettings (..), isWatched)
 import Haskoin.Store.Data (StoreOutput (..), Transaction (..))
 import Haskoin.Store.Data qualified as Store (Transaction (..))
 
 -- | The wallet of a fixture after the whole history of its node, with the
--- whole index and the node's answers.
+-- whole index and the node's answers. Its files close after the action.
 withFollowed :: Fixture -> ((Regtest -> IO ()) -> IO ()) -> ((Regtest, RestChain, Wallet) -> IO ()) -> IO ()
 withFollowed fixture withIndex action = withIndex $ \regtest -> do
   rest <- loadRestChain fixture
-  withFolderOf [] $ \folder -> do
-    wallet <- openedWallet (settingsOf fixture 10 12) folder (chainsOf fixture rest) quietHooks
-    followed <- foldM (\w (step, _) -> stepWallet quietHooks (sourceOfRest rest) w step) wallet (historyOf rest)
-    action (regtest, rest, followed)
+  withFolderOf [] $ \folder ->
+    -- The steps share the store of the wallet opened: closing it closes
+    -- the files of every wallet after it
+    bracket (openedWallet (settingsOf fixture 10 12) folder (chainsOf fixture rest) quietHooks) closeWallet $ \wallet -> do
+      followed <- foldM (\w (step, _) -> stepWallet quietHooks (sourceOfRest rest) w step) wallet (historyOf rest)
+      action (regtest, rest, followed)
 
 -- | The settings of a wallet of a fixture: a lookahead of 3, a step of 3
 -- and a growth of 2; a journal of 288 blocks.
@@ -84,9 +96,23 @@ paidInOrder rest = sortOn (\address -> (minimum address.history, address.key)) (
 -- | The addresses paid on the main chain, in the order of their first
 -- payment, dealt in turn to the receiving chain, to the change chain and
 -- to no chain: the wallet then pays addresses that it does not watch,
--- and some transactions only spend from its transactions.
+-- and some transactions only spend from its transactions. Then the
+-- first of each chain moves later ('later').
 dealt :: RestChain -> Int -> [NodeAddress]
-dealt rest group = [address | (n, address) <- zip [0 :: Int ..] (paidInOrder rest), n `mod` 3 == group]
+dealt rest group = later [address | (n, address) <- zip [0 :: Int ..] (paidInOrder rest), n `mod` 3 == group]
+
+-- | Four items or more with the first moved to index 3: as the address
+-- of a chain paid first, it is paid past the window of a lookahead of 3,
+-- which reaches index 2 before any use.
+later :: [a] -> [a]
+later = \case
+  first : next | length next >= 3 -> take 3 next <> [first] <> drop 3 next
+  items -> items
+
+-- | The watched addresses that 'later' moved: each enters the window
+-- after the block that first paid it.
+lateOf :: RestChain -> [NodeAddress]
+lateOf rest = [address | group <- [0, 1], let chain = dealt rest group, length chain >= 4, address <- take 1 (drop 3 chain)]
 
 -- | The two chains of the wallet.
 chainsOf :: Fixture -> RestChain -> [ChainSetting]
@@ -98,9 +124,15 @@ chainsOf fixture rest = [listedChain "receiving" (scriptsOf 0), listedChain "cha
 watchedOf :: RestChain -> [NodeAddress]
 watchedOf rest = dealt rest 0 <> dealt rest 1
 
--- | The watched addresses of a fixture, as addresses.
-watched :: Fixture -> RestChain -> [Address]
-watched fixture rest = map (addressAs fixture.network) (watchedOf rest)
+-- | The addresses of the chains of a fixture that a wallet answers
+-- ('answered'), as addresses.
+watched :: Fixture -> RestChain -> Wallet -> [Address]
+watched fixture rest wallet = [addressAs fixture.network address | address <- watchedOf rest, answered wallet address]
+
+-- | Whether the window of a wallet watches an address, and it is not
+-- unknown: the addresses that the answers must give as the whole index.
+answered :: Wallet -> NodeAddress -> Bool
+answered wallet address = isWatched (walletWindow wallet) address.key && Map.notMember address.key (walletUnknown wallet)
 
 -- | The steps of the node, each with the height of the main chain that
 -- the wallet is at after it, when it is on the main chain.
@@ -145,7 +177,8 @@ withoutSpenders tx = tx {Store.outputs = [StoreOutput {value = o.value, script =
 -- fold, in a folder, after the first step of its node's history that
 -- leaves it on the main chain at a height where a condition on that
 -- height and the wallet holds, with that height; or after the whole
--- history, at the last block, when no step does.
+-- history, at the last block, when no step does. Closing the wallet
+-- closes the files of every wallet of its steps.
 followedWhere :: Fixture -> RestChain -> Int -> Int -> (Int -> Wallet -> Bool) -> FilePath -> IO (Int, Wallet)
 followedWhere fixture rest keep foldSize wanted folder = do
   wallet <- openedWallet (settingsOf fixture keep foldSize) folder (chainsOf fixture rest) quietHooks

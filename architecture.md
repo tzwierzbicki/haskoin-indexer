@@ -6418,7 +6418,9 @@ chain -1 99999 change
 
 A growth appends its keys to `window-N.dat` and has them on the drive
 before it writes `window`; keys past the end that `window` gives are
-cut at a start. When a key enters the window, the index checks it
+cut at a start. A start refuses a store that holds blocks when `window`
+is missing: a window derived again would not be checked against the
+seen set below. When a key enters the window, the index checks it
 against the seen set: a key that a folded block paid is _unknown_. Its
 history is in blocks that the store did not keep for it, so the answers
 refuse it alone, and it is not a use. The file `unknown` holds these
@@ -6454,8 +6456,8 @@ reason 1, written before the window, as every unknown key is.
 A block of the tip layer holds its line of `blocks.dat`, the kind of
 each transaction that the wallet keeps, their records, what it changes
 for each watched address (its _effects_), and its _key sets_: the keys
-of its outputs and of the outputs that it spends, sorted, 12 bytes
-each. A transaction is a _wallet transaction_ when an output, or an
+of its outputs and of the outputs that it spends, sorted, each key
+once, 12 bytes each. A transaction is a _wallet transaction_ when an output, or an
 output that an input spends, pays a watched address (its key and its
 whole script): the REST interface gives the spent outputs, so a spend
 is known by its script. It is a
@@ -6479,6 +6481,31 @@ before the earliest block of the first, and spent after it.
 The tip layer folds when it holds 244 blocks: the oldest 144 go to the
 store, and 100 stay, as in the whole index.
 
+**The key sets on the drive** (`Haskoin.Indexer.Wallet.Tip.KeySets`).
+A block of 32 MB of Bitcoin Cash pays up to a million keys: the key sets
+of 243 such blocks held 1.2 to 2.6 GB of memory ("Measured"), against
+some tens of megabytes for the rest of the index. They are read only
+when keys enter the window, a search of a few pages in each block, and
+by a fold, once, in order. So the sets of a block are written to a file
+of the folder, which is mapped into memory, read only, and whose name is
+deleted at once: they read as any bytes, the system keeps their pages
+in memory or drops them as it does for any file, and the room of the
+file on the drive goes when the collector unmaps the sets of a block
+that left the layer. The cost: a search reads back from the drive the
+pages that the system dropped: 338 ms instead of 94 in one measure of
+1,000 keys in 100 blocks of 32 MB ("Measured"). A full drive or a
+mapping that fails throws before the step that connects the block
+writes anything; an error of the drive on a mapped page ends the
+program (`SIGBUS`), and a start reads the tip layer again from the
+node. A stop leaves no file; a stop between the write and
+the deletion of the name leaves a file whose name ends with `.new`,
+which a start of the store deletes. Rejected: a file kept open for each
+block, read at a place (up to 244 descriptors, against a limit of 1,024
+on many systems); a filter in memory that may answer yes for a key that
+the block does not hold (still 243 MB at 1 byte a key); and no sets,
+with the whole layer read again from the node whenever keys enter, up
+to 7.8 GB on Bitcoin Cash.
+
 #### The wallet store
 
 The folder of a generation holds, besides the files of the window:
@@ -6493,7 +6520,7 @@ The folder of a generation holds, besides the files of the window:
 | `spenders-N.dat` | for each output of a wallet transaction that a folded block spends: the number of the transaction, the index of the output, the number of the spender and the index of its input, 4 bytes each, most significant first, sorted |
 | `addresses-N.dat` | the record of each watched key that a folded block paid, the format of the base address file of the whole index |
 | `journal-N.dat` | what the fold of each block that may be undone changed |
-| `recent-ids`, `left-ids` | ids of 32 bytes, sorted: those that the store does not hold yet, and those of blocks that left the chain |
+| `recent-ids`, `left-ids` | ids of 32 bytes, sorted: those that the store does not hold yet, and those of transactions that left the chain or the mempool, which the store does not hold |
 | `seen-*` | the seen set ("The seen set"), whose manifest is in `manifest` |
 
 `N` is the number of the commit that wrote the file. The files with a
@@ -6561,7 +6588,13 @@ their last reader is done. `blocks.dat` and `records.dat` only grow
 under the readers: an undo does not cut them, its manifest counts less,
 a start cuts the rest, and the next fold writes over it. That fold waits
 until no reader holds a wallet from before the undo: the publication
-after an undo returns only then. One variable holds what the answers
+after an undo returns only then. The wait is no longer than the longest
+question: a reader computes its whole answer, to the bytes that the
+client gets, before it lets go of the wallet, and the answer is sent
+after, so a client that reads slowly holds nothing. No limit of time is
+set, as the fold cannot go on while a reader reads the lines that it
+writes over; an undo of a folded block comes from a reorganisation
+deeper than the tip layer. One variable holds what the answers
 read at one moment, the wallet with the mempool and the state of the
 follower, and the readers' counts are those of the store. The head of
 `Haskoin.Indexer.Wallet.Index` gives the contract for the follower and
@@ -6611,11 +6644,21 @@ start must not take an unknown key for a whole one. So:
    layer is empty until the node gives its blocks again, which it never
    does for a block that left the chain meanwhile.
 2. A fold: its files, the run of the seen set, the manifest; the
-   follower publishes; then the folded ids leave `recent-ids`. A start
-   also drops from `recent-ids` the ids that the store holds.
+   follower publishes; then the folded ids leave `recent-ids` and
+   `left-ids`: the store answers them. A start also drops from both the
+   ids that the store holds. So `left-ids` keeps the transactions that
+   no block of the chain holds any more, and does not grow with each
+   reorganisation whose transactions come back in the new branch.
 3. The node prunes only up to the folded height, after the fold.
 4. A disconnect: `left-ids` first, then the block leaves, then its ids
    leave `recent-ids`.
+
+After a start, the ids of a block of the tip layer that left the chain
+while the indexer was stopped stay in `recent-ids`, in no record: the
+node never gives that block again. The follower gives them to
+`left-ids` once its tip layer has reached the node's chain and it holds
+the node's mempool; until then the wallet knows such an id as no
+transaction.
 
 A fold, an undo or a merge of the seen set is refused only before its
 commit, so that the follower may run it again from the wallet it holds.
@@ -6646,9 +6689,14 @@ differs in one way: its outputs have no spender, as the wallet does not
 follow them. And a stranger's script with the key of a watched address
 would differ, by design: the whole index names an address by its key,
 wallet mode by its whole script ("The whole script"), as haskoin-store
-does. Its fixtures watch every address from the first block, so
-no key enters the window after a block paid it: the spec of the cases
-has such chains, made by hand.
+does. The addresses of the fixtures go to the chains in the order of
+their first payment, so most enter the window before it; but in each
+chain of four addresses or more, which the fixture of Bitcoin Core has,
+the address paid first is placed past the window of that payment. It
+enters the window after the block that paid it, which is read again
+from the tip layer, or is unknown when the block was folded before; the
+comparisons check every address that the window watches and that is
+not unknown. The spec of the cases has more such chains, made by hand.
 
 #### Measured
 
@@ -6676,8 +6724,7 @@ build, at a load of 1.5 to 2.2, A B B A:
   transactions, 37 to 43 ms on an ext4 drive and 8.3 to 8.7 ms in a
   folder in memory: the files written with a flush to the drive (the
   window, which the uses grew, and the recent ids) take the rest. Its
-  key sets are 144 kB, so 243 such blocks in the tip layer hold 35 MB
-  of them (computed).
+  key sets are 144 kB, on the drive ("The key sets on the drive").
 - **The whole script.** Against the build before it, A B B A, at loads
   of 1.6 to 13. A miss costs what it did: 13.2 and 13.6 ns before, 13.5
   ns after, in a window of one chain (18 ns at a load of 9); 25.5 ns
@@ -6695,6 +6742,34 @@ build, at a load of 1.5 to 2.2, A B B A:
   wallet transactions in the store, 68 to 75 ms and 841 kB written, as
   the files of ids and of addresses are written whole. The cost of the
   seen set for blocks of the size of Bitcoin's is in "The seen set".
+- **The tip layer.** Blocks made by `wallet-index tip`, connected to a
+  wallet of two chains: each transaction spends one coin, with an input
+  script of 106 bytes, and pays addresses that no chain watches. The key
+  sets in memory, against the same on the drive ("The key sets on the
+  drive"), A B B A at a load of 1.4 to 1.7, with 4 threads of the
+  runtime. 100 blocks of 32 MB of Bitcoin Cash, of 899,101 outputs and
+  8,991 spent outputs each, whose key sets are 1.09 GB, on 2026-12-09,
+  pinned to the 8 performance cores: a live heap of 1,096 MB before,
+  6.8 MB after; 3.06 GB resident before, 1.23 GB after, which the
+  runtime keeps of its heap after it made and read the blocks; a
+  connection 62.9 and 65.0 ms before, 73.6 and 74.8 ms after, as it
+  writes the 10.9 MB of key sets of its block; 1,000 keys that enter the
+  window, looked for in each block, 90.8 and 93.5 ms before, 338.3 and
+  94.2 ms after. The run of 338.3 ms had 1,791 major page faults at its
+  end, the other none: other programs had filled the page cache, and the
+  system had dropped pages of the key sets, which the search read back
+  from the drive, about 0.14 ms a fault. Runs with 177 and 590 such
+  faults took 114.3 and 183.5 ms; the binary read from the drive costs
+  the search no time (5 major faults with the sets in memory). 243 such
+  blocks, once each: key sets of 2.65 GB; a live heap of 2.65 GB and
+  6.0 GB resident before, 6.9 MB and 1.23 GB after; with 2 outputs a
+  transaction, 282,000 a block, 1.23 GB of key
+  sets, 1.24 GB of live heap and 4.1 GB resident before, 6.9 MB and 1.31
+  GB after. 243 blocks of 1 MB of Bitcoin, of 8,809 outputs each, whose
+  key sets are 38.5 MB: a live heap of 45.4 MB before, 6.9 MB after;
+  143 and 144 MB resident before, 113 MB after; a connection 1.1 and 1.2
+  ms before, 1.4 ms after; the growth 93.4 and 94.3 ms before, 101.8 and
+  101.9 ms after.
 
 ### The answers of wallet mode
 

@@ -7,12 +7,12 @@ module Haskoin.Indexer.FollowSpec (spec) where
 import Control.Concurrent (yield)
 import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
-import Control.Exception (IOException, throwIO, try)
+import Control.Exception (throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (isPrefixOf, sort)
+import Data.List (sort)
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHash, BlockHeight, headerHash)
 import Haskoin.Indexer.Answers (TxList (..), bestBlock, transactions)
@@ -28,6 +28,7 @@ import Haskoin.Indexer.Layers (Layers (..), settledLayers, tipHoldsTx)
 import Haskoin.Indexer.Layers qualified as Layers (confirmed)
 import Haskoin.Indexer.Layers.Mempool (hasTx)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), doomed, doomedChild, fromChain, mempoolOf, spend)
+import Haskoin.Indexer.OpenedFiles (filesOpenIn)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
@@ -38,7 +39,7 @@ import Haskoin.Indexer.Settled.Txs (idsOf)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Transaction.Common (TxHash)
-import System.Directory (canonicalizePath, getSymbolicLinkTarget, listDirectory)
+import System.Directory (listDirectory)
 import System.FilePath (takeFileName, (</>))
 import System.IO (IOMode (ReadWriteMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 import System.Timeout (timeout)
@@ -453,14 +454,6 @@ joinRefused :: FollowFailure -> Bool
 joinRefused = \case
   JoinRefused _ -> True
   _ -> False
-
--- | The files of a folder that the program holds open.
-filesOpenIn :: FilePath -> IO [FilePath]
-filesOpenIn folder = do
-  inside <- canonicalizePath folder
-  descriptors <- listDirectory "/proc/self/fd"
-  targets <- mapM (try @IOException . getSymbolicLinkTarget . ("/proc/self/fd" </>)) descriptors
-  pure [target | Right target <- targets, (inside <> "/") `isPrefixOf` target]
 
 -- | The first builds that the specs compare a follower with, the
 -- answers of each, and the node's description of its blocks.

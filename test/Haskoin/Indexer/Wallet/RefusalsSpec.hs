@@ -24,6 +24,7 @@
 -- reaches what the mempool holds only through 'walletPool'.
 module Haskoin.Indexer.Wallet.RefusalsSpec (spec) where
 
+import Control.Exception (bracket)
 import Data.Aeson (Value (..), decode, object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -46,7 +47,7 @@ import Haskoin.Indexer.RegtestData (Fixture (..), bitcoinRegtest, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
 import Haskoin.Indexer.RestNode (loadRestChain)
 import Haskoin.Indexer.Wallet.Followed (checkedOf, followedWhere)
-import Haskoin.Indexer.Wallet.Index (Wallet, giveReaders, newReaders, newestHash, quietHooks)
+import Haskoin.Indexer.Wallet.Index (Wallet, closeWallet, giveReaders, newReaders, newestHash, quietHooks)
 import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, genesisPrev, keyOfName, madeChain, scriptOf, spending)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
@@ -252,9 +253,10 @@ withForced forced txs action = withFolderOf [] $ \folder -> do
   let kinds = addressKinds btcRegTest
       made = madeChain kinds Map.empty genesisPrev 0 0 txs
       blocks = Map.fromList [(one.hash, one.checked) | one <- made]
-  opened <- openedWallet (smallSettings kinds) folder [forcedChain kinds "w" forced] quietHooks
-  wallet <- stepsOf quietHooks (sourceOf blocks) opened [Connect one.checked | one <- made]
-  action Small {wallet, blocks}
+  -- Closing the wallet opened closes the files of every wallet after it
+  bracket (openedWallet (smallSettings kinds) folder [forcedChain kinds "w" forced] quietHooks) closeWallet $ \opened -> do
+    wallet <- stepsOf quietHooks (sourceOf blocks) opened [Connect one.checked | one <- made]
+    action Small {wallet, blocks}
 
 -- | The blocks of the head of the module.
 madeBlocks :: [[Tx]]
@@ -333,15 +335,16 @@ following network now headers =
 withRegtest :: ((Regtest, Application) -> IO ()) -> IO ()
 withRegtest action = withRegtestIndex $ \regtest -> withFolderOf [] $ \folder -> do
   rest <- loadRestChain bitcoinRegtest
-  (_, wallet) <- followedWhere bitcoinRegtest rest 10 12 (\_ _ -> False) folder
-  let serving =
-        Serving
-          { network = bitcoinRegtest.network,
-            node = noNode defaultHealthLimits bitcoinRegtest.network "0.1.0",
-            readBlock = \hash -> pure (Right (checkedOf rest hash))
-          }
-  (app, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool = emptyMempool bitcoinRegtest.network, firstSync = Nothing, warnings = []}
-  action (regtest, app)
+  -- Closing the wallet closes the files of every wallet of its steps
+  bracket (followedWhere bitcoinRegtest rest 10 12 (\_ _ -> False) folder) (closeWallet . snd) $ \(_, wallet) -> do
+    let serving =
+          Serving
+            { network = bitcoinRegtest.network,
+              node = noNode defaultHealthLimits bitcoinRegtest.network "0.1.0",
+              readBlock = \hash -> pure (Right (checkedOf rest hash))
+            }
+    (app, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool = emptyMempool bitcoinRegtest.network, firstSync = Nothing, warnings = []}
+    action (regtest, app)
 
 -- | An answer of 200 in JSON.
 ok :: L.ByteString -> Reply

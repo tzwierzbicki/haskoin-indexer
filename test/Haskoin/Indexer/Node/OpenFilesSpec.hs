@@ -7,16 +7,16 @@ module Haskoin.Indexer.Node.OpenFilesSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
-import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_)
 import Data.ByteString qualified as BS
 import Data.List (isPrefixOf, mapAccumL, stripPrefix, uncons)
 import Data.Maybe (fromMaybe)
 import Haskoin.Indexer.Node.OpenFiles
+import Haskoin.Indexer.OpenedFiles (openedPaths)
 import Haskoin.Indexer.RegtestData (withFolderOf)
-import System.Directory (listDirectory, removeFile)
+import System.Directory (removeFile)
 import System.FilePath ((</>))
-import System.Posix.Files (fileSize, getFdStatus, readSymbolicLink)
+import System.Posix.Files (fileSize, getFdStatus)
 import Test.Hspec
 import Test.QuickCheck (chooseInt, forAll, listOf, (===))
 
@@ -91,14 +91,6 @@ tableSize = do
   case [read size | line <- status, Just size <- [stripPrefix "FDSize:" line]] of
     size : _ -> pure size
     [] -> fail "no FDSize in /proc/self/status"
-
--- | The paths of the descriptors that the process holds now.
-openedPaths :: IO [FilePath]
-openedPaths = do
-  numbers <- listDirectory "/proc/self/fd"
-  -- A descriptor may be closed between the list and its link
-  links <- mapM (\number -> try (readSymbolicLink ("/proc/self/fd" </> number))) numbers
-  pure [path | Right path <- links :: [Either IOException FilePath]]
 
 -- | Whether each change of the word of a file kept, that no read uses,
 -- lets its read use the file ('Enter') or closes it ('Leave', 'Retire').

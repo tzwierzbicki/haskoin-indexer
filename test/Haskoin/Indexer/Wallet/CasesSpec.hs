@@ -11,11 +11,11 @@ module Haskoin.Indexer.Wallet.CasesSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, poll, wait)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (Exception, throwIO, try)
-import Control.Monad (foldM, forM_, when)
+import Control.Exception (Exception, IOException, bracket, throwIO, try)
+import Control.Monad (foldM, forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (sort)
+import Data.List (isPrefixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Set qualified as Set
@@ -23,11 +23,13 @@ import Data.Vector.Unboxed qualified as VU
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Output (..))
 import Haskoin.Indexer.Files.Manifest (fileNameText)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
+import Haskoin.Indexer.OpenedFiles (filesOpenIn)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
 import Haskoin.Indexer.Wallet.Record (Record (..))
+import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Seen.Writer (SeenPoint (..))
 import Haskoin.Indexer.Wallet.Store (StorePoint (..), storeHeight)
@@ -39,8 +41,9 @@ import Haskoin.Network.Constants (bchRegTest, btcRegTest)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (Balance (..), BlockRef (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
-import System.Directory (doesFileExist)
+import System.Directory (createDirectory, listDirectory, removeDirectory, removeFile, renameFile)
 import System.FilePath ((</>))
+import System.Posix.Files (createLink)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck (Gen, chooseInt, forAll, ioProperty)
@@ -93,6 +96,7 @@ spec = do
     it "folds the block of the spend like any other: the store holds the blocks up to height 11" $
       withFolderOf [] $ \folder -> do
         ran <- spentUnknown folder
+        closeWallet ran.wallet
         storeHeight (walletStore ran.wallet) `shouldBe` 11
 
   describe "keys that enter during the read again of the tip, paid before the block read again and spent in it" $
@@ -191,10 +195,11 @@ spec = do
       wallet <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
       older <- stepsOf quietHooks (sourceOfMade made) wallet [Connect one.checked | one <- take 6 made]
       readers <- newReaders id older
-      refs <- withReader readers $ \held -> do
+      (refs, newer) <- withReader readers $ \held -> do
         newer <- stepsOf quietHooks (sourceOfMade made) older [Connect one.checked | one <- drop 6 made]
         giveReaders readers newer
-        addressTxRefs held (named "w1") >>= orFail
+        (,newer) <$> (addressTxRefs held (named "w1") >>= orFail)
+      closeWallet newer
       [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(3, 0), (1, 0)]
     it "checks keys against the seen set of its moment after the merges of the seen set that the folds after it made due" $ withFolderOf [] $ \folder -> do
       -- The store of the wallet held holds blocks 0 to 2, and its seen set
@@ -203,12 +208,13 @@ spec = do
       wallet <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
       older <- stepsOf quietHooks (sourceOfMade made) wallet [Connect one.checked | one <- take 6 made]
       readers <- newReaders id older
-      seen <- withReader readers $ \held -> do
+      (seen, newer) <- withReader readers $ \held -> do
         newer <- stepsOf quietHooks (sourceOfMade made) older [Connect one.checked | one <- drop 6 made]
         giveReaders readers newer
-        seenAmong (walletSeen held) [keyOfName kinds "w0"]
+        (,newer) <$> seenAmong (walletSeen held) [keyOfName kinds "w0"]
+      closeWallet newer
       seen `shouldBe` Right [keyOfName kinds "w0"]
-    aroundAll (ranOn heldThroughUndo) $ do
+    aroundAll (doneOn heldThroughUndo) $ do
       -- The coinbase of height 2 pays w0; the store holds blocks 0 to 2,
       -- and 4 disconnects undo block 2
       it "keeps the answers of its moment through an undo below the fold: the coinbase of w0 at height 2" $ \held ->
@@ -291,32 +297,59 @@ spec = do
       closeWallet reopened
       Set.member (txHash (cb 1 "w5")) (walletRecent reopened) `shouldBe` True
 
-  describe "a merge of the seen set that fails after a merge of the same call committed" $ aroundAll (ranOn mergeFailedMidway) $ do
+  describe "a merge of the seen set that fails after a merge of the same call committed" $ aroundAll (doneOn mergeFailedMidway) $ do
     it "gives the reason why it failed" $ \run ->
       run.failure `shouldSatisfy` isJust
+    it "gives a wallet whose seen set reads: it finds the key of each block folded before the call" $ \run ->
+      fmap sort run.seenBack `shouldBe` Right (sort run.askedBack)
     it "gives the wallet of the merge that committed: the folds go on from it, and a start after them finds the key of each folded block in the seen set" $ \run ->
       fmap sort run.seen `shouldBe` Right (sort run.asked)
+
+  describe "a wallet transaction whose block left the chain, then a block of the new branch held it, and folded" $ aroundAll (ranOn confirmedAgain) $ do
+    it "answers w1 with it, in the block of the new branch: height 1, position 1" $ \ran -> do
+      refs <- addressTxRefs ran.wallet (named "w1") >>= orFail
+      [(ref.block.height, ref.block.position) | ref <- refs] `shouldBe` [(1, 1)]
+    it "drops its id from the left ids, as the store holds it" $ \ran ->
+      Set.member (txHash backAgain) (walletLeft ran.wallet) `shouldBe` False
+
+  describe "a start of a store that holds blocks, whose file window is missing" $ aroundAll (doneOn windowLost) $ do
+    it "is refused with the reason" $ \lost ->
+      lost.refusal `shouldBe` Just "the wallet store holds blocks, but its file window is missing"
+    it "leaves no file of the folder open" $ \lost ->
+      lost.openAfter `shouldBe` []
+
+  describe "a start of a store that holds blocks, whose file of transaction ids is missing" $
+    it "throws, and leaves no file of the folder open" $
+      withFolderOf [] $ \folder -> do
+        thrown <- txidsLost folder
+        thrown.openAfter `shouldBe` []
+
+  describe "a check of the seen set that throws while keys enter the window" $
+    it "closes the files that it opened: the files open in the folder after it are those open before" $
+      withFolderOf [] $ \folder -> do
+        thrown <- seenThrows folder
+        thrown.openAfter `shouldBe` thrown.openBefore
 
   describe "folds" $ do
     modifyMaxSuccess (const 20) $
       it "a fold then the undo of its blocks leaves the store as it was" $
         forAll ((,) <$> chainOf 12 <*> chooseInt (2, 11)) $ \(blocks, cut) -> ioProperty $ withFolderOf [] $ \folder -> do
           let made = madeChain kinds Map.empty genesisPrev 0 0 blocks
-          wallet <- openedWallet foldSettings folder [namedChain kinds "w"] quietHooks
-          grown <- stepsOf quietHooks (sourceOfMade made) wallet (map (Connect . (.checked)) (take cut made))
-          kept <- storeContents grown
-          let folded = storeHeight (walletStore grown)
-          longer <- stepsOf quietHooks (sourceOfMade made) grown (map (Connect . (.checked)) (drop cut made))
-          undone <- stepsOf quietHooks (sourceOfMade made) longer (replicate (newestHeight longer - folded) Disconnect)
-          storeContents undone `shouldReturn` kept
+          bracket (openedWallet foldSettings folder [namedChain kinds "w"] quietHooks) closeWallet $ \wallet -> do
+            grown <- stepsOf quietHooks (sourceOfMade made) wallet (map (Connect . (.checked)) (take cut made))
+            kept <- storeContents grown
+            let folded = storeHeight (walletStore grown)
+            longer <- stepsOf quietHooks (sourceOfMade made) grown (map (Connect . (.checked)) (drop cut made))
+            undone <- stepsOf quietHooks (sourceOfMade made) longer (replicate (newestHeight longer - folded) Disconnect)
+            storeContents undone `shouldReturn` kept
     modifyMaxSuccess (const 20) $
       it "folds of 1, 2, 3, 4 or 6 blocks give the same files" $
         forAll (chainOf 12) $ \blocks -> ioProperty $ do
           let made = madeChain kinds Map.empty genesisPrev 0 0 blocks
-          contents <- mapM (\size -> withFolderOf [] $ \folder -> do
-                               wallet <- openedWallet foldSettings {keep = 0, foldSize = size} folder [namedChain kinds "w"] quietHooks
-                               done <- stepsOf quietHooks (sourceOfMade made) wallet (map (Connect . (.checked)) made)
-                               (,) <$> storeContents done <*> smallContents done) [1, 2, 3, 4, 6]
+          contents <- mapM (\size -> withFolderOf [] $ \folder ->
+                               bracket (openedWallet foldSettings {keep = 0, foldSize = size} folder [namedChain kinds "w"] quietHooks) closeWallet $ \wallet -> do
+                                 done <- stepsOf quietHooks (sourceOfMade made) wallet (map (Connect . (.checked)) made)
+                                 (,) <$> storeContents done <*> smallContents done) [1, 2, 3, 4, 6]
           case contents of
             first : rest -> rest `shouldBe` map (const first) rest
             [] -> expectationFailure "no run"
@@ -330,10 +363,15 @@ spec = do
 -- | A wallet that followed a case.
 newtype Ran = Ran {wallet :: Wallet}
 
--- | Runs an action with what a case gives, the wallet that followed it
--- for most, in a new folder.
-ranOn :: (FilePath -> IO a) -> (a -> IO ()) -> IO ()
-ranOn run action = withFolderOf [] $ \folder -> run folder >>= action
+-- | Runs an action with the wallet that followed a case, in a new
+-- folder, and closes the wallet after.
+ranOn :: (FilePath -> IO Ran) -> (Ran -> IO ()) -> IO ()
+ranOn run action = withFolderOf [] $ \folder -> bracket (run folder) (\ran -> closeWallet ran.wallet) action
+
+-- | Runs an action with what a case gives that closed its wallets
+-- itself, in a new folder.
+doneOn :: (FilePath -> IO a) -> (a -> IO ()) -> IO ()
+doneOn run action = withFolderOf [] $ \folder -> run folder >>= action
 
 -- | The wallet that followed blocks made from the first block.
 ranMade :: Network -> FilePath -> WalletSettings -> [[Tx]] -> IO Ran
@@ -537,10 +575,14 @@ mempoolUse folder = do
   Ran <$> (useKeys quietHooks (sourceOfMade made) ran.wallet [keyOfName kinds "w3"] >>= orFail)
 
 -- | What a merge of the seen set that failed in the middle of a call
--- leaves: the reason, the keys asked of the seen set of a start after
--- more folds, and its answer.
+-- leaves: the reason; the keys of the blocks folded before the call,
+-- asked of the seen set of the wallet that the call gave back, and its
+-- answer; the keys asked of the seen set of a start after more folds,
+-- and its answer.
 data MidwayFailure = MidwayFailure
   { failure :: Maybe String,
+    askedBack :: [AddressKey],
+    seenBack :: Either String [AddressKey],
     asked :: [AddressKey],
     seen :: Either String [AddressKey]
   }
@@ -548,20 +590,26 @@ data MidwayFailure = MidwayFailure
 -- | 100 blocks, each of which pays x0 to x99 in turn, followed one by
 -- one, each fold followed by the merges of the seen set that it made due.
 -- In each call of 'mergeSeenSteps' until one fails, the files of the
--- runs of the seen set are cut short at the commit of its first merge,
--- and given back after the call: a second merge in the same call cannot
--- read them. Then a start, whose seen set is asked for x0 to x95, the
--- blocks that the folds take (a fold of 3 blocks at each block from 5 to
--- 98).
+-- runs of the seen set are filled with zeros at the commit of its first
+-- merge, and their bytes given back after the call: a second merge in
+-- the same call reads zeros. The size of each file stays, as a snapshot
+-- reads it once, and the bytes go back through a link beside the folder,
+-- to the file that a snapshot holds even if a merge deleted its name.
+-- The seen set of the wallet that the failed call gave back is asked for
+-- the keys of the blocks folded before the call. Then a start, whose
+-- seen set is asked for x0 to x95, the blocks that the folds take (a fold
+-- of 3 blocks at each block from 5 to 98).
 mergeFailedMidway :: FilePath -> IO MidwayFailure
 mergeFailedMidway folder = do
   let kinds = addressKinds btcRegTest
       made = madeChain kinds Map.empty genesisPrev 0 0 (settled [0 .. 99])
       pathOf name = folder </> fileNameText name
+      asideOf name = folder <> "-" <> fileNameText name
   runs <- newIORef Set.empty
   armed <- newIORef False
   cut <- newIORef []
   failure <- newIORef Nothing
+  back <- newIORef ([], Right [])
   foldsAfter <- newIORef (0 :: Int)
   let point = \case
         StoreAt (SeenAt (FileWritten name)) -> modifyIORef' runs (Set.insert name)
@@ -573,13 +621,16 @@ mergeFailedMidway folder = do
             names <- Set.toList <$> readIORef runs
             forM_ names $ \name -> do
               bytes <- BS.readFile (pathOf name)
+              createLink (pathOf name) (asideOf name)
               modifyIORef' cut ((name, bytes) :)
-              BS.writeFile (pathOf name) BS.empty
+              BS.writeFile (pathOf name) (BS.replicate (BS.length bytes) 0)
         _ -> pure ()
       hooks = Hooks {point, mempoolUses = \_ _ _ -> pure []}
       giveBack = do
-        readIORef cut >>= mapM_ (\(name, bytes) -> doesFileExist (pathOf name) >>= (`when` BS.writeFile (pathOf name) bytes))
+        readIORef cut >>= mapM_ (\(name, bytes) -> BS.writeFile (asideOf name) bytes >> removeFile (asideOf name))
         writeIORef cut []
+      -- The keys of the blocks that a wallet's store holds
+      foldedKeys wallet = [keyOfName kinds ("x" <> show height) | height <- [0 .. storeHeight (walletStore wallet)]]
       folds wallet
         | not (foldDue wallet) = pure wallet
         | otherwise = do
@@ -591,6 +642,8 @@ mergeFailedMidway folder = do
             (merged, failed) <- mergeSeenSteps hooks forgotten
             writeIORef armed False
             giveBack
+            when (isNothing failedBefore && isJust failed) $
+              seenAmong (walletSeen merged) (foldedKeys merged) >>= \found -> writeIORef back (foldedKeys merged, found)
             when (isNothing failedBefore) (writeIORef failure failed)
             folds merged
       connect wallet one = connectBlock hooks (sourceOfMade made) wallet one.checked >>= orFail >>= folds
@@ -604,7 +657,101 @@ mergeFailedMidway folder = do
   seen <- seenAmong (walletSeen reopened) asked
   closeWallet reopened
   reason <- readIORef failure
-  pure MidwayFailure {failure = reason, asked, seen}
+  (askedBack, seenBack) <- readIORef back
+  pure MidwayFailure {failure = reason, askedBack, seenBack, asked, seen}
+
+-- | The coinbase of height 0 pays w0, and 'backAgain' is in block 1. Block
+-- 1 leaves the chain; a rival block 1 holds 'backAgain' too, and blocks 2
+-- to 7 follow it: the fold after block 5 takes blocks 0 to 2.
+confirmedAgain :: FilePath -> IO Ran
+confirmedAgain folder = do
+  ran <- ranBlocks [namedChain kinds "w"] folder (smallSettings kinds) first []
+  Ran <$> stepsOf quietHooks (sourceOfMade (first <> rivals)) ran.wallet (Disconnect : map (Connect . (.checked)) rivals)
+  where
+    kinds = addressKinds btcRegTest
+    first = madeChain kinds Map.empty genesisPrev 0 0 [[cb 0 "w0"], [cb 1 "x1", backAgain]]
+    rivals = madeChain kinds (outpointsOf [cb 0 "w0"]) (first !! 0).hash 1 1 ([coinbaseOf 1 1 "x1" 5000000000, backAgain] : [[coinbaseOf h 1 ("x" <> show h) 5000000000] | h <- [2 .. 7]])
+
+-- | A spend of the coin of w0 that pays w1 49.9999 coins.
+backAgain :: Tx
+backAgain = spending [OutPoint (txHash (cb 0 "w0")) 0] [("w1", 4999990000)]
+
+-- | What a start that was refused leaves: its reason, and the files of
+-- the folder that stay open.
+data Refused = Refused
+  { refusal :: Maybe String,
+    openAfter :: [FilePath]
+  }
+
+-- | Blocks 0 to 7, of which a fold took 0 to 2; a stop; the file
+-- @window@ is lost; then a start.
+windowLost :: FilePath -> IO Refused
+windowLost folder = do
+  let kinds = addressKinds btcRegTest
+      settings = smallSettings kinds
+  ran <- ranMade btcRegTest folder settings (settled [0 .. 7])
+  closeWallet ran.wallet
+  removeFile (folder </> "window")
+  opened <- openWallet settings defaultWidth folder [namedChain kinds "w"] quietHooks
+  openAfter <- filesOpenIn folder
+  either (\_ -> pure ()) closeWallet opened
+  pure Refused {refusal = either Just (const Nothing) opened, openAfter}
+
+-- | Blocks 0 to 7, of which a fold took 0 to 2; a stop; the file of the
+-- transaction ids of the store is lost; then a start, which throws as it
+-- reads the file. The files of the folder open after the start; the file
+-- comes back after, from beside the folder (a start deletes the files of
+-- the folder that its manifest does not name).
+txidsLost :: FilePath -> IO OpenAround
+txidsLost folder = do
+  let kinds = addressKinds btcRegTest
+      settings = smallSettings kinds
+  ran <- ranMade btcRegTest folder settings (settled [0 .. 7])
+  closeWallet ran.wallet
+  openBefore <- sort <$> filesOpenIn folder
+  txids <- filter ("txids-" `isPrefixOf`) <$> listDirectory folder
+  when (null txids) (expectationFailure "the store has no file of transaction ids")
+  forM_ txids (\name -> renameFile (folder </> name) (folder <> "-" <> name))
+  result <- try @IOException (openWallet settings defaultWidth folder [namedChain kinds "w"] quietHooks)
+  openAfter <- sort <$> filesOpenIn folder
+  forM_ txids (\name -> renameFile (folder <> "-" <> name) (folder </> name))
+  case result of
+    Left _ -> pure OpenAround {openBefore, openAfter}
+    Right opened -> do
+      either (\_ -> pure ()) closeWallet opened
+      expectationFailure "the start did not throw" >> pure OpenAround {openBefore, openAfter}
+
+-- | The files of a folder open before a step and after it.
+data OpenAround = OpenAround
+  { openBefore :: [FilePath],
+    openAfter :: [FilePath]
+  }
+
+-- | Blocks 0 to 7, of which a fold took 0 to 2, whose keys the seen set
+-- holds; then the mempool pays w2, and w3 to w5 enter the window. Before
+-- the check of the seen set, each file of the seen set gives way to a
+-- folder of its name, which a read refuses; after, the files come back.
+seenThrows :: FilePath -> IO OpenAround
+seenThrows folder = do
+  let kinds = addressKinds btcRegTest
+  ran <- ranMade btcRegTest folder (smallSettings kinds) (settled [0 .. 7])
+  runs <- filter ("seen-" `isPrefixOf`) <$> listDirectory folder
+  when (null runs) (expectationFailure "the seen set has no file")
+  openBefore <- sort <$> filesOpenIn folder
+  swapped <- newIORef False
+  let aside name = folder </> name <> ".aside"
+      swap = do
+        writeIORef swapped True
+        forM_ runs (\name -> renameFile (folder </> name) (aside name) >> createDirectory (folder </> name))
+      hooks = quietHooks {mempoolUses = \_ _ _ -> (readIORef swapped >>= (`unless` swap)) >> pure []}
+      noSource _ = pure (Left "no block is read again")
+  result <- try @IOException (useKeys hooks noSource ran.wallet [keyOfName kinds "w2"])
+  forM_ runs (\name -> removeDirectory (folder </> name) >> renameFile (aside name) (folder </> name))
+  openAfter <- sort <$> filesOpenIn folder
+  closeWallet ran.wallet
+  case result of
+    Left _ -> pure OpenAround {openBefore, openAfter}
+    Right _ -> expectationFailure "the check of the seen set did not throw" >> pure OpenAround {openBefore, openAfter}
 
 -- | The payment of w3's coin to w4, which the reorganisation replaces.
 t4 :: Tx
@@ -692,10 +839,15 @@ stopsAtEachWrite = do
     count <- newIORef (0 :: Int)
     stepsDone <- newIORef (0 :: Int)
     let stopping = quietHooks {point = \_ -> modifyIORef' count (+ 1) >> readIORef count >>= \n -> when (n == stopAt) (throwIO Stop)}
+    opened <- newIORef Nothing
     stopped <- try $ do
       wallet <- openedWallet everySettings folder chains stopping
+      writeIORef opened (Just wallet)
       let go w (n, (step, _)) = stepWallet stopping everySource w step <* writeIORef stepsDone n
       foldlM' go wallet (zip [1 ..] everySteps)
+    -- The steps share the store of the wallet opened: closing it closes
+    -- the files of every wallet after it. A start that stops closes its own.
+    readIORef opened >>= mapM_ closeWallet
     case stopped of
       Left Stop -> pure ()
       Right _ -> expectationFailure ("no stop at point " <> show stopAt)

@@ -13,6 +13,7 @@ import Data.Either (isRight)
 import Haskoin.Indexer.FolderLock
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
 import Haskoin.Indexer.Managed.Node (NodeFile (..), Readiness (..), parseNodeFile, withManagedNode)
+import Haskoin.Indexer.OpenedFiles (closeOpenIn)
 import Haskoin.Indexer.Programs (Started (..), eventually, readUntil, runsNode, startIndexer, stopNodeIn, stopStarted, withProgram)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
@@ -206,13 +207,14 @@ programSpec = describe "a start of the program" $ do
       let index = scratch </> "index"
           locks = scratch </> "home" </> ".haskoin-indexer" </> "locks"
       createDirectory (scratch </> "node")
-      Right _ <- lockFolder locks IndexFolder index
-      second <- startIndexer program (scratch </> "home") scratch "second" ["--net", "btcreg", "--dir", index, "--node", scratch </> "node"]
-      code <- waitForProcess second.process
-      (,,) code <$> readFile' second.output <*> readFile' second.errors
-        `shouldReturn` (ExitFailure 1, "", "Another indexer runs on this folder.\n")
-      (,,) <$> listDirectory index <*> (length <$> listDirectory locks) <*> listDirectory (scratch </> "node")
-        `shouldReturn` (["lock"], 1, [])
+      Right held <- lockFolder locks IndexFolder index
+      flip finally (releaseFolder held) $ do
+        second <- startIndexer program (scratch </> "home") scratch "second" ["--net", "btcreg", "--dir", index, "--node", scratch </> "node"]
+        code <- waitForProcess second.process
+        (,,) code <$> readFile' second.output <*> readFile' second.errors
+          `shouldReturn` (ExitFailure 1, "", "Another indexer runs on this folder.\n")
+        (,,) <$> listDirectory index <*> (length <$> listDirectory locks) <*> listDirectory (scratch </> "node")
+          `shouldReturn` (["lock"], 1, [])
   it "writes nothing in the data folder of a node of the user's, which it does not lock" $
     withProgram $ \program scratch -> do
       createDirectory (scratch </> "node")
@@ -276,7 +278,9 @@ withRunning check =
       check Running {start, first, node}
 
 -- | Runs a case on a new scratch folder with the folder of the locks of
--- the home folder, and the folder to lock, neither made.
+-- the home folder, and the folder to lock, neither made. The locks that
+-- the case does not release are released after it ('closeOpenIn'): the
+-- specs share one process, with a limit of descriptors.
 withPlaces :: (FilePath -> FilePath -> IO a) -> IO a
-withPlaces action = withFolderOf [] $ \scratch -> action (scratch </> "locks") (scratch </> "folder")
+withPlaces action = withFolderOf [] $ \scratch -> action (scratch </> "locks") (scratch </> "folder") `finally` closeOpenIn scratch
 

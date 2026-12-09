@@ -17,10 +17,10 @@ index".
 - A collision of address keys cannot be made: force one with
   `forcedChain` (`WalletRun`), an index with the key of another name
   and its own script (`CasesSpec`, "a stranger's script").
-- A merge of the seen set that fails: cut the run files short at the
-  `StoreAt Committed` of a merge, and give the bytes back after the call
-  (`mergeFailedMidway`, `CasesSpec`): the next merge cannot read them.
-  The names of the runs come from the points `SeenAt FileWritten`.
+- A merge that fails: at the `StoreAt Committed` of a merge, fill the run
+  files with zeros at their size, linked from outside the folder, and give
+  the bytes back after the call (`mergeFailedMidway`): `openSnapshot` reads
+  each size once, so a file cut short breaks every snapshot of the call.
 - haskoin-core 3.0.0's `buildMerkleRoot` gives an `Either`.
 - The node's history with its connected branches: `historyOf` in
   `Wallet/Followed.hs`. Watching every paid address of Bitcoin Core's
@@ -34,6 +34,10 @@ index".
 
 ## Traps
 
+- A start deletes each file of the folder named `txids-…`, `spenders-…`,
+  `addresses-…`, `journal-…` or `….new` that the manifest does not name
+  (`openManifest`), and each run of the seen set that its state does not
+  name: a test moves a store file aside outside the folder.
 - `unknown` is written before the files of the window: the spec that
   stops at each write (`stopsAtEachWrite`, `CasesSpec`) found a start
   that took an unknown key for a whole one.
@@ -41,18 +45,28 @@ index".
   (`trimmedFor` in `Store`), or an undo gives its record outputs that
   it never held. A key left with no change must lose its entry: an
   address record of no transaction is refused.
-- `IndexSpec` watches every address from the first block: no key enters
-  the window late, so it cannot see a kind that rises or an unknown key.
-  Write such chains by hand in `CasesSpec`.
+- The fixtures place the first paid address of a chain past the window
+  (`later`, `Wallet/Followed.hs`; Bitcoin Core's chains only). Compare
+  with the whole index only what `answered` there holds: watched, not
+  unknown. A kind that rises or an unknown key: by hand in `CasesSpec`.
+- `closeWallet` of any wallet of a store closes every generation: close
+  one wallet of a chain, once (`bracket` around the first open). A spec
+  that leaves its wallets open leaks hundreds of descriptors, and CI has
+  1,024. Check what a step leaves open with `filesOpenIn` (`OpenedFiles`).
 - A test of readers holds a wallet in `withReader` with an `MVar`, then
   steps and gives the readers the new one (`CasesSpec`, "a wallet that a
   reader holds"). A wallet never given to readers and read after a
   commit reads closed descriptors.
+- A tip block that left the chain during a stop leaves its ids in
+  `recent-ids`: the caller names them left (`unheard`, `Follow/Steps.hs`).
+  Its check: `StopsSpec`, the key that enters late, stopped after step 3
+  with the node one step on (lag 1), on both starts.
 - The files of a commit change name at each one: compare them by kind
   (`storeContents`), the seen set apart, and only the bytes that the
   manifest counts: an undo leaves lines past them for older readers.
 - The bench `wallet-index` takes `MadeChain` from `test`: both folders
   are its `source-dirs`, and `other-modules` names the two modules.
+  `haskell-dev` does not build it: use `stack` in a release tree.
 - An array kept for long and built by `old VS.++ VS.fromList xs` keeps
   up to as much again of spare room: vector fuses it into one array
   grown by doubling. Build it at its size (`appendWords` in `KeyTable`).
@@ -61,3 +75,6 @@ index".
   the top level. `wallet-index lookup` prints the bytes of a lookup.
 - Time `wallet-index derive N` with `+RTS -NN`: under `-N` on many
   cores the collections stop every thread, and it runs 2 times slower.
+- `wallet-index tip` times a growth that reads back from the drive the
+  key sets whose pages other programs' reads dropped (1,791 major faults:
+  338 ms, not 94): give the faults beside each time (`/usr/bin/time %F`).

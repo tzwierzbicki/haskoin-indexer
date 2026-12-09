@@ -60,7 +60,7 @@
 -- 2. 'foldTip' commits the store; the caller then publishes the wallet,
 --    whose tip layer no longer holds the folded blocks and whose seen set
 --    holds their keys, at one moment for every reader; only then
---    'forgetFolded' drops their ids from the recent ids.
+--    'forgetFolded' drops their ids from the recent ids and the left ids.
 -- 3. The node may be pruned only up to the folded height, after
 --    'foldTip', and the journal kept from the prune height that the node
 --    gives back on: 'setPrunedBelow' after each prune. On a node that
@@ -97,6 +97,17 @@
 -- them; and 'noteLeft' for those that left the mempool with no block, to
 -- the left ids before they leave the recent ids.
 --
+-- After a start, the tip layer is empty until the node gives its blocks
+-- again, and a block of the layer that left the chain while the indexer
+-- was stopped never comes back: the ids of its records stay among the
+-- recent ids, and no record holds them. Only the caller can tell them,
+-- once its tip layer has reached the node's chain and it holds the
+-- node's mempool: it gives 'noteLeft' every recent id that no record of
+-- the store or of the tip layer and no transaction of its mempool holds.
+-- The follower of wallet mode does so with the first mempool step of
+-- each start ("Haskoin.Indexer.Wallet.Follow.Steps"). Until then, the
+-- wallet knows such an id as no transaction and no left one.
+--
 -- == Readers
 --
 -- The answers read a wallet from many threads while the follower goes
@@ -114,9 +125,12 @@
 --   ('walletSeen'), answers as at that moment until the action ends,
 --   whatever the follower does meanwhile. It holds the value for one
 --   question: a reader that waits keeps old files open, and makes the
---   follower wait after an undo. It keeps nothing of it after the
---   action. 'peekReaders' gives the value without holding it, for what
---   reads no file of the store (@\/health@).
+--   follower wait after an undo. So the action computes its whole
+--   answer, to the bytes that the client gets, and the caller sends them
+--   after it: a client that reads slowly then holds nothing. It keeps
+--   nothing of the value after the action. 'peekReaders' gives the value
+--   without holding it, for what reads no file of the store
+--   (@\/health@).
 -- * __The follower__ alone runs the steps, one at a time, and gives the
 --   readers the value of each step's wallet with 'giveReaders' before the
 --   next step that commits the store: 'foldTip', 'disconnectBlock' and
@@ -184,7 +198,7 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Concurrent.STM (TVar, atomically, newTVar, readTVar, readTVarIO, writeTVar)
-import Control.Exception (bracket)
+import Control.Exception (bracket, onException)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
@@ -210,6 +224,7 @@ import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapsh
 import Haskoin.Indexer.Wallet.Store
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Tip
+import Haskoin.Indexer.Wallet.Tip.KeySets (keySetsOf)
 import Haskoin.Indexer.Wallet.Window
 import Haskoin.Transaction.Common (TxHash)
 import Data.Serialize (encode)
@@ -347,10 +362,21 @@ quietHooks = Hooks {point = \_ -> pure (), mempoolUses = \_ _ _ -> pure []}
 -- caller reads the blocks above 'storeHeight' with 'connectBlock'.
 --
 -- Refused, with the reason: a store that does not open, files of the
--- window of other chains than these, and files that do not read.
+-- window of other chains than these, a store that holds blocks without
+-- the file @window@, and files that do not read. A wallet that is
+-- refused, or whose opening throws, holds no file open.
 openWallet :: WalletSettings -> Width -> FilePath -> [ChainSetting] -> Hooks -> IO (Either String Wallet)
-openWallet settings width folder chains hooks = runExceptT $ do
-  store <- ExceptT (openStore width folder)
+openWallet settings width folder chains hooks =
+  openStore width folder >>= \case
+    Left why -> pure (Left why)
+    Right store -> do
+      opened <- runExceptT (startWallet settings folder chains hooks store) `onException` closeStore store
+      either (\_ -> closeStore store) (\_ -> pure ()) opened
+      pure opened
+
+-- | The steps of 'openWallet' after its store opened.
+startWallet :: WalletSettings -> FilePath -> [ChainSetting] -> Hooks -> Store -> ExceptT String IO Wallet
+startWallet settings folder chains hooks store = do
   lines' <- ExceptT (readWindow folder)
   starts <- case lines' of
     Just saved -> do
@@ -359,6 +385,9 @@ openWallet settings width folder chains hooks = runExceptT $ do
       forM (zip3 [0 ..] chains saved) $ \(n, chain, line) -> do
         keys <- ExceptT (readKeys folder n line.end)
         pure ChainStart {source = chain.source, scripts = chain.scripts, used = line.used, keys = zip [0 ..] keys}
+    -- A first window derived now would not be checked against the seen
+    -- set: a key that a folded block paid would pass for whole
+    Nothing | storeHeight store >= 0 -> throwE "the wallet store holds blocks, but its file window is missing"
     Nothing -> lift $ do
       starts <- forM (zip [0 ..] chains) $ \(n, chain) -> do
         keys <- deriveKeys settings.cores chain.source 0 settings.window.lookahead
@@ -375,11 +404,13 @@ openWallet settings width folder chains hooks = runExceptT $ do
   let window = newWindow settings.window starts
   unknown <- ExceptT (readUnknown folder)
   saved <- ExceptT (readIds folder "recent-ids")
-  left <- ExceptT (readIds folder "left-ids")
+  savedLeft <- ExceptT (readIds folder "left-ids")
   -- A stop between a fold and 'forgetFolded' left ids of the store there
-  held <- lift (lookupFundings store (Set.toList saved))
-  let recent = Set.difference saved (Map.keysSet held)
+  held <- Map.keysSet <$> lift (lookupFundings store (Set.toList (Set.union saved savedLeft)))
+  let recent = Set.difference saved held
+      left = Set.difference savedLeft held
   lift . when (recent /= saved) $ writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
+  lift . when (left /= savedLeft) $ writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids")
   addresses <- ExceptT (allAddresses store)
   let wallet = Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, tipIds = emptyTable, prunedBelow = -1, recent, left}
       grown = noteUses window [address.key | address <- addresses]
@@ -417,7 +448,11 @@ newReaders walletOf value = atomically $ do
 -- | Gives new readers a value, of the newest wallet that the follower
 -- has. The files of older wallets close when their last readers are
 -- done. After an undo, waits until no reader holds a wallet from before
--- it.
+-- it: at most as long as the longest question, as a reader computes its
+-- whole answer and lets go before the answer is sent ('withReader'). No
+-- limit of time is set: the next fold writes over the lines that such a
+-- reader reads, so the follower cannot go on before it ends. An undo of
+-- a folded block comes from a reorganisation deeper than the tip layer.
 giveReaders :: Readers a -> a -> IO ()
 giveReaders readers value = do
   let store = (readers.walletOf value).store
@@ -425,7 +460,9 @@ giveReaders readers value = do
   retireOlder store
 
 -- | Runs a reader on the value given last, whose wallet answers as at
--- that moment until the reader ends.
+-- that moment until the reader ends. The action computes the whole
+-- answer, and the caller sends it after: see the readers in the head of
+-- the module.
 withReader :: Readers a -> (a -> IO b) -> IO b
 withReader readers = bracket acquire (\value -> letGoStore (readers.walletOf value).store)
   where
@@ -475,9 +512,12 @@ noteRecent hooks ids wallet
       hooks.point (WroteFile "recent-ids")
       pure wallet {recent}
 
--- | Ids of transactions that left the mempool with no block, and that an
--- answer may have shown (recent ids): to the left ids, then out of the
--- recent ids, but those that a block of the tip layer records.
+-- | Ids that an answer may have shown (recent ids) and that nothing
+-- holds any more: of transactions that left the mempool with no block,
+-- and, after a start, of blocks of the tip layer that left the chain
+-- while the indexer was stopped (see the head of the module). To the left
+-- ids, then out of the recent ids, but those that a block of the tip
+-- layer records.
 noteLeft :: Hooks -> Set TxHash -> Wallet -> IO Wallet
 noteLeft hooks ids wallet = do
   let gone = Set.intersection ids wallet.recent
@@ -549,8 +589,7 @@ enterRounds hooks source wallet current keys = do
   let grown = noteUses afterTip.watched uses
       afterPool = afterTip {watched = grown.window}
   -- 3. The seen set
-  snapshot <- lift (openSnapshot (storeSeen wallet.store))
-  seen <- ExceptT (seenAmong snapshot keys <* closeSnapshot snapshot)
+  seen <- ExceptT (bracket (openSnapshot (storeSeen wallet.store)) closeSnapshot (`seenAmong` keys))
   let marked = afterPool {unknown = foldr (\key -> Map.insertWith (\_ old -> old) key SeenWhenEntered) afterPool.unknown seen}
       more = moreTip <> grown.entered
   if null more
@@ -611,14 +650,16 @@ withEffects wallet block = runExceptT $ do
 -- block at the top of its tip layer, after its passes and every 'enterKeys'
 -- that they ran, with its window, unknown addresses and recent ids on
 -- the drive. Refused: a block that does not follow the newest, and a
--- read, a lookup or a write that fails.
+-- read, a lookup or a write that fails. Throws before any write when the
+-- key sets of the block cannot be written or mapped
+-- ("Haskoin.Indexer.Wallet.Tip.KeySets").
 connectBlock :: Hooks -> BlockSource -> Wallet -> CheckedBlock -> IO (Either String Wallet)
 connectBlock hooks source wallet block = runExceptT $ do
   unless (Just block.header.prev == newestHash wallet || (newestHash wallet == Nothing && newestHeight wallet == -1)) $
     throwE "the block does not follow the newest block of the wallet"
+  (outputKeys, spentKeys) <- lift (keySetsOf (storeFolder wallet.store) block)
   let height = newestHeight wallet + 1
       entry = blockEntryOf (newestEntry wallet) block
-      (outputKeys, spentKeys) = keySetsOf block
       empty = TipBlock {hash = block.hash, height, entry, outputKeys, spentKeys, kinds = IntMap.empty, records = [], effects = noEffects}
       start = wallet {tip = wallet.tip :|> empty}
       loop w kinds = do
@@ -666,16 +707,21 @@ foldTip hooks wallet
       store <- ExceptT (foldBlocks wallet.store (Map.keysSet wallet.unknown) above blocks (hooks.point . StoreAt))
       pure (withTipIds wallet {store, tip = kept}, Set.fromList [record.txid | b <- toList taken, record <- b.records])
 
--- | Drops the ids of folded records from the recent ids: after the
--- wallet that 'foldTip' gave is published.
+-- | Drops the ids of folded records from the recent ids and from the
+-- left ids: after the wallet that 'foldTip' gave is published. The store
+-- answers them from now on. An id is a left id and folded when its
+-- transaction left the chain, then a block of another branch held it
+-- again; an undo of that block puts the id back among the left ids
+-- first ('disconnectBlock'). So the left ids hold only transactions that
+-- the store does not hold, and do not grow with every reorganisation.
 forgetFolded :: Hooks -> Set TxHash -> Wallet -> IO Wallet
-forgetFolded hooks ids wallet
-  | Set.null (Set.intersection ids wallet.recent) = pure wallet
-  | otherwise = do
-      let recent = Set.difference wallet.recent ids
-      writeIds (storeFolder wallet.store) "recent-ids" recent
-      hooks.point (WroteFile "recent-ids")
-      pure wallet {recent}
+forgetFolded hooks ids wallet = do
+  let folder = storeFolder wallet.store
+      recent = Set.difference wallet.recent ids
+      left = Set.difference wallet.left ids
+  when (recent /= wallet.recent) $ writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
+  when (left /= wallet.left) $ writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids")
+  pure wallet {recent, left}
 
 -- | Runs the merges of the seen set that are due, each committed alone:
 -- the wallet of the last commit, and why the next merge failed, if one

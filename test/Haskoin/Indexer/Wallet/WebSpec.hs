@@ -13,6 +13,7 @@
 -- height; both have the same mempool.
 module Haskoin.Indexer.Wallet.WebSpec (spec) where
 
+import Control.Exception (bracket)
 import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder, toLazyByteString)
@@ -34,7 +35,7 @@ import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), bitcoinRegtest
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withIndexAt)
 import Haskoin.Indexer.RestNode (RestChain (..), loadRestChain)
 import Haskoin.Indexer.Wallet.Followed
-import Haskoin.Indexer.Wallet.Index (Wallet, walletTip)
+import Haskoin.Indexer.Wallet.Index (Wallet, closeWallet, walletTip)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
@@ -90,34 +91,35 @@ withState :: Fixture -> (Int -> Int -> Wallet -> Bool) -> (Fixture -> Int -> IO 
 withState fixture wanted pooledAt action = do
   rest <- loadRestChain fixture
   withFolderOf [] $ \folder -> do
-    (height, wallet) <- followedWhere fixture rest 10 12 (wanted (length rest.chain - 1)) folder
-    pooled <- pooledAt fixture height
-    withIndexAt fixture height $ \regtest -> do
-      let mempool = mempoolOn fixture.network pooled
-          layers = Layers {settled = regtest.layers.settled, tip = regtest.layers.tip, mempool}
-      whole <- serveLayersOn fixture.network defaultLimits layers
-      let serving =
-            Serving
-              { network = fixture.network,
-                node = noNode defaultHealthLimits fixture.network "0.1.0",
-                readBlock = \hash -> pure (if Map.member hash rest.spent then Right (checkedOf rest hash) else Left (Failed (Rest.NotFound "not available (pruned data)")))
-              }
-      (mine, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool, firstSync = Nothing, warnings = []}
-      walletTxs <- recordsOfKind WalletTx wallet
-      spenders <- recordsOfKind SpenderRecord wallet
-      action
-        State
-          { fixture,
-            height,
-            wallet,
-            layers,
-            whole,
-            mine,
-            addresses = watched fixture rest,
-            walletIds = Set.fromList [record.txid | record <- walletTxs],
-            spenderIds = Set.fromList [record.txid | record <- spenders],
-            pooledIds = [one.txid | one <- pooled]
-          }
+    -- Closing the wallet closes the files of every wallet of its steps
+    bracket (followedWhere fixture rest 10 12 (wanted (length rest.chain - 1)) folder) (closeWallet . snd) $ \(height, wallet) -> do
+      pooled <- pooledAt fixture height
+      withIndexAt fixture height $ \regtest -> do
+        let mempool = mempoolOn fixture.network pooled
+            layers = Layers {settled = regtest.layers.settled, tip = regtest.layers.tip, mempool}
+        whole <- serveLayersOn fixture.network defaultLimits layers
+        let serving =
+              Serving
+                { network = fixture.network,
+                  node = noNode defaultHealthLimits fixture.network "0.1.0",
+                  readBlock = \hash -> pure (if Map.member hash rest.spent then Right (checkedOf rest hash) else Left (Failed (Rest.NotFound "not available (pruned data)")))
+                }
+        (mine, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool, firstSync = Nothing, warnings = []}
+        walletTxs <- recordsOfKind WalletTx wallet
+        spenders <- recordsOfKind SpenderRecord wallet
+        action
+          State
+            { fixture,
+              height,
+              wallet,
+              layers,
+              whole,
+              mine,
+              addresses = watched fixture rest wallet,
+              walletIds = Set.fromList [record.txid | record <- walletTxs],
+              spenderIds = Set.fromList [record.txid | record <- spenders],
+              pooledIds = [one.txid | one <- pooled]
+            }
 
 -- | The last block of the main chain.
 atLastBlock :: Int -> Int -> Wallet -> Bool

@@ -7,6 +7,7 @@
 module Haskoin.Indexer.Wallet.StoreSpec (spec) where
 
 import Control.Concurrent.Async (forConcurrently)
+import Control.Exception (bracket)
 import Control.Monad (foldM, forM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
@@ -124,6 +125,8 @@ withFoldedChain action = withRegtestIndex $ \regtest -> withFolderOf [] $ \folde
       checked node = either (error . show) id (checkBlock kinds (blockHash node.hash) (rest.blocks Map.! blockHash node.hash) (rest.spent Map.! blockHash node.hash))
       -- Every address of the chain, watched from the start
       settings = (walletSettings kinds) {window = WindowSettings {lookahead = 1000, gap = 1000, growth = 1000}, keep = 0, foldSize = 1, journalKeep = Newest 288, cores = 1}
-  wallet <- openedWallet settings folder [listedChain "all" (map (scriptAs rest.fixture.network) (nodeAddresses rest.chain))] quietHooks
-  followed <- foldM (\w node -> stepWallet quietHooks (\_ -> pure (Left "no read again")) w (Connect (checked node))) wallet rest.chain
-  action (regtest, followed)
+  -- The steps share the store of the wallet opened: closing it closes the
+  -- files of every wallet after it
+  bracket (openedWallet settings folder [listedChain "all" (map (scriptAs rest.fixture.network) (nodeAddresses rest.chain))] quietHooks) closeWallet $ \wallet -> do
+    followed <- foldM (\w node -> stepWallet quietHooks (\_ -> pure (Left "no read again")) w (Connect (checked node))) wallet rest.chain
+    action (regtest, followed)

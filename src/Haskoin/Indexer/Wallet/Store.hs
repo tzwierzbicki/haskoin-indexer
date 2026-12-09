@@ -153,7 +153,7 @@ module Haskoin.Indexer.Wallet.Store
 where
 
 import Control.Concurrent.STM (STM, TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (bracket)
+import Control.Exception (bracket, bracketOnError, onException)
 import Control.Monad (forM, forM_, unless, when)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -195,7 +195,7 @@ import Haskoin.Indexer.Wallet.Tip (Funding (..), Spending (..))
 import Haskoin.Transaction.Common (TxHash)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
-import System.Posix.Files (fileSize, getFileStatus, setFileSize)
+import System.Posix.Files (fileSize, getFdStatus, getFileStatus, setFileSize)
 import System.Posix.IO (OpenMode (..), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
@@ -299,7 +299,10 @@ spendingSize = 16
 -- counts, and deletes every file of a store or of a seen set that the
 -- manifest does not name, what a fold or an undo that stopped left.
 -- Refused, with the reason: a manifest that does not decode, a file that
--- it names that is missing or shorter, or that does not read.
+-- it names whose size or bytes do not match it, or a file of the seen set
+-- that is missing. A file of the store that is missing throws.
+-- Refused or thrown, it leaves no file open: each opening closes those
+-- before it.
 openStore :: Width -> FilePath -> IO (Either String Store)
 openStore width folder = do
   there <- doesFileExist (storeManifestPath folder)
@@ -334,15 +337,12 @@ openManifest folder m = do
         Left why -> pure (Left ("blocks.dat of the wallet store: " <> why))
         Right lastEntry
           | BS.length blocksBytes < m.blocks * Blocks.entrySize -> pure (Left "blocks.dat of the wallet store has fewer lines than its manifest says")
-          | otherwise -> do
-              blocksFd <- openFd (folder </> "blocks.dat") ReadWrite defaultFileFlags
-              recordsFd <- openFd (folder </> "records.dat") ReadWrite defaultFileFlags
-              keysBytes <- BS.readFile (folder </> "records-keys.dat")
-              generations <- newTVarIO IntMap.empty
-              result <- buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen generations 0 0
-              case result of
-                Left why -> closeFd blocksFd >> closeFd recordsFd >> pure (Left why)
-                Right store -> pure (Right store)
+          | otherwise ->
+              keptOpen (openFd (folder </> "blocks.dat") ReadWrite defaultFileFlags) closeFd $ \blocksFd ->
+                keptOpen (openFd (folder </> "records.dat") ReadWrite defaultFileFlags) closeFd $ \recordsFd -> do
+                  keysBytes <- BS.readFile (folder </> "records-keys.dat")
+                  generations <- newTVarIO IntMap.empty
+                  buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen generations 0 0
   where
     isPrefix prefix name = take (length prefix) name == prefix
     isSuffix suffix name = reverse (take (length suffix) (reverse name)) == suffix
@@ -370,11 +370,13 @@ buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen generat
       case tables of
         Left why -> pure (Left ("the wallet store: " <> why))
         Right (recordKeys, txidKeys, spenderKeys, addressKeys, journal) -> do
-          txids <- openSorted (folder </> numberedName "txids" m.txidsFile) txidKeys
-          spenders <- openSorted (folder </> numberedName "spenders" m.spendersFile) spenderKeys
-          addresses <- openSorted (folder </> numberedName "addresses" m.addressesFile) addressKeys
-          snapshot <- openSnapshot seen
-          generation <- Generation number undos <$> newTVarIO 0 <*> newTVarIO False <*> newTVarIO False <*> pure snapshot <*> pure (mapM_ closeFd [txids.fd, spenders.fd, addresses.fd] >> closeSnapshot snapshot)
+          -- Each opening closes those before it when it throws
+          (txids, spenders, addresses, snapshot) <-
+            bracketOnError (openSorted (folder </> numberedName "txids" m.txidsFile) txidKeys) closeSorted $ \txids ->
+              bracketOnError (openSorted (folder </> numberedName "spenders" m.spendersFile) spenderKeys) closeSorted $ \spenders ->
+                bracketOnError (openSorted (folder </> numberedName "addresses" m.addressesFile) addressKeys) closeSorted $ \addresses ->
+                  (,,,) txids spenders addresses <$> openSnapshot seen
+          generation <- Generation number undos <$> newTVarIO 0 <*> newTVarIO False <*> newTVarIO False <*> pure snapshot <*> pure (mapM_ closeSorted [txids, spenders, addresses] >> closeSnapshot snapshot)
           atomically (modifyTVar' generations (IntMap.insert number generation))
           pure . Right $
             Store
@@ -399,8 +401,22 @@ buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen generat
 openSorted :: FilePath -> FirstKeys -> IO Sorted
 openSorted path keys = do
   fd <- openFd path ReadOnly defaultFileFlags
-  size <- fromIntegral . fileSize <$> getFileStatus path
+  size <- (fromIntegral . fileSize <$> getFdStatus fd) `onException` closeFd fd
   pure Sorted {keys, file = positionedFile path size fd, fd}
+
+-- | Closes a sorted file of a store.
+closeSorted :: Sorted -> IO ()
+closeSorted sorted = closeFd sorted.fd
+
+-- | A file opened for a step that may be refused or throw: closed when it
+-- does, and kept open by a step that gives its value, which then holds
+-- it.
+keptOpen :: IO handle -> (handle -> IO ()) -> (handle -> IO (Either String a)) -> IO (Either String a)
+keptOpen open close step =
+  bracketOnError open close $ \handle ->
+    step handle >>= \case
+      Left why -> close handle >> pure (Left why)
+      Right value -> pure (Right value)
 
 -- | The table of first keys of an address file of a store.
 addressTable :: ByteString -> Either String FirstKeys

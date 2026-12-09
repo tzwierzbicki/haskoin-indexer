@@ -7,6 +7,7 @@
 -- wallet follows the node as it went ("Haskoin.Indexer.Wallet.Followed").
 module Haskoin.Indexer.Wallet.IndexSpec (spec) where
 
+import Control.Exception (bracket)
 import Control.Monad (foldM, forM)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
@@ -30,7 +31,11 @@ import Test.Hspec
 
 spec :: Spec
 spec = do
-  describe "on the regtest chain of Bitcoin Core" $ fixtureSpec bitcoinRegtest withRegtestIndex
+  describe "on the regtest chain of Bitcoin Core" $ do
+    fixtureSpec bitcoinRegtest withRegtestIndex
+    beforeAll (loadRestChain bitcoinRegtest) $
+      it "pays an address of each of the two chains before it enters the window, which the comparisons then check" $ \rest ->
+        length (lateOf rest) `shouldBe` 2
   describe "on the regtest chain of Bitcoin Cash Node" $ do
     fixtureSpec cashRegtest withCashRegtestIndex
     beforeAll (loadRestChain cashRegtest) $
@@ -67,21 +72,23 @@ fixtureSpec fixture withIndex = do
     mapM_
       ( \(name, keep, foldSize) ->
           it ("gives every watched address the received total, transactions and coins of the node's blocks, " <> name) $ \rest ->
-            withFolderOf [] $ \folder -> do
-              wallet <- openedWallet (settingsOf fixture keep foldSize) folder (chainsOf fixture rest) quietHooks
-              wrong <- snd <$> foldM (stepAndCompare rest) (wallet, []) (historyOf rest)
-              take 3 wrong `shouldBe` []
+            withFolderOf [] $ \folder ->
+              -- The steps share the store of the wallet opened: closing it
+              -- closes the files of every wallet after it
+              bracket (openedWallet (settingsOf fixture keep foldSize) folder (chainsOf fixture rest) quietHooks) closeWallet $ \wallet -> do
+                wrong <- snd <$> foldM (stepAndCompare rest) (wallet, []) (historyOf rest)
+                take 3 wrong `shouldBe` []
       )
       foldings
   describe "at the last block of the main chain" $ aroundAll (withFollowed fixture withIndex) $ do
     it "gives every watched address the balance of the whole index" $ \(regtest, rest, wallet) -> do
-      let addresses = watched fixture rest
+      let addresses = watched fixture rest wallet
       mine <- mapM (\address -> addressBalance wallet address >>= orFail) addresses
       balances regtest.layers addresses `shouldReturn` Right mine
     it "gives every watched address the transactions of the whole index, in its order" $ \(regtest, rest, wallet) ->
-      mapM_ (\address -> (addressTxRefs wallet address >>= orFail) >>= \mine -> addressTxs regtest.layers address allOf `shouldReturn` Right mine) (watched fixture rest)
+      mapM_ (\address -> (addressTxRefs wallet address >>= orFail) >>= \mine -> addressTxs regtest.layers address allOf `shouldReturn` Right mine) (watched fixture rest wallet)
     it "gives every watched address the coins of the whole index, in its order" $ \(regtest, rest, wallet) ->
-      mapM_ (\address -> (addressUnspent fixture.network wallet address >>= orFail) >>= \mine -> unspents regtest.layers [address] allOf `shouldReturn` Right mine) (watched fixture rest)
+      mapM_ (\address -> (addressUnspent fixture.network wallet address >>= orFail) >>= \mine -> unspents regtest.layers [address] allOf `shouldReturn` Right mine) (watched fixture rest wallet)
     it "gives each wallet transaction as the whole index does, with the spenders of its outputs" $ \(regtest, _, wallet) -> do
       records <- recordsOfKind WalletTx wallet
       mine <- mapM (\record -> walletTransaction fixture.network wallet record.txid >>= orFail) records
@@ -94,6 +101,8 @@ fixtureSpec fixture withIndex = do
     it "keeps some transactions that only spend from a wallet transaction" $ \(_, _, wallet) -> do
       records <- recordsOfKind SpenderRecord wallet
       records `shouldNotBe` []
+    it "answers the addresses that entered the window after a block of the tip layer paid them: the comparisons check them" $ \(_, rest, wallet) ->
+      [address.name | address <- lateOf rest, not (answered wallet address)] `shouldBe` []
 
 -- | One step, then the addresses compared at the height of the main
 -- chain that it reaches: the differences so far.
@@ -105,11 +114,11 @@ stepAndCompare rest (wallet, wrong) (step, at) = do
     Just height -> differencesAt rest next height
   pure (next, wrong <> found)
 
--- | The watched addresses whose record differs from what the node's
--- blocks up to a height give.
+-- | The addresses of the chains that the wallet answers ('answered')
+-- whose record differs from what the node's blocks up to a height give.
 differencesAt :: RestChain -> Wallet -> Int -> IO [(Int, String)]
 differencesAt rest wallet height = do
-  let mine = Set.fromList (map (\address -> address.key) (watchedOf rest))
+  let mine = Set.fromList [address.key | address <- watchedOf rest, answered wallet address]
       expected = [address | address <- nodeAddresses (take (height + 1) rest.chain), Set.member address.key mine]
   found <- forM expected $ \address -> do
     record <- addressRecord wallet address.key >>= orFail

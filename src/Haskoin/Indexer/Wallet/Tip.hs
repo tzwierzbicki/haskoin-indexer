@@ -22,7 +22,8 @@
 -- the tip layer may have to be read again: when addresses start to be
 -- watched, any block of the layer that pays or spends one of them is
 -- read again, so the layer keeps, for each block, the keys of its
--- outputs and of the outputs that it spends (its __key sets__).
+-- outputs and of the outputs that it spends (its __key sets__), on the
+-- drive ("Haskoin.Indexer.Wallet.Tip.KeySets").
 --
 -- == The design
 --
@@ -68,7 +69,6 @@ module Haskoin.Indexer.Wallet.Tip
   ( -- * A block of the tip layer
     TipBlock (..),
     blockEntryOf,
-    keySetsOf,
     holdsAny,
 
     -- * The passes
@@ -90,7 +90,6 @@ where
 import Control.Monad (forM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Short qualified as SBS
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -104,8 +103,6 @@ import Data.Set qualified as Set
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
-import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (plusPtr)
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Block.Headers (headerWork)
 import Haskoin.Indexer.Files.Address.Fold (Changes (..))
@@ -113,7 +110,6 @@ import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Files.Sorted (recordsBelow)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
-import Haskoin.Indexer.Kernel.Sort (Layout (..), sortRecords)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.Record (BlockScan (..), TxRecord (..))
@@ -132,7 +128,8 @@ data TipBlock = TipBlock
     -- | its line of @blocks.dat@
     entry :: !BlockEntry,
     -- | the keys of its outputs, and of the outputs that it spends: 12
-    -- bytes each, sorted, a key once or more
+    -- bytes each, sorted, each key once, on the drive
+    -- ("Haskoin.Indexer.Wallet.Tip.KeySets")
     outputKeys :: !ByteString,
     spentKeys :: !ByteString,
     -- | the kind of each transaction kept, by its index in the block
@@ -172,20 +169,6 @@ blockEntryOf before block =
   where
     scan = block.scan
     coinbasePaid = VS.sum (VS.map (\output -> output.value) (VS.take (block.outputStarts VU.! 1) block.outputs))
-
--- | The key sets of a block: the keys of its outputs, and those of the
--- outputs that it spends, each sorted.
-keySetsOf :: CheckedBlock -> (ByteString, ByteString)
-keySetsOf block = (keysOf 32 (VS.unsafeCast block.outputs), keysOf 40 (VS.unsafeCast block.inputs))
-  where
-    keysOf :: Int -> VS.Vector Word8 -> ByteString
-    keysOf size bytes =
-      let count = VS.length bytes `div` size
-          keyed = [at | at <- [0 .. count - 1], VS.unsafeIndex bytes (size * at + 28) /= 0]
-          packed = BI.unsafeCreate (addressKeySize * length keyed) $ \out ->
-            VS.unsafeWith bytes $ \from ->
-              mapM_ (\(n, at) -> copyBytes (out `plusPtr` (addressKeySize * n)) (from `plusPtr` (size * at + 16)) addressKeySize) (zip [0 ..] keyed)
-       in either (error . ("the sort of the keys of a block: " <>) . show) id (sortRecords Layout {recordSize = addressKeySize, keyOffset = 0, keySize = addressKeySize} packed)
 
 -- | Whether a block of the layer pays or spends one of these keys.
 holdsAny :: TipBlock -> [AddressKey] -> Bool

@@ -10,7 +10,7 @@
 -- the keys that share a fingerprint with one that the set holds.
 module Haskoin.Indexer.Wallet.Seen.WriterSpec (spec) where
 
-import Control.Exception (Exception, throwIO, try)
+import Control.Exception (Exception, bracket, throwIO, try)
 import Control.Monad (foldM, forM, forM_, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -61,8 +61,8 @@ spec = do
       writer <- openNew width56 folder
       _ <- foldAll writer [[hex "aaaaaaaaaaaaaaaaaaaaaaaa"]] ignore
       reopened <- reopen width56 folder
-      snapshot <- openSnapshot reopened
-      isSeen snapshot (keyOf (hex "bbbbbbbbbbbbbbbbbbbbbbbb")) `shouldReturn` Right False
+      bracket (openSnapshot reopened) closeSnapshot $ \snapshot ->
+        isSeen snapshot (keyOf (hex "bbbbbbbbbbbbbbbbbbbbbbbb")) `shouldReturn` Right False
     it "writes a run of tier 0 for each 256 keys of a fold given in pieces of 100" $ withFolderOf [] $ \folder -> do
       writer <- openNew width56 folder
       let keys = randomKeys 83 600
@@ -159,9 +159,9 @@ spec = do
         all (\asked -> length asked <= 1 && all (\(offset, count) -> count == 4096 && offset `mod` 4096 == 0) asked) perFile `shouldBe` True
     it "sees a key not added that shares its fingerprint with one added" $ withFolderOf [] $ \folder -> do
       writer <- openNew width56 folder >>= \w -> foldAll w [[hex "0102030405060708090a0b0c"]] ignore
-      snapshot <- openSnapshot writer
-      -- The first 7 bytes are those of the key added
-      isSeen snapshot (keyOf (hex "01020304050607ffffffffff")) `shouldReturn` Right True
+      bracket (openSnapshot writer) closeSnapshot $ \snapshot ->
+        -- The first 7 bytes are those of the key added
+        isSeen snapshot (keyOf (hex "01020304050607ffffffffff")) `shouldReturn` Right True
 
   describe "seenAmong" $ do
     it "reads each block once for a batch of keys" $ withFolderOf [] $ \folder -> do
@@ -178,9 +178,9 @@ spec = do
           probes = crowdedKeys 80 20000
           addedPrints = Set.fromList (map (BS.take 6) added)
       writer <- openNew width48 folder >>= \w -> foldAll w (map (\keys -> [BS.concat keys]) (chunks 1000 added)) ignore
-      snapshot <- openSnapshot writer
-      seenAmong snapshot (map keyOf probes)
-        `shouldReturn` Right (map keyOf (filter (\key -> Set.member (BS.take 6 key) addedPrints) probes))
+      bracket (openSnapshot writer) closeSnapshot $ \snapshot ->
+        seenAmong snapshot (map keyOf probes)
+          `shouldReturn` Right (map keyOf (filter (\key -> Set.member (BS.take 6 key) addedPrints) probes))
     it "gives false alarms at the rate that the fingerprints held set, within a quarter" $ withFolderOf [] $ \folder -> do
       -- 10,000 keys added in a space of 2^20 = 1,048,576 fingerprints:
       -- about 9,953 distinct, so a key not added is seen with a chance of
@@ -192,8 +192,7 @@ spec = do
       let added = crowdedKeys 81 10000
           probes = filter (`Set.notMember` Set.fromList added) (crowdedKeys 82 100000)
       writer <- openNew width48 folder >>= \w -> foldAll w (map (\keys -> [BS.concat keys]) (chunks 1000 added)) ignore
-      snapshot <- openSnapshot writer
-      Right seen <- seenAmong snapshot (map keyOf probes)
+      Right seen <- bracket (openSnapshot writer) closeSnapshot (`seenAmong` map keyOf probes)
       length seen `shouldSatisfy` (\n -> n >= 712 && n <= 1186)
 
 -- | Where a test stops: a point of a change, the end of its write
