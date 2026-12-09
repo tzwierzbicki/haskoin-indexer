@@ -3,21 +3,33 @@
 module Haskoin.Indexer.ExceptionsSpec (spec) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay, throwTo)
-import Control.Exception (AsyncException (..), displayException, try)
-import Haskoin.Indexer.Exceptions (trySync)
+import Control.Exception (AsyncException (..), IOException, displayException, try)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Haskoin.Indexer.Exceptions (closeEach, trySync)
 import Test.Hspec
 
 spec :: Spec
-spec = describe "trySync" $ do
-  it "gives the failure that the action throws itself" $
-    either displayException (const "no failure") <$> trySync (ioError (userError "no room"))
-      `shouldReturn` "user error (no room)"
-  it "lets through a stop that another thread throws, as on Ctrl-C" $ do
-    inside <- newEmptyMVar
-    outcome <- newEmptyMVar
-    thread <- forkIO $ do
-      ended <- try (trySync (putMVar inside () >> threadDelay 10000000))
-      putMVar outcome (either (\(stop :: AsyncException) -> show stop) (const "caught by trySync") ended)
-    takeMVar inside
-    throwTo thread UserInterrupt
-    takeMVar outcome `shouldReturn` "user interrupt"
+spec = do
+  describe "trySync" $ do
+    it "gives the failure that the action throws itself" $
+      either displayException (const "no failure") <$> trySync (ioError (userError "no room"))
+        `shouldReturn` "user error (no room)"
+    it "lets through a stop that another thread throws, as on Ctrl-C" $ do
+      inside <- newEmptyMVar
+      outcome <- newEmptyMVar
+      thread <- forkIO $ do
+        ended <- try (trySync (putMVar inside () >> threadDelay 10000000))
+        putMVar outcome (either (\(stop :: AsyncException) -> show stop) (const "caught by trySync") ended)
+      takeMVar inside
+      throwTo thread UserInterrupt
+      takeMVar outcome `shouldReturn` "user interrupt"
+  describe "closeEach" $ do
+    it "runs each close once, also those after a close that fails: 1, 2 and 3" $ do
+      ran <- newIORef []
+      let close n = modifyIORef' ran (n :)
+      _ <- try @IOException (closeEach [close 1 >> ioError (userError "no room"), close 2, close (3 :: Int)])
+      reverse <$> readIORef ran `shouldReturn` [1, 2, 3]
+    it "throws the failure of the first close that fails" $
+      either (\(failure :: IOException) -> displayException failure) (const "no failure")
+        <$> try (closeEach [pure (), ioError (userError "no room"), ioError (userError "busy")])
+        `shouldReturn` "user error (no room)"

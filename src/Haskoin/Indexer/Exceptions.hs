@@ -15,8 +15,15 @@
 -- user asked it to stop, and may go on. 'trySync' catches the step's own
 -- failures only. A step that cannot fail but by input\/output catches
 -- 'Control.Exception.IOException' instead.
+--
+-- A close that fails, in a list of closes, must not leave open the files
+-- after it: 'closeEach' runs them all. It does not run a failed close
+-- again: Linux releases the descriptor even when its close fails, and a
+-- second close could close a file that another thread opened under the
+-- same number meanwhile.
 module Haskoin.Indexer.Exceptions
   ( trySync,
+    closeEach,
   )
 where
 
@@ -29,3 +36,12 @@ trySync action =
   try action >>= \case
     Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
     other -> pure other
+
+-- | Runs each close of a list, once, also after a close that threw, then
+-- throws the failure of the first that threw. A stop from another thread
+-- goes through at once ('trySync').
+closeEach :: [IO ()] -> IO ()
+closeEach closes =
+  mapM trySync closes >>= \outcomes -> case [failure | Left failure <- outcomes] of
+    first : _ -> throwIO first
+    [] -> pure ()

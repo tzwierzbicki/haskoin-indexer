@@ -153,7 +153,7 @@ module Haskoin.Indexer.Wallet.Store
 where
 
 import Control.Concurrent.STM (STM, TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (bracket, bracketOnError, onException)
+import Control.Exception (bracket, bracketOnError, mask, onException)
 import Control.Monad (forM, forM_, unless, when)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -172,6 +172,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Foreign.Ptr (castPtr)
 import Haskoin.Indexer.Build.Drive (removeIfThere, syncFile, writeAt, writeDurably)
+import Haskoin.Indexer.Exceptions (closeEach)
 import Haskoin.Indexer.Files.Address.Fold (Changes (..), changedData)
 import Haskoin.Indexer.Files.Address.Lookup (Found (..), findAddress)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Start (..))
@@ -376,7 +377,7 @@ buildStore folder m firstTxs lastEntry blocksFd recordsFd keysBytes seen generat
               bracketOnError (openSorted (folder </> numberedName "spenders" m.spendersFile) spenderKeys) closeSorted $ \spenders ->
                 bracketOnError (openSorted (folder </> numberedName "addresses" m.addressesFile) addressKeys) closeSorted $ \addresses ->
                   (,,,) txids spenders addresses <$> openSnapshot seen
-          generation <- Generation number undos <$> newTVarIO 0 <*> newTVarIO False <*> newTVarIO False <*> pure snapshot <*> pure (mapM_ closeSorted [txids, spenders, addresses] >> closeSnapshot snapshot)
+          generation <- Generation number undos <$> newTVarIO 0 <*> newTVarIO False <*> newTVarIO False <*> pure snapshot <*> pure (closeEach (map closeSorted [txids, spenders, addresses] <> [closeSnapshot snapshot]))
           atomically (modifyTVar' generations (IntMap.insert number generation))
           pure . Right $
             Store
@@ -408,15 +409,19 @@ openSorted path keys = do
 closeSorted :: Sorted -> IO ()
 closeSorted sorted = closeFd sorted.fd
 
--- | A file opened for a step that may be refused or throw: closed when it
--- does, and kept open by a step that gives its value, which then holds
--- it.
+-- | A file opened for a step that may be refused or throw: closed once
+-- when it does, and kept open by a step that gives its value, which then
+-- holds it. This is 'bracketOnError' written out, with the close of a
+-- refusal after its handler: a close that throws there must not be
+-- followed by a second one, which could close a file that another thread
+-- opened under the same number meanwhile.
 keptOpen :: IO handle -> (handle -> IO ()) -> (handle -> IO (Either String a)) -> IO (Either String a)
-keptOpen open close step =
-  bracketOnError open close $ \handle ->
-    step handle >>= \case
-      Left why -> close handle >> pure (Left why)
-      Right value -> pure (Right value)
+keptOpen open close step = mask $ \restore -> do
+  handle <- open
+  result <- restore (step handle) `onException` close handle
+  case result of
+    Left why -> close handle >> pure (Left why)
+    Right value -> pure (Right value)
 
 -- | The table of first keys of an address file of a store.
 addressTable :: ByteString -> Either String FirstKeys
@@ -434,8 +439,7 @@ walletIdsOf bytes = insertKeys emptyTable [bytesWords bytes (n * txidSize) | n <
 closeStore :: Store -> IO ()
 closeStore store = do
   open <- atomically (readTVar store.generations <* writeTVar store.generations IntMap.empty)
-  mapM_ (\g -> g.close) open
-  mapM_ closeFd [store.blocksFd, store.recordsFd]
+  closeEach ([g.close | g <- IntMap.elems open] <> map closeFd [store.blocksFd, store.recordsFd])
 
 -- | The seen set of the commit of a store, open as long as the store is
 -- readable: for the keys that the store does not watch.
@@ -475,7 +479,7 @@ retireOlder store = do
       writeTVar g.retired True
       idle <- (== 0) <$> readTVar g.users
       pure (if idle && not already then Just g else Nothing)
-  mapM_ (closeGeneration store) closing
+  closeEach (map (closeGeneration store) closing)
   atomically $ do
     open <- IntMap.elems <$> readTVar store.generations
     check (all (\g -> g.number >= now.number || g.undos == now.undos) open)

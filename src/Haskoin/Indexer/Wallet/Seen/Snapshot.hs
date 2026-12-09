@@ -64,6 +64,7 @@ import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
+import Haskoin.Indexer.Exceptions (closeEach)
 import Haskoin.Indexer.Files.Manifest (fileNameText)
 import Haskoin.Indexer.Files.Sorted (recordsBelow)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
@@ -99,7 +100,7 @@ openSnapshot :: Writer -> IO Snapshot
 openSnapshot writer = do
   let state = writerState writer
   opened <- newIORef []
-  let closeAll = readIORef opened >>= mapM_ closeFd
+  let closeAll = readIORef opened >>= closeEach . map closeFd
   files <-
     ( forM [file | run <- state.runs, file <- run.files] $ \runFile -> do
         let path = writerFolder writer </> fileNameText runFile.name

@@ -287,6 +287,22 @@ spec = do
       closeWallet again
       chainUsed (walletWindow again) 0 `shouldBe` 4
 
+  describe "a payment to w4 past the gap, then index 6 enters with the key of w4 and a script of its own" $ do
+    -- A lookahead of 6 and a gap of 3: the window is w0 to w5. The
+    -- coinbase of height 0 pays w4, past the gap of u = -1. The coinbase
+    -- of height 1 pays w0: u is 0, and index 6 enters with the key of w4,
+    -- which then counts for no use. The fold at height 5 puts both
+    -- payments in the store; the coinbase of height 6 pays w1. w0 and w1
+    -- make u 1 by steps of 1; the use of w4, 3 past 1, would make it 4
+    it "drops the use of w4: u is 1" $ withFolderOf [] $ \folder -> do
+      wallet <- pastGapShared Nothing folder
+      closeWallet wallet
+      chainUsed (walletWindow wallet) 0 `shouldBe` 1
+    it "gives the same u after a start between the payments to w0 and w1: 1" $ withFolderOf [] $ \folder -> do
+      wallet <- pastGapShared (Just 5) folder
+      closeWallet wallet
+      chainUsed (walletWindow wallet) 0 `shouldBe` 1
+
   describe "an address of a list that is also w5 of the chain w, paid before w5 enters the window of w" $ do
     -- The list holds the script of w5. w5 is paid at height 0, when the
     -- window of w is w0 to w2; then w1 and w3 are paid, and w5 enters the
@@ -442,6 +458,26 @@ ranForced :: [(Int, String)] -> [[Tx]] -> FilePath -> IO Ran
 ranForced forced blocks folder = ranBlocks [forcedChain kinds "w" forced] folder (smallSettings kinds) (madeChain kinds Map.empty genesisPrev 0 0 blocks) []
   where
     kinds = addressKinds btcRegTest
+
+-- | The chain w whose index 6 has the key of w4, that followed the
+-- blocks of the case "a payment to w4 past the gap" to their end: at
+-- once, or with a start after a height, from which it connects the blocks
+-- above its store again, as the follower does. Its lookahead, 6, reaches
+-- past its gap, 3, as in wallet mode (100,000 and 1000).
+pastGapShared :: Maybe Int -> FilePath -> IO Wallet
+pastGapShared start folder = do
+  ran <- ranBlocks chains folder settings (maybe made (\height -> take (height + 1) made) start) []
+  case start of
+    Nothing -> pure ran.wallet
+    Just _ -> do
+      closeWallet ran.wallet
+      again <- openedWallet settings folder chains quietHooks
+      stepsOf quietHooks (sourceOfMade made) again [Connect one.checked | one <- drop (storeHeight (walletStore again) + 1) made]
+  where
+    kinds = addressKinds btcRegTest
+    settings = (smallSettings kinds) {window = WindowSettings {lookahead = 6, gap = 3, growth = 1}}
+    chains = [forcedChain kinds "w" [(6, "w4")]]
+    made = madeChain kinds Map.empty genesisPrev 0 0 ([[cb 0 "w4"], [cb 1 "w0"]] <> settled [2 .. 5] <> [[cb 6 "w1"]])
 
 -- | w5 paid at height 0, then blocks that pay no watched address, until
 -- w1 at height 6 and w3 at height 7.

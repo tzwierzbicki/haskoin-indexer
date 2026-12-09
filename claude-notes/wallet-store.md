@@ -17,6 +17,9 @@ index".
 - A collision of address keys cannot be made: force one with
   `forcedChain` (`WalletRun`), an index with the key of another name
   and its own script (`CasesSpec`, "a stranger's script").
+- `smallSettings` cannot make a use past the gap (its lookahead is the
+  gap, 3): widen the lookahead. After a start the tip layer is empty:
+  connect the made blocks above `storeHeight` again. Both: `pastGapShared`.
 - A merge that fails: at the `StoreAt Committed` of a merge, fill the run
   files with zeros at their size, linked from outside the folder, and give
   the bytes back after the call (`mergeFailedMidway`): `openSnapshot` reads
