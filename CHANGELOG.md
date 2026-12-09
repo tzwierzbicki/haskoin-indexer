@@ -352,3 +352,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   whole chain. A node of another network than `--net` is refused at each
   start, and again when the node restarts under a running indexer, with
   its kind: wallet mode never prunes it or turns its network off or on.
+- A new first sync of a wallet index in its folder, with
+  `--new-sync-in-place`: after a question, the index reads the whole
+  chain again, which the node that the indexer runs downloads again
+  with `-reindex`, once, whatever the stops. It is the way out of a
+  reorganisation deeper than the index can undo, of a node that deleted
+  blocks that the index had not read, and of an address refused because
+  a deleted block paid it. A stop at any moment leaves the old index or
+  the new one, whole.

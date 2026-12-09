@@ -77,6 +77,7 @@ asks mode options =
       wholeOnly = options,
       walletOnly = ["--descriptors" | isJust mode],
       accounts = isJust mode,
+      newSync = False,
       host = "127.0.0.1"
     }
 
@@ -88,7 +89,7 @@ givesOnly options = (asks Nothing []) {walletOnly = options, accounts = "--descr
 -- | The mode file of a wallet index of Bitcoin. The field network is also
 -- one of Asked: the value is built whole.
 ofBitcoin :: ModeFile
-ofBitcoin = ModeFile {network = btc, width = bits 56, live = generation 1, background = Nothing, waits = False, offline = Offline {first = False, second = False}}
+ofBitcoin = ModeFile {network = btc, width = bits 56, live = generation 1, background = Nothing, waits = False, offline = Offline {first = False, second = False}, reindex = Nothing}
 
 askedSpec :: Spec
 askedSpec = describe "what a command line asks" $ do
@@ -100,7 +101,10 @@ askedSpec = describe "what a command line asks" $ do
       `shouldBe` Right (asks Nothing [])
   it "asks for wallet mode with --wallet, and names the options of wallet mode that it gives" $
     fmap askedOf (readLine ["--net", "btcreg", "--wallet", "--descriptors", "-", "--fingerprint-bits", "56", "--yes", "--host", "0.0.0.0"])
-      `shouldBe` Right Asked {wallet = True, width = Just (bits 56), network = btcRegTest, wholeOnly = [], walletOnly = ["--descriptors", "--fingerprint-bits", "--yes"], accounts = True, host = "0.0.0.0"}
+      `shouldBe` Right Asked {wallet = True, width = Just (bits 56), network = btcRegTest, wholeOnly = [], walletOnly = ["--descriptors", "--fingerprint-bits", "--yes"], accounts = True, newSync = False, host = "0.0.0.0"}
+  it "asks for a new first sync in place with its option, an option of wallet mode" $
+    fmap askedOf (readLine ["--net", "btcreg", "--new-sync-in-place"])
+      `shouldBe` Right (asks Nothing []) {walletOnly = ["--new-sync-in-place"], newSync = True}
 
 walletOptionsSpec :: Spec
 walletOptionsSpec = describe "a start with the options of wallet mode" $ do
@@ -112,6 +116,12 @@ walletOptionsSpec = describe "a start with the options of wallet mode" $ do
     startOf (wallet (Right firstWalletIndex)) (givesOnly ["--descriptors", "--yes"]) `shouldBe` WalletStart firstWalletIndex
   it "refuses the first start of wallet mode without the accounts" $
     startOf nothing ((asks (Just Nothing) []) {accounts = False, walletOnly = []}) `shouldBe` Refused NoAccounts
+  it "refuses a new first sync at the first start of wallet mode, which reads the whole chain anyway" $
+    startOf nothing ((asks (Just Nothing) []) {newSync = True}) `shouldBe` Refused NewSyncAtFirst
+  it "takes a new first sync at a later start of wallet mode" $
+    startOf (wallet (Right firstWalletIndex)) ((asks Nothing []) {walletOnly = ["--new-sync-in-place"], newSync = True}) `shouldBe` WalletStart firstWalletIndex
+  it "says why it refuses a new first sync at the first start" $
+    describeRefusal "index" NewSyncAtFirst `shouldBe` "The first start of wallet mode reads the whole chain: --new-sync-in-place is for an index that has done so already. Start without it."
   it "refuses the first start of wallet mode on another address than 127.0.0.1" $
     startOf nothing ((asks (Just Nothing) []) {host = "0.0.0.0"}) `shouldBe` Refused (OtherHost "0.0.0.0")
   it "refuses a later start of wallet mode on another address than 127.0.0.1" $

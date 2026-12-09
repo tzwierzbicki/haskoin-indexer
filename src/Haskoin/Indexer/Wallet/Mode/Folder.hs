@@ -46,6 +46,9 @@ module Haskoin.Indexer.Wallet.Mode.Folder
     currentMode,
     changeMode,
 
+    -- * Generations
+    removeUnnamed,
+
     -- * Hard links
     linksWork,
     hardLinksWork,
@@ -54,14 +57,15 @@ where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
 import Control.Exception (IOException, finally, try)
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import Data.ByteString.Char8 qualified as C
+import Data.List (sort)
 import GHC.IO.Exception (IOException (..))
 import Haskoin.Indexer.Build.Drive (removeIfThere, writeDurably)
 import Haskoin.Indexer.Files.Manifest (manifestPath)
-import Haskoin.Indexer.Wallet.Mode.File (ModeFile, ModeFileError (..), modeFilePath, parseModeFile, renderModeFile)
+import Haskoin.Indexer.Wallet.Mode.File (Background (..), ModeFile (..), ModeFileError (..), generationNamed, modeFilePath, parseModeFile, renderModeFile)
 import Haskoin.Indexer.Wallet.Mode.Start (Holds (..))
-import System.Directory (doesFileExist, doesPathExist)
+import System.Directory (doesFileExist, doesPathExist, listDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import System.Posix.Files (createLink, deviceID, fileID, getFileStatus)
 
@@ -118,6 +122,20 @@ changeMode writer holds change =
         let changed = change mode
         when (changed /= mode) (writeModeFile writer.folder changed)
         pure (changed, True)
+
+-- | Deletes each generation folder of the index that the mode file does
+-- not name, and gives their names: what a new first sync left that a
+-- stop cut short before the mode file named it, or the generation before
+-- one, which a stop left after the mode file had made the new one live.
+-- Only a name that is a generation exactly, as the mode file writes it;
+-- nothing else of the folder. In the order of their names.
+removeUnnamed :: FilePath -> ModeFile -> IO [FilePath]
+removeUnnamed folder mode = do
+  names <- sort <$> listDirectory folder
+  let named = mode.live : maybe [] (\sync -> [sync.new]) mode.background
+      unnamed = [name | name <- names, Just generation <- [generationNamed name], generation `notElem` named]
+  forM_ unnamed (removeDirectoryRecursive . (folder </>))
+  pure unnamed
 
 -- | Whether the filesystem of a folder makes hard links: a file, a link
 -- to it by 'createLink', and both names checked to be one file, then

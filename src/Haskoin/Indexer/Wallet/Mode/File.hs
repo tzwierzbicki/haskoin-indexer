@@ -62,6 +62,15 @@
 --   on again at the next start: @first@, @second@, or both as
 --   @first second@. Absent: none. @second@ only with @new@: the second
 --   node runs for the time of a new first sync.
+-- * @reindex@: during a new first sync in place on the node that the
+--   indexer runs, which deletes its blocks, whether that node still needs
+--   @-reindex@ to download the chain again: @wanted@ from the change that
+--   makes the new generation live, @started@ once the node answers after
+--   a start with the option. Absent: no such sync, or it has ended. Not
+--   with @new@. A start gives the option only while the field is
+--   @wanted@: a second @-reindex@ would download the chain again from its
+--   first block (Bitcoin Core and Bitcoin Cash Node both start over),
+--   where a start without it goes on from where the node stopped.
 --
 -- A start acts only on the fields of 'actedOn'. A file that holds
 -- another field, which a later version of the indexer writes, is
@@ -99,6 +108,8 @@ module Haskoin.Indexer.Wallet.Mode.File
     Background (..),
     Reads (..),
     Offline (..),
+    Reindex (..),
+    reindexArguments,
     newModeFile,
     modeFilePath,
     actedOn,
@@ -116,6 +127,8 @@ module Haskoin.Indexer.Wallet.Mode.File
     generationOf,
     generationFolder,
     firstGeneration,
+    nextGeneration,
+    generationNamed,
 
     -- * The frame
     renderModeFile,
@@ -145,9 +158,28 @@ data ModeFile = ModeFile
     background :: !(Maybe Background),
     -- | whether a new first sync waits for the user's word
     waits :: !Bool,
-    offline :: !Offline
+    offline :: !Offline,
+    -- | whether the node that the indexer runs needs @-reindex@, during a
+    -- new first sync in place
+    reindex :: !(Maybe Reindex)
   }
   deriving (Eq, Show)
+
+-- | Where the node that the indexer runs stands with @-reindex@, during a
+-- new first sync in place.
+data Reindex
+  = -- | its next start gives it the option
+    ReindexWanted
+  | -- | it answered after a start with the option: no start gives it again
+    ReindexStarted
+  deriving (Eq, Show)
+
+-- | The arguments that a start of the node that the indexer runs adds
+-- for the field @reindex@: @-reindex@ only until the node has answered
+-- once. A second @-reindex@ would start the download again from the
+-- first block; a start without it goes on with the one that runs.
+reindexArguments :: Maybe Reindex -> [String]
+reindexArguments reindex = ["-reindex" | reindex == Just ReindexWanted]
 
 -- | A new first sync that builds a new generation beside the live one.
 data Background = Background
@@ -180,7 +212,7 @@ data Offline = Offline
 -- generation, and nothing else.
 newModeFile :: Network -> Width -> ModeFile
 newModeFile network width =
-  ModeFile {network, width, live = firstGeneration, background = Nothing, waits = False, offline = Offline False False}
+  ModeFile {network, width, live = firstGeneration, background = Nothing, waits = False, offline = Offline False False, reindex = Nothing}
 
 -- | The mode file of a folder: its file @wallet@.
 modeFilePath :: FilePath -> FilePath
@@ -234,6 +266,15 @@ generationFolder (Generation number) = "wallet-" <> show number
 firstGeneration :: Generation
 firstGeneration = Generation 1
 
+-- | The generation after one: the folder of a new first sync.
+nextGeneration :: Generation -> Generation
+nextGeneration (Generation number) = Generation (number + 1)
+
+-- | The generation of a folder name, @wallet-N@ written as
+-- 'generationFolder' writes it, if it is one.
+generationNamed :: String -> Maybe Generation
+generationNamed value = generationOf =<< decimal =<< stripPrefix "wallet-" value
+
 -- | The first line: the name of the format and its version.
 firstLine :: String
 firstLine = formatName <> " " <> show version
@@ -252,12 +293,12 @@ lastLine = "end"
 
 -- | The fields, in the order of the file.
 knownFields :: [String]
-knownFields = ["network", "width", "live", "new", "reads", "hold", "waits", "offline"]
+knownFields = ["network", "width", "live", "reindex", "new", "reads", "hold", "waits", "offline"]
 
 -- | The fields that a start of this version acts on. A later step adds
 -- the field that it acts on, in the change that acts on it.
 actedOn :: [String]
-actedOn = ["network", "width", "live", "offline"]
+actedOn = ["network", "width", "live", "reindex", "offline"]
 
 -- | The fields of a mode file that a start of this version does not act
 -- on: see the head of the module.
@@ -275,6 +316,7 @@ renderModeFile mode = unlines ([firstLine] <> map (\(name, value) -> name <> " "
 fieldLines :: ModeFile -> [(String, String)]
 fieldLines mode =
   [("network", mode.network.name), ("width", show (widthBits mode.width)), ("live", generationFolder mode.live)]
+    <> maybe [] (\state -> [("reindex", reindexValue state)]) mode.reindex
     <> maybe [] backgroundLines mode.background
     <> [("waits", "word") | mode.waits]
     <> maybe [] (\value -> [("offline", value)]) (offlineValue mode.offline)
@@ -303,6 +345,8 @@ data ModeFileError
     NeedsNew !String
   | -- | @live@ and @new@ name one generation
     NewIsLive
+  | -- | @reindex@ with @new@: a sync in place with one beside the index
+    ReindexWithNew
   | -- | the file is there and cannot be read, with the reason of the
     -- system
     Unreadable !String
@@ -326,6 +370,7 @@ describeModeFileError = \case
   BadValue name value -> "its field " <> name <> " is \"" <> value <> "\", where " <> valuesOf name <> " is expected"
   NeedsNew name -> "it has the field " <> name <> " without the field new"
   NewIsLive -> "its fields live and new name the same folder"
+  ReindexWithNew -> "it has both the field reindex, of a new first sync in place, and the field new, of one beside the index"
   Unreadable why -> "it cannot be read: " <> why
   NotActedOn name -> "it has the field " <> name <> ", which a newer version of the indexer writes, and this version does not act on"
   where
@@ -335,6 +380,7 @@ describeModeFileError = \case
       "reads" -> oneOf ["second", "first"]
       "hold" -> "on"
       "waits" -> "word"
+      "reindex" -> oneOf ["wanted", "started"]
       "offline" -> oneOf ["first", "second", "first second"]
       -- live and new
       _ -> "wallet- and a number from 1"
@@ -368,12 +414,14 @@ parseModeFile text = do
   hold <- optional "hold" (exactly "on")
   waits <- optional "waits" (exactly "word")
   offline <- optional "offline" (`lookup` [("first", Offline True False), ("second", Offline False True), ("first second", Offline True True)])
+  reindex <- optional "reindex" (`lookup` [(reindexValue state, state) | state <- [ReindexWanted, ReindexStarted]])
+  when (isJust reindex && isJust new) (Left ReindexWithNew)
   background <- case new of
     Nothing -> Nothing <$ mapM_ (Left . NeedsNew) (["reads" | isJust reading] <> ["hold" | isJust hold] <> ["offline second" | maybe False (\nodes -> nodes.second) offline])
     Just generation
       | generation == live -> Left NewIsLive
       | otherwise -> Right (Just Background {new = generation, reads = fromMaybe SecondNode reading, hold = isJust hold})
-  pure ModeFile {network, width, live, background, waits = isJust waits, offline = fromMaybe (Offline False False) offline}
+  pure ModeFile {network, width, live, background, waits = isJust waits, offline = fromMaybe (Offline False False) offline, reindex}
   where
     addField seen line = case break (== ' ') line of
       (name, ' ' : value)
@@ -383,7 +431,6 @@ parseModeFile text = do
         | otherwise -> Right (Map.insert name value seen)
       _ -> Left (BadLine line)
     exactly word value = if value == word then Just () else Nothing
-    generationNamed value = generationOf =<< decimal =<< stripPrefix "wallet-" value
 
 -- | A number written as 'show' writes it: no sign, no zero in front, no
 -- space, so that each value has one text.
@@ -395,6 +442,12 @@ readsValue :: Reads -> String
 readsValue = \case
   SecondNode -> "second"
   FirstNode -> "first"
+
+-- | The value of the field @reindex@.
+reindexValue :: Reindex -> String
+reindexValue = \case
+  ReindexWanted -> "wanted"
+  ReindexStarted -> "started"
 
 -- | The value of the field @offline@, when one node is off at least.
 offlineValue :: Offline -> Maybe String

@@ -1366,10 +1366,9 @@ of every account, in another folder, reads the whole chain again.
 
 | File | What it holds |
 |---|---|
-| `wallet` | The mode of the folder: the network, the width of the fingerprints, the files in use |
-| `descriptors` | The accounts, one descriptor a line with its checksum, readable by its owner only |
+| `wallet` | The mode of the folder: the network, the width of the fingerprints, the folder `wallet-N` in use, and whether its node still has to start with `-reindex` |
 | `index-id` | The id of the index: 32 hex digits, chosen at random at the first start. The node file of its node names it |
-| `wallet-N` | The wallet index: the history of the accounts, the addresses that it watches, and the fingerprints of every address that the chain has paid |
+| `wallet-N` | The wallet index: the accounts (its file `descriptors`, one descriptor a line with its checksum), the history of the accounts, the addresses that it watches, and the fingerprints of every address that the chain has paid. A new first sync writes `wallet-N+1`, then deletes `wallet-N` |
 | `node` | The files of the node that the indexer runs, unless `--node-data` gives another folder |
 
 The folder and its files are its owner's only (mode 700 and 600), as
@@ -1470,6 +1469,78 @@ address, as one whose history it lacks. With 64 bits, this happens to
 one address in 12 billion on mainnet of Bitcoin; each byte less makes it
 256 times more likely, and takes 8 bits less a fingerprint.
 
+### A new first sync
+
+A new first sync reads the whole chain again, from its first block, in
+the folder of the index. The index needs one when a line of the program
+or a refusal of an address says so, as in these cases:
+
+- The node's chain parted from the index's below the blocks that the
+  index can undo: the 288 newest on a node that keeps its blocks, and
+  those above the blocks that a pruned node has deleted. The program stops,
+  with `The wallet index stopped. The node's chain parts from the
+  index's above height HEIGHT, below the folds that the index can undo.
+  …`.
+- A node of `--node` with `prune=1` deleted blocks that the index had
+  not read: the program stops, with `The node has deleted its blocks
+  below height HEIGHT, but the index has read the blocks up to height
+  HEIGHT only: …`.
+- An address is refused because `a block that the node has deleted
+  paid it`: the index did not watch it yet when it read that block.
+
+`--new-sync-in-place` starts one, at a later start, after a question.
+On the node that the indexer runs, here on regtest:
+
+```console
+$ haskoin-indexer --net btcreg --dir index --new-sync-in-place
+The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of the PATH: /usr/local/bin/bitcoind.
+A new first sync reads the whole chain again, from its first block, for this account:
+  wpkh [0d434833/84h/1h/0h]
+The node of the indexer deletes its blocks, and needs the whole chain downloaded again: less than 1 MB, and as long as the first sync.
+Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync.
+Start a new first sync of this account? [y/N] y
+Starting a new first sync of the wallet index in index/wallet-2.
+The node of the indexer starts with -reindex: it deletes its blocks, and downloads the whole chain again.
+Starting the node of the indexer, with its files in /home/u/index/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
+Opening the wallet index of 1 account in index.
+Serving the wallet index on 127.0.0.1:3000 with 4 cores.
+It follows the node through its RPC at http://127.0.0.1:42489, its REST interface and its ZeroMQ notifications.
+The indexer hears the node at tcp://127.0.0.1:37709, and reads its whole mempool.
+The new first sync has read the node's whole chain, to height 1: it has ended.
+The indexer has the node's mempool: 0 transactions.
+The wallet index has the node's chain: blocks 0 to 1. It follows the node.
+```
+
+A yes writes a new wallet index, `wallet-2` here, beside the one in
+use. It keeps the accounts, how far each chain of addresses is used,
+the fingerprints of the addresses that the chain has paid, as links to
+the same files, and the ids of the transactions that the index
+answered; nothing else. A rewrite of the file `wallet` then
+makes it the index in use, and the indexer deletes the one before. A
+stop at any moment leaves one of the two whole: the next start deletes
+the other.
+
+The node that the indexer runs starts with `-reindex`, once: a stop of
+the program or of the node during the download does not start it with
+`-reindex` again. The indexer reads the blocks of a node of `--node`
+that keeps them all again, and deletes none. A node of `--node` with
+`prune=1` has deleted its old blocks, and the indexer never restarts
+it: the indexer waits, and says `The node has deleted its blocks below
+height HEIGHT, and the new first sync reads every block: start the node
+again with -reindex, …` until you do.
+
+While the sync runs, the routes answer as during the first sync, and
+`hw sync` does not sync this wallet. A transaction that the index
+answered before, and that no block read since holds, is refused until
+the sync has read the chain to the height of the index before it:
+answered as gone before, haskoin-wallet would drop a transaction of a
+block that the sync has not read yet. The sync
+ends once the index has the node's best block, the node has every block
+of its headers, and the indexer has read the node's whole mempool. If
+the node's chain is shorter than the index's was, the sync waits for it,
+says so in the log, and `/health` warns until it ends.
+
 ## Options
 
 | Option | Default | What it gives |
@@ -1492,6 +1563,7 @@ one address in 12 billion on mainnet of Bitcoin; each byte less makes it
 | `--descriptors FILE` | | In wallet mode, the accounts: a file of output descriptors, one a line, or the file of `hw exportwallet`, that only its owner can read; `-` for the standard input. At the first start, and at a later one only to give the same accounts again |
 | `--fingerprint-bits BITS` | `64` | At the first start of wallet mode, the width of the fingerprints of the addresses that the chain has paid: 48, 56, 64, 72, 80, 88 or 96 |
 | `--yes` | | In wallet mode, answers yes to its questions, for a program with no terminal |
+| `--new-sync-in-place` | | In wallet mode, at a later start: a new first sync of the index in its folder, after a question: "A new first sync" |
 | `--version` | | Prints the version |
 | `--help` | | Prints the options |
 
@@ -1764,13 +1836,18 @@ standard output, beside those of its node:
 |---|---|
 | `Wallet mode follows only this account, and keeps the whole history of it: …`, with `Start the first sync with this account? [y/N]`, or `these N accounts` | The first start of wallet mode: the accounts, and what adding one later costs |
 | `The folder DIR holds …. The node in DIR keeps SIZE of blocks. …`, with `Run the node of wallet mode in this folder? [y/N]` | The first start, on a folder of a node that holds the blocks of a whole index |
-| `The option --yes says yes: the first sync starts.`, `The option --yes says yes: the node of wallet mode runs in this folder.` | `--yes` answered a question |
+| `The option --yes says yes: the first sync starts.`, `The option --yes says yes: the node of wallet mode runs in this folder.`, `The option --yes says yes: the new first sync starts.` | `--yes` answered a question |
+| `A new first sync reads the whole chain again, from its first block, for …`, with `Start a new first sync of this account? [y/N]`, or `these N accounts` | `--new-sync-in-place`: the accounts, and what the sync costs on the node |
+| `Starting a new first sync of the wallet index in DIR.` | After a yes to that question |
+| `The node of the indexer starts with -reindex: it deletes its blocks, and downloads the whole chain again.` | A new first sync, on the node that the indexer runs, until the node answers |
+| `Deleted DIR, a folder of the wallet index that it no longer uses.` | A start after a stop in the middle of the start of a new first sync |
 | `Opening the wallet index of N accounts in DIR.` | Each start, once the node answers |
 | `Serving the wallet index on ADDRESS:PORT with N cores.` | The server listens |
 | `It follows the node through its RPC at URL, its REST interface and its ZeroMQ notifications.` | The server listens |
 | `The wallet index reads the node's chain: blocks 0 to HEIGHT.`, `The wallet index has read blocks 0 to HEIGHT of 0 to HEIGHT.` | The first sync, or a later start that the node passed: when the node's height is known, then every 30 seconds at most |
 | `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block |
 | `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node has fewer blocks than the index, as after a reindex. The second height is that of the newest block of the index |
+| `The node has deleted its blocks below height HEIGHT, and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it.` | A new first sync, on a node of `--node` with `prune=1` |
 
 Wallet mode ends with the exit code 1 after a line on its standard
 error that says why it does not start, and what to do. Among them:
@@ -1784,6 +1861,9 @@ error that says why it does not start, and what to do. Among them:
 | `The folder DIR holds a whole index: wallet mode needs a folder of its own. Give another folder with --dir.` | `--wallet` on the folder of a whole index |
 | `The folder DIR holds a wallet index, which does not take …` | An option of the whole index, on the folder of a wallet index |
 | `The index follows the accounts of its first start, and this version cannot add one: …` | A later start names an account that the index does not follow |
+| `Nothing was changed. Start without --new-sync-in-place to go on with the index as it is.` | The answer to the question of a new first sync was not a yes |
+| `The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. …` | `--new-sync-in-place` with no terminal, and no `--yes` |
+| `The first start of wallet mode reads the whole chain: --new-sync-in-place is for an index that has done so already. Start without it.` | `--new-sync-in-place` at the first start |
 | `Wallet mode listens on 127.0.0.1 only, and --host is ADDRESS: …` | `--host` in wallet mode |
 | `The drive of DIR has N GB free, and …` | The drive is too small for the first sync: "The node of wallet mode" |
 | `The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: …` | A node of `--node` that has not validated its whole chain |
@@ -1803,3 +1883,7 @@ block`. It writes these lines too:
 | `The wallet index follows the node.` | The node is level with the index again |
 | `The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start.` | The node's uptime grew otherwise than the time since the last look; also after the computer slept. A node that a start refuses then stops wallet mode, with the line of the start |
 | `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |
+| `The wallet index stopped. The node's chain parts from the index's above height HEIGHT, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync-in-place.` | The node reorganised its chain deeper than the index can undo: "A new first sync" |
+| `The new first sync has read the node's whole chain, to height HEIGHT: it has ended.` | A new first sync has ended |
+| `The new first sync has read the node's chain to height HEIGHT, below the height HEIGHT that the index before it had read: …` | A new first sync waits for the node's chain to reach the height of the index before it |
+| `The new first sync has read the node's chain to height HEIGHT, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download.` | A new first sync waits for the node's download |

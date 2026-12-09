@@ -9,7 +9,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The question before the first sync of wallet mode.
+-- The question before the first sync of wallet mode, and the one before
+-- a new first sync in place.
 --
 -- == The problem
 --
@@ -44,6 +45,12 @@
 -- writes the question in its log, so that a service keeps a record of
 -- what it agreed to.
 --
+-- A new first sync in place ("Haskoin.Indexer.Wallet.NewSync") has its
+-- own question, on the option that asks for it: the accounts again, what
+-- the sync costs on this kind of node, and that @hw@ cannot sync until it
+-- ends ('inPlaceQuestion'). The option is the user's word for that way;
+-- the question, or @--yes@, the word for the accounts.
+--
 -- A node folder that holds the blocks of another, such as the node of a
 -- whole index given with @--node-data@, is a node of the user's: the
 -- question names what the folder holds, and that the indexer will delete
@@ -60,6 +67,11 @@ module Haskoin.Indexer.Wallet.Mode.Question
     noFirstSync,
     cannotAskFirstSync,
     agreedFirstSync,
+    inPlaceQuestion,
+    inPlaceText,
+    noInPlace,
+    cannotAskInPlace,
+    agreedInPlace,
     keptMinutes,
     nodeFolderQuestion,
     nodeFolderText,
@@ -71,16 +83,19 @@ module Haskoin.Indexer.Wallet.Mode.Question
 where
 
 import Data.Word (Word64)
+import Haskoin.Indexer.Options (newSyncInPlaceOption)
 
 -- | The node that wallet mode reads.
 data Node
   = -- | the node that the indexer runs, which it prunes
     IndexersNode
   | -- | a node of the user's with @prune=1@: its data folder, as the
-    -- user gave it, and the bytes of its blocks now (@size_on_disk@)
+    -- user gave it, and the bytes of its blocks now (@size_on_disk@). For
+    -- a new first sync, one that has deleted its first blocks.
     PrunedNode !FilePath !Word64
   | -- | A node of the user's that keeps its blocks, with the least and
-    -- the most minutes that a read of the whole chain from it takes.
+    -- the most minutes that a read of the whole chain from it takes. For
+    -- a new first sync, also one with @prune=1@ that holds them all.
     KeptNode !Int !Int
   | -- | the node that the indexer runs, in a folder that holds the blocks
     -- of another: the folder, what holds them in a few words
@@ -133,12 +148,49 @@ firstSyncText facts =
         IndexersNode -> ["The node deletes each block once the indexer has read it.", download]
         PrunedNode folder size -> [deletes folder size, download]
         OthersFolder folder owner size -> holds folder owner : [deletes folder size, download]
-        KeptNode least most -> ["An account with transactions that you add after this first sync needs the whole chain read again from your node: " <> sizeText facts.chain <> ", " <> minutes least most <> ", while the indexer goes on answering. An account never used can be added at any time."]
+        KeptNode least most -> ["An account with transactions that you add after this first sync needs the whole chain read again from your node: " <> sizeText facts.chain <> ", " <> minutes least most <> ", during which hw cannot sync this wallet. An account never used can be added at any time."]
   where
     each = case facts.accounts of
       [_] -> "it"
       _ -> "each"
     download = "An account with transactions that you add after this first sync needs the whole chain downloaded again: " <> sizeText facts.chain <> ", and as long as this first sync. An account never used can be added at any time."
+
+-- | The question of a new first sync in place: the text, then the line
+-- that waits for the answer.
+inPlaceQuestion :: QuestionFacts -> String
+inPlaceQuestion facts = inPlaceText facts <> "Start a new first sync of " <> these facts.accounts <> "? [y/N] "
+
+-- | The text of 'inPlaceQuestion', without the line that waits: what the
+-- log keeps when the option said yes.
+inPlaceText :: QuestionFacts -> String
+inPlaceText facts =
+  unlines
+    ( ["A new first sync reads the whole chain again, from its first block, for " <> these facts.accounts <> ":"]
+        <> map ("  " <>) facts.accounts
+        <> [cost, "Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync."]
+    )
+  where
+    download = "the whole chain downloaded again: " <> sizeText facts.chain <> ", and as long as the first sync."
+    cost = case facts.node of
+      IndexersNode -> "The node of the indexer deletes its blocks, and needs " <> download
+      OthersFolder {} -> "The node of the indexer deletes its blocks, and needs " <> download
+      PrunedNode folder _ -> "The node in " <> folder <> " has deleted old blocks: start it again with -reindex once the indexer runs. It needs " <> download
+      KeptNode least most -> "The indexer reads the whole chain again from your node: " <> sizeText facts.chain <> ", " <> minutes least most <> "."
+
+-- | What the indexer says after an answer to 'inPlaceQuestion' that is
+-- not a yes.
+noInPlace :: String
+noInPlace = "Nothing was changed. Start without " <> newSyncInPlaceOption <> " to go on with the index as it is."
+
+-- | What the indexer says when it should ask 'inPlaceQuestion' and has no
+-- terminal.
+cannotAskInPlace :: String
+cannotAskInPlace = "The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. Start it once in a terminal to answer, or give --yes with " <> newSyncInPlaceOption <> " to say yes in advance."
+
+-- | The line of the log after the text of 'inPlaceQuestion', when the
+-- option said yes in advance.
+agreedInPlace :: String
+agreedInPlace = "The option --yes says yes: the new first sync starts."
 
 -- | The question of a node folder that holds the blocks of another, at a
 -- start after the first sync: the folder, what holds them in a few words,

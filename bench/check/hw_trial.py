@@ -47,7 +47,11 @@
 #   the second and not the first;
 # - asks wallet mode and the whole index the balances, the transactions
 #   and the coins of every address that hw gave out, and the wallet's
-#   transactions: the same JSON from both.
+#   transactions: the same JSON from both;
+# - starts wallet mode again with --new-sync-in-place, which reads the
+#   whole chain again in its folder: hw shows the same balance,
+#   transactions and coins after it as before, and wallet mode gives the
+#   answers of the whole index again.
 #
 # With --pruned, on Bitcoin only, the trial starts a second node of
 # Bitcoin Core in WORK/pruned, with -prune=1 and -fastprune, which takes
@@ -420,6 +424,28 @@ def against_whole(index):
         expect(f"wallet mode gives the {name} of the whole index", wallet == whole and wallet[0], 200)
 
 
+def new_sync(index, server):
+    """A new first sync in place: wallet mode reads the whole chain again,
+    and hw sees the wallet that it saw before."""
+    before = [plain(of(index)) for of in (Wallet.balance, Wallet.txs, Wallet.coins)]
+    server.stop()
+    server.start(["--new-sync-in-place", "--yes"])
+    ended = False
+    for _ in range(300):
+        with open(f"{WORK}/wallet-index.err") as log:
+            ended = "The new first sync has read the node's whole chain" in log.read()
+        if ended:
+            break
+        time.sleep(0.2)
+    expect("a new first sync in place ends at the node's best block", ended, True)
+    for name, of, seen in zip(["balance", "transactions", "coins"], [Wallet.balance, Wallet.txs, Wallet.coins], before):
+        found = differences(plain(of(index)), seen)
+        for line in found[:20]:
+            print(f"   {name}, after the new first sync against before: {line}")
+        expect(f"hw sees the same {name} after a new first sync in place", len(found), 0)
+    against_whole(index)
+
+
 # What hw keeps of its own, which a second home has not: its pending
 # transaction, the times it made them, its labels
 LOCAL = {"pending", "created", "label", "txlabel", "addresslabel"}
@@ -562,6 +588,7 @@ def main():
         against_store(index)
         if server:
             against_whole(index)
+            new_sync(index, server)
             server.stop()
     finally:
         if server:

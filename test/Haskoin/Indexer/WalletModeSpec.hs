@@ -5,7 +5,7 @@
 -- question before the first sync, a refusal, and a first sync on the
 -- regtest node that it runs, with the @bitcoind@ of the @PATH@ (pending
 -- without one), answered through HTTP, with a transaction that it
--- publishes, then stopped by a signal.
+-- publishes, then stopped by a signal; and a new first sync in place.
 --
 -- The wallet is the first wpkh account of the test networks of the wallet
 -- of hw ("Haskoin.Indexer.Wallet.TestKeys"), whose first receiving
@@ -85,7 +85,7 @@ questionSpec = describe "before its first sync" $ do
       fake <- canonicalizePath fakeNode
       started <- startIndexer program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--wallet", "--descriptors", accounts]
       _ <- waitForProcess started.process
-      mapM (doesPathExist . ((scratch </> "index") </>)) ["node", "wallet", "descriptors"] `shouldReturn` [False, False, False]
+      mapM (doesPathExist . ((scratch </> "index") </>)) ["node", "wallet", "wallet-1", "index-id"] `shouldReturn` [False, False, False, False]
   it "starts nothing after a no on its terminal, and says so" $
     withProgram $ \program scratch -> do
       accounts <- accountsIn scratch
@@ -190,6 +190,32 @@ runSpec = describe "on the regtest node that it runs" $ do
       caughtUp copy.output
       -- 50 BTC: 5,000,000,000 sat
       (received port `finally` stopStarted copy) `shouldReturn` Just (5000000000, 1)
+  it "reads the chain again in place with --new-sync-in-place, from a node started once with -reindex, and answers the same balance" $
+    withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
+      accounts <- accountsIn scratch
+      let index = scratch </> "index"
+      first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
+      _ <- payFirstAddress first
+      eventually 60 ((== Just (5000000000, 1)) <$> received first.port)
+      _ <- stopBy sigTERM first.process
+      kept <- readFile' (index </> "index-id")
+      again <- startWallet program scratch bitcoind "again" ["--new-sync-in-place", "--yes"]
+      reindexed <- elem "-reindex" <$> nodeArguments again
+      -- The end of the sync clears the field reindex of the mode file
+      eventually 60 (notElem "reindex started" . lines <$> readFile' (index </> "wallet"))
+      -- 50 BTC: 5,000,000,000 sat
+      balance <- received again.port <* stopBy sigTERM again.process
+      -- With no terminal and no --yes: a node taken for another index's
+      -- would end this start at its question
+      later <- startWallet program scratch bitcoind "later" []
+      reindexedLater <- elem "-reindex" <$> nodeArguments later
+      _ <- stopBy sigTERM later.process
+      generations <- mapM (doesPathExist . (index </>)) ["wallet-1", "wallet-2", "wallet-2" </> "descriptors"]
+      (reindexed, balance, reindexedLater, generations) `shouldBe` (True, Just (5000000000, 1), False, [False, True, True])
+      -- The node is still the index's own: the same id, which its node file names
+      idAfter <- readFile' (index </> "index-id")
+      named <- filter (== "index " <> takeWhile (/= '\n') kept) . lines <$> readFile' (index </> "node" </> "indexer-node")
+      (idAfter == kept, length named) `shouldBe` (True, 1)
   it "stops on SIGINT right after the start of its node, with the code 0, and leaves no node" $
     withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
       accounts <- accountsIn scratch
@@ -248,6 +274,12 @@ nodeRpcOf :: Wallet -> IO Rpc
 nodeRpcOf wallet = do
   Just (_, noted) <- parseOwnedNodeFile <$> readFile' (wallet.node </> "indexer-node")
   newRpc RpcAddress {host = "127.0.0.1", port = noted.ports.rpc, user = Nothing} (wallet.node </> "regtest" </> ".cookie")
+
+-- | The arguments of the node of the program, as the system gives them.
+nodeArguments :: Wallet -> IO [String]
+nodeArguments wallet = do
+  Just (_, noted) <- parseOwnedNodeFile <$> readFile' (wallet.node </> "indexer-node")
+  argumentsOf noted.pid
 
 -- | Mines one block on the node of the program to the first address of
 -- the wallet, through the node's RPC: whether the node took the call.

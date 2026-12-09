@@ -5781,8 +5781,9 @@ end
   the old one. A version that adds a field gives its absence the meaning
   of the state before it: a newer program reads an older file as it is.
 - **Only the fields that it acts on.** A start acts on the fields of one
-  list, `actedOn`: `network`, `width`, `live` and `offline` in this
-  version (`offline` by the calls of "Driving the node"). A file
+  list, `actedOn`: `network`, `width`, `live`, `reindex` and `offline`
+  in this version (`offline` by the calls of "Driving the node",
+  `reindex` by "A new first sync in place"). A file
   that holds another field that the parser knows, which a later version
   writes, is refused as made by a newer version: a program that read
   `hold` and did not act on it would prune the node behind a sync. A
@@ -6258,7 +6259,7 @@ on: a snapshot of the set is its files, open.
 
 **A new first sync.** A new first sync in the background links the files
 of the live set into its own folder: it starts with every key of the live
-set, and no copy. From then on, neither writer merges the linked runs, as
+set, and no copy. A new first sync in place links them the same way. From then on, neither writer merges the linked runs, as
 a merge would only cost the drive while the links keep the old files. The
 new files of the two folders have names that differ by a number that the
 link raises, so the linked files are those that both manifests name.
@@ -6646,6 +6647,8 @@ The folder of a generation holds, besides the files of the window:
 | `addresses-N.dat` | the record of each watched key that a folded block paid, the format of the base address file of the whole index |
 | `journal-N.dat` | what the fold of each block that may be undone changed |
 | `recent-ids`, `left-ids` | ids of 32 bytes, sorted: those that the store does not hold yet, and those of transactions that left the chain or the mempool, which the store does not hold |
+| `carried-ids` | during a new first sync in place only: the height that it must read again, 8 bytes, then the ids of 32 bytes, sorted, that the generation before held ("A new first sync in place") |
+| `frozen.dat` | during a new first sync in place only: the lines of `blocks.dat` of the generation before |
 | `seen-*` | the seen set ("The seen set"), whose manifest is in `manifest` |
 
 `N` is the number of the commit that wrote the file. The files with a
@@ -7148,7 +7151,8 @@ not restart, which costs a few calls. The check of the program in
   same block. The index undoes its blocks above it, through the tip layer
   and then the journal, and reads the node's from there with four
   connections. A fork below the journal is a failure that lasts: only a
-  new first sync can go on, and no answer is ever wrong meanwhile.
+  new first sync can go on ("A new first sync in place"), and no answer
+  is ever wrong meanwhile.
 
 Within the tip layer the index follows the node down, also when the node
 is only behind there: the transactions of a block that the node
@@ -7299,9 +7303,10 @@ follows the whole index, and `WalletMode` runs wallet mode.
 an index, with the accounts in the file of `--descriptors FILE`, or on
 the standard input with `--descriptors -`; `--fingerprint-bits` gives the
 width of the seen set, 64 bits by default; `--yes` answers the questions
-of wallet mode for a program with no terminal. A later start needs none
-of them: the index keeps its mode in `wallet` and its accounts in
-`descriptors`. An option of wallet mode without `--wallet`, in a folder
+of wallet mode for a program with no terminal; `--new-sync-in-place`, at
+a later start, reads the chain again ("A new first sync in place"). A
+later start needs none of them: the index keeps its mode in `wallet` and
+its accounts in the file `descriptors` of its generation. An option of wallet mode without `--wallet`, in a folder
 that holds no wallet index, is refused: the mode is chosen once, at the
 first start, and a start that forgot `--wallet` must not build a whole
 index and download an unpruned chain. Wallet mode listens on 127.0.0.1
@@ -7381,6 +7386,119 @@ all, the balance of each, and the transactions and the unspent outputs
 of each address that has a transaction, were those of the whole index
 at the same block: five transactions of five addresses, spent. A start
 of the first index, which had its chain, followed the node 0.7 s after.
+
+### A new first sync in place
+
+**The problem.** Three troubles of a wallet index have one way out, a
+read of the whole chain again from its first block, with every address
+watched whose past the index needs: a fork below the blocks that the
+index can undo, which stops the follower; a node of the user's that
+deleted blocks that the index had not read, which stops it too; and an
+address that a block paid before it entered the window, which the index
+refuses for good, since the node has deleted that block. An account
+with transactions, added to an index, needs the same read. A new first
+sync in the background, beside the index that answers, needs a second
+node and the room of two chains; in place, the index stops answering
+for the time of the sync, and needs neither. In place is written first.
+
+**The switch.** `--new-sync-in-place`, at a later start, asks its
+question (`Wallet.Mode.Question.inPlaceQuestion`: the accounts, what the
+sync costs on this kind of node, and that `hw` cannot sync until it
+ends), then, before the node starts:
+
+1. `Wallet.NewSync.newGeneration` writes the folder of the next
+   generation, `wallet-N+1`, beside the live `wallet-N`, which no
+   reader opens meanwhile. Its module header says what the new
+   generation keeps of the old: where each chain starts, the seen set
+   (linked), the ids that a client may hold (carried), and the lines of
+   the blocks that the old one read (frozen).
+2. The file of the accounts goes into it, of mode 0600 from its
+   temporary file on (`Build.Drive.writePrivately`).
+3. A rewrite of the mode file names it live, with `reindex wanted` on
+   the node that the indexer runs: that write is the commit.
+4. The old generation is deleted. Each start deletes the generation
+   folders that the mode file does not name
+   (`Wallet.Mode.Folder.removeUnnamed`), so a stop at any step leaves
+   one generation, whole: the old one before the commit, the new one
+   after.
+
+The switch runs at the start only, where the tip layer and the mempool
+are empty, so the start of each chain comes from the seen set alone: an
+address whose only use was in a block that the old generation had not
+folded, or in its mempool, may enter the window late, during the sync.
+It is then refused, as any address whose key the seen set holds when it
+enters; never answered without its past (`Wallet.NewSyncSpec`).
+
+**`-reindex`, once.** The node that the indexer runs has deleted the
+blocks, and gives them again only with `-reindex`, which downloads them.
+Bitcoin Core and Bitcoin Cash Node start the download over at each
+`-reindex`, so the program gives it while the mode file says `reindex
+wanted` only: at each start of the node, its starts after an end of its
+own included (`Managed.Node.withWalletNode` asks for the arguments at
+each start). Once the node answers, the field says `started`, and no
+start gives the option again; a stop between the start of the node and
+that write gives it once more, before any download that counts. The
+indexer never restarts a node of the user's: on one with `prune=1`,
+which lacks the first blocks, the follower waits, with the stage
+`BlocksGone` in the log and in `/health`, and prunes nothing, until the
+user starts that node again with `-reindex`. A node of the user's that
+keeps its blocks gives them again through REST.
+
+**The frozen lines.** The seen set of the new generation starts with
+every key of the old one, linked. A fold adds the keys of a block to it
+only when the block differs from the line that the old generation had
+at its height (`frozen.dat`): the same block would add each key a second
+time, and a block that a reorganisation brought pays keys that the set
+lacks. The file goes once the folds pass its last line, and a fold
+reads only the lines of its blocks.
+
+**The carried ids.** A client may hold the id of a transaction that the
+old generation answered. Until the sync has read the chain again to the
+height that the old one had folded, such an id is neither in a record
+nor named gone: a block that the sync has not read yet may hold it, and
+an answer of gone would make `hw` drop a payment. The file
+`carried-ids` keeps them apart from the recent ids; the open of the
+store takes them out of the recent ids, where a stop in the middle of
+the end leaves them.
+
+**The end.** `Wallet.Follow.Course.newSyncEnd` decides it, pure: the
+index at the node's best block, at or above the height that the old
+generation had folded; the node with every block of its headers, past
+its first download; and the node's whole mempool read, where a carried
+id may be. The follower looks after each wake and after each read of
+the whole mempool, since on a quiet chain no wake follows that read.
+Then the carried ids join the recent ids, those that nothing holds are
+named gone as after any start, the mode file loses its field `reindex`,
+and the log says that the sync has ended. A stop between the first
+write and the last leaves a sync that the next start ends. A node whose
+chain stays shorter than the old height keeps the sync waiting: the log
+says why when the reason changes, and `/health` warns.
+
+**Rejected.** A new index of every account in another folder, the way
+out before this one: the user moves the index, the node of the indexer
+downloads the chain into a new folder anyway, and the new index has
+neither the seen set nor the ids that `hw` holds. A switch while the old
+generation serves: that is the sync in the background, which needs a
+second node. A check of the room before the switch: the new generation
+starts with links and empty files, and the old one is deleted before the
+node starts, so the drive holds at most the old index and a few small
+files.
+
+**Tried.** On regtest, with the node that the indexer runs and a chain of
+3,110 blocks (2 GB) that a second node gave it. A kill of the program
+with SIGKILL during the download, then a start again: the node had
+`-reindex` once. A kill of the node during the download, 10 s after its
+start: the program started it again without `-reindex`, and the
+follower took it for restarted, checked it again, neither refused it as
+of another network nor waited for it for ever, and the sync ended at the
+node's best block with the answers of before for 360 addresses, none
+refused. On a node of the user's with `prune=1`: the follower waited
+with `BlocksGone` in the log and in `/health`, pruned nothing and left
+the network on, then ended once the node started again with `-reindex`.
+A reorganisation of 400 blocks under a journal of 288 stopped the
+follower, and the sync gave the answers of a whole index again. `hw`
+saw the same wallet after the sync, on Bitcoin Core with `--node`, on
+a pruned node of its own, and on Bitcoin Cash Node.
 
 ## Build order
 
@@ -7465,9 +7583,10 @@ of the first index, which had its chain, followed the node 0.7 s after.
    wallet mode"), checked on regtest nodes of both programs. The program
    runs wallet mode ("The program in wallet mode"), with the node that it
    runs or a node of the user's, and was tried on regtest of both
-   programs with `hw`, and on testnet4. Not written yet: adding an account
-   to an index, a new first sync in place or in the background, and a run
-   on mainnet.
+   programs with `hw`, and on testnet4. A new first sync in place ("A new
+   first sync in place"), tried on regtest. Not written yet: adding an
+   account to an index, a new first sync in the background, and a run on
+   mainnet.
 
 ## Why these choices
 

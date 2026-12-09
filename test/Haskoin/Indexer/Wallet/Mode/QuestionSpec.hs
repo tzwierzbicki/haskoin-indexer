@@ -11,6 +11,7 @@ import Test.Hspec
 spec :: Spec
 spec = do
   questionSpec
+  inPlaceSpec
   othersSpec
   askingSpec
   sizesSpec
@@ -47,7 +48,7 @@ questionSpec = describe "the question before the first sync" $ do
       `shouldBe` "Wallet mode follows only these 2 accounts, and keeps the whole history of each:\n\
                  \  wpkh 0d434833/84'/0'/0'\n\
                  \  tr 0d434833/86'/0'/0'\n\
-                 \An account with transactions that you add after this first sync needs the whole chain read again from your node: about 812 GB, about 50 to 80 minutes, while the indexer goes on answering. An account never used can be added at any time.\n"
+                 \An account with transactions that you add after this first sync needs the whole chain read again from your node: about 812 GB, about 50 to 80 minutes, during which hw cannot sync this wallet. An account never used can be added at any time.\n"
   it "says nothing of deleted blocks on a node of the user's that keeps its blocks" $
     ("delete" `isInfixOf` firstSyncQuestion QuestionFacts {accounts = twoAccounts, node = KeptNode 50 80, chain = chainBytes}) `shouldBe` False
   it "gives a read of 2 hours or more in hours, rounded out" $
@@ -55,7 +56,33 @@ questionSpec = describe "the question before the first sync" $ do
     firstSyncText QuestionFacts {accounts = take 1 twoAccounts, node = KeptNode 150 250, chain = chainBytes}
       `shouldBe` "Wallet mode follows only this account, and keeps the whole history of it:\n\
                  \  wpkh 0d434833/84'/0'/0'\n\
-                 \An account with transactions that you add after this first sync needs the whole chain read again from your node: about 812 GB, about 2 to 5 hours, while the indexer goes on answering. An account never used can be added at any time.\n"
+                 \An account with transactions that you add after this first sync needs the whole chain read again from your node: about 812 GB, about 2 to 5 hours, during which hw cannot sync this wallet. An account never used can be added at any time.\n"
+
+inPlaceSpec :: Spec
+inPlaceSpec = describe "the question before a new first sync in place" $ do
+  it "lists the accounts, says that the node of the indexer downloads the chain again, and that hw cannot sync meanwhile" $
+    inPlaceQuestion QuestionFacts {accounts = twoAccounts, node = IndexersNode, chain = chainBytes}
+      `shouldBe` "A new first sync reads the whole chain again, from its first block, for these 2 accounts:\n\
+                 \  wpkh 0d434833/84'/0'/0'\n\
+                 \  tr 0d434833/86'/0'/0'\n\
+                 \The node of the indexer deletes its blocks, and needs the whole chain downloaded again: about 812 GB, and as long as the first sync.\n\
+                 \Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync.\n\
+                 \Start a new first sync of these 2 accounts? [y/N] "
+  it "tells the user, on a node of the user's with prune=1, to start the node again with -reindex" $
+    inPlaceText QuestionFacts {accounts = take 1 twoAccounts, node = PrunedNode "/data/bitcoin" 9876543210, chain = chainBytes}
+      `shouldBe` "A new first sync reads the whole chain again, from its first block, for this account:\n\
+                 \  wpkh 0d434833/84'/0'/0'\n\
+                 \The node in /data/bitcoin has deleted old blocks: start it again with -reindex once the indexer runs. It needs the whole chain downloaded again: about 812 GB, and as long as the first sync.\n\
+                 \Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync.\n"
+  it "says, on a node of the user's that keeps its blocks, that the sync is a read of the chain from it" $
+    inPlaceText QuestionFacts {accounts = take 1 twoAccounts, node = KeptNode 50 80, chain = chainBytes}
+      `shouldBe` "A new first sync reads the whole chain again, from its first block, for this account:\n\
+                 \  wpkh 0d434833/84'/0'/0'\n\
+                 \The indexer reads the whole chain again from your node: about 812 GB, about 50 to 80 minutes.\n\
+                 \Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync.\n"
+  it "names the option of the sync when it cannot ask" $
+    cannotAskInPlace
+      `shouldBe` "The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. Start it once in a terminal to answer, or give --yes with --new-sync-in-place to say yes in advance."
 
 othersSpec :: Spec
 othersSpec = describe "a node folder that holds the blocks of another" $ do
@@ -107,4 +134,4 @@ minutesSpec = describe "the time of a read of the whole chain from a node that k
     firstSyncText QuestionFacts {accounts = take 1 twoAccounts, node = KeptNode 1 1, chain = 5000000}
       `shouldBe` "Wallet mode follows only this account, and keeps the whole history of it:\n\
                  \  wpkh 0d434833/84'/0'/0'\n\
-                 \An account with transactions that you add after this first sync needs the whole chain read again from your node: about 5 MB, a minute or less, while the indexer goes on answering. An account never used can be added at any time.\n"
+                 \An account with transactions that you add after this first sync needs the whole chain read again from your node: about 5 MB, a minute or less, during which hw cannot sync this wallet. An account never used can be added at any time.\n"

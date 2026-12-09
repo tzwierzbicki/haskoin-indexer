@@ -2,15 +2,17 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 
 -- | The folder of a wallet index at a start: the mode file read and
--- written, its one writer, and the test of hard links.
+-- written, its one writer, the generation folders that it no longer
+-- names, and the test of hard links.
 module Haskoin.Indexer.Wallet.Mode.FolderSpec (spec) where
 
 import Control.Concurrent.Async (concurrently_)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import GHC.IO.Exception (IOErrorType (..), IOException (..))
-import Haskoin.Indexer.ModeFiles (firstWalletFile, firstWalletIndex)
+import Data.List (sort)
+import Haskoin.Indexer.ModeFiles (firstWalletFile, firstWalletIndex, generation)
 import Haskoin.Indexer.RegtestData (withFolderOf)
-import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), ModeFileError (..), Offline (..))
+import Haskoin.Indexer.Wallet.Mode.File (Background (..), ModeFile (..), ModeFileError (..), Offline (..), Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder
 import Haskoin.Indexer.Wallet.Mode.Start (Holds (..))
 import System.Directory (copyFile, createDirectory, doesFileExist, listDirectory)
@@ -22,6 +24,7 @@ spec :: Spec
 spec = do
   readSpec
   writerSpec
+  unnamedSpec
   linksSpec
 
 readSpec :: Spec
@@ -46,6 +49,23 @@ readSpec = describe "the mode file of a folder" $ do
       writeFile (folder </> "manifest") ""
       writeModeFile folder firstWalletIndex
       readHolds folder `shouldReturn` Holds {manifest = True, modeFile = Just (Right firstWalletIndex)}
+
+unnamedSpec :: Spec
+unnamedSpec = describe "the generation folders that the mode file does not name" $ do
+  it "are deleted, and named in the order of their names, and nothing else of the folder is" $
+    withFolderOf [] $ \folder -> do
+      mapM_ (createDirectory . (folder </>)) ["wallet-3", "wallet-1", "wallet-2", "wallet-x", "node"]
+      writeFile (folder </> "wallet-2" </> "descriptors") ""
+      let mode = firstWalletIndex {live = generation 2}
+      writeModeFile folder mode
+      removed <- removeUnnamed folder mode
+      kept <- sort <$> listDirectory folder
+      (removed, kept) `shouldBe` (["wallet-1", "wallet-3"], ["node", "wallet", "wallet-2", "wallet-x"])
+  it "do not include the generation that a sync with a second node builds" $
+    withFolderOf [] $ \folder -> do
+      mapM_ (createDirectory . (folder </>)) ["wallet-1", "wallet-2"]
+      removeUnnamed folder firstWalletIndex {background = Just Background {new = generation 2, reads = FirstNode, hold = False}}
+        `shouldReturn` []
 
 writerSpec :: Spec
 writerSpec = describe "a change of the mode file" $ do

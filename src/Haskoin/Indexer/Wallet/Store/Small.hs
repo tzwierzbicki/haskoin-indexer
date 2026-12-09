@@ -33,6 +33,10 @@
 --   it), sorted: 13 bytes each.
 -- * @recent-ids@ and @left-ids@: ids of 32 bytes, as a block holds them,
 --   sorted.
+-- * @carried-ids@, during a new first sync only: the height that the
+--   sync must reach before the ids may become left ids, 8 bytes signed
+--   most significant first, then the ids that the generation before held,
+--   as above; in memory, a t'Carried'.
 module Haskoin.Indexer.Wallet.Store.Small
   ( -- * The window
     ChainLine (..),
@@ -50,6 +54,10 @@ module Haskoin.Indexer.Wallet.Store.Small
     -- * Ids
     writeIds,
     readIds,
+    Carried (..),
+    carriedName,
+    writeCarried,
+    readCarried,
   )
 where
 
@@ -61,7 +69,7 @@ import Data.ByteString.Short qualified as SBS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Serialize (decode, encode)
+import Data.Serialize (decode, encode, getInt64be, putInt64be, runGet, runPut)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Foreign.Ptr (castPtr)
@@ -192,6 +200,51 @@ readUnknown folder = do
 -- | Writes a file of ids: @recent-ids@ or @left-ids@.
 writeIds :: FilePath -> FilePath -> Set TxHash -> IO ()
 writeIds folder name ids = writeDurably (folder </> name) (BS.concat (map encode (Set.toAscList ids)))
+
+-- | The ids that a new first sync carries from the generation before:
+-- the id of each record of that generation, and its recent ids. The
+-- client may hold any of them. Each becomes a recent id once the sync
+-- has read the chain again past the height that the generation before
+-- had folded, from a node that holds every block that it knows: an id
+-- that no record and no transaction of the mempool holds then left the
+-- chain or the mempool, and becomes a left id. Before that, an id of a
+-- block that the sync has not read again would be taken for one that
+-- left: a confirmed payment, hidden.
+data Carried = Carried
+  { -- | the height that the sync must reach first: the folded height of
+    -- the generation before
+    reach :: !Int,
+    ids :: !(Set TxHash)
+  }
+  deriving (Eq, Show)
+
+-- | The file of the carried ids of a generation.
+carriedName :: FilePath
+carriedName = "carried-ids"
+
+-- | Writes the carried ids of a generation.
+writeCarried :: FilePath -> Carried -> IO ()
+writeCarried folder carried =
+  writeDurably (folder </> carriedName) (BS.concat (runPut (putInt64be (fromIntegral carried.reach)) : map encode (Set.toAscList carried.ids)))
+
+-- | The carried ids of a generation, or 'Nothing' when it has none.
+-- Refused: a file that is not a height and whole ids. Never read as a
+-- height of its own: a file cut short is refused, not read as height 0.
+readCarried :: FilePath -> IO (Either String (Maybe Carried))
+readCarried folder = do
+  let path = folder </> carriedName
+  there <- doesFileExist path
+  if not there
+    then pure (Right Nothing)
+    else do
+      bytes <- BS.readFile path
+      pure $
+        if BS.length bytes < 8 || (BS.length bytes - 8) `mod` 32 /= 0
+          then Left (carriedName <> " of the wallet is not whole")
+          else do
+            reach <- runGet getInt64be (BS.take 8 bytes)
+            ids <- mapM (\n -> decode (BS.take 32 (BS.drop (8 + n * 32) bytes))) [0 .. (BS.length bytes - 8) `div` 32 - 1]
+            Right (Just Carried {reach = fromIntegral reach, ids = Set.fromList ids})
 
 -- | The ids of a file: none when there is no file. Refused: a file that
 -- is not whole ids.

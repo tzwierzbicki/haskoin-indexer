@@ -44,7 +44,9 @@
 --   index when nothing is said. The options of wallet mode alone,
 --   without @--wallet@, ask for nothing there, and are refused: an
 --   index remembers its mode from its first start, which must say it.
---   The first start of wallet mode needs the accounts (@--descriptors@).
+--   The first start of wallet mode needs the accounts (@--descriptors@),
+--   and refuses a new first sync, which is for an index that has had
+--   its first one.
 -- * Wallet mode listens on 127.0.0.1 only: its answers are those of one
 --   wallet, and no other machine may ask them. Another @--host@ is
 --   refused, at every start.
@@ -68,7 +70,7 @@ where
 
 import Data.List (intercalate)
 import Data.Maybe (fromMaybe, isJust)
-import Haskoin.Indexer.Options (Options (..))
+import Haskoin.Indexer.Options (Options (..), newSyncInPlaceOption)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), ModeFileError (..), Width, defaultWidth, describeModeFileError, notActedOn, widthBits)
 import Haskoin.Network.Data (Network (..))
 
@@ -94,6 +96,8 @@ data Asked = Asked
     walletOnly :: ![String],
     -- | whether it gives the accounts of wallet mode
     accounts :: !Bool,
+    -- | whether it asks for a new first sync in place
+    newSync :: !Bool,
     -- | the address that the server listens on
     host :: !String
   }
@@ -109,8 +113,9 @@ askedOf options =
       wholeOnly =
         [name | (name, True) <- [("--build-memory", isJust options.buildMemory), ("--build-cores", isJust options.buildCores), ("--temp", isJust options.temporary)]],
       walletOnly =
-        [name | (name, True) <- [("--descriptors", isJust options.descriptors), ("--fingerprint-bits", isJust options.fingerprintBits), ("--yes", options.yes)]],
+        [name | (name, True) <- [("--descriptors", isJust options.descriptors), ("--fingerprint-bits", isJust options.fingerprintBits), ("--yes", options.yes), (newSyncInPlaceOption, options.newSyncInPlace)]],
       accounts = isJust options.descriptors,
+      newSync = options.newSyncInPlace,
       host = options.host
     }
 
@@ -153,6 +158,8 @@ data Refusal
     WalletOnlyAsked ![String]
   | -- | the first start of wallet mode, without the accounts
     NoAccounts
+  | -- | the first start of wallet mode, with a new first sync
+    NewSyncAtFirst
   | -- | wallet mode, asked to listen on this other address
     OtherHost !String
   deriving (Eq, Show)
@@ -175,6 +182,7 @@ startOf holds asked = case holds.modeFile of
     | holds.manifest -> Refused WholeIndexThere
     | not (null asked.wholeOnly) -> Refused (WholeOnlyAsked asked.wholeOnly)
     | not asked.accounts -> Refused NoAccounts
+    | asked.newSync -> Refused NewSyncAtFirst
     | asked.host /= walletHost -> Refused (OtherHost asked.host)
     | otherwise -> FirstWalletStart (fromMaybe defaultWidth asked.width)
 
@@ -191,6 +199,7 @@ describeRefusal folder = \case
   NoHardLinks why -> "The filesystem of " <> folder <> " makes no hard link: " <> why <> ". Wallet mode needs hard links for a new first sync beside the index that answers. Give a folder on another filesystem with --dir."
   WalletOnlyAsked options -> walletOnly options
   NoAccounts -> "Wallet mode needs the accounts of the wallet at its first start: give them with --descriptors FILE, a file of descriptors or the file of hw exportwallet, or with --descriptors - on standard input."
+  NewSyncAtFirst -> "The first start of wallet mode reads the whole chain: " <> newSyncInPlaceOption <> " is for an index that has done so already. Start without it."
   OtherHost host -> "Wallet mode listens on " <> walletHost <> " only, and --host is " <> host <> ": its answers are those of one wallet, which no other machine may ask. Start without --host."
   where
     wholeOnly = \case

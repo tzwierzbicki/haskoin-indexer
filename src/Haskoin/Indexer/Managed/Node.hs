@@ -354,6 +354,10 @@ describeOtherNetwork network folder blocks =
 data ManagedNode = ManagedNode
   { owner :: !Owner,
     settings :: !NodeSettings,
+    -- | the arguments that each spawn adds, asked at that spawn: none for
+    -- the whole index; @-reindex@ for the node of wallet mode while the
+    -- mode file wants it
+    added :: IO [String],
     running :: !(TVar Child)
   }
 
@@ -437,18 +441,20 @@ describeStartFailure = \case
 -- is watched meanwhile, and stopped after the action: see the head of
 -- the module. The first argument takes the lines of the log.
 withManagedNode :: (NodeEvent -> IO ()) -> FilePath -> (Ports -> NodeSettings) -> (Ports -> IO Readiness) -> (ManagedNode -> IO a) -> IO (Either StartFailure a)
-withManagedNode = withNodeOf WholeIndex
+withManagedNode tell = withNodeOf WholeIndex (pure []) tell
 
 -- | 'withManagedNode' for the node of wallet mode, on a folder cleared
 -- for that index: see the head of the module. The node starts with
--- 'walletArguments' and the death signal; a node that runs there
--- already is stopped first, and started again.
-withWalletNode :: (NodeEvent -> IO ()) -> Cleared -> (Ports -> NodeSettings) -> (Ports -> IO Readiness) -> (ManagedNode -> IO a) -> IO (Either StartFailure a)
-withWalletNode tell cleared = withNodeOf (WalletIndex cleared.index) tell cleared.folder
+-- 'walletArguments', the arguments that the action given asks at each
+-- spawn, the first and each start again after an end of its own, and
+-- the death signal; a node that runs there already is stopped first,
+-- and started again.
+withWalletNode :: (NodeEvent -> IO ()) -> Cleared -> IO [String] -> (Ports -> NodeSettings) -> (Ports -> IO Readiness) -> (ManagedNode -> IO a) -> IO (Either StartFailure a)
+withWalletNode tell cleared added = withNodeOf (WalletIndex cleared.index) added tell cleared.folder
 
 -- | The node of an owner beside an action: see 'withManagedNode'.
-withNodeOf :: Owner -> (NodeEvent -> IO ()) -> FilePath -> (Ports -> NodeSettings) -> (Ports -> IO Readiness) -> (ManagedNode -> IO a) -> IO (Either StartFailure a)
-withNodeOf owner tell folder settingsWith ready action = do
+withNodeOf :: Owner -> IO [String] -> (NodeEvent -> IO ()) -> FilePath -> (Ports -> NodeSettings) -> (Ports -> IO Readiness) -> (ManagedNode -> IO a) -> IO (Either StartFailure a)
+withNodeOf owner added tell folder settingsWith ready action = do
   made <- try (createDirectoryIfMissing True folder)
   case made of
     Left (e :: IOException) -> pure (Left (NoFolder folder (displayException e)))
@@ -479,7 +485,7 @@ withNodeOf owner tell folder settingsWith ready action = do
         adopted folder >>= \case
           Just (file, running) -> do
             tell (Found folder)
-            Right . ManagedNode owner (settingsWith file.ports) <$> newTVarIO running
+            Right . ManagedNode owner (settingsWith file.ports) added <$> newTVarIO running
           Nothing -> fresh
       WalletIndex _ -> stopLeft >> fresh
     fresh = do
@@ -491,9 +497,9 @@ withNodeOf owner tell folder settingsWith ready action = do
       case probed of
         Right system | told system -> tell (Confining system)
         _ -> pure ()
-      either (\(e :: IOException) -> pure (Left (displayException e))) (spawn owner settings) probed >>= \case
+      either (\(e :: IOException) -> pure (Left (displayException e))) (spawn owner settings added) probed >>= \case
         Left why -> pure (Left (NoProgram settings.binary why))
-        Right running -> Right . ManagedNode owner settings <$> newTVarIO running
+        Right running -> Right . ManagedNode owner settings added <$> newTVarIO running
     told = \case
       CannotConfine {} -> False
       _ -> True
@@ -584,9 +590,9 @@ alive folder pid = either (\(_ :: IOException) -> False) (runsOn folder) <$> try
 -- A stop of the indexer in the meantime, such as Ctrl-C while the loader
 -- lists the libraries of the program, is not a failure of the start: it
 -- goes on as a stop, after the node, if it runs, has stopped.
-spawn :: Owner -> NodeSettings -> System -> IO (Either String Child)
-spawn owner settings system =
-  trySync (startChild . program =<< confinementFor system settings.folder settings.binary) >>= \case
+spawn :: Owner -> NodeSettings -> IO [String] -> System -> IO (Either String Child)
+spawn owner settings added system =
+  trySync (added >>= \more -> startChild . program more =<< confinementFor system settings.folder settings.binary) >>= \case
     Left e -> pure (Left (displayException e))
     Right child ->
       (trySync (writeDurably (nodeFilePath settings.folder) (C.pack (renderOwnedNodeFile owner NodeFile {pid = child.pid, ports = settings.ports}))) `onException` stopChild child) >>= \case
@@ -596,15 +602,15 @@ spawn owner settings system =
     stopChild child = do
       _ <- try (signalProcess sigTERM child.pid) :: IO (Either IOException ())
       uninterruptibleMask_ (readMVar child.ended)
-    program confinement = case owner of
-      WholeIndex -> Program {path = settings.binary, arguments = nodeArguments settings, errors, deathSignal = Nothing, confinement}
-      WalletIndex _ -> Program {path = settings.binary, arguments = walletArguments settings, errors, deathSignal = Just sigTERM, confinement}
+    program more confinement = case owner of
+      WholeIndex -> Program {path = settings.binary, arguments = nodeArguments settings <> more, errors, deathSignal = Nothing, confinement}
+      WalletIndex _ -> Program {path = settings.binary, arguments = walletArguments settings <> more, errors, deathSignal = Just sigTERM, confinement}
     errors = errorsPath settings.folder
 
 -- | 'spawn', after a probe of the system: the start of the watch, which
 -- says nothing of the confinement.
-spawnAgain :: Owner -> NodeSettings -> IO (Either String Child)
-spawnAgain owner settings = try probeSystem >>= either (\(e :: IOException) -> pure (Left (displayException e))) (spawn owner settings)
+spawnAgain :: Owner -> NodeSettings -> IO [String] -> IO (Either String Child)
+spawnAgain owner settings added = try probeSystem >>= either (\(e :: IOException) -> pure (Left (displayException e))) (spawn owner settings added)
 
 -- | Starts the node again each time that it ends by itself.
 watch :: (NodeEvent -> IO ()) -> ManagedNode -> IO Void
@@ -625,7 +631,7 @@ watch tell node = getMonotonicTime >>= go firstWait
       threadDelay (wait * 1000000)
       -- Masked: a stop of the indexer between the start and its note
       -- would leave a node that nothing stops
-      mask_ (spawnAgain node.owner node.settings >>= either (pure . Left) (\running -> Right <$> atomically (writeTVar node.running running))) >>= \case
+      mask_ (spawnAgain node.owner node.settings node.added >>= either (pure . Left) (\running -> Right <$> atomically (writeTVar node.running running))) >>= \case
         Right () -> tell Again
         Left why -> do
           let next = min 60 (2 * wait)

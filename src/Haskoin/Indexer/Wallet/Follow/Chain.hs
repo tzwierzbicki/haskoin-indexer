@@ -118,7 +118,7 @@ import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter)
 import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer, linkFacts, networkRefusal, nodeFacts, pruneDue, turnOff, turnOn)
 import Haskoin.Indexer.Wallet.Node.Calls qualified as Calls (PruneAnswer (..))
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..), LinkStep (..), linkStep)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..), newIndexAdvice)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..), newSyncAdvice)
 import Haskoin.Indexer.Wallet.Node.Network (firstBlockRefusal)
 import Haskoin.Indexer.Wallet.Node.Prune (Reach (..), describePruneFailure)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
@@ -320,7 +320,7 @@ follow env facts = do
   follower <- currentState env.context
   let store = walletStore follower.wallet
   unless (undoable fork (storeHeight store) (journalHeights store)) $
-    throwIO (Lasting ("The node's chain parts from the index's above height " <> show fork <> ", below the folds that the index can undo. The index needs a new first sync: " <> newIndexAdvice <> "."))
+    throwIO (Lasting (deepForkLine fork))
   undoTo env fork
   undone <- currentState env.context
   previous <- if fork < 0 then pure (Right (Just firstPosition.previous)) else lineHash undone.wallet fork
@@ -332,7 +332,7 @@ follow env facts = do
   case end of
     AtTip -> pure ()
     Reorganised -> pure ()
-    Pruned _ -> throwIO (Lasting (describeEnd at end <> " The index has not read it, and needs a new first sync: " <> newIndexAdvice <> "."))
+    Pruned _ -> throwIO (Lasting (describeEnd at end <> " The index has not read it, and needs a new first sync: " <> newSyncAdvice <> "."))
     _ -> throwIO (Retry (describeEnd at end))
 
 -- | The highest height at which the node's chain and the index hold the

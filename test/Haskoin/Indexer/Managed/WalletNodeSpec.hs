@@ -19,7 +19,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (forever)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.IORef (IORef, newIORef, readIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
 import Haskoin.Indexer.Managed.IndexId (IndexId, newIndexId, parseIndexId)
@@ -29,7 +29,7 @@ import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.ModeFiles (firstWalletIndex)
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Programs (eventually, fakeNode, freePort, lifeOnly, runsNode, tellInto)
+import Haskoin.Indexer.Programs (argumentsOf, eventually, fakeNode, freePort, lifeOnly, runsNode, tellInto)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Offline (..), Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (currentMode, newModeWriter)
@@ -135,6 +135,20 @@ runSpec = describe "the node of wallet mode" $ do
       Just (_, noted) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
       runsNode folder noted.pid `shouldReturn` False
       readIORef events `shouldReturn` [Starting folder, Stopping, Stopped]
+  it "gives the node at each start the arguments that it asks for then, also when it starts it again after an end of its own" $ do
+    added <- newIORef ["-reindex"]
+    withWalletFolderAdding (readIORef added) $ \folder _ events run -> do
+      given <- run $ \_ -> do
+        Just (_, first) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
+        firstArguments <- argumentsOf first.pid
+        writeIORef added []
+        signalProcess sigKILL first.pid
+        -- The node starts again after 5 seconds
+        eventually 20 (elem Again <$> readIORef events)
+        Just (_, second) <- parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
+        secondArguments <- argumentsOf second.pid
+        pure (elem "-reindex" firstArguments, elem "-reindex" secondArguments)
+      given `shouldBe` Right (True, False)
   it "stops a node that it left from before, and starts its own, on the same ports" $
     withWalletFolder $ \folder ownIndex events run -> do
       node <- canonicalizePath fakeNode
@@ -161,7 +175,7 @@ runSpec = describe "the node of wallet mode" $ do
           tell = \case
             Stopping -> ioError (userError "the standard output is closed")
             _ -> pure ()
-      started <- try @IOException (withWalletNode tell cleared settings (const (pure Ready)) (\_ -> pure ()))
+      started <- try @IOException (withWalletNode tell cleared (pure []) settings (const (pure Ready)) (\_ -> pure ()))
       running <- runsNode folder left.pid
       -- A node that runs on when the case fails
       tryReadMVar left.ended >>= maybe (signalProcess sigTERM left.pid >> readMVar left.ended) pure
@@ -175,7 +189,7 @@ runSpec = describe "the node of wallet mode" $ do
       writeFile (folder </> "indexer-node") (renderNodeFile NodeFile {pid = 1, ports = Ports {rpc = 44216, notifications = 44217}})
       Left others <- checkNodeFolder ownIndex btcRegTest folder
       let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
-      inside <- withWalletNode (const (pure ())) (agreed others) settings (const (pure Ready)) $ \_ ->
+      inside <- withWalletNode (const (pure ())) (agreed others) (pure []) settings (const (pure Ready)) $ \_ ->
         fmap fst . parseOwnedNodeFile <$> readFile' (folder </> "indexer-node")
       (others.owner, inside) `shouldBe` (AWholeIndex, Right (Just (WalletIndex ownIndex)))
   it "leaves alone the running node of a whole index whose folder is not cleared" $
@@ -239,7 +253,7 @@ bitcoindSpec = describe "a bitcoind that wallet mode runs" $ do
         Right cleared <- checkNodeFolder ownIndex btcRegTest (folder </> "node")
         let settings ports = NodeSettings {binary = program, folder = folder </> "node", network = btcRegTest, ports}
             rpcOf ports = newRpc RpcAddress {host = "127.0.0.1", port = ports.rpc, user = Nothing} (cookiePath btcRegTest (folder </> "node"))
-        withWalletNode (const (pure ())) cleared settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
+        withWalletNode (const (pure ())) cleared (pure []) settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
           rpc <- rpcOf (nodePorts node)
           action folder rpc (nodePorts node)
     networkActive rpc = fmap (\case Object fields -> KeyMap.lookup "networkactive" fields; _ -> Nothing) <$> call rpc "getnetworkinfo" []
@@ -248,7 +262,12 @@ bitcoindSpec = describe "a bitcoind that wallet mode runs" $ do
 -- events that the indexer tells, and a way to run an action
 -- beside the node of wallet mode there.
 withWalletFolder :: (FilePath -> IndexId -> IORef [NodeEvent] -> (forall a. (ManagedNode -> IO a) -> IO (Either StartFailure a)) -> IO ()) -> IO ()
-withWalletFolder check = withFolderOf [] $ \scratch -> do
+withWalletFolder = withWalletFolderAdding (pure [])
+
+-- | 'withWalletFolder' for a node that gets at each start the arguments
+-- that an action gives then.
+withWalletFolderAdding :: IO [String] -> (FilePath -> IndexId -> IORef [NodeEvent] -> (forall a. (ManagedNode -> IO a) -> IO (Either StartFailure a)) -> IO ()) -> IO ()
+withWalletFolderAdding added check = withFolderOf [] $ \scratch -> do
   folder <- canonicalizePath scratch
   ownIndex <- newIndexId
   binary <- canonicalizePath fakeNode
@@ -256,7 +275,7 @@ withWalletFolder check = withFolderOf [] $ \scratch -> do
   -- A new folder: no node file, no block file
   Right cleared <- checkNodeFolder ownIndex btcRegTest folder
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports}
-  check folder ownIndex events (withWalletNode (lifeOnly (tellInto events)) cleared settings (const (pure Ready)))
+  check folder ownIndex events (withWalletNode (lifeOnly (tellInto events)) cleared added settings (const (pure Ready)))
 
 -- | The variable of the environment that names, in a process of the
 -- specs that stands for an indexer, its mode and its folder.
@@ -277,7 +296,7 @@ parentSpec value = it "stands for an indexer that a kill ends" $ do
       then do
         ownIndex <- newIndexId
         Right cleared <- checkNodeFolder ownIndex btcRegTest folder
-        withWalletNode (const (pure ())) cleared settings (const (pure Ready)) (const ready)
+        withWalletNode (const (pure ())) cleared (pure []) settings (const (pure Ready)) (const ready)
       else withManagedNode (const (pure ())) folder settings (const (pure Ready)) (const ready)
   pure ()
 

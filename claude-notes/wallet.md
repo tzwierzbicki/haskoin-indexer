@@ -78,3 +78,8 @@ The start of a node in C: `managed.md`.
 - The node of a running program: its ports are in `NODE/indexer-node`
   (`nodeRpcOf` of `WalletModeSpec`). On a new chain, Bitcoin Core's
   `fundrawtransaction` has no fee estimate: give it `fee_rate`.
+- A reorganisation of hundreds of blocks with the node's wallets loaded:
+  mine with `generatetodescriptor N raw(51)`. Coinbases to a wallet cost
+  a write each, which waits for the drive: a `loadwallet` after a reorg
+  of 400 passed 60 s. A question on a terminal: `script -qfec`, whose
+  `-f` flushes the typescript that the trial reads.

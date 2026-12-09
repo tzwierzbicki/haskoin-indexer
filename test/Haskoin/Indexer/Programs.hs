@@ -6,6 +6,7 @@
 module Haskoin.Indexer.Programs
   ( eventually,
     runsNode,
+    argumentsOf,
     nodesOn,
     stopNodeIn,
     fakeNode,
@@ -72,6 +73,10 @@ runsNode :: FilePath -> ProcessID -> IO Bool
 runsNode folder pid = do
   there <- doesFileExist ("/proc" </> show pid </> "cmdline")
   if there then runsOn folder <$> C.readFile ("/proc" </> show pid </> "cmdline") else pure False
+
+-- | The arguments of a running process, as the system gives them.
+argumentsOf :: ProcessID -> IO [String]
+argumentsOf pid = map C.unpack . C.split '\0' . C.dropWhileEnd (== '\0') <$> C.readFile ("/proc" </> show pid </> "cmdline")
 
 -- | The processes that run as a node on a folder: none, once a program
 -- that ran its node there has ended as it should. A process that ends

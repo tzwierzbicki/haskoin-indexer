@@ -58,6 +58,13 @@
 --   changed ("Haskoin.Indexer.Wallet.Journal").
 -- * The files of the seen set ("Haskoin.Indexer.Wallet.Seen.Writer"),
 --   whose state the manifest holds.
+-- * @frozen.dat@, during a new first sync only: the lines of
+--   @blocks.dat@ of the generation before it, which it read to the end
+--   ('frozenName'). A fold adds the keys of a block to the seen set only
+--   when the block is not the one of its frozen line: the seen set of the
+--   new generation starts as the set of the one before, linked, which
+--   holds the keys of those blocks already, and would otherwise hold them
+--   twice. The file goes once the folds pass its last line.
 --
 -- The tables of the files whose name has a number are built when the
 -- store opens, from the files: they are small. Their files are written
@@ -115,6 +122,8 @@ module Haskoin.Indexer.Wallet.Store
   ( -- * An open store
     Store,
     openStore,
+    createStore,
+    frozenName,
     closeStore,
     storeFolder,
     storeManifest,
@@ -136,6 +145,7 @@ module Haskoin.Indexer.Wallet.Store
     entryAt,
     heightOfNumber,
     lookupFundings,
+    storeTxids,
     recordAt,
     addressOf,
     spendingsOf,
@@ -165,12 +175,13 @@ import Data.List (sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
-import Data.Serialize (encode, putWord32be, runPut)
+import Data.Serialize (decode, encode, putWord32be, runPut)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Foreign.Ptr (castPtr)
+import Haskoin.Block.Common (BlockHeader)
 import Haskoin.Indexer.Build.Drive (removeIfThere, syncFile, writeAt, writeDurably)
 import Haskoin.Indexer.Exceptions (closeEach)
 import Haskoin.Indexer.Files.Address.Fold (Changes (..), changedData)
@@ -189,13 +200,14 @@ import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), numberBytes)
 import Haskoin.Indexer.Wallet.Record qualified as Record
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot)
-import Haskoin.Indexer.Wallet.Seen.State (defaultPolicy)
+import Haskoin.Indexer.Wallet.Seen.State (SeenState, defaultPolicy)
 import Haskoin.Indexer.Wallet.Seen.Writer (Change (..), SeenPoint, Writer, applyChange, openWriter, piecesOf, writeFold, writeStep)
 import Haskoin.Indexer.Wallet.Store.Manifest
 import Haskoin.Indexer.Wallet.Tip (Funding (..), Spending (..))
 import Haskoin.Transaction.Common (TxHash)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
+import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 import System.Posix.Files (fileSize, getFdStatus, getFileStatus, setFileSize)
 import System.Posix.IO (OpenMode (..), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd)
@@ -310,12 +322,24 @@ openStore width folder = do
   manifest <-
     if there
       then decodeStoreManifest <$> BS.readFile (storeManifestPath folder)
-      else do
-        let empty = emptyManifest width
-        forM_ (drop 1 (storeFiles empty)) (\name -> BS.writeFile (folder </> name) BS.empty >> syncFile (folder </> name))
-        writeDurably (storeManifestPath folder) (encodeStoreManifest empty)
-        pure (Right empty)
+      else Right <$> createStore folder (emptyManifest width).seen
   either (pure . Left) (openManifest folder) manifest
+
+-- | Makes an empty store in a folder, that has folded no block, with the
+-- files of a seen set in the folder: an empty set, or the set of the
+-- generation before, which a new first sync links
+-- ('Haskoin.Indexer.Wallet.Seen.Writer.linkInto'). Its manifest is
+-- written last, and commits it.
+createStore :: FilePath -> SeenState -> IO StoreManifest
+createStore folder seen = do
+  let empty = manifestOfSeen seen
+  forM_ (drop 1 (storeFiles empty)) (\name -> BS.writeFile (folder </> name) BS.empty >> syncFile (folder </> name))
+  writeDurably (storeManifestPath folder) (encodeStoreManifest empty)
+  pure empty
+
+-- | The file of the frozen lines of a store: see the head of the module.
+frozenName :: FilePath
+frozenName = "frozen.dat"
 
 -- | Opens the store that a manifest names.
 openManifest :: FilePath -> StoreManifest -> IO (Either String Store)
@@ -547,6 +571,13 @@ lookupFundings store txids = Map.fromList . catMaybes <$> mapM one txids
           then Just (txid, Funding {number = bigEndian (BS.take 4 (BS.drop 32 line)), firstOutput = bigEndian (BS.take 4 (BS.drop 36 line)), kind = if BS.index line 40 == 0 then WalletTx else SpenderRecord})
           else Nothing
 
+-- | The ids of every transaction that the store keeps, wallet
+-- transactions and spender records.
+storeTxids :: Store -> IO [TxHash]
+storeTxids store = do
+  bytes <- store.txids.file.range 0 (store.manifest.txidsCount * txidSize)
+  pure [txid | n <- [0 .. BS.length bytes `div` txidSize - 1], Right txid <- [decode (BS.take 32 (BS.drop (n * txidSize) bytes))]]
+
 -- | A number of 4 bytes, least significant first.
 littleEndian :: ByteString -> Word32
 littleEndian = BS.foldr' (\byte n -> n * 256 + fromIntegral byte) 0
@@ -764,7 +795,8 @@ foldTrimmed store journalAbove blocks hook = do
                       journalBytes = encodeJournal journal
                   writeDurably (store.folder </> numberedName "journal" commit) journalBytes
                   hook (Wrote (numberedName "journal" commit))
-                  folded' <- writeFold store.seen (piecesOf [b.outputKeys | b <- blocks]) (hook . SeenAt)
+                  fresh <- notFrozen store.folder blocks
+                  folded' <- writeFold store.seen (piecesOf [b.outputKeys | b <- fresh]) (hook . SeenAt)
                   case folded' of
                     Left why -> pure (Left why)
                     Right change -> do
@@ -788,11 +820,49 @@ foldTrimmed store journalAbove blocks hook = do
                               StoreManifest
                       commitManifest store m' hook
                       seen <- applyChange store.seen change (hook . SeenAt)
+                      dropPassedFrozen store.folder m'.blocks
                       -- concat makes an array of the exact size; ++ with a
                       -- list fuses into one grown by doubling
                       Right <$> reopened store m' seen (VU.concat [store.firstTxs, VU.fromList [b.entry.firstTx | b <- blocks]]) (Just (last blocks).entry) store.generation.undos
   where
     keyBytes (AddressKey short) = SBS.fromShort short
+
+-- | The blocks of a fold whose keys the seen set does not hold already:
+-- each that differs from the frozen line at its height, or that has no
+-- frozen line there (see the head of the module).
+notFrozen :: FilePath -> [FoldBlock] -> IO [FoldBlock]
+notFrozen folder blocks = do
+  frozen <- readFrozen folder [b.height | b <- blocks]
+  pure [b | b <- blocks, Map.lookup b.height frozen /= Just b.entry.header]
+
+-- | The headers of the frozen lines at some heights, those that the file
+-- has. Only the lines from the lowest height to the highest are read: the
+-- file holds a line for each block of the chain before, and a fold reads
+-- a few of them.
+readFrozen :: FilePath -> [Int] -> IO (Map Int BlockHeader)
+readFrozen folder heights = do
+  let path = folder </> frozenName
+      low = max 0 (minimum heights)
+      high = maximum heights
+  there <- doesFileExist path
+  if null heights || high < 0 || not there
+    then pure Map.empty
+    else do
+      bytes <- withBinaryFile path ReadMode $ \handle -> do
+        hSeek handle AbsoluteSeek (fromIntegral (low * Blocks.entrySize))
+        BS.hGet handle ((high - low + 1) * Blocks.entrySize)
+      let lineAt h = BS.take Blocks.entrySize (BS.drop ((h - low) * Blocks.entrySize) bytes)
+      pure (Map.fromList [(h, line.header) | h <- heights, h >= low, BS.length (lineAt h) == Blocks.entrySize, Right line <- [decodeEntry (lineAt h)]])
+
+-- | Deletes the frozen lines once a store holds a block at the height of
+-- each, given the count of its blocks: no later fold has a frozen line.
+dropPassedFrozen :: FilePath -> Int -> IO ()
+dropPassedFrozen folder blocks = do
+  let path = folder </> frozenName
+  there <- doesFileExist path
+  when there $ do
+    size <- fromIntegral . fileSize <$> getFileStatus path
+    when (blocks * Blocks.entrySize >= size) (removeIfThere path)
 
 -- | A left fold that stops at the first refusal.
 foldlM' :: (b -> a -> Either String b) -> b -> [a] -> Either String b

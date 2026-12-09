@@ -71,7 +71,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.Encoding (encodeUtf8)
-import Haskoin.Indexer.Build.Drive (writeDurably)
+import Haskoin.Indexer.Build.Drive (writePrivately)
 import Haskoin.Indexer.Wallet.Account (accountId, chainLabel)
 import Haskoin.Indexer.Wallet.Derive (addressKeys, chainScript)
 import Haskoin.Indexer.Wallet.Descriptor (Chain, Descriptor (..), accountLabel, descriptorText)
@@ -80,7 +80,6 @@ import Haskoin.Indexer.Wallet.Index (ChainSetting (..))
 import Haskoin.Indexer.Wallet.Input (Source (..), inputAccounts, readSource)
 import Haskoin.Network.Data (Network)
 import System.FilePath ((</>))
-import System.Posix.Files (setFileMode)
 
 -- | The file of the accounts of the index in its folder.
 keptPath :: FilePath -> FilePath
@@ -93,13 +92,10 @@ keptText network descriptors =
   Text.unlines ("# The accounts of this wallet index, one output descriptor a line." : map (descriptorText network) descriptors)
 
 -- | Writes the file of the accounts of the index in its folder, whole
--- after a loss of power, with the mode 0600 whatever the mask of the
--- process: 'readKept' refuses a file that others may read. In the folder
--- of mode 0700 of wallet mode, nobody else reaches the file meanwhile.
+-- after a loss of power, with the mode 0600 at every step whatever the
+-- mask of the process: 'readKept' refuses a file that others may read.
 writeKept :: Network -> FilePath -> [Descriptor] -> IO ()
-writeKept network folder descriptors = do
-  writeDurably (keptPath folder) (encodeUtf8 (keptText network descriptors))
-  setFileMode (keptPath folder) 0o600
+writeKept network folder descriptors = writePrivately (keptPath folder) (encodeUtf8 (keptText network descriptors))
 
 -- | The accounts that the index keeps in its folder, read as an input is
 -- read, or why they cannot be.

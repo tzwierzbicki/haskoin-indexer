@@ -36,6 +36,8 @@ import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Block.Common (headerHash)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Transaction.Common (TxHash, hexToTxHash)
+import Data.Maybe (fromJust)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -106,8 +108,33 @@ spec = do
       appendKeys folder 0 0 (map (\n -> keyOfName kinds ("w" <> show n)) [0 .. 9 :: Int])
       _ <- readKeys folder 0 4
       BS.length <$> BS.readFile (folder </> "window-0.dat") `shouldReturn` 60
+
+  describe "the carried ids of a new first sync" $ do
+    it "are 8 bytes of the height to reach, then each id of 32 bytes in its order" $ withFolderOf [] $ \folder -> do
+      writeCarried folder Carried {reach = 1040, ids = Set.fromList [firstId]}
+      -- 1040 = 0x0410; the id in the order of its bytes, the reverse of
+      -- its hex
+      BS.readFile (folder </> "carried-ids")
+        `shouldReturn` BS.pack ([0, 0, 0, 0, 0, 0, 4, 16] <> reverse [0x4a, 0x5e, 0x1e, 0x4b, 0xaa, 0xb8, 0x9f, 0x3a, 0x32, 0x51, 0x8a, 0x88, 0xc3, 0x1b, 0xc8, 0x7f, 0x61, 0x8f, 0x76, 0x67, 0x3e, 0x2c, 0xc7, 0x7a, 0xb2, 0x12, 0x7b, 0x7a, 0xfd, 0xed, 0xa3, 0x3b])
+    it "read back as they were written" $ withFolderOf [] $ \folder -> do
+      writeCarried folder Carried {reach = -1, ids = Set.fromList [firstId, secondId]}
+      readCarried folder `shouldReturn` Right (Just Carried {reach = -1, ids = Set.fromList [firstId, secondId]})
+    it "are none without their file: no new first sync carries ids" $ withFolderOf [] $ \folder ->
+      readCarried folder `shouldReturn` Right Nothing
+    it "are refused when the file is too short for a height, and never read as height 0" $ withFolderOf [] $ \folder -> do
+      BS.writeFile (folder </> "carried-ids") (BS.replicate 7 0)
+      readCarried folder `shouldReturn` Left "carried-ids of the wallet is not whole"
+    it "are refused when the file ends inside an id" $ withFolderOf [] $ \folder -> do
+      BS.writeFile (folder </> "carried-ids") (BS.replicate (8 + 31) 0)
+      readCarried folder `shouldReturn` Left "carried-ids of the wallet is not whole"
   where
     kinds = addressKinds btcRegTest
+
+-- | Two ids of transactions: the coinbase of block 0 of Bitcoin, and of
+-- block 1.
+firstId, secondId :: TxHash
+firstId = fromJust (hexToTxHash "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b")
+secondId = fromJust (hexToTxHash "0e3e2357e806b6cdb1f70b54c3a3a17b6714ee1f0e68bebb44a74b1efd512098")
 
 -- | The lines of 180 bytes of a file of blocks.
 linesOf :: BS.ByteString -> [BS.ByteString]

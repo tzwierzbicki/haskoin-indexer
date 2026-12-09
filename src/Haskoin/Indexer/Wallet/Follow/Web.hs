@@ -72,7 +72,8 @@ import Haskoin.Indexer.Layers.Mempool (Mempool, emptyMempool, mempoolNetwork)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps (Follower (..))
-import Haskoin.Indexer.Wallet.Index (Readers, newestHeight)
+import Haskoin.Indexer.Wallet.Index (Readers, newestHeight, walletCarried)
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..))
 import Haskoin.Indexer.Wallet.Web.Answers (walletSource)
 import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving)
 import Haskoin.Indexer.Web.Answers (Source)
@@ -95,7 +96,7 @@ webPublishedOf follower =
       mempool = answered,
       heldBack,
       firstSync = syncOf follower,
-      warnings = warningsOf follower.stage
+      warnings = warningsOf follower.stage <> carriedWarning follower
     }
   where
     (answered, heldBack) = mempoolsOf follower
@@ -123,5 +124,24 @@ syncOf follower = case follower.stage of
 warningsOf :: Stage -> [Text]
 warningsOf stage = case stage of
   NodeBehind _ _ -> [warningOf (describeStage stage)]
+  BlocksGone _ -> [warningOf (describeStage stage)]
   Ended _ -> [warningOf (describeStage stage)]
+  _ -> []
+
+-- | The warning while a new first sync that follows the node has not
+-- ended: the ids of the index before it wait, refused, until it has read
+-- the chain again past their height, from a node that holds every block
+-- that it knows ("Haskoin.Indexer.Wallet.Follow"). While it reads by
+-- height, the warning of the first sync says that it runs.
+carriedWarning :: Follower -> [Text]
+carriedWarning follower = case (follower.stage, walletCarried follower.wallet) of
+  (Following, Just carried) ->
+    [ warningOf
+        ( "A new first sync runs: it has read the node's chain to height "
+            <> show (newestHeight follower.wallet)
+            <> ". The transactions of the index before it that no block read since holds are refused until it has read to height "
+            <> show carried.reach
+            <> ", from a node that has every block of its headers."
+        )
+    ]
   _ -> []

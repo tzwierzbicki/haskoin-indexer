@@ -23,11 +23,12 @@ import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Follow (closeFollower)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..))
-import Haskoin.Indexer.Wallet.Follow.FollowerRun (coinsOf, entriesOf, followerIn)
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (coinsOf, entriesOf, followerIn, madeSource, noLookups)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..), pendingIds)
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..), readCarried, writeCarried, writeIds)
 import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, txHash)
@@ -85,6 +86,32 @@ spec = do
       run.connect (block1 "w2" [])
       state <- peekReaders run.readers
       Set.member (txHash spendX5) (walletRecent state.wallet) `shouldBe` True
+  describe "the ids that a new first sync carries" $ do
+    -- The sync carries the id of the coinbase of block 1, which pays w1,
+    -- and payW0, which no block holds, to height 5
+    it "stay apart, never named gone, at each whole read of the mempool before the end" $ withCarried $ \steps -> do
+      replaced <- currentState steps >>= \follower -> fst <$> replaceStep steps follower Map.empty
+      mended <- fst <$> mendStep steps replaced [] Map.empty
+      (walletCarried mended.wallet, Set.toList (walletLeft mended.wallet), Set.toList (walletRecent mended.wallet))
+        `shouldBe` (Just Carried {reach = 5, ids = carriedIds}, [], [])
+    it "go at the end to the recent ids when the index holds them, and to the left ids when nothing holds them" $ withCarried $ \steps -> do
+      mapM_ (\one -> currentState steps >>= \follower -> connectStep steps follower one.checked >>= orFail) [block0, paysW1]
+      ended <- currentState steps >>= carryStep steps
+      (walletCarried ended.wallet, Set.toList (walletLeft ended.wallet), Set.member (txHash coinbaseW1) (walletRecent ended.wallet))
+        `shouldBe` (Nothing, [txHash payW0], True)
+    it "leave no file of carried ids after the end" $ withFolderOf [] $ \folder -> do
+      writeCarried folder Carried {reach = 5, ids = carriedIds}
+      steps <- followerIn folder noLookups (\_ -> pure ()) (\_ -> pure (Left "no read again"))
+      _ <- currentState steps >>= carryStep steps
+      closeFollower steps.readers
+      readCarried folder `shouldReturn` Right Nothing
+    it "are carried again after a stop between the write of the recent ids and the deletion of the file" $ withFolderOf [] $ \folder -> do
+      writeCarried folder Carried {reach = 5, ids = carriedIds}
+      writeIds folder "recent-ids" carriedIds
+      steps <- followerIn folder noLookups (\_ -> pure ()) (\_ -> pure (Left "no read again"))
+      state <- currentState steps
+      closeFollower steps.readers
+      (walletCarried state.wallet, Set.toList (walletRecent state.wallet)) `shouldBe` (Just Carried {reach = 5, ids = carriedIds}, [])
   describe "a node that was behind the index" $ do
     it "makes the follower hold no block while it is behind, so that each block that it connects wakes the follower" $ withRun $ \run -> do
       state <- peekReaders run.readers
@@ -117,6 +144,16 @@ spec = do
     -- 2,000,000,000 + 2,999,990,000 = 5,000,000,000 less 10,000
     payW5 = spending [coinOfBlock0] [("w5", 2000000000), ("x5", 2999990000)]
     spendX5 = spending [OutPoint {hash = txHash payW5, index = 1}] [("x6", 2999980000)]
+    paysW1 = block1 "w1" []
+    coinbaseW1 = coinbaseOf 1 0 "w1" 5000000000
+    carriedIds = Set.fromList [txHash coinbaseW1, txHash payW0]
+    -- A follower whose wallet carries the ids, in a new folder
+    withCarried :: (Context -> IO ()) -> IO ()
+    withCarried action = withFolderOf [] $ \folder -> do
+      writeCarried folder Carried {reach = 5, ids = carriedIds}
+      steps <- followerIn folder noLookups (\_ -> pure ()) (madeSource [block0, paysW1])
+      action steps
+      closeFollower steps.readers
 
 -- | The kinds of address of regtest.
 kinds :: AddressKinds

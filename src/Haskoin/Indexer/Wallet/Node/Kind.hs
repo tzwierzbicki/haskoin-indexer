@@ -74,7 +74,7 @@ module Haskoin.Indexer.Wallet.Node.Kind
     KindRefusal (..),
     kindOf,
     describeKindRefusal,
-    newIndexAdvice,
+    newSyncAdvice,
 
     -- * A node loaded from a snapshot
     Validation (..),
@@ -86,6 +86,7 @@ import Data.Aeson (Value, withObject, (.:))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Options (newSyncInPlaceOption)
 import Haskoin.Indexer.Node.Rpc (RpcFailure (..))
 
 -- | What a node says of its blocks in @getblockchaininfo@, the same
@@ -173,13 +174,11 @@ kindOf folded rest node = case node.pruning of
     _ -> Right PrunesByHand
 
 -- | What the user does when the index needs a new first sync, at the
--- end of the sentences that say so. This version cannot run one in the
--- folder of an index: a new index, in another folder, reads the whole
--- chain again. The node that the indexer runs for it downloads the chain
--- again, and a node of @--node@ must hold every block, which the first
--- start checks.
-newIndexAdvice :: String
-newIndexAdvice = "build a new index of every account in another folder with --dir"
+-- end of the sentences that say so: the option that starts one in the
+-- folder of the index ("Haskoin.Indexer.Wallet.NewSync"), whose question
+-- says what it costs on the node.
+newSyncAdvice :: String
+newSyncAdvice = "start the indexer again with " <> newSyncInPlaceOption
 
 -- | The sentence of a refusal. A proposal.
 describeKindRefusal :: KindRefusal -> String
@@ -191,7 +190,7 @@ describeKindRefusal = \case
   FirstBlocksGone lowest ->
     "The node has deleted its blocks below height " <> show lowest <> ", and the first sync of wallet mode reads every block: start the node with -reindex, which downloads them again, or give another node."
   UnreadBlocksGone lowest folded ->
-    "The node has deleted its blocks below height " <> show lowest <> ", but the index has read the blocks up to height " <> show folded <> " only: the blocks between are lost to it. The index needs a new first sync: " <> newIndexAdvice <> "."
+    "The node has deleted its blocks below height " <> show lowest <> ", but the index has read the blocks up to height " <> show folded <> " only: the blocks between are lost to it. The index needs a new first sync: " <> newSyncAdvice <> "."
   InBackground ->
     "The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: it does not hold those blocks yet, which wallet mode reads. Start the indexer again when the node has validated its whole chain (getchainstates then gives one chainstate, validated), or give another node."
 

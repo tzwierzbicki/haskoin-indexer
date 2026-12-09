@@ -41,6 +41,7 @@ import Haskoin.Indexer.Wallet.Follow.Steps (Context (..), Follower (..), Lookups
 import Haskoin.Indexer.Wallet.Index (walletTip)
 import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, genesisPrev, madeChain, spending)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..), writeCarried)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.Web.Answers (fixedWalletSource)
 import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..))
@@ -66,6 +67,11 @@ spec = do
       withState (\state -> (webPublishedOf state {stage = NodeBehind 5 7}).warnings) `shouldReturn` ["The node is behind the index (its height 5, the index's 7). The index waits for it"]
     it "warns once the follower ended, with its reason" $
       withState (\state -> (webPublishedOf state {stage = Ended "A failure that lasts."}).warnings) `shouldReturn` ["The wallet index stopped. A failure that lasts"]
+    it "warns while a new first sync carries the ids of the index before it, with the height that the sync has read and the one that it must read" $
+      withCarriedState (\state -> (webPublishedOf state {stage = Following}).warnings)
+        `shouldReturn` ["A new first sync runs: it has read the node's chain to height 2. The transactions of the index before it that no block read since holds are refused until it has read to height 7, from a node that has every block of its headers"]
+    it "leaves the warning of a new first sync to the first sync while it reads by height" $
+      withCarriedState (\state -> (webPublishedOf state {stage = Syncing, nodeHeight = Just 9}).warnings) `shouldReturn` []
     it "names no first sync and warns of nothing while the follower follows the node" $
       withState (\state -> let published = webPublishedOf state {stage = Following} in (published.firstSync, published.warnings)) `shouldReturn` (Nothing, [])
   describe "a node behind the index, whose mempool holds again T, which a folded block of the index confirms, and a child of T" $
@@ -164,7 +170,18 @@ serving =
 
 -- | Something of the state of a follower after blocks 0 to 2.
 withState :: (Follower -> a) -> IO a
-withState pick = withFolderOf [] $ \folder -> do
+withState = withStateAfter (\_ -> pure ())
+
+-- | 'withState' for a wallet whose folder carries an id of the index
+-- before it, to height 7: a new first sync.
+withCarriedState :: (Follower -> a) -> IO a
+withCarriedState = withStateAfter (\folder -> writeCarried folder Carried {reach = 7, ids = Set.fromList [txHash payW1]})
+
+-- | 'withState' after an action on the folder of the wallet, before it
+-- opens.
+withStateAfter :: (FilePath -> IO ()) -> (Follower -> a) -> IO a
+withStateAfter prepare pick = withFolderOf [] $ \folder -> do
+  prepare folder
   run <- followerIn folder noLookups (\_ -> pure ()) (madeSource chain)
   mapM_ (\one -> follows run one.checked) (take 3 chain)
   picked <- pick <$> currentState run

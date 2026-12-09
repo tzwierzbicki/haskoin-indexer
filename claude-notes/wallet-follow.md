@@ -79,6 +79,10 @@ follower of wallet mode".
 
 ## Traps
 
+- A rule that needs the node's whole mempool, as the end of a new first
+  sync: the first wake can come before the whole read, and on a quiet
+  chain no wake comes after it. Run it from the keeper's `replaceMempool`
+  and `mendMempool` too, as `Follow.endNewSync` runs (`keeperOf`).
 - The follower takes the node's kind from the node at each start and
   restart (`Course.nodeAtStart`): a node of the user's changed to `prune=1`
   between two starts is pruned with no question, with the line of

@@ -49,6 +49,7 @@
 module Haskoin.Indexer.Wallet.Store.Manifest
   ( StoreManifest (..),
     emptyManifest,
+    manifestOfSeen,
     encodeStoreManifest,
     decodeStoreManifest,
     storeManifestPath,
@@ -85,7 +86,13 @@ data StoreManifest = StoreManifest
 -- | The manifest of a store that has folded no block, with a seen set
 -- of a width.
 emptyManifest :: Width -> StoreManifest
-emptyManifest width =
+emptyManifest width = manifestOfSeen (emptyState width)
+
+-- | The manifest of a store that has folded no block, with the files of
+-- a seen set: those of a new first sync, linked from the generation
+-- before.
+manifestOfSeen :: SeenState -> StoreManifest
+manifestOfSeen seen =
   StoreManifest
     { commit = 0,
       blocks = 0,
@@ -100,7 +107,7 @@ emptyManifest width =
       addressesBytes = 0,
       journalFile = 0,
       journalBytes = 0,
-      seen = emptyState width
+      seen
     }
 
 -- | The path of the manifest in the folder of a generation.

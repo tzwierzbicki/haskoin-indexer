@@ -7,11 +7,13 @@ import Control.Monad (forM_)
 import Data.Aeson (Value (..), decode, object, (.=))
 import Data.ByteString.Lazy (ByteString)
 import Data.Maybe (fromJust)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.RegtestData (withFolderOf)
-import Haskoin.Indexer.Wallet.Follow (closeFollower)
+import Haskoin.Indexer.Managed.Sync (ChainState (..))
+import Haskoin.Indexer.Wallet.Follow (Ended (..), closeFollower, describeEnded)
 import Haskoin.Indexer.Wallet.Follow.Course
 import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, follows, followerIn, madeSource, noLookups)
 import Haskoin.Indexer.Wallet.Follow.Steps (Context (..), Follower (..), currentState)
@@ -20,8 +22,10 @@ import Haskoin.Indexer.Wallet.MadeChain (Made (..))
 import Haskoin.Indexer.Wallet.Store (storeHeight)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..), blocksOf)
 import Haskoin.Indexer.Wallet.Node.Network (nodeChainOf)
-import Haskoin.Network.Constants (btcRegTest, btcTest4)
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..))
+import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
 import Haskoin.Network.Data (Network)
+import Haskoin.Transaction.Common (TxHash, hexToTxHash)
 import Test.Hspec
 
 spec :: Spec
@@ -103,6 +107,55 @@ spec = do
     it "refuses a node of another network, whatever its kind" $
       atStart btcTest4 regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":false}"
         `shouldBe` Left "The node at http://127.0.0.1:18443 follows the chain \"regtest\" (block 0: 0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206), not the chain of --net btctest4, \"testnet4\" (block 0: 00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043). Give the indexer a node of btctest4 (--node, --node-rpc), or give --net the network of that node."
+  describe "blocksGoneAt, at the start of a new first sync that has read no block" $ do
+    it "waits for a pruned node of the user's, of the network, that has deleted the first blocks: from the lowest that it holds" $
+      goneAt RunByUser btcRegTest regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":2002,\"automatic_pruning\":false}"
+        `shouldBe` Right (Just 2002)
+    it "does not wait for a node of another network that has deleted them: the start refuses it" $
+      goneAt RunByUser btcTest4 regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":2002,\"automatic_pruning\":false}"
+        `shouldBe` Right Nothing
+    it "does not wait for the node that the indexer runs, which it starts with -reindex" $
+      goneAt RunByIndexer btcRegTest regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":2002,\"automatic_pruning\":false}"
+        `shouldBe` Right Nothing
+    it "does not wait for a pruned node of the user's that holds block 0" $
+      goneAt RunByUser btcRegTest regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":0,\"automatic_pruning\":false}"
+        `shouldBe` Right Nothing
+  describe "a node of the user's that has deleted the first blocks, during a new first sync" $
+    it "is waited for, with the advice to start it with -reindex" $
+      describeStage (BlocksGone 2002)
+        `shouldBe` "The node has deleted its blocks below height 2002, and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it."
+  describe "the end of the follower" $ do
+    it "says that the wallet index stopped, then why" $
+      describeEnded (EndedFor (deepForkLine 1037))
+        `shouldBe` "The wallet index stopped. The node's chain parts from the index's above height 1037, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync-in-place."
+    it "after a signal says that the wallet index stopped" $
+      describeEnded StoppedBySignal `shouldBe` "The wallet index stopped."
+  describe "the end of a new first sync" $ do
+    -- The index before it had folded blocks 0 to 1040
+    let carried = Just Carried {reach = 1040, ids = Set.fromList [payment]}
+        level height = ChainState {blocks = height, headers = height, progress = 1, initial = False}
+    it "waits while the index is below the height that the index before it had read, even at the node's best block" $
+      newSyncEnd btc 1000 carried True True (level 1000)
+        `shouldBe` SyncWaits "The new first sync has read the node's chain to height 1000, below the height 1040 that the index before it had read: the transactions of the index before it that no block read since holds are refused until the node's chain reaches that height."
+    it "ends at the node's best block at the height that the index before it had read" $
+      newSyncEnd btc 1040 carried True True (level 1040) `shouldBe` SyncEnds
+    it "waits while the node lacks blocks of its headers" $
+      newSyncEnd btc 1041 carried True True (level 1041) {headers = 1300}
+        `shouldBe` SyncWaits "The new first sync has read the node's chain to height 1041, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download."
+    it "waits while the index is below the node's best block" $
+      newSyncEnd btc 1041 carried True True (level 1050)
+        `shouldBe` SyncWaits "The new first sync has read the node's chain to height 1041, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download."
+    it "waits while the node says that its first download goes on" $
+      newSyncEnd btc 1041 carried True True (level 1041) {initial = True}
+        `shouldBe` SyncWaits "The new first sync has read the node's chain to height 1041, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download."
+    it "ends on regtest at the node's best block, where a node never leaves its first download with no peer" $
+      newSyncEnd btcRegTest 1041 carried False True (level 1041) {initial = True} `shouldBe` SyncEnds
+    it "ends, with no carried id more, when the mode file still marks it: a stop came between the end and the clearing of the mark" $
+      newSyncEnd btc 1041 Nothing True True (level 1041) `shouldBe` SyncEnds
+    it "waits, with nothing to tell, until the indexer has read the node's whole mempool, where a carried id may be" $
+      newSyncEnd btc 1041 carried True False (level 1041) `shouldBe` SyncWaitsForMempool
+    it "is none with no carried id and no mark: it does not end twice" $
+      newSyncEnd btc 1041 Nothing False True (level 1041) `shouldBe` NoNewSync
   describe "the lines of a sync" $ do
     it "say how far the index has read, and the node's height" $
       readingLine 1200 5000 `shouldBe` "The wallet index has read blocks 0 to 1200 of 0 to 5000."
@@ -119,6 +172,14 @@ spec = do
       chain <- nodeChainOf (String genesis) answer
       blocks <- blocksOf answer
       nodeAtStart network "http://127.0.0.1:18443" (Just 2000) True chain blocks
+    -- The same answers, to a new first sync that has read no block, given
+    -- who runs the node
+    goneAt :: RunBy -> Network -> Text -> ByteString -> Either String (Maybe Int)
+    goneAt runBy network genesis said = do
+      let answer = fromJust (decode said)
+      chain <- nodeChainOf (String genesis) answer
+      blocks <- blocksOf answer
+      pure (blocksGoneAt runBy network "http://127.0.0.1:18443" Nothing True chain blocks)
     regtestGenesis :: Text
     regtestGenesis = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
     best :: Text
@@ -126,3 +187,5 @@ spec = do
     info :: Text -> Value
     info work = object ["blocks" .= (600 :: Int), "size_on_disk" .= (181234 :: Int), "pruned" .= False, "bestblockhash" .= best, "chainwork" .= work]
     factsOfWork work = ChainFacts {blocks = NodeBlocks {height = 600, size = 181234, pruning = KeepsAll}, best = blockHash best, work}
+    payment :: TxHash
+    payment = fromJust (hexToTxHash "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b")

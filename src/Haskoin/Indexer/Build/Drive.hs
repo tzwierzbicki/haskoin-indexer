@@ -56,6 +56,7 @@ module Haskoin.Indexer.Build.Drive
   ( -- * Files that are whole after a loss of power
     writeDurably,
     writeDurablyWith,
+    writePrivately,
     syncFile,
     syncFolder,
     removeIfThere,
@@ -108,7 +109,7 @@ import System.FilePath (takeDirectory)
 import System.IO (Handle, IOMode (WriteMode), SeekMode (AbsoluteSeek), withBinaryFile)
 import System.IO.Error (isFullError)
 import System.Posix.Fcntl (Advice (AdviceWillNeed), fileAdvise, fileAllocate)
-import System.Posix.Files (FileStatus, fileSize, getFdStatus, getFileStatus, setFdSize)
+import System.Posix.Files (FileStatus, fileSize, getFdStatus, getFileStatus, setFdSize, setFileMode)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, fdWriteBuf, openFd)
 import System.Posix.IO qualified as Posix (OpenMode)
 import System.Posix.Internals (withFilePath)
@@ -132,7 +133,19 @@ writeDurablyWith path write = do
   syncFolder (takeDirectory path)
   pure written
   where
-    temporary = path <> ".new"
+    temporary = temporaryOf path
+
+-- | Writes a file as 'writeDurably' does, that only its owner may read:
+-- the file under the other name has the mode 0600, whatever the mask of
+-- the process, before it holds a byte, and keeps it under its name. No
+-- step leaves the bytes readable by others, nor a file that a reader
+-- which checks the mode refuses.
+writePrivately :: FilePath -> ByteString -> IO ()
+writePrivately path bytes = writeDurablyWith path (\handle -> setFileMode (temporaryOf path) 0o600 >> BS.hPut handle bytes)
+
+-- | The name under which 'writeDurablyWith' writes a file.
+temporaryOf :: FilePath -> FilePath
+temporaryOf path = path <> ".new"
 
 -- | Has the system write a file to the drive.
 syncFile :: FilePath -> IO ()

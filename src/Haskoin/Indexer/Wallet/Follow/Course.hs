@@ -77,7 +77,31 @@
 -- after a sleep, the follower checks a node that did not restart, which
 -- costs a few calls.
 --
--- Pure: "Haskoin.Indexer.Wallet.Follow.Chain" asks the node.
+-- == The end of a new first sync
+--
+-- A new first sync ("Haskoin.Indexer.Wallet.NewSync") carries the ids
+-- that the clients may hold from the index before it, apart from the
+-- recent ids, so that no read of the mempool names them gone while the
+-- chain is read again: a transaction that a block confirmed, named gone
+-- because the sync has not read that block yet, would hide a payment.
+-- The sync ends ('newSyncEnd') at the first wake, or read of the node's
+-- whole mempool, that finds the index at the node's best block, past the
+-- height that the index before had read, once the node has every block
+-- of its headers and is past its first download, and once the indexer
+-- has read the node's whole mempool: no
+-- block that it knows is left to read, and a carried id that its mempool
+-- holds is not taken for gone. Then the carried ids that nothing holds
+-- are named gone, as the recent ids are. Until then, each new reason
+-- goes to the log once, but the wait for the mempool, which each start
+-- has for a moment.
+--
+-- A node whose chain does not come back to that height, after a
+-- reorganisation, or because it stays behind, keeps the sync waiting:
+-- the transactions of the index before that it has not read again stay
+-- refused, and @\/health@ warns ("Haskoin.Indexer.Wallet.Follow.Web").
+--
+-- Pure: "Haskoin.Indexer.Wallet.Follow.Chain" and
+-- "Haskoin.Indexer.Wallet.Follow" ask the node.
 module Haskoin.Indexer.Wallet.Follow.Course
   ( -- * The node's chain
     ChainFacts (..),
@@ -87,6 +111,7 @@ module Haskoin.Indexer.Wallet.Follow.Course
     isBehind,
     journalBottom,
     undoable,
+    deepForkLine,
 
     -- * Where the follower stands
     Stage (..),
@@ -104,6 +129,12 @@ module Haskoin.Indexer.Wallet.Follow.Course
     restarted,
     restartLine,
     nodeAtStart,
+    blocksGoneAt,
+
+    -- * The end of a new first sync
+    SyncEnd (..),
+    newSyncEnd,
+    syncEndedLine,
   )
 where
 
@@ -115,9 +146,11 @@ import Data.Text qualified as T
 import Data.Bifunctor (first)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
+import Haskoin.Indexer.Managed.Sync (ChainState (..), downloaded)
 import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks, NodeKind (..), blocksOf, describeKindRefusal, kindOf)
+import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks, NodeKind (..), blocksOf, describeKindRefusal, kindOf, newSyncAdvice)
 import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal)
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..))
 import Haskoin.Network.Data (Network)
 import Numeric (readHex)
 
@@ -180,6 +213,11 @@ data Stage
     -- reads no block, answers without the mempool, and prunes the node to
     -- the bottom of its journal as it climbs.
     NodeBehind !Int !Int
+  | -- | A pruned node lacks its blocks below this height, which a new
+    -- first sync reads from the first block: the index waits for the
+    -- node to download them again, started with @-reindex@ by the user,
+    -- and prunes nothing.
+    BlocksGone !Int
   | -- | The follower ended for good, for this reason: the answers stay
     -- those of its last state.
     Ended !String
@@ -199,6 +237,7 @@ describeStage = \case
   Syncing -> "The wallet index reads the node's chain."
   Following -> "The wallet index follows the node."
   NodeBehind node folded -> "The node is behind the index (its height " <> show node <> ", the index's " <> show folded <> "). The index waits for it."
+  BlocksGone lowest -> "The node has deleted its blocks below height " <> show lowest <> ", and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it."
   Ended why -> "The wallet index stopped. " <> why
 
 -- | The line of the program that says how far the wallet index has read
@@ -254,6 +293,18 @@ nodeAtStart :: Network -> String -> Maybe BlockHeight -> Bool -> NodeChain -> No
 nodeAtStart network node folded rest chain blocks =
   maybe (first describeKindRefusal (kindOf folded rest blocks)) Left (chainRefusal network node chain)
 
+-- | The lowest height of the blocks of a pruned node of the user's that
+-- lacks the first blocks of a new first sync, which the follower waits
+-- for at its start ('BlocksGone'), given what 'nodeAtStart' is given and
+-- who runs the node: 'Nothing' for any other node. A node of another
+-- network is never waited for: 'nodeAtStart' refuses it. The node that
+-- the indexer runs gets @-reindex@ from the indexer, and a start refuses
+-- it if it lacks them.
+blocksGoneAt :: RunBy -> Network -> String -> Maybe BlockHeight -> Bool -> NodeChain -> NodeBlocks -> Maybe Int
+blocksGoneAt runBy network node folded rest chain blocks = case (runBy, chainRefusal network node chain, kindOf folded rest blocks) of
+  (RunByUser, Nothing, Left (FirstBlocksGone lowest)) -> Just (fromIntegral lowest)
+  _ -> Nothing
+
 -- | The line that a start logs when it may prune a node that the indexer
 -- did not start itself, given who runs the node and its kind: a node of
 -- the user's that prunes on request. None for the node that the indexer
@@ -263,3 +314,48 @@ pruneNotice :: RunBy -> NodeKind -> Maybe String
 pruneNotice runBy kind = case (runBy, kind) of
   (RunByUser, PrunesByHand) -> Just "The node of --node prunes on request (prune=1): the indexer deletes the node's blocks that the index has read and folded."
   _ -> Nothing
+
+-- | What the follower does about a new first sync after a wake that left
+-- the index at the node's best block.
+data SyncEnd
+  = -- | none runs
+    NoNewSync
+  | -- | it ends now
+    SyncEnds
+  | -- | it waits, for this reason, for the log
+    SyncWaits !String
+  | -- | it waits for the whole mempool of the node, which every start
+    -- reads a moment after its first blocks: nothing to tell
+    SyncWaitsForMempool
+  deriving (Eq, Show)
+
+-- | Whether a new first sync ends ('SyncEnd'), given the network of the
+-- node, the height of the newest block of the index, the ids that the
+-- sync carries, whether the mode file still marks the sync (its field
+-- @reindex@), whether the indexer has the node's whole mempool, and how
+-- far the node is. A sync that carries no id more ends at the node's
+-- best block: the ids went to the recent ids before a stop that left the
+-- mark.
+newSyncEnd :: Network -> Int -> Maybe Carried -> Bool -> Bool -> ChainState -> SyncEnd
+newSyncEnd network newest carried marked whole node = case carried of
+  Nothing | not marked -> NoNewSync
+  Just c
+    | newest < c.reach ->
+        SyncWaits ("The new first sync has read the node's chain to height " <> show newest <> ", below the height " <> show c.reach <> " that the index before it had read: the transactions of the index before it that no block read since holds are refused until the node's chain reaches that height.")
+  _
+    | node.blocks /= newest || node.headers /= node.blocks || not (downloaded network node) ->
+        SyncWaits ("The new first sync has read the node's chain to height " <> show newest <> ", and ends once it has read the node's best block, from a node that has every block of its headers, past its first download.")
+    | not whole -> SyncWaitsForMempool
+    | otherwise -> SyncEnds
+
+-- | Why the follower ends when the node's chain parts from the index's
+-- below what it can undo ('undoable'), given the height of the last
+-- block of both. A start with @--new-sync-in-place@ reads the node's
+-- chain again.
+deepForkLine :: Int -> String
+deepForkLine fork = "The node's chain parts from the index's above height " <> show fork <> ", below the folds that the index can undo. The index needs a new first sync: " <> newSyncAdvice <> "."
+
+-- | The line of the log at the end of a new first sync, given the height
+-- of the newest block of the index.
+syncEndedLine :: Int -> String
+syncEndedLine newest = "The new first sync has read the node's whole chain, to height " <> show newest <> ": it has ended."

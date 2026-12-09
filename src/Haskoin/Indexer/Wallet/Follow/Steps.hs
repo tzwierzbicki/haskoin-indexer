@@ -78,6 +78,7 @@ module Haskoin.Indexer.Wallet.Follow.Steps
     leaveStep,
     replaceStep,
     mendStep,
+    carryStep,
     sweepStep,
 
     -- * The state
@@ -424,6 +425,19 @@ mendStep context follower gone entries = do
   done <- unheard context taken
   give context done
   pure (done, why)
+
+-- | The end of the ids that a new first sync carried: they join the
+-- recent ids ('Haskoin.Indexer.Wallet.Index.endCarry'), and those that
+-- are neither recorded, nor in the layer, nor pending entries, go to the
+-- left ids; then given. The caller runs it once the sync has read the
+-- chain again past their height, from a node that holds every block
+-- that it knows, with the mempool of the node in the layer.
+carryStep :: Context -> Follower -> IO Follower
+carryStep context follower = do
+  wallet <- endCarry (quiet context) follower.wallet
+  done <- unheard context follower {wallet}
+  give context done
+  pure done
 
 -- | The recent ids that are neither recorded, nor in the layer, nor
 -- pending entries, to the left ids.

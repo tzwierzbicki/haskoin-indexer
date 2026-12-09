@@ -95,7 +95,7 @@ addressSpec = describe "an address" $ do
   it "refuses a watched address that a folded block paid before it was watched, w4, and says the way out" $ \made -> do
     app <- served made
     get app "/address/balances?addresses=mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"
-      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: a block that the node has deleted paid it. A new first sync makes it exact again: build a new index of every account in another folder with --dir."
+      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: a block that the node has deleted paid it. A new first sync makes it exact again: start the indexer again with --new-sync-in-place."
   it "refuses an address that it does not watch and that a folded block paid, x2, which the seen set holds" $ \made -> do
     app <- served made
     get app "/address/balances?addresses=msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx" `shouldReturn` notWatched "msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx"

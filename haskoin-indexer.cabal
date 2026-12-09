@@ -224,6 +224,7 @@ library
       Haskoin.Indexer.Wallet.Mode.Folder
       Haskoin.Indexer.Wallet.Mode.Question
       Haskoin.Indexer.Wallet.Mode.Start
+      Haskoin.Indexer.Wallet.NewSync
       Haskoin.Indexer.Wallet.Node.Calls
       Haskoin.Indexer.Wallet.Node.Ceiling
       Haskoin.Indexer.Wallet.Node.Kind
@@ -516,6 +517,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.Mode.FolderSpec
       Haskoin.Indexer.Wallet.Mode.QuestionSpec
       Haskoin.Indexer.Wallet.Mode.StartSpec
+      Haskoin.Indexer.Wallet.NewSyncSpec
       Haskoin.Indexer.Wallet.Node.CallsSpec
       Haskoin.Indexer.Wallet.Node.CeilingSpec
       Haskoin.Indexer.Wallet.Node.KindSpec
