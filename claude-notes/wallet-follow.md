@@ -76,6 +76,9 @@ follower of wallet mode".
   (`Course.isBehind`): above it the follower undoes the blocks as a
   reorganisation. A copy of a regtest index without its node folder
   gets a new chain, and drops its unfolded blocks: balance 0, no wait.
+- A reorganisation made on regtest with `invalidateblock`, then mined
+  blocks, shows the follower the node below the index first: the line
+  `N blocks left the index's chain` names that lower best block.
 
 ## Traps
 

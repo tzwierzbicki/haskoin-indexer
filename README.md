@@ -1393,10 +1393,16 @@ index ("The node that the indexer runs"), with three changes: it
 deletes no block by itself (`prune=1`), and the indexer deletes the
 blocks that it has read, behind its index; it serves the blocks through
 its REST interface; and its cache of coins is 450 MiB. When the node
-holds too many blocks that the index has not read yet, the indexer turns
-the node's network off until it has read them, and on again. Before the
-first start, the indexer compares the free room with the peak that it
-expects of the first sync:
+holds more than 8 GB of blocks that the index has not read yet, the
+indexer turns the node's network off until it has read them, and on
+again. It does the same with a node of `--node` that has `prune=1`. If
+the indexer is killed (`kill -9`, or a crash) while it holds the
+network of such a node of yours off, the node stays offline
+until the indexer starts again, which turns the network on first, or
+until the node restarts. A stop by Ctrl-C or `SIGTERM`, or on a failure,
+turns it on before the program ends. Before the first start, the
+indexer compares the free room with the peak that it expects of the
+first sync:
 
 | Network | The node | The wallet index |
 |---|---|---|
@@ -1867,7 +1873,7 @@ standard output, beside those of its node:
 | `It follows the node through its RPC at URL, its REST interface and its ZeroMQ notifications.` | The server listens |
 | `The wallet index reads the node's chain: blocks 0 to HEIGHT.`, `The wallet index has read blocks 0 to HEIGHT of 0 to HEIGHT.` | The first sync, or a later start that the node passed: when the node's height is known, then every 30 seconds at most |
 | `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block |
-| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node has fewer blocks than the index, as after a reindex. The second height is that of the newest block of the index |
+| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node's chain has less work than the index's up to its last fold, as after a reindex (the same line below). The second height is that of the newest block of the index |
 | `The node has deleted its blocks below height HEIGHT, and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it.` | A new first sync, on a node of `--node` with `prune=1` |
 | `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |
 
@@ -1889,6 +1895,7 @@ error that says why it does not start, and what to do. Among them:
 | `Wallet mode listens on 127.0.0.1 only, and --host is ADDRESS: …` | `--host` in wallet mode |
 | `The drive of DIR has N GB free, and …` | The drive is too small for the first sync: "The node of wallet mode" |
 | `The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: …` | A node of `--node` that has not validated its whole chain |
+| `The node has deleted its blocks below height LOW, and the first sync of wallet mode reads every block: …` | The first start, on a node of `--node` with `prune=1` that has deleted blocks |
 | `The node at URL follows the chain "NAME" (block 0: HASH), not the chain of --net NET, "NAME" (block 0: HASH). Give the indexer a node of NET (--node, --node-rpc), or give --net the network of that node.` | `--node-rpc` reaches a node of another network, such as a node of regtest for `--net btctest4` |
 
 While it serves, wallet mode writes on its standard error the lines on
@@ -1901,12 +1908,20 @@ block`. It writes these lines too:
 
 | Line | When |
 |---|---|
-| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node has fewer blocks than the index, as after an `invalidateblock` or a reindex; the routes answer from the index, without the mempool, and leave out a transaction of the node's mempool asked by its id, as one that they do not know. `hw sync` then shows the confirmed balance, and a pending transaction that spends an unconfirmed one as in conflict, until the node is level again. The second height is that of the newest block of the index |
+| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node's chain has less work than the index's up to its last fold. The index folds its blocks into its files 144 at a time, and keeps its newest 100 to 243 blocks apart: at the same difficulty, the node is then below the last folded block, 101 to 244 blocks or more below the newest block of the index, by the blocks that came since the last fold. This comes after a reindex, an `invalidateblock` of an older block, or a start of the node from an older copy of its folder. A node closer below is not waited for: the index undoes its blocks above the node's best block (the next line), and reads the node's blocks again as they come. While it waits, the routes answer from the index, without the mempool, and leave out a transaction of the node's mempool asked by its id, as one that they do not know. `hw sync` then shows the confirmed balance, and a pending transaction that spends an unconfirmed one as in conflict, until the node is level again. The second height is that of the newest block of the index |
+| `N blocks left the index's chain, at heights FROM to TO: the node's best block is now HASH, at height HEIGHT.` | A step undid blocks of the index: at a reorganisation of the node, or when the node went below the newest block of the index, as after an `invalidateblock`. With one block: `1 block left the index's chain, at height TO: …`. The whole index writes `Blocks FIRST to LAST left the chain.` then |
+| `The node of --node prunes on request (prune=1): the indexer deletes the node's blocks that the index has read and folded.` | Each start with a node of `--node` that has `prune=1`, and a restart of the node under a running program, with `prune=1`, after it kept its blocks |
+| `The node holds more than 8000000000 bytes of blocks that the index has not read: the indexer turns the node's network off until it has read them.` | A node that the indexer prunes, its own or one of `--node` with `prune=1`, downloads blocks faster than the index reads them ("The node of wallet mode") |
+| `The index has read every block that the node has: the indexer turns the node's network on again.` | The index has read the blocks that the node holds, after the line above |
+| `The indexer turned the node's network on again: it had turned it off before it stopped.` | A start after the indexer was killed while it held the node's network off |
+| `The block at height H could not be read. WHY` | A block that the node's REST interface gave is not the block asked, or does not match its header, or the scanner refuses it, or the connection failed: the indexer reads it again a minute later |
 | `The wallet index follows the node.` | The node is level with the index again, or its REST and RPC agree again |
 | `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |
 | `The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start.` | The node's uptime grew otherwise than the time since the last look; also after the computer slept. A node that a start refuses then stops wallet mode, with the line of the start |
 | `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |
 | `The wallet index stopped. The node's chain parts from the index's above height HEIGHT, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync-in-place.` | The node reorganised its chain deeper than the index can undo: "A new first sync" |
+| `The wallet index stopped. The node deleted the block at height H: WORDS. The index has not read it, and needs a new first sync: start the indexer again with --new-sync-in-place.` | The node deleted a block that the index has not read yet, by a `pruneblockchain` of another program or by hand: the indexer deletes only blocks that the index has read. The program ends with the exit code 1 |
+| `The wallet index stopped. The node has deleted its blocks below height LOW, but the index has read the blocks up to height HEIGHT only: …` | A later start, or a restart of the node under a running program, after the node deleted blocks that the index had not read. The program ends with the exit code 1 |
 | `The new first sync has read the node's whole chain, to height HEIGHT: it has ended.` | A new first sync has ended |
 | `The new first sync has read the node's chain to height HEIGHT, below the height HEIGHT that the index before it had read: …` | A new first sync waits for the node's chain to reach the height of the index before it |
 | `The new first sync has read the node's chain to height HEIGHT, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download.` | A new first sync waits for the node's download |

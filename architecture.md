@@ -7243,6 +7243,13 @@ enter the window: the node still has it, since the index prunes only up
 to its folded height, and the node deletes a file only when every block
 in it is at or below the height asked.
 
+A step that undid blocks says so in one line: how many, at which
+heights, and the node's best block (`leftLine` of `Follow.Course`), as
+the whole index writes a line for the blocks that leave its chain. Also
+for one block that the node replaced at its height, the ordinary race
+of two miners: the answers took back a confirmation that they gave, and
+the line says why.
+
 **One statement of the chain for each step.** The follower asks the RPC
 for the node's best block, and reads the blocks through REST by height.
 An honest node answers both from one chain state, but for the instant

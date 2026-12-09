@@ -62,6 +62,17 @@ spec = do
       (heights, end) <- readHeights rest (constantly (staleView rest)) 1 (positionAt 208 "06b8cf5a791e175dcf6be22b644cd90289ccba9cac99a2d1cabbb3e617a33da0")
       (heights, end) `shouldBe` ([], (positionAt 208 "06b8cf5a791e175dcf6be22b644cd90289ccba9cac99a2d1cabbb3e617a33da0", Reorganised))
 
+  describe "describeEnd" $ do
+    it "names the block that the node deleted, with the node's words" $
+      describeEnd (positionAt 55 "11b93d55521b0feac2d4f16136afa60950d1084fc8d0de5bdc6ada278d3a0b31") (Pruned "751cd90ab02292d293f02aa31c5951690cdada11f21f866e66a79da6ea785b91 not available (pruned data)")
+        `shouldBe` "The node deleted the block at height 55: 751cd90ab02292d293f02aa31c5951690cdada11f21f866e66a79da6ea785b91 not available (pruned data)."
+    it "names the block that could not be read, and why, with hashes in hex" $
+      describeEnd (positionAt 50 "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee") (Stopped (Refused (HashDiffers (blockHash "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee"))))
+        `shouldBe` "The block at height 50 could not be read. The header of the block is the one of block 6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee, not the one asked."
+    it "names in hex the block that left the node's chain" $
+      describeEnd (positionAt 239 "6295a55cc615e472ba40ee0d5cbaa122139414873c944e35b4f0059fc6f6c5ed") Reorganised
+        `shouldBe` "The node's chain changed: block 6295a55cc615e472ba40ee0d5cbaa122139414873c944e35b4f0059fc6f6c5ed left it, at height 238."
+
   describe "readRange up to a top" $ do
     it "gives the blocks up to the top, asks no height above it, and stops after it, with the hash of the block at the top" $ do
       rest <- loadRestChain bitcoinRegtest

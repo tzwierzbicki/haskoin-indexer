@@ -79,6 +79,23 @@ spec = do
     it "undoes blocks of the tip layer alone with no journal" $
       -- the fork at 1041 is above the folded height 1040
       undoable 1041 1040 [] `shouldBe` True
+  describe "leftLine" $ do
+    it "says nothing when no block left the index" $
+      leftLine 120 120 (blockHash "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206") 125 `shouldBe` Nothing
+    it "names the one block that the node replaced by another at its height" $
+      leftLine 119 120 (blockHash "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206") 120
+        `shouldBe` Just "1 block left the index's chain, at height 120: the node's best block is now 0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206, at height 120."
+    it "names the one block that left when the node went below it" $
+      leftLine 119 120 (blockHash "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206") 119
+        `shouldBe` Just "1 block left the index's chain, at height 120: the node's best block is now 0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206, at height 119."
+    it "counts the blocks that left and their heights, with the node's best block" $
+      -- 120 - 117 = 3 blocks, from 117 + 1 = 118
+      leftLine 117 120 (blockHash "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206") 121
+        `shouldBe` Just "3 blocks left the index's chain, at heights 118 to 120: the node's best block is now 0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206, at height 121."
+  describe "blocksGoneEnd" $
+    it "says that the index needs a new first sync, and the option that starts one" $
+      blocksGoneEnd "The node deleted the block at height 392: not available (pruned data)."
+        `shouldBe` "The node deleted the block at height 392: not available (pruned data). The index has not read it, and needs a new first sync: start the indexer again with --new-sync-in-place."
   describe "restarted" $ do
     -- An answer takes 0.01 s but where said otherwise. In the cases of a
     -- replaced node, the node's clock is the indexer's, and each uptime

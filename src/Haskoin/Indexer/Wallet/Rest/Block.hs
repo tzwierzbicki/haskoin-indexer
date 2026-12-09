@@ -108,6 +108,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
 import Data.ByteString.Unsafe qualified as BS (unsafeDrop, unsafeIndex, unsafeTake)
 import Data.Serialize (decode, encode)
+import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
@@ -116,7 +117,7 @@ import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (castPtr, plusPtr)
 import Foreign.Storable (Storable (..))
-import Haskoin.Block.Common (BlockHash, BlockHeader (..))
+import Haskoin.Block.Common (BlockHash, BlockHeader (..), blockHashToHex)
 import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanBlock)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, outputKey)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
@@ -246,7 +247,7 @@ data BlockFailure
 describeBlockFailure :: BlockFailure -> String
 describeBlockFailure = \case
   NoHeader -> "The block is shorter than a header."
-  HashDiffers hash -> "The header of the block is the one of block " <> show hash <> ", not the one asked."
+  HashDiffers hash -> "The header of the block is the one of block " <> T.unpack (blockHashToHex hash) <> ", not the one asked."
   ScanRefused refused -> printf "The block is refused by the scanner: %s at byte %d." (show refused.refusal) refused.offset
   RootDiffers -> "The transactions of the block are not those that its header commits to."
   TxUnreadable at why -> printf "Transaction %d of the block cannot be read: %s." at why

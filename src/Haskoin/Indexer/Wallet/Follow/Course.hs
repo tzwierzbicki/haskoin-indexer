@@ -120,6 +120,8 @@ module Haskoin.Indexer.Wallet.Follow.Course
     describeStage,
     readingLine,
     caughtUpLine,
+    leftLine,
+    blocksGoneEnd,
 
     -- * A node of the user's that prunes on request
     pruneNotice,
@@ -145,7 +147,7 @@ import Data.IntSet qualified as IntSet
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Bifunctor (first)
-import Haskoin.Block.Common (BlockHash, BlockHeight)
+import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Managed.Sync (ChainState (..), downloaded)
 import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight)
@@ -259,6 +261,29 @@ readingLine newest node
 -- chain, given the height of its newest block. A proposal.
 caughtUpLine :: Int -> String
 caughtUpLine newest = "The wallet index has the node's chain: blocks 0 to " <> show newest <> ". It follows the node."
+
+-- | The line of a step that undid blocks of the index, given the fork
+-- (the highest height that the index and the node's chain share), the
+-- index's newest height before the step, and the node's best block and
+-- its height: how many blocks left the index's chain, at which heights,
+-- and the node's best block now. 'Nothing' when no block left. Also for
+-- one block that the node replaced at its height, the ordinary race of
+-- two miners, as the whole index writes a line for each block that leaves
+-- its chain ("Haskoin.Indexer.Follow.Loop"): the answers took back a
+-- confirmation that they gave, and the line says why. A proposal.
+leftLine :: Int -> Int -> BlockHash -> Int -> Maybe String
+leftLine fork newest best height
+  | count <= 0 = Nothing
+  | otherwise = Just (blocks <> " left the index's chain, " <> heights <> ": the node's best block is now " <> T.unpack (blockHashToHex best) <> ", at height " <> show height <> ".")
+  where
+    count = newest - fork
+    blocks = if count == 1 then "1 block" else show count <> " blocks"
+    heights = if count == 1 then "at height " <> show newest else "at heights " <> show (fork + 1) <> " to " <> show newest
+
+-- | The end of the follower when the node deleted a block that the index
+-- has not read, given the sentence of the reading on it. A proposal.
+blocksGoneEnd :: String -> String
+blocksGoneEnd deleted = deleted <> " The index has not read it, and needs a new first sync: " <> newSyncAdvice <> "."
 
 -- | The node's uptime at a look: its whole seconds since it started,
 -- and when the indexer asked and when the answer came, on its monotonic

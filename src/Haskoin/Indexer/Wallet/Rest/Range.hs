@@ -105,7 +105,7 @@ import Data.Map.Strict qualified as Map
 import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight)
+import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Node.Rest (ChainInfo (..), blockBytes, chainInfo, hashAtHeight, spentBytes)
 import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), describeFailure)
@@ -155,9 +155,11 @@ describeEnd position = \case
   AtTip -> "The node has no block at height " <> show position.height <> " yet."
   Pruned words' -> "The node deleted the block at height " <> show position.height <> ": " <> T.unpack words' <> "."
   Missing words' -> "The node does not have the block at height " <> show position.height <> ": " <> T.unpack words' <> "."
-  Reorganised -> "The node's chain changed: block " <> show position.previous <> " left it, at height " <> show (position.height - 1) <> "."
-  PreviousDiffers named -> "The node gives at height " <> show position.height <> " a block that follows block " <> show named <> ", while its chain holds block " <> show position.previous <> " below it."
+  Reorganised -> "The node's chain changed: block " <> hex position.previous <> " left it, at height " <> show (position.height - 1) <> "."
+  PreviousDiffers named -> "The node gives at height " <> show position.height <> " a block that follows block " <> hex named <> ", while its chain holds block " <> hex position.previous <> " below it."
   Stopped failure -> "The block at height " <> show position.height <> " could not be read. " <> describeReadFailure failure
+  where
+    hex = T.unpack . blockHashToHex
 
 -- | Why a block could not be read.
 data ReadFailure

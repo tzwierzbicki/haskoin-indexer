@@ -128,7 +128,7 @@ import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer, linkFacts, networkRefusal
 import Haskoin.Indexer.Wallet.Node.Calls qualified as Calls (PruneAnswer (..))
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..), LinkStep (..), linkStep)
 import Haskoin.Indexer.Wallet.Node.Claim (PruneRight)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..), newSyncAdvice)
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..))
 import Haskoin.Indexer.Wallet.Node.Network (firstBlockRefusal)
 import Haskoin.Indexer.Wallet.Node.Prune (Reach (..), describePruneFailure)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
@@ -399,6 +399,7 @@ followChain env facts = do
   unless (undoable fork (storeHeight store) (journalHeights store)) $
     throwIO (Lasting (deepForkLine fork))
   undoTo env fork
+  mapM_ env.context.logLine (leftLine fork (newestHeight follower.wallet) facts.best (indexHeight facts.blocks.height))
   undone <- currentState env.context
   previous <- if fork < 0 then pure (Right (Just firstPosition.previous)) else lineHash undone.wallet fork
   start <- case previous of
@@ -412,7 +413,7 @@ followChain env facts = do
     -- REST's chain ends or turns below the best block of the RPC
     AtTip -> pure (Disagreed (RestSays (describeEnd at end)))
     Reorganised -> pure (Disagreed (RestSays (describeEnd at end)))
-    Pruned _ -> throwIO (Lasting (describeEnd at end <> " The index has not read it, and needs a new first sync: " <> newSyncAdvice <> "."))
+    Pruned _ -> throwIO (Lasting (blocksGoneEnd (describeEnd at end)))
     _ -> throwIO (Retry (describeEnd at end))
 
 -- | The highest height at which the chain that the RPC names and the
