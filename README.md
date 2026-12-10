@@ -1315,7 +1315,8 @@ terminal: without it, such a program stops after the question, with a
 line that names the option. `--yes` does not answer the question of a
 node folder that holds the blocks of another ("The node of wallet
 mode"). While the first sync runs, the indexer
-writes how far it is every 30 seconds, and `/health` says it too. On
+writes how far it is every 30 seconds, and `/health` says it too, and
+is not well (503) until the sync has ended. On
 mainnet the node of the indexer has no block at a first start: it
 downloads the chain, and the index reads each block as it comes. The
 indexer says so (`The node downloads the chain: …`), then how far the
@@ -1324,10 +1325,12 @@ chain once the download is over. On regtest, a node of a new chain has
 no chain to download, and the index has its chain at once, as above.
 haskoin-wallet does not sync with the indexer meanwhile: `hw sync` says
 `The store at URL says it is not healthy: its index is N blocks behind
-the chain it knows, …`. Any question about addresses and transactions
-is refused until the sync has ended ("What wallet mode answers"). At each start, once it has the node's chain,
-the indexer reads the node's mempool, and `hw sync` says that the store
-`is still loading its unconfirmed transactions` for that moment.
+the chain it knows, …`, N being 0 at the very end, while the indexer
+reads the node's mempool. Any question about addresses and transactions
+is refused until the sync has ended ("What wallet mode answers"). At a
+later start, once it has the node's chain, the indexer reads the node's
+mempool, and `hw sync` says that the store `is still loading its
+unconfirmed transactions` for that moment.
 
 A new regtest chain has one block. A block mined to the first address of
 the account shows in its balance, with the port of the RPC line above
@@ -1621,9 +1624,11 @@ The sentence says how far the index has read of the node's best
 header, and while the node downloads the chain, it says so (`The node
 downloads the chain: …`). While a new first sync waits for a node of
 yours, it says why, in the words of the log. The blocks that the index
-has read, and `/health`, are answered meanwhile. haskoin-wallet asks
-`/health` before any other question, and does not sync until the sync
-has ended. A later start of an index whose sync has
+has read are answered meanwhile. `/health` is not well (503) until the
+sync has ended, whatever the height, and warns with the same sentence,
+but for its last part: a client that waits until `/health` is well
+never meets the refusal. haskoin-wallet asks `/health` before any other
+question, so it does not sync until the sync has ended. A later start of an index whose sync has
 ended answers at once, while it reads the blocks that came meanwhile, as
 an index behind its node, which `/health` says.
 
@@ -1869,7 +1874,10 @@ Two routes depend on the node:
   cannot reach the node's RPC or hear its notifications, or reads its
   whole mempool, it counts no peer, and a warning in the answer says why.
   haskoin-wallet refuses a server whose health fails, so it does not
-  sync with an indexer whose mempool may be stale.
+  sync with an indexer whose mempool may be stale. In wallet mode, the
+  check of the blocks also fails, at any height, until the first sync
+  of the index, or a new first sync, has ended, and a warning says how
+  far the sync is ("What wallet mode answers").
 
 The other routes of haskoin-store answer 404. The answers differ from those
 of haskoin-store in a few cases, which `architecture.md` lists under

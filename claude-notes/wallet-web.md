@@ -26,8 +26,10 @@ index: `web.md`.
   `syncing`. The report of wallet mode: `Web.Health.beforeFollowing`.
 - During a first sync (file `first-sync` of the generation) or a new
   one (`carried-ids`), `checkSync` of `Web.Answers` refuses by
-  `Refusals.syncRefusal`; it needs `Published.syncing` and
-  `Serving.nodeFacts`. A new refused route goes through `synced` there.
+  `Refusals.syncRefusal`, and `walletHealth` fails, both from
+  `Published.syncSentence`. A new refused route goes through `synced`.
+- A spec that updates `stage` of a `Follower` and imports `SyncRun (..)`
+  gets an ambiguous field: import `SyncRun (SyncRun)`, build it in order.
 - A test that a question holds its files must make the follower commit
   (a fold) while the question runs: with no commit, a source that only
   peeks answers alike ("a question while the follower goes on").

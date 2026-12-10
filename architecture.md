@@ -7032,7 +7032,7 @@ from the whole list, where the whole index reads only the page.
 | `/address/balances`, `/address/ADDRESS/transactions`, `/address/unspent` | a watched address, and an address that was never used | an unknown address, and an address that is not watched and may have been used |
 | a start at a hash | a transaction of the mempool or of the records, a block of the tip layer; no start for a left id, nor for an id of the node's mempool while the node is behind the index | any other hash |
 | `POST /transactions` | a transaction of the records is in a block, as the whole index answers; any other goes to the node, and the answer goes at once; the routes keep the id of one that the node took for 60 s (`Wallet.Web.Handed`) | |
-| `/health` | the checks of the whole index on the newest block of the wallet, with the node's peers before the indexer follows the node, and the refused addresses and a first sync | |
+| `/health` | the checks of the whole index on the newest block of the wallet, with the node's peers before the indexer follows the node, and the refused addresses and a first sync; not well until a sync has ended ("During a sync") | |
 
 Every refusal of the last column but those of the blocks, and
 `POST /transactions`, also holds for every question until the first
@@ -7069,7 +7069,21 @@ which `/health` says, as haskoin-store does. An index of a version that
 wrote no mark is past its first sync. The blocks are answered during a
 sync: a height is answered only once the index has read it, as
 haskoin-store answers a height that it has. `/health` is how a client
-learns the state. The status of a refusal is that of the others, 400
+learns the state: until the sync has ended it is not well, at any
+height, and its warning is the sentence of the refusal but for its last
+part (`Wallet.Web.Published.syncSentence`). One fact, the mark of the
+sync as the follower last gave it (`Published.syncing`), decides both,
+so `/health` is never well while a question is refused for a sync.
+Without it, `/health` was well up to 3 blocks below the node's headers
+and while the indexer read the node's mempool, at the end of a sync
+that the routes still refused, and `hw` failed with the refusal: on
+regtest, with a node held 3 blocks below its headers, 102 of 175
+moments. haskoin-store-data counts the blocks, the last block, the
+peers and the database, and no state of a sync, and `hw` explains only
+those checks; so the check of the blocks fails, with `max` -1: no block
+behind is allowed, and not even none. `hw` then says that the index is
+N blocks behind the chain it knows, 0 at the very end; the warning,
+which `hw` does not show, says the rest. The status of a refusal is that of the others, 400
 with `user-error`: haskoin-store's `behind-fleet` (503) says "not now",
 but its message is fixed, and the sentence of how far the sync is
 would be lost.
@@ -7128,10 +7142,12 @@ transactions in the mempool; and each refusal with its status and JSON.
 **`/health`.** The checks are those of the whole index on the newest
 block of the wallet, with the node's peers and best header, which the
 indexer asks every 10 s from its start, while it reads blocks too
-(`Follow.Node.watchPeers`). During a first sync, and the read of the
-blocks that came while the program was stopped, the best block is below
-the node's best header, so `ok` is false, and `hw` says that the index
-is N blocks behind the chain it knows. Until the indexer has the node's
+(`Follow.Node.watchPeers`). Until a first sync, or a new one, has
+ended, `ok` is false at any height ("During a sync" above). During the
+read of the blocks that came while the program was stopped, the best
+block is below the node's best header, so `ok` is false while it is
+more than 3 blocks below. Either way `hw` says that the index is N
+blocks behind the chain it knows. Until the indexer has the node's
 whole mempool, the report gives the node's peers, and `syncing` for the
 mempool (`Web.Health.beforeFollowing`): `hw` 0.10 then says that the
 server is still loading its unconfirmed transactions, and syncs nothing,
@@ -7144,11 +7160,12 @@ old" for the whole of a first sync. Measured on 2026-12-09, on regtest
 and on testnet4 with a mempool of about 50 transactions: `hw` said
 "still loading" for 0.2 s at the end of a first sync, and at a start of
 an index that has its chain, which `hw` took 0.3 s after the port first
-answered.
+answered. At the end of a first sync, it now says that the index is not
+healthy instead, until the sync has ended.
 The whole index reads a mainnet mempool of 32,000 transactions in 2 s
 ("Measured on mainnet" under "The mempool and the node"), and wallet
 mode reads it the same way. The refused addresses
-and a first sync change neither `ok` nor the status: each is a sentence
+change neither `ok` nor the status: each reason is a sentence
 of the warnings, one for the addresses that a deleted block paid and
 one for those whose key another address of the wallet has, and a field
 of the indexer's own, `wallet`, holds them for programs:
@@ -7608,7 +7625,8 @@ in another folder, drops it.
 **The run.** The program opens the wallet index of the generation of the
 mode file on `--cores` capabilities, 4 by default (below), then serves
 at once: during a first sync, `/health` says how far it is, and the
-routes answer from the blocks read. The follower of wallet mode
+routes refuse the questions about addresses and transactions until it
+has ended ("During a sync"). The follower of wallet mode
 (`followWallet`) runs beside the server, as the follower of the whole
 index does. The follower writes no line of its progress, so the program
 reads its state through the readers, every half second: on the standard

@@ -64,7 +64,9 @@
 -- * __A sync that has not ended__, the first or a new one, by the marks
 --   of the index ('Haskoin.Indexer.Wallet.Index.walletSync'), whatever
 --   the stage, with the stage: the answers refuse the questions about
---   addresses and transactions meanwhile.
+--   addresses and transactions meanwhile, and @\/health@ is not well,
+--   with the sentence of the sync as its warning
+--   ('Haskoin.Indexer.Wallet.Web.Published.syncSentence').
 -- * __A warning__ while the node is behind the index, and once the
 --   follower ended ('Haskoin.Indexer.Wallet.Follow.followWallet' gives
 --   the readers its last value with the reason): the sentence of the
@@ -82,8 +84,7 @@ import Haskoin.Indexer.Layers.Mempool (Mempool, emptyMempool, hasTx, mempoolNetw
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps (Follower (..))
-import Haskoin.Indexer.Wallet.Index (Readers, newestHeight, walletCarried, walletSync)
-import Haskoin.Indexer.Wallet.Store.Small (Carried (..))
+import Haskoin.Indexer.Wallet.Index (Readers, newestHeight, walletSync)
 import Haskoin.Indexer.Wallet.Web.Answers (walletSource)
 import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving, SyncRun (..))
 import Haskoin.Indexer.Web.Answers (Source)
@@ -108,7 +109,7 @@ webPublishedOf follower =
       heldBack,
       firstSync = syncOf follower,
       syncing = (\kind -> SyncRun {kind, stage = follower.stage}) <$> walletSync follower.wallet,
-      warnings = warningsOf follower.stage <> carriedWarning follower
+      warnings = warningsOf follower.stage
     }
   where
     (answered, heldBack) = mempoolsOf follower
@@ -138,22 +139,4 @@ warningsOf stage = case stage of
   BlocksGone _ -> [warningOf (describeStage stage)]
   NodeDisagrees _ -> [warningOf (describeStage stage)]
   Ended _ -> [warningOf (describeStage stage)]
-  _ -> []
-
--- | The warning while a new first sync that follows the node has not
--- ended: the ids of the index before it wait, refused, until it has read
--- the chain again past their height, from a node that holds every block
--- that it knows ("Haskoin.Indexer.Wallet.Follow"). While it reads by
--- height, the warning of the first sync says that it runs.
-carriedWarning :: Follower -> [Text]
-carriedWarning follower = case (follower.stage, walletCarried follower.wallet) of
-  (Following, Just carried) ->
-    [ warningOf
-        ( "A new first sync runs: it has read the node's chain to height "
-            <> show (newestHeight follower.wallet)
-            <> ". The transactions of the index before it that no block read since holds are refused until it has read to height "
-            <> show carried.reach
-            <> ", from a node that has every block of its headers."
-        )
-    ]
   _ -> []

@@ -163,7 +163,7 @@ walletAnswers serving handed lately published =
       addressTxs = \address -> runLookup . synced . addressTxsOf network published address,
       unspents = \addresses -> runLookup . synced . unspentsOf network published addresses,
       startOf = runLookup . synced . startOf published,
-      health = (\report -> report.check) <$> walletHealth serving.node published,
+      health = (\report -> report.check) <$> walletHealth serving published,
       publish = publishOf serving handed published
     }
   where
@@ -189,7 +189,7 @@ walletSource serving readers publishedOf = do
         answering = \question -> do
           lately <- handedNow handed
           withReader readers (question . walletAnswers serving handed lately . publishedOf),
-        healthNow = walletHealth serving.node . publishedOf =<< peekReaders readers
+        healthNow = walletHealth serving . publishedOf =<< peekReaders readers
       }
 
 -- | The same moment for every question, through readers of its own: for

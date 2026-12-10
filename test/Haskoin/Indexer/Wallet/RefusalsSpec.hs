@@ -36,6 +36,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
+import Data.Text qualified as Text
 import Data.Text.Encoding qualified as T
 import Data.Serialize (encode)
 import Data.Word (Word64)
@@ -165,17 +166,34 @@ healthSpec = describe "/health" $ do
                      object ["refused-addresses" .= (1 :: Int), "first-sync" .= Null]
                    ]
                  )
-  it "says that a first sync runs, and how far, in a warning and in its field, and is not well while the node is 6 blocks ahead" $ \made -> do
+  it "says how far the follower reads the node's chain in its field, and is not well while the node is 6 blocks ahead" $ \made -> do
     app <- servedWithNode made (Just FirstSync {height = 14, nodeHeight = 20}) (following btcRegTest 1700014600 20)
     reply <- get app "/health"
     (reply.status, fieldsOf ["ok", "warnings", "wallet"] reply.body)
       `shouldBe` ( 503,
                    [ Bool False,
-                     toJSON ["1 address is refused: the index read a block that paid it before it watched the address. A new first sync makes the index exact again: start the indexer again with --new-sync. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it", "A first sync runs: it has reached block 14 of 20" :: Text],
+                     toJSON ["1 address is refused: the index read a block that paid it before it watched the address. A new first sync makes the index exact again: start the indexer again with --new-sync. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it" :: Text],
                      object ["refused-addresses" .= (1 :: Int), "first-sync" .= object ["height" .= (14 :: Int), "node-height" .= (20 :: Int)]]
                    ]
                  )
 
+  it "is not well 2 blocks below the node's best header while the first sync has not ended, whose sentence is its warning" $ \made -> do
+    app <- servedSyncing made 16 (Just SyncRun {kind = FirstSyncRuns, stage = Course.Syncing})
+    reply <- get app "/health"
+    -- 16 - 14 = 2 blocks behind, within the 3 allowed once the sync has
+    -- ended; during it the check allows none, and fails even at none
+    (reply.status, fieldsOf ["ok"] reply.body, blocksCheck reply.body, syncWarnings reply.body)
+      `shouldBe` (503, [Bool False], [Number 2, Number (-1), Bool False], ["The wallet index is in its first sync. The wallet index has read blocks 0 to 14 of 0 to 16"])
+  it "is well at the same heights with no sync that has not ended: 2 blocks behind, within the 3 allowed" $ \made -> do
+    app <- servedSyncing made 16 Nothing
+    reply <- get app "/health"
+    (reply.status, fieldsOf ["ok"] reply.body, blocksCheck reply.body, syncWarnings reply.body)
+      `shouldBe` (200, [Bool True], [Number 2, Number 3, Bool True], [])
+  it "is not well at the node's best block while a new first sync has not ended" $ \made -> do
+    app <- servedSyncing made 14 (Just SyncRun {kind = NewSyncRuns, stage = Course.Following})
+    reply <- get app "/health"
+    (reply.status, fieldsOf ["ok"] reply.body, blocksCheck reply.body, syncWarnings reply.body)
+      `shouldBe` (503, [Bool False], [Number 0, Number (-1), Bool False], ["The wallet index is in a new first sync. The wallet index has read blocks 0 to 14 of 0 to 14"])
   it "gives the last block of a wallet that has none yet the time of the first block of the chain, as haskoin-store, not the time 0" $ \_ ->
     withForced [] [] $ \empty -> do
       -- The first block of regtest is of 1,296,688,602: 1,700,000,000 -
@@ -287,12 +305,11 @@ duringSyncSpec = do
   it "refuses to publish a transaction, and hands nothing to the node" $ \made -> do
     app <- servedDuringSync made
     post app "/transactions" "text/plain" (hexOf strangerTx) `shouldReturn` refused duringFirstSync
-  it "answers the blocks that it has read, block 14 the best, and gives the report of /health, not well 6 blocks below the node's best header" $ \made -> do
+  it "answers the blocks that it has read, block 14 the best, and gives the report of /health, which is not well" $ \made -> do
     app <- servedDuringSync made
     best <- get app "/block/best?notx=true"
     others <- mapM (get app) ["/block/heights?heights=13,14&notx=true", "/block/latest?notx=true"]
     health <- get app "/health"
-    -- 20 - 14 = 6 blocks behind, more than the 3 that /health allows
     (best.status, fieldsOf ["height"] best.body, map (.status) others, health.status, fieldsOf ["ok"] health.body)
       `shouldBe` (200, [Number 14], [200, 200], 503, [Bool False])
 
@@ -321,13 +338,27 @@ hexOf :: Tx -> L.ByteString
 hexOf = L.fromStrict . T.encodeUtf8 . encodeHex . encode
 
 -- | The routes of a case during a first sync that has read its blocks,
--- 0 to 14, beside a node that the indexer follows, whose best header is
--- block 20 and that hands no transaction to anyone.
+-- 0 to 14, beside a node whose best header is block 20.
 servedDuringSync :: Small -> IO Application
-servedDuringSync made = do
-  let node = following btcRegTest 1700014600 20
-      serving = (servingOf node made.blocks) {nodeFacts = pure (Just NodeFacts {connections = 8, headers = 20, initial = False})}
-  fst <$> (serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = made.wallet, mempool = emptyMempool btcRegTest, heldBack = const False, firstSync = Nothing, syncing = Just SyncRun {kind = FirstSyncRuns, stage = Course.Syncing}, warnings = []})
+servedDuringSync made = servedSyncing made 20 (Just SyncRun {kind = FirstSyncRuns, stage = Course.Syncing})
+
+-- | The routes of a case beside a node that the indexer follows, whose
+-- best header is a height and that hands no transaction to anyone, with
+-- a sync that has not ended, if one has not. The newest block is 14,
+-- 600 seconds old: 1,700,014,000 + 600.
+servedSyncing :: Small -> BlockHeight -> Maybe SyncRun -> IO Application
+servedSyncing made headers syncing = do
+  let serving = (servingOf (following btcRegTest 1700014600 headers) made.blocks) {nodeFacts = pure (Just NodeFacts {connections = 8, headers, initial = False})}
+  fst <$> (serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = made.wallet, mempool = emptyMempool btcRegTest, heldBack = const False, firstSync = Nothing, syncing, warnings = []})
+
+-- | The difference, the allowance and the result of the check of the
+-- blocks of a report of @/health@.
+blocksCheck :: L.ByteString -> [Value]
+blocksCheck body = [value | Object check <- fieldsOf ["blocks"] body, name <- ["diff", "max", "ok"], Just value <- [KeyMap.lookup name check]]
+
+-- | The warnings of a report of @/health@ that say that a sync runs.
+syncWarnings :: L.ByteString -> [Text]
+syncWarnings body = [warning | Array warnings <- fieldsOf ["warnings"] body, String warning <- toList warnings, "The wallet index is in" `Text.isPrefixOf` warning]
 
 -- | The sentence that refuses a question during the first sync of
 -- 'servedDuringSync'.
