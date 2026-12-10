@@ -357,7 +357,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   prunes the node, and another index is refused there, as is a copy of
   the index while the index runs on it.
 - A new first sync of a wallet index in its folder, with
-  `--new-sync-in-place`: after a question, the index reads the whole
+  `--new-sync`: after a question, the index reads the whole
   chain again, which the node that the indexer runs downloads again
   with `-reindex`, once, whatever the stops. It is the way out of a
   reorganisation deeper than the index can undo, of a node that deleted

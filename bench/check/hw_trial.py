@@ -48,7 +48,7 @@
 # - asks wallet mode and the whole index the balances, the transactions
 #   and the coins of every address that hw gave out, and the wallet's
 #   transactions: the same JSON from both;
-# - starts wallet mode again with --new-sync-in-place, which reads the
+# - starts wallet mode again with --new-sync, which reads the
 #   whole chain again in its folder: hw shows the same balance,
 #   transactions and coins after it as before, and wallet mode gives the
 #   answers of the whole index again;
@@ -432,11 +432,11 @@ def against_whole(index):
 
 
 def new_sync(index, server):
-    """A new first sync in place: wallet mode reads the whole chain again,
+    """A new first sync: wallet mode reads the whole chain again,
     and hw sees the wallet that it saw before."""
     before = [plain(of(index)) for of in (Wallet.balance, Wallet.txs, Wallet.coins)]
     server.stop()
-    server.start(["--new-sync-in-place", "--yes"])
+    server.start(["--new-sync", "--yes"])
     ended = False
     for _ in range(300):
         with open(f"{WORK}/wallet-index.err") as log:
@@ -444,12 +444,12 @@ def new_sync(index, server):
         if ended:
             break
         time.sleep(0.2)
-    expect("a new first sync in place ends at the node's best block", ended, True)
+    expect("a new first sync ends at the node's best block", ended, True)
     for name, of, seen in zip(["balance", "transactions", "coins"], [Wallet.balance, Wallet.txs, Wallet.coins], before):
         found = differences(plain(of(index)), seen)
         for line in found[:20]:
             print(f"   {name}, after the new first sync against before: {line}")
-        expect(f"hw sees the same {name} after a new first sync in place", len(found), 0)
+        expect(f"hw sees the same {name} after a new first sync", len(found), 0)
     against_whole(index)
 
 
@@ -490,7 +490,7 @@ def add_account(index, server):
     print(f"   hw sync of the first portfolio alone: status {status}\n{hidden(out + err).strip()[:3000]}")
     expect("hw syncs a home of the first portfolio alone, as before", {k: v for k, v in alone.balance().items() if k != "spendable"}, {k: v for k, v in first.items() if k != "spendable"})
     server.stop()
-    server.start(["--new-sync-in-place", "--yes"])
+    server.start(["--new-sync", "--yes"])
     ended = False
     for _ in range(300):
         with open(f"{WORK}/wallet-index.err") as log:
@@ -498,7 +498,7 @@ def add_account(index, server):
         if ended:
             break
         time.sleep(0.2)
-    expect("a new first sync in place ends at the node's best block", ended, True)
+    expect("a new first sync ends at the node's best block", ended, True)
     status, out, err = index.run("--json", "sync")
     print(f"   hw sync of both portfolios after it: status {status}\n{hidden(out + err).strip()[:3000]}")
     results = json.loads(out)["syncres"] if status == 0 else []

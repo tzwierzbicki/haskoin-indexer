@@ -66,7 +66,7 @@ sentencesSpec = describe "the refusals of a node" $ do
       `shouldBe` "The node has deleted its blocks below height 3121, and the first sync of wallet mode reads every block: start the node with -reindex, which downloads them again, or give another node."
   it "say which blocks an index lacks after its first sync, and the way out that this version has" $
     describeKindRefusal (UnreadBlocksGone 2002 2000)
-      `shouldBe` "The node has deleted its blocks below height 2002, but the index has read the blocks up to height 2000 only: the blocks between are lost to it. The index needs a new first sync: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
+      `shouldBe` "The node has deleted its blocks below height 2002, but the index has read the blocks up to height 2000 only: the blocks between are lost to it. The index needs a new first sync: start the indexer again with --new-sync. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
 
 -- What the user does when the index needs a new first sync, and what it
 -- costs on the node of the index
@@ -74,16 +74,16 @@ adviceSpec :: Spec
 adviceSpec = describe "the advice of a new first sync" $ do
   it "says that the node that the indexer runs downloads the whole chain again" $
     newSyncAdvice (Just OwnNode)
-      `shouldBe` "start the indexer again with --new-sync-in-place: the node of the indexer downloads the whole chain again"
+      `shouldBe` "start the indexer again with --new-sync: the node of the indexer downloads the whole chain again"
   it "says that the index reads the whole chain again from a node of the user's that keeps its blocks" $
     newSyncAdvice (Just UsersKeptNode)
-      `shouldBe` "start the indexer again with --new-sync-in-place: the index reads the whole chain again from your node"
+      `shouldBe` "start the indexer again with --new-sync: the index reads the whole chain again from your node"
   it "says that the user starts a node with prune=1 again with -reindex, and that the index waits" $
     newSyncAdvice (Just UsersPrunedNode)
-      `shouldBe` "start the indexer again with --new-sync-in-place: then start your node again with -reindex, which downloads the whole chain again, and the index waits for it"
+      `shouldBe` "start the indexer again with --new-sync: then start your node again with -reindex, which downloads the whole chain again, and the index waits for it"
   it "says the cost on each kind of node when the sentence does not know the node" $
     newSyncAdvice Nothing
-      `shouldBe` "start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it"
+      `shouldBe` "start the indexer again with --new-sync. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it"
 
 -- The answers of Bitcoin Core 32.1 on testnet4, loaded from a snapshot
 -- of height 150,000, and of Bitcoin Cash Node 29.2.0

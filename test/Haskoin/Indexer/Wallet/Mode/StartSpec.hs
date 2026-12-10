@@ -100,9 +100,9 @@ askedSpec = describe "what a command line asks" $ do
   it "asks for wallet mode with --wallet, and names the options of wallet mode that it gives" $
     fmap askedOf (readLine ["--net", "btcreg", "--wallet", "--descriptors", "-", "--fingerprint-bits", "56", "--yes", "--host", "0.0.0.0"])
       `shouldBe` Right Asked {wallet = True, width = Just (bits 56), network = btcRegTest, wholeOnly = [], walletOnly = ["--descriptors", "--fingerprint-bits", "--yes"], accounts = True, newSync = False, host = "0.0.0.0"}
-  it "asks for a new first sync in place with its option, an option of wallet mode" $
-    fmap askedOf (readLine ["--net", "btcreg", "--new-sync-in-place"])
-      `shouldBe` Right (asks Nothing []) {walletOnly = ["--new-sync-in-place"], newSync = True}
+  it "asks for a new first sync with its option, an option of wallet mode" $
+    fmap askedOf (readLine ["--net", "btcreg", "--new-sync"])
+      `shouldBe` Right (asks Nothing []) {walletOnly = ["--new-sync"], newSync = True}
 
 walletOptionsSpec :: Spec
 walletOptionsSpec = describe "a start with the options of wallet mode" $ do
@@ -117,9 +117,9 @@ walletOptionsSpec = describe "a start with the options of wallet mode" $ do
   it "refuses a new first sync at the first start of wallet mode, which reads the whole chain anyway" $
     startOf nothing ((asks (Just Nothing) []) {newSync = True}) `shouldBe` Refused NewSyncAtFirst
   it "takes a new first sync at a later start of wallet mode" $
-    startOf (wallet (Right firstWalletIndex)) ((asks Nothing []) {walletOnly = ["--new-sync-in-place"], newSync = True}) `shouldBe` WalletStart firstWalletIndex
+    startOf (wallet (Right firstWalletIndex)) ((asks Nothing []) {walletOnly = ["--new-sync"], newSync = True}) `shouldBe` WalletStart firstWalletIndex
   it "says why it refuses a new first sync at the first start" $
-    describeRefusal "index" NewSyncAtFirst `shouldBe` "The first start of wallet mode reads the whole chain: --new-sync-in-place is for an index that has done so already. Start without it."
+    describeRefusal "index" NewSyncAtFirst `shouldBe` "The first start of wallet mode reads the whole chain: --new-sync is for an index that has done so already. Start without it."
   it "refuses the first start of wallet mode on another address than 127.0.0.1" $
     startOf nothing ((asks (Just Nothing) []) {host = "0.0.0.0"}) `shouldBe` Refused (OtherHost "0.0.0.0")
   it "refuses a later start of wallet mode on another address than 127.0.0.1" $

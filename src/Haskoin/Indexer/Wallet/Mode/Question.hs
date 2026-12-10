@@ -10,7 +10,7 @@
 -- Portability : POSIX
 --
 -- The question before the first sync of wallet mode, the one before a
--- new first sync in place, and the one before accounts are added.
+-- new first sync, and the one before accounts are added.
 --
 -- == The problem
 --
@@ -45,10 +45,10 @@
 -- writes the question in its log, so that a service keeps a record of
 -- what it agreed to.
 --
--- A new first sync in place ("Haskoin.Indexer.Wallet.NewSync") has its
+-- A new first sync ("Haskoin.Indexer.Wallet.NewSync") has its
 -- own question, on the option that asks for it: the accounts again, what
 -- the sync costs on this kind of node, and that @hw@ cannot sync until it
--- ends ('inPlaceQuestion'). The option is the user's word for that way;
+-- ends ('newSyncQuestion'). The option is the user's word for that way;
 -- the question, or @--yes@, the word for the accounts.
 --
 -- An account that a later start adds has a question of its own
@@ -82,12 +82,12 @@ module Haskoin.Indexer.Wallet.Mode.Question
     noFirstSync,
     cannotAskFirstSync,
     agreedFirstSync,
-    inPlaceQuestion,
-    inPlaceText,
+    newSyncQuestion,
+    newSyncText,
     newSyncCost,
-    noInPlace,
-    cannotAskInPlace,
-    agreedInPlace,
+    noNewSync,
+    cannotAskNewSync,
+    agreedNewSync,
     AddFacts (..),
     addQuestion,
     addText,
@@ -105,7 +105,7 @@ module Haskoin.Indexer.Wallet.Mode.Question
 where
 
 import Data.Word (Word64)
-import Haskoin.Indexer.Options (newSyncInPlaceOption)
+import Haskoin.Indexer.Options (newSyncOption)
 import Haskoin.Indexer.Wallet.Node.Kind (newSyncAdvice)
 
 -- | The node that wallet mode reads.
@@ -189,15 +189,15 @@ firstSyncText facts =
       _ -> "each"
     download = "An account with transactions that you add after this first sync needs the whole chain downloaded again: " <> sizeText facts.chain <> ", and as long as this first sync. An account never used can be added at any time."
 
--- | The question of a new first sync in place: the text, then the line
+-- | The question of a new first sync: the text, then the line
 -- that waits for the answer.
-inPlaceQuestion :: QuestionFacts -> String
-inPlaceQuestion facts = inPlaceText facts <> "Start a new first sync of " <> these facts.accounts <> "? [y/N] "
+newSyncQuestion :: QuestionFacts -> String
+newSyncQuestion facts = newSyncText facts <> "Start a new first sync of " <> these facts.accounts <> "? [y/N] "
 
--- | The text of 'inPlaceQuestion', without the line that waits: what the
+-- | The text of 'newSyncQuestion', without the line that waits: what the
 -- log keeps when the option said yes.
-inPlaceText :: QuestionFacts -> String
-inPlaceText facts =
+newSyncText :: QuestionFacts -> String
+newSyncText facts =
   unlines
     ( ["A new first sync reads the whole chain again, from its first block, for " <> these facts.accounts <> ":"]
         <> map ("  " <>) facts.accounts
@@ -216,20 +216,20 @@ newSyncCost facts = case facts.node of
   where
     download = "the whole chain downloaded again: " <> sizeText facts.chain <> ", and as long as the first sync."
 
--- | What the indexer says after an answer to 'inPlaceQuestion' that is
+-- | What the indexer says after an answer to 'newSyncQuestion' that is
 -- not a yes.
-noInPlace :: String
-noInPlace = "Nothing was changed. Start without " <> newSyncInPlaceOption <> " to go on with the index as it is."
+noNewSync :: String
+noNewSync = "Nothing was changed. Start without " <> newSyncOption <> " to go on with the index as it is."
 
--- | What the indexer says when it should ask 'inPlaceQuestion' and has no
+-- | What the indexer says when it should ask 'newSyncQuestion' and has no
 -- terminal.
-cannotAskInPlace :: String
-cannotAskInPlace = "The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. Start it once in a terminal to answer, or give --yes with " <> newSyncInPlaceOption <> " to say yes in advance."
+cannotAskNewSync :: String
+cannotAskNewSync = "The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. Start it once in a terminal to answer, or give --yes with " <> newSyncOption <> " to say yes in advance."
 
--- | The line of the log after the text of 'inPlaceQuestion', when the
+-- | The line of the log after the text of 'newSyncQuestion', when the
 -- option said yes in advance.
-agreedInPlace :: String
-agreedInPlace = "The option --yes says yes: the new first sync starts."
+agreedNewSync :: String
+agreedNewSync = "The option --yes says yes: the new first sync starts."
 
 -- | What the question of added accounts says.
 data AddFacts = AddFacts
@@ -263,7 +263,7 @@ addText facts =
     added (label, False) = "  " <> label <> ": the index lacks none of its history, and answers it whole at once."
     added (label, True) = "  " <> label <> ": the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync."
     -- The command, and its cost on this node when the start knows it
-    way = "A new first sync makes them exact: " <> maybe (newSyncAdvice Nothing <> ".") (\sync -> "start the indexer again with " <> newSyncInPlaceOption <> ". " <> newSyncCost sync) facts.sync
+    way = "A new first sync makes them exact: " <> maybe (newSyncAdvice Nothing <> ".") (\sync -> "start the indexer again with " <> newSyncOption <> ". " <> newSyncCost sync) facts.sync
 
 -- | What the indexer says after an answer to 'addQuestion' that is not a
 -- yes.

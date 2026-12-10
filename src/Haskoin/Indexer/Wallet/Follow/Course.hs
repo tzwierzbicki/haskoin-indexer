@@ -428,7 +428,7 @@ newSyncEnd network newest carried marked whole node = case carried of
 -- | Why the follower ends when the node's chain parts from the index's
 -- below what it can undo ('undoable'), given the node, when the follower
 -- knows it, and the height of the last block of both. A start with
--- @--new-sync-in-place@ reads the node's chain again.
+-- @--new-sync@ reads the node's chain again.
 deepForkLine :: Maybe SyncNode -> Int -> String
 deepForkLine node fork = "The node's chain parts from the index's above height " <> show fork <> ", below the folds that the index can undo. The index needs a new first sync: " <> newSyncAdvice node <> "."
 

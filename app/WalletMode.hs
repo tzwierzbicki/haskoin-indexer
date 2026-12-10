@@ -35,14 +35,14 @@
 -- the open of the index adds their chains. Without a terminal and without
 -- @--yes@, the start goes on with the accounts that the index follows: a
 -- service started again with a new account in its file goes on serving
--- the others. With @--new-sync-in-place@, the new accounts are simply
+-- the others. With @--new-sync@, the new accounts are simply
 -- among those of the new first sync, which reads their whole past. On a
 -- node of the user's that deletes its blocks on request, a node that
 -- another index claimed, or that cannot be claimed, is refused before
 -- either question, as at the first start ('claimBeforeQuestion'): the
 -- follower would refuse it after a yes that had written already.
 --
--- __A new first sync in place.__ With @--new-sync-in-place@, a later
+-- __A new first sync.__ With @--new-sync@, a later
 -- start asks its own question, then writes the next generation from the
 -- live one ("Haskoin.Indexer.Wallet.NewSync"), with the file of the
 -- accounts in it, and makes it live by a rewrite of the mode file: on the
@@ -260,7 +260,7 @@ theirNode options logs home index start accounts folder onSignal = do
     LaterStart _
       -- Before the question of an add or of a new first sync, whose yes
       -- writes: the follower would refuse the node after it
-      | options.newSyncInPlace || not (null accounts.added) -> claimBeforeQuestion network rpc address place
+      | options.newSync || not (null accounts.added) -> claimBeforeQuestion network rpc address place
       | otherwise -> pure ()
   (mode, followed) <- settle options logs index start accounts identity (factsWith True)
   writer <- newModeWriter index mode
@@ -347,7 +347,7 @@ ownNode options logs home index start accounts onSignal = do
 -- ('agreed'), by a yes at the terminal, whatever @--yes@ says: the node
 -- of wallet mode deletes those blocks. At the first start, its lines are
 -- part of the question of the first sync; at a later start, with
--- @--new-sync-in-place@ or not, the question is its own.
+-- @--new-sync@ or not, the question is its own.
 nodeQuestion :: Options -> Log -> WalletStart -> Accounts -> Either OthersFolder Cleared -> IO Cleared
 nodeQuestion options logs start accounts = \case
   Right cleared -> cleared <$ case start of
@@ -382,9 +382,9 @@ data Question = Question
 firstSync :: QuestionFacts -> Question
 firstSync facts = Question (firstSyncQuestion facts) (firstSyncText facts) noFirstSync cannotAskFirstSync (Just agreedFirstSync)
 
--- | The question before a new first sync in place.
-inPlace :: QuestionFacts -> Question
-inPlace facts = Question (inPlaceQuestion facts) (inPlaceText facts) noInPlace cannotAskInPlace (Just agreedInPlace)
+-- | The question before a new first sync.
+newFirstSync :: QuestionFacts -> Question
+newFirstSync facts = Question (newSyncQuestion facts) (newSyncText facts) noNewSync cannotAskNewSync (Just agreedNewSync)
 
 -- | The question of a node folder that holds the blocks of another, at a
 -- later start: 'nodeQuestion' says who may answer it.
@@ -420,13 +420,13 @@ answered options logs question = do
 -- says. At the first start, the mode file is written with the file of
 -- the accounts and the id of the index before it, once every question
 -- is answered, and before the node starts. A later start with
--- @--new-sync-in-place@ starts a new first sync, of the added accounts
+-- @--new-sync@ starts a new first sync, of the added accounts
 -- too; without it, a later start adds them after their question: see the
 -- head of the module.
 settle :: Options -> Log -> FilePath -> WalletStart -> Accounts -> IndexId -> IO QuestionFacts -> IO (ModeFile, [Descriptor])
 settle options logs index start accounts identity facts = case start of
   LaterStart mode
-    | options.newSyncInPlace -> (,every accounts) <$> (newSyncInPlace options logs index mode (every accounts) =<< facts)
+    | options.newSync -> (,every accounts) <$> (startNewSync options logs index mode (every accounts) =<< facts)
     | null accounts.added -> pure (mode, accounts.followed)
     | otherwise -> (mode,) <$> addAccounts options logs index mode accounts facts
   FirstStart width -> do
@@ -467,17 +467,17 @@ indexIdFor index = \case
   FirstStart _ -> newIndexId
   LaterStart _ -> keptIndexId index >>= either (\why -> failWith ("The folder " <> index <> " holds a wallet index, and " <> why <> ".")) pure
 
--- | A new first sync in place, after its question: the next generation
+-- | A new first sync, after its question: the next generation
 -- written, made live by the mode file, and the one before deleted. Its
 -- mode file. The program ends when the generation cannot be written.
-newSyncInPlace :: Options -> Log -> FilePath -> ModeFile -> [Descriptor] -> QuestionFacts -> IO ModeFile
-newSyncInPlace options logs index mode accounts facts = do
+startNewSync :: Options -> Log -> FilePath -> ModeFile -> [Descriptor] -> QuestionFacts -> IO ModeFile
+startNewSync options logs index mode accounts facts = do
   let network = options.network
       next = nextGeneration mode.live
       before = index </> generationFolder mode.live
       after = index </> generationFolder next
       settings = walletSettings (addressKinds network)
-  askWallet options logs (inPlace facts)
+  askWallet options logs (newFirstSync facts)
   say ("Starting a new first sync of the wallet index in " <> after <> ".")
   newGeneration settings (seenWidth mode.width) before after (chainSettings network accounts) >>= either (\why -> failWith ("Cannot start a new first sync in " <> index <> ": " <> why <> ".")) pure
   writeKept network after accounts

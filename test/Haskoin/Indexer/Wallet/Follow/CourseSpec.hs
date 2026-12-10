@@ -95,7 +95,7 @@ spec = do
   describe "blocksGoneEnd" $
     it "says that the index needs a new first sync, the option that starts one, and what it costs on a node of the user's with prune=1" $
       blocksGoneEnd (Just UsersPrunedNode) "The node deleted the block at height 392: not available (pruned data)."
-        `shouldBe` "The node deleted the block at height 392: not available (pruned data). The index has not read it, and needs a new first sync: start the indexer again with --new-sync-in-place: then start your node again with -reindex, which downloads the whole chain again, and the index waits for it."
+        `shouldBe` "The node deleted the block at height 392: not available (pruned data). The index has not read it, and needs a new first sync: start the indexer again with --new-sync: then start your node again with -reindex, which downloads the whole chain again, and the index waits for it."
   describe "restarted" $ do
     -- An answer takes 0.01 s but where said otherwise. In the cases of a
     -- replaced node, the node's clock is the indexer's, and each uptime
@@ -173,7 +173,7 @@ spec = do
   describe "the end of the follower" $ do
     it "says that the wallet index stopped, then why, and what a new first sync costs on a node of the user's that keeps its blocks" $
       describeEnded (EndedFor (deepForkLine (Just UsersKeptNode) 1037))
-        `shouldBe` "The wallet index stopped. The node's chain parts from the index's above height 1037, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync-in-place: the index reads the whole chain again from your node."
+        `shouldBe` "The wallet index stopped. The node's chain parts from the index's above height 1037, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync: the index reads the whole chain again from your node."
     it "after a signal says that the wallet index stopped" $
       describeEnded StoppedBySignal `shouldBe` "The wallet index stopped."
   describe "the end of a new first sync" $ do

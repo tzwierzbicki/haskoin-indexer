@@ -70,7 +70,7 @@ where
 
 import Data.List (intercalate)
 import Data.Maybe (fromMaybe, isJust)
-import Haskoin.Indexer.Options (Options (..), newSyncInPlaceOption)
+import Haskoin.Indexer.Options (Options (..), newSyncOption)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), ModeFileError (..), Width, defaultWidth, describeModeFileError, widthBits)
 import Haskoin.Network.Data (Network (..))
 
@@ -96,7 +96,7 @@ data Asked = Asked
     walletOnly :: ![String],
     -- | whether it gives the accounts of wallet mode
     accounts :: !Bool,
-    -- | whether it asks for a new first sync in place
+    -- | whether it asks for a new first sync
     newSync :: !Bool,
     -- | the address that the server listens on
     host :: !String
@@ -113,9 +113,9 @@ askedOf options =
       wholeOnly =
         [name | (name, True) <- [("--build-memory", isJust options.buildMemory), ("--build-cores", isJust options.buildCores), ("--temp", isJust options.temporary)]],
       walletOnly =
-        [name | (name, True) <- [("--descriptors", isJust options.descriptors), ("--fingerprint-bits", isJust options.fingerprintBits), ("--yes", options.yes), (newSyncInPlaceOption, options.newSyncInPlace)]],
+        [name | (name, True) <- [("--descriptors", isJust options.descriptors), ("--fingerprint-bits", isJust options.fingerprintBits), ("--yes", options.yes), (newSyncOption, options.newSync)]],
       accounts = isJust options.descriptors,
-      newSync = options.newSyncInPlace,
+      newSync = options.newSync,
       host = options.host
     }
 
@@ -198,7 +198,7 @@ describeRefusal folder = \case
   NoHardLinks why -> "The filesystem of " <> folder <> " makes no hard link: " <> why <> ". Wallet mode needs hard links: a new first sync links the files of the index into its new folder, rather than copy them. Give a folder on another filesystem with --dir."
   WalletOnlyAsked options -> walletOnly options
   NoAccounts -> "Wallet mode needs the accounts of the wallet at its first start: give them with --descriptors FILE, a file of descriptors or the file of hw exportwallet, or with --descriptors - on standard input."
-  NewSyncAtFirst -> "The first start of wallet mode reads the whole chain: " <> newSyncInPlaceOption <> " is for an index that has done so already. Start without it."
+  NewSyncAtFirst -> "The first start of wallet mode reads the whole chain: " <> newSyncOption <> " is for an index that has done so already. Start without it."
   OtherHost host -> "Wallet mode listens on " <> walletHost <> " only, and --host is " <> host <> ": its answers are those of one wallet, which no other machine may ask. Start without --host."
   where
     wholeOnly = \case

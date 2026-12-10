@@ -11,7 +11,7 @@ import Test.Hspec
 spec :: Spec
 spec = do
   questionSpec
-  inPlaceSpec
+  newSyncSpec
   addSpec
   othersSpec
   askingSpec
@@ -59,10 +59,10 @@ questionSpec = describe "the question before the first sync" $ do
                  \  wpkh 0d434833/84'/0'/0'\n\
                  \An account with transactions that you add after this first sync needs the whole chain read again from your node: about 812 GB, about 2 to 5 hours, during which hw cannot sync this wallet. An account never used can be added at any time.\n"
 
-inPlaceSpec :: Spec
-inPlaceSpec = describe "the question before a new first sync in place" $ do
+newSyncSpec :: Spec
+newSyncSpec = describe "the question before a new first sync" $ do
   it "lists the accounts, says that the node of the indexer downloads the chain again, and that hw cannot sync meanwhile" $
-    inPlaceQuestion QuestionFacts {accounts = twoAccounts, node = IndexersNode, chain = chainBytes}
+    newSyncQuestion QuestionFacts {accounts = twoAccounts, node = IndexersNode, chain = chainBytes}
       `shouldBe` "A new first sync reads the whole chain again, from its first block, for these 2 accounts:\n\
                  \  wpkh 0d434833/84'/0'/0'\n\
                  \  tr 0d434833/86'/0'/0'\n\
@@ -70,20 +70,20 @@ inPlaceSpec = describe "the question before a new first sync in place" $ do
                  \Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync.\n\
                  \Start a new first sync of these 2 accounts? [y/N] "
   it "tells the user, on a node of the user's with prune=1, to start the node again with -reindex" $
-    inPlaceText QuestionFacts {accounts = take 1 twoAccounts, node = PrunedNode "/data/bitcoin" 9876543210, chain = chainBytes}
+    newSyncText QuestionFacts {accounts = take 1 twoAccounts, node = PrunedNode "/data/bitcoin" 9876543210, chain = chainBytes}
       `shouldBe` "A new first sync reads the whole chain again, from its first block, for this account:\n\
                  \  wpkh 0d434833/84'/0'/0'\n\
                  \The node in /data/bitcoin has deleted old blocks: start it again with -reindex once the indexer runs. It needs the whole chain downloaded again: about 812 GB, and as long as the first sync.\n\
                  \Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync.\n"
   it "says, on a node of the user's that keeps its blocks, that the sync is a read of the chain from it" $
-    inPlaceText QuestionFacts {accounts = take 1 twoAccounts, node = KeptNode 50 80, chain = chainBytes}
+    newSyncText QuestionFacts {accounts = take 1 twoAccounts, node = KeptNode 50 80, chain = chainBytes}
       `shouldBe` "A new first sync reads the whole chain again, from its first block, for this account:\n\
                  \  wpkh 0d434833/84'/0'/0'\n\
                  \The indexer reads the whole chain again from your node: about 812 GB, about 50 to 80 minutes.\n\
                  \Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync.\n"
   it "names the option of the sync when it cannot ask" $
-    cannotAskInPlace
-      `shouldBe` "The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. Start it once in a terminal to answer, or give --yes with --new-sync-in-place to say yes in advance."
+    cannotAskNewSync
+      `shouldBe` "The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. Start it once in a terminal to answer, or give --yes with --new-sync to say yes in advance."
 
 addSpec :: Spec
 addSpec = describe "the question of accounts that a later start adds" $ do
@@ -95,7 +95,7 @@ addSpec = describe "the question of accounts that a later start adds" $ do
                  \  tr 0d434833/86'/0'/0': the index lacks none of its history, and answers it whole at once.\n\
                  \  pkh 0d434833/44'/0'/0': the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync.\n\
                  \Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.\n\
-                 \A new first sync makes them exact: start the indexer again with --new-sync-in-place. The node of the indexer deletes its blocks, and needs the whole chain downloaded again: about 812 GB, and as long as the first sync.\n\
+                 \A new first sync makes them exact: start the indexer again with --new-sync. The node of the indexer deletes its blocks, and needs the whole chain downloaded again: about 812 GB, and as long as the first sync.\n\
                  \Add these 2 accounts? [y/N] "
   it "says the cost of the way out on a node of the user's that keeps its blocks: a read of the chain from it" $
     addText AddFacts {followed = take 1 twoAccounts, added = [("pkh 0d434833/44'/0'/0'", True)], sync = Just QuestionFacts {accounts = twoAccounts, node = KeptNode 50 80, chain = chainBytes}}
@@ -104,7 +104,7 @@ addSpec = describe "the question of accounts that a later start adds" $ do
                  \--descriptors adds this account:\n\
                  \  pkh 0d434833/44'/0'/0': the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync.\n\
                  \Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.\n\
-                 \A new first sync makes them exact: start the indexer again with --new-sync-in-place. The indexer reads the whole chain again from your node: about 812 GB, about 50 to 80 minutes.\n"
+                 \A new first sync makes them exact: start the indexer again with --new-sync. The indexer reads the whole chain again from your node: about 812 GB, about 50 to 80 minutes.\n"
   it "tells, on a node of the user's with prune=1, to start the node again with -reindex for the way out" $
     addText AddFacts {followed = take 1 twoAccounts, added = [("pkh 0d434833/44'/0'/0'", True)], sync = Just QuestionFacts {accounts = twoAccounts, node = PrunedNode "/data/bitcoin" 9876543210, chain = chainBytes}}
       `shouldBe` "The index follows this account:\n\
@@ -112,7 +112,7 @@ addSpec = describe "the question of accounts that a later start adds" $ do
                  \--descriptors adds this account:\n\
                  \  pkh 0d434833/44'/0'/0': the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync.\n\
                  \Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.\n\
-                 \A new first sync makes them exact: start the indexer again with --new-sync-in-place. The node in /data/bitcoin has deleted old blocks: start it again with -reindex once the indexer runs. It needs the whole chain downloaded again: about 812 GB, and as long as the first sync.\n"
+                 \A new first sync makes them exact: start the indexer again with --new-sync. The node in /data/bitcoin has deleted old blocks: start it again with -reindex once the indexer runs. It needs the whole chain downloaded again: about 812 GB, and as long as the first sync.\n"
   it "says nothing of refused addresses when the index lacks none of the history of the accounts added" $
     addText AddFacts {followed = twoAccounts, added = [("pkh 0d434833/44'/0'/0'", False)], sync = Nothing}
       `shouldBe` "The index follows these 2 accounts:\n\

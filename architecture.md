@@ -2649,7 +2649,7 @@ not a signal would stop nothing. A node that never ends holds the
 program until `kill -9`, which stops a node started with the death
 signal; the next start takes the node of the whole index again. A
 second node, for a new first sync beside the index that answers, is not
-built: "A new first sync in place" says why.
+built: "A new first sync" says why.
 
 **A node that outlived the indexer.** An indexer of the whole index that
 is killed leaves its node running, which is the safe outcome for the
@@ -5782,7 +5782,7 @@ end
   of the state before it: a newer program reads an older file as it is.
 - **Each field is acted on.** A start acts on every field that it reads:
   `offline` by the calls of "Driving the node", `reindex` by "A new first
-  sync in place". The value of `offline` is `first`, the node of the
+  sync". The value of `offline` is `first`, the node of the
   index: the indexer runs no other node.
 - **One write at a time.** The start and the follower change the file,
   each its own fields. Each change
@@ -6703,8 +6703,8 @@ The folder of a generation holds, besides the files of the window:
 | `addresses-N.dat` | the record of each watched key that a folded block paid, the format of the base address file of the whole index |
 | `journal-N.dat` | what the fold of each block that may be undone changed |
 | `recent-ids`, `left-ids` | ids of 32 bytes, sorted: those that the store does not hold yet, and those of transactions that left the chain or the mempool, which the store does not hold |
-| `carried-ids` | during a new first sync in place only: the height that it must read again, 8 bytes, then the ids of 32 bytes, sorted, that the generation before held ("A new first sync in place") |
-| `frozen.dat` | during a new first sync in place only: the lines of `blocks.dat` of the generation before |
+| `carried-ids` | during a new first sync only: the height that it must read again, 8 bytes, then the ids of 32 bytes, sorted, that the generation before held ("A new first sync") |
+| `frozen.dat` | during a new first sync only: the lines of `blocks.dat` of the generation before |
 | `seen-*` | the seen set ("The seen set"), whose manifest is in `manifest` |
 
 `N` is the number of the commit that wrote the file. The files with a
@@ -7267,7 +7267,7 @@ not restart, which costs a few calls. The check of the program in
   blocks above it, through the tip layer and then the journal, and reads
   the node's from there with four connections, up to the best block that
   the RPC named. A fork below the journal is a failure that lasts: only a
-  new first sync can go on ("A new first sync in place"), and no answer
+  new first sync can go on ("A new first sync"), and no answer
   is ever wrong meanwhile.
 
 Within the tip layer the index follows the node down, also when the node
@@ -7494,8 +7494,8 @@ whole index, is answered at a terminal only, since its yes lets the node
 of wallet mode delete blocks that took days to download, and an option
 given for the other questions of a service must not give it by the way
 (`asking` of `Wallet.Mode.Question`, `nodeQuestion` of `WalletMode`);
-`--new-sync-in-place`, at
-a later start, reads the chain again ("A new first sync in place"). A
+`--new-sync`, at
+a later start, reads the chain again ("A new first sync"). A
 later start needs none of them: the index keeps its mode in `wallet` and
 its accounts in the file `descriptors` of its generation. An option of wallet mode without `--wallet`, in a folder
 that holds no wallet index, is refused: the mode is chosen once, at the
@@ -7582,7 +7582,7 @@ of each address that has a transaction, were those of the whole index
 at the same block: five transactions of five addresses, spent. A start
 of the first index, which had its chain, followed the node 0.7 s after.
 
-### A new first sync in place
+### A new first sync
 
 **The problem.** Three troubles of a wallet index have one way out, a
 read of the whole chain again from its first block, with every address
@@ -7595,8 +7595,8 @@ account with transactions, added to an index, needs the same read. The
 sync runs in the folder of the index, with its one node: the index stops
 answering for the time of the sync ("Rejected" below says why).
 
-**The switch.** `--new-sync-in-place`, at a later start, asks its
-question (`Wallet.Mode.Question.inPlaceQuestion`: the accounts, what the
+**The switch.** `--new-sync`, at a later start, asks its
+question (`Wallet.Mode.Question.newSyncQuestion`: the accounts, what the
 sync costs on this kind of node, and that `hw` cannot sync until it
 ends), then, before the node starts:
 
@@ -7839,12 +7839,12 @@ nothing then, also for the accounts that it follows.
    wallet mode"), checked on regtest nodes of both programs. The program
    runs wallet mode ("The program in wallet mode"), with the node that it
    runs or a node of the user's, and was tried on regtest of both
-   programs with `hw`, and on testnet4. A new first sync in place ("A new
-   first sync in place"), tried on regtest. Adding an account ("Adding an
+   programs with `hw`, and on testnet4. A new first sync ("A new
+   first sync"), tried on regtest. Adding an account ("Adding an
    account"), tried on regtest of both programs with `hw`, and on
    testnet4. Not written yet: removing an account, and a run on mainnet.
    Not to be written: a new first sync in the background, beside the
-   index that answers, with a second node ("A new first sync in place",
+   index that answers, with a second node ("A new first sync",
    "Rejected").
 
 ## Why these choices

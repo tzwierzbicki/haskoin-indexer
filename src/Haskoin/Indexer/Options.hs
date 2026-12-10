@@ -36,10 +36,10 @@
 -- is shown to every user of the machine; @--fingerprint-bits@ gives the
 -- width of the seen set at the first start; @--yes@ answers the
 -- questions of wallet mode for a program with no terminal; and
--- @--new-sync-in-place@ starts a new first sync of the index in its
+-- @--new-sync@ starts a new first sync of the index in its
 -- folder ("Haskoin.Indexer.Wallet.NewSync"), on the user's word for
 -- that way alone: @--yes@ never starts one. Its name is
--- 'newSyncInPlaceOption', which the sentences that name it take.
+-- 'newSyncOption', which the sentences that name it take.
 module Haskoin.Indexer.Options
   ( Options (..),
     readOptions,
@@ -51,7 +51,7 @@ module Haskoin.Indexer.Options
     rpcAddressOf,
     sizeBytes,
     descriptorsSource,
-    newSyncInPlaceOption,
+    newSyncOption,
   )
 where
 
@@ -114,7 +114,7 @@ data Options = Options
     -- | whether the questions of wallet mode are answered yes in advance
     yes :: !Bool,
     -- | whether a new first sync of a wallet index starts in its folder
-    newSyncInPlace :: !Bool
+    newSync :: !Bool
   }
 
 -- | The options of the command line, or the help, the version or an
@@ -147,8 +147,8 @@ readOptions = execParser (info (parser <**> helper <**> versionOption) about)
 
 -- | The option that starts a new first sync of a wallet index in its
 -- folder. A proposal: its one place in the code.
-newSyncInPlaceOption :: String
-newSyncInPlaceOption = "--new-sync-in-place"
+newSyncOption :: String
+newSyncOption = "--new-sync"
 
 -- | The parser of the options.
 parser :: Parser Options
@@ -179,7 +179,7 @@ parser =
     <*> optional (strOption (long "descriptors" <> metavar "FILE" <> help "in wallet mode, the accounts: a file of output descriptors, one a line, or the file of hw exportwallet, that only you can read; - for standard input"))
     <*> optional (option (eitherReader bits) (long "fingerprint-bits" <> metavar "BITS" <> help "at the first start of wallet mode, the width of the fingerprints of the addresses that the chain has paid: 48, 56, 64, 72, 80, 88 or 96 (default: 64); more bits take more room, and refuse fewer addresses by mistake"))
     <*> switch (long "yes" <> help "in wallet mode, answers yes to its questions, for a program with no terminal: to the accounts that it follows before its first sync, to the pruning of a node that you run, and to the use of a node folder that holds the blocks of another")
-    <*> switch (long (drop 2 newSyncInPlaceOption) <> help "in wallet mode, a new first sync of the index in its folder: it reads the whole chain again, which a pruned node downloads again, and hw cannot sync until it ends; it reads the past of the addresses that the index refuses")
+    <*> switch (long (drop 2 newSyncOption) <> help "in wallet mode, a new first sync of the index in its folder: it reads the whole chain again, which a pruned node downloads again, and hw cannot sync until it ends; it reads the past of the addresses that the index refuses")
   where
     names = intercalate ", " (map (.name) (init knownNetworks)) <> " or " <> (last knownNetworks).name
     bits = maybe (Left "The width must be 48, 56, 64, 72, 80, 88 or 96 bits.") Right . (widthOf <=< readMaybe)

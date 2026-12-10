@@ -90,7 +90,7 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.Char (toUpper)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Indexer.Options (newSyncInPlaceOption)
+import Haskoin.Indexer.Options (newSyncOption)
 import Haskoin.Indexer.Node.Rpc (RpcFailure (..))
 
 -- | What a node says of its blocks in @getblockchaininfo@, the same
@@ -200,7 +200,7 @@ newSyncAdvice = \case
   Just node -> start <> ": " <> cost node
   Nothing -> start <> ". " <> capitalised (on OwnNode) <> "; " <> on UsersKeptNode <> "; " <> on UsersPrunedNode
   where
-    start = "start the indexer again with " <> newSyncInPlaceOption
+    start = "start the indexer again with " <> newSyncOption
     cost = \case
       OwnNode -> "the node of the indexer downloads the whole chain again"
       UsersKeptNode -> "the index reads the whole chain again from your node"

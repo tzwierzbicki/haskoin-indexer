@@ -43,7 +43,7 @@ writeSpec = describe "the mode file that a start writes" $ do
   it "holds offline first when the indexer turned the node's network off" $
     renderModeFile firstWalletIndex {offline = True}
       `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\noffline first\nend\n"
-  it "holds reindex wanted after live, during a new first sync in place that the node has not started" $
+  it "holds reindex wanted after live, during a new first sync that the node has not started" $
     renderModeFile firstWalletIndex {live = generation 2, reindex = Just ReindexWanted}
       `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-2\nreindex wanted\nend\n"
 

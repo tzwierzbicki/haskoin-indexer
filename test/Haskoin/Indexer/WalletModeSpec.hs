@@ -6,7 +6,7 @@
 -- folder that holds the blocks of a whole index, and a first sync on the
 -- regtest node that it runs, with the @bitcoind@ of the @PATH@ (pending
 -- without one), answered through HTTP, with a transaction that it
--- publishes, then stopped by a signal; a new first sync in place; an
+-- publishes, then stopped by a signal; a new first sync; an
 -- account added at a later start, and one left out.
 --
 -- The wallet is the first wpkh account of the test networks of the wallet
@@ -151,14 +151,14 @@ othersFolderSpec = describe "on the folder of the node of a whole index, whose b
       code <- waitForProcess started.process `finally` close
       output <- readFile' started.output
       (code, output) `shouldBe` (ExitFailure 1, unlines (wholeQuestionLines node) <> "Start the first sync with this account? [y/N] ")
-  it "stops at a later start with --new-sync-in-place and --yes, without a terminal, with the code 1, and starts no new first sync" $
+  it "stops at a later start with --new-sync and --yes, without a terminal, with the code 1, and starts no new first sync" $
     withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
       accounts <- accountsIn scratch
       first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
       _ <- stopBy sigTERM first.process
       node <- wholeIndexNodeIn scratch
       port <- freePort
-      later <- startIndexer program (scratch </> "home") scratch "later" (arguments scratch bitcoind port <> ["--node-data", node, "--new-sync-in-place", "--yes"])
+      later <- startIndexer program (scratch </> "home") scratch "later" (arguments scratch bitcoind port <> ["--node-data", node, "--new-sync", "--yes"])
       code <- waitForProcess later.process
       errors <- lines <$> readFile' later.errors
       next <- doesPathExist (scratch </> "index" </> "wallet-2")
@@ -285,7 +285,7 @@ claimSpec = describe "beside a node of the user's that deletes its blocks on req
   it "refuses, before the question of a new first sync with an added account and with the code 1, a node that another wallet index claimed since, and keeps the index as it was" $
     withClaimedSince $ \program scratch node -> do
       both <- bothAccountsIn scratch
-      later <- startBesideWith program scratch node "later" ["--descriptors", both, "--new-sync-in-place", "--yes"]
+      later <- startBesideWith program scratch node "later" ["--descriptors", both, "--new-sync", "--yes"]
       code <- timeout 60000000 (waitForProcess later.process) `finally` stopStarted later
       errors <- readFile' later.errors
       next <- doesPathExist (scratch </> "index" </> "wallet-2")
@@ -397,7 +397,7 @@ runSpec = describe "on the regtest node that it runs" $ do
       caughtUp copy
       -- 50 BTC: 5,000,000,000 sat
       (received port `finally` stopStarted copy) `shouldReturn` Just (5000000000, 1)
-  it "reads the chain again in place with --new-sync-in-place, from a node started once with -reindex, and answers the same balance" $
+  it "reads the chain again with --new-sync, from a node started once with -reindex, and answers the same balance" $
     withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
       accounts <- accountsIn scratch
       let index = scratch </> "index"
@@ -406,7 +406,7 @@ runSpec = describe "on the regtest node that it runs" $ do
       eventually 60 ((== Just (5000000000, 1)) <$> received first.port)
       _ <- stopBy sigTERM first.process
       kept <- readFile' (index </> "index-id")
-      again <- startWallet program scratch bitcoind "again" ["--new-sync-in-place", "--yes"]
+      again <- startWallet program scratch bitcoind "again" ["--new-sync", "--yes"]
       reindexed <- elem "-reindex" <$> nodeArguments again
       -- The end of the sync clears the field reindex of the mode file
       eventually 60 (notElem "reindex started" . lines <$> readFile' (index </> "wallet"))
@@ -464,7 +464,7 @@ addSpec = describe "with an account added at a later start" $ do
       later <- startWallet program scratch bitcoind "later" ["--descriptors", both, "--yes"]
       refused <- balanceAnswer later.port pkhAddress <* stopBy sigTERM later.process
       asked <- any (== pastLine) . lines <$> readFile' later.errors
-      again <- startWallet program scratch bitcoind "again" ["--new-sync-in-place", "--yes"]
+      again <- startWallet program scratch bitcoind "again" ["--new-sync", "--yes"]
       -- The end of the sync clears the field reindex of the mode file
       eventually 60 (notElem "reindex started" . lines <$> readFile' (scratch </> "index" </> "wallet"))
       -- 50 BTC: 5,000,000,000 sat
@@ -512,7 +512,7 @@ addSpec = describe "with an account added at a later start" $ do
         "The index goes on following it: an account cannot be removed from a wallet index. A new index of the other accounts, in another folder, leaves it out, and reads the whole chain."
       ]
     pastLine = "  pkh [0d434833/44h/1h/0h]: the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync."
-    refusal = "The address n2MzgYLaqbLDxZQsJpJHBJsn4mchseuwCa is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
+    refusal = "The address n2MzgYLaqbLDxZQsJpJHBJsn4mchseuwCa is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: start the indexer again with --new-sync. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
 
 -- | The program in wallet mode, once it has the node's chain.
 data Wallet = Wallet
