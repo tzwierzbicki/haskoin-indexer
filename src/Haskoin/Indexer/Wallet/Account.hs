@@ -54,7 +54,7 @@
 -- all its forms, the key as its first form writes it, and the first
 -- origin given. An account of which the input gives one chain only is
 -- refused: a wallet uses both, and a change chain added later, once it
--- has a past in blocks that the node has deleted, costs a new first sync.
+-- has a past in blocks that the index has read, costs a new first sync.
 --
 -- 'chainLabel' names a chain in the files of a wallet index by the same
 -- identity, through a hash: a start whose descriptors derive other keys

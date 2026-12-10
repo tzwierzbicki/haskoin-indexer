@@ -51,7 +51,14 @@
 # - starts wallet mode again with --new-sync-in-place, which reads the
 #   whole chain again in its folder: hw shows the same balance,
 #   transactions and coins after it as before, and wallet mode gives the
-#   answers of the whole index again.
+#   answers of the whole index again;
+# - adds a second portfolio of the wallet, which a block paid that wallet
+#   mode folds before it follows the portfolio: wallet mode says in its
+#   question that it refuses the addresses of that block; hw syncs the
+#   first portfolio, says that the network of the second is not synced,
+#   and syncs a home of the first alone as before. After a new first
+#   sync, hw sees the payment, and wallet mode gives the answers of the
+#   whole index again.
 #
 # With --pruned, on Bitcoin only, the trial starts a second node of
 # Bitcoin Core in WORK/pruned, with -prune=1 and -fastprune, which takes
@@ -412,7 +419,7 @@ def against_whole(index):
     wait_until_served()
     listed = addresses(index)
     given = ",".join(listed)
-    txids = ",".join(sorted(tx["txid"] for tx in index.txs()))
+    txids = ",".join(sorted(tx["txid"] for group in index.json("txs", "--verbose")["groups"] for tx in group["txs"]))
     # The transactions of an address are a route of one address
     for name, target in [("balances", f"/address/balances?addresses={given}"),
                          *[(f"transactions of {a}", f"/address/{a}/transactions") for a in listed],
@@ -443,6 +450,61 @@ def new_sync(index, server):
         for line in found[:20]:
             print(f"   {name}, after the new first sync against before: {line}")
         expect(f"hw sees the same {name} after a new first sync in place", len(found), 0)
+    against_whole(index)
+
+
+def add_account(index, server):
+    """A second portfolio of the wallet, which a block paid before wallet
+    mode follows it, added at a later start."""
+    first = index.balance()
+    index.existing()
+    # A new portfolio of hw does not become the active one: receive
+    # gives an address of the active portfolio
+    index.json("switch", "1")
+    print(f"   portfolios: {hidden(json.dumps(index.json('portfolios')))[:600]}")
+    paid = pay(index.receive(), "0.7")
+    mine()
+    # A fold takes the oldest 144 blocks of the tip layer once it holds
+    # 244: after 250 more, the block of the payment is folded
+    mine(250)
+    server.stop()
+    server.export(index)
+    with open(f"{WORK}/wallet-index.err") as log:
+        before = len(log.read())
+    server.start(["--descriptors", server.accounts, "--yes"])
+    with open(f"{WORK}/wallet-index.err") as log:
+        lines = log.read()[before:].splitlines()
+    print("   " + "\n   ".join(line for line in lines if "account" in line or line.startswith("  ")))
+    expect("wallet mode adds the portfolio, and says that it refuses the addresses that a block it read paid",
+           any("the index read blocks that paid this account before it followed it" in line for line in lines), True)
+    status, out, err = index.run("sync")  # hw's words
+    print(f"   hw sync of both portfolios: status {status}\n{hidden(out + err).strip()[:3000]}")
+    status, out, err = index.run("--json", "sync")
+    answer = json.loads(out) if out.lstrip().startswith("{") else {}
+    expect("hw syncs the first portfolio, and says that the network of the second is not synced, with the refusal",
+           (status, [r["portfolio"] for r in answer.get("syncres", [])], ["is refused" in n["error"] for n in answer.get("notsynced", [])]),
+           (1, [0], [True]))
+    alone = Wallet("hw-first", WALLET)
+    alone.existing()
+    status, out, err = alone.run("sync")
+    print(f"   hw sync of the first portfolio alone: status {status}\n{hidden(out + err).strip()[:3000]}")
+    expect("hw syncs a home of the first portfolio alone, as before", {k: v for k, v in alone.balance().items() if k != "spendable"}, {k: v for k, v in first.items() if k != "spendable"})
+    server.stop()
+    server.start(["--new-sync-in-place", "--yes"])
+    ended = False
+    for _ in range(300):
+        with open(f"{WORK}/wallet-index.err") as log:
+            ended = log.read()[before:].count("The new first sync has read the node's whole chain") > 0
+        if ended:
+            break
+        time.sleep(0.2)
+    expect("a new first sync in place ends at the node's best block", ended, True)
+    status, out, err = index.run("--json", "sync")
+    print(f"   hw sync of both portfolios after it: status {status}\n{hidden(out + err).strip()[:3000]}")
+    results = json.loads(out)["syncres"] if status == 0 else []
+    expect("hw syncs both portfolios after it, and sees the payment to the second", (len(results), 70_000_000 in [r["balance"]["confirmed"] for r in results]), (2, True))
+    listed = [tx["txid"] for group in index.json("txs", "--verbose")["groups"] for tx in group["txs"]]
+    expect("hw lists the payment to the second portfolio", paid in listed, True)
     against_whole(index)
 
 
@@ -539,12 +601,16 @@ class WalletMode:
     def __init__(self, index, pruned):
         self.folder, self.pruned = f"{WORK}/wallet-index", pruned
         shutil.rmtree(self.folder, ignore_errors=True)
+        self.export(index)
+        self.process = None
+        self.start(["--wallet", "--descriptors", self.accounts, "--yes"])
+
+    def export(self, index):
+        """The accounts of the wallet of hw, which hw writes."""
         if os.path.exists(f"{index.home}/export.jsonl"):
             os.remove(f"{index.home}/export.jsonl")
         index.run("exportwallet", "/root/export.jsonl")
         self.accounts = f"{index.home}/export.jsonl"
-        self.process = None
-        self.start(["--wallet", "--descriptors", self.accounts, "--yes"])
 
     def start(self, first=()):
         port, folder = self.pruned.node() if self.pruned else (RPC, "node")
@@ -589,6 +655,7 @@ def main():
         if server:
             against_whole(index)
             new_sync(index, server)
+            add_account(index, server)
             server.stop()
     finally:
         if server:

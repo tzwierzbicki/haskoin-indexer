@@ -50,27 +50,32 @@ module Haskoin.Indexer.Wallet.Seen.Snapshot
     isSeen,
     seenMask,
     seenAmong,
+    seenAmongBytes,
   )
 where
 
 import Control.Concurrent.Async (forConcurrently)
 import Control.Exception (evaluate, onException)
-import Control.Monad (forM, forM_)
+import Control.Monad (foldM, forM, forM_)
 import Control.Monad.ST (runST)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Short (toShort)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
 import Haskoin.Indexer.Exceptions (closeEach)
 import Haskoin.Indexer.Files.Manifest (fileNameText)
 import Haskoin.Indexer.Files.Sorted (recordsBelow)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
-import Haskoin.Indexer.Scan.AddressKey (AddressKey)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Settled.Index (positionedFile)
-import Haskoin.Indexer.Wallet.Seen.Coder (Width, blockBytes, decodeBlock, fingerprint, widthBytes)
+import Haskoin.Indexer.Wallet.Seen.Coder (Width, blockBytes, decodeBlock, fingerprint, fingerprintsOf, widthBytes)
 import Haskoin.Indexer.Wallet.Seen.State (Part, RunFile (..), Run (..), SeenState (..), bytesOf, partHigh, partLow, valueOf)
 import Haskoin.Indexer.Wallet.Seen.Writer (Writer, writerFolder, writerState, writerTables)
 import System.FilePath ((</>))
@@ -190,22 +195,29 @@ isSeen snapshot key = go [file | file <- snapshot.files, holds width file.part f
 -- many blocks at once. A block that does not decode ends the check with
 -- the reason.
 --
--- The fingerprints found in a block are kept as an unboxed vector, built
--- as soon as the block is read: a lazy list of them would hold the
--- decoded block until the end, and a batch of 100,001 keys reads a block
--- for most keys in each run.
+-- The places of the fingerprints, the blocks to read and the indices
+-- found are unboxed vectors, and what a file keeps until the end is
+-- copied to its size: a slice keeps the array of all the indices that it
+-- was cut from. A batch of 200,000 keys, the first window of an account
+-- that a start adds, held 24 MB more than the store with lists of indices
+-- and places, and holds 4.4 MB (measured on testnet4 on 2026-12-09).
+-- Sorted fingerprints fall in the blocks of a file in order, so a block
+-- is read for a run of indices, by one of 32 threads; each keeps
+-- the indices found, a vector for each block, built as soon as the block
+-- is read: a lazy list of them would hold the decoded block until the
+-- end.
 seenMask :: Snapshot -> ByteString -> IO (Either String (VU.Vector Bool))
 seenMask snapshot fingerprints = do
-  -- For each file, the blocks to read with the fingerprints of each, and
-  -- the fingerprints that the table alone finds
+  -- For each file, the fingerprints that the table alone finds, and
+  -- those found in the blocks that the others may be in
   results <- forM snapshot.files $ \file -> do
     let (lowAt, highAt) = rangeIn file.part
-        places = [(i, placeOf width file.table (fpAt i)) | i <- [lowAt .. highAt - 1]]
-        blocks = groupByBlock [(block, i) | (i, InBlock block) <- places]
-    firsts <- evaluate (VU.fromList [i | (i, First) <- places])
-    found <- forConcurrentlyIn 32 blocks $ \(block, indices) ->
-      blockOf width file block >>= traverse (\decoded -> evaluate (VU.fromList [i | i <- indices, among width decoded (fpAt i)]))
-    pure (VU.concat . (firsts :) <$> sequence found)
+        places = VU.generate (highAt - lowAt) (\k -> placeCode (placeOf width file.table (fpAt (lowAt + k))))
+        runs = blockRuns lowAt places
+    firsts <- evaluate (VU.force (VU.map (+ lowAt) (VU.findIndices (== firstCode) places)))
+    found <- forConcurrently [0 .. min lanes (VU.length runs) - 1] $ \lane ->
+      runExceptT (foldM (readRun file runs) [] [lane, lane + lanes .. VU.length runs - 1])
+    pure (VU.concat . (firsts :) . concat <$> sequence found)
   pure $ do
     seen <- sequence results
     pure $ runST $ do
@@ -223,10 +235,41 @@ seenMask snapshot fingerprints = do
           highValue = partHigh width part
           high = if highValue >= 2 ^ (8 * bytes) then count else recordsBelow bytes (bytesOf width highValue) fingerprints
        in (low, high)
-    -- Sorted fingerprints fall in blocks in order
-    groupByBlock = \case
-      [] -> []
-      (block, i) : rest -> let (same, other) = span ((== block) . fst) rest in (block, i : map snd same) : groupByBlock other
+    -- The threads that read the blocks of a file
+    lanes = 32
+    -- The indices found in the block of a run, kept with those before,
+    -- at once: a lazy list would keep each vector, empty or not, with
+    -- the array of the run that it was cut from
+    readRun file runs kept r = do
+      let (block, from, to) = runs VU.! r
+      decoded <- ExceptT (blockOf width file block)
+      hits <- lift (evaluate (VU.filter (among width decoded . fpAt) (VU.enumFromN from (to - from))))
+      pure $! if VU.null hits then kept else VU.force hits : kept
+
+-- | A 'Place' as a number: the block, or 'firstCode', or 'belowCode'.
+placeCode :: Place -> Int
+placeCode = \case
+  InBlock block -> block
+  First -> firstCode
+  Below -> belowCode
+
+firstCode, belowCode :: Int
+firstCode = -1
+belowCode = -2
+
+-- | The runs of places of one block, from places by rising index from an
+-- offset: the block, the first index of the run and the index past it.
+blockRuns :: Int -> VU.Vector Int -> VU.Vector (Int, Int, Int)
+blockRuns offset places = VU.unfoldr next 0
+  where
+    count = VU.length places
+    next k
+      | k >= count = Nothing
+      | places VU.! k < 0 = next (k + 1)
+      | otherwise =
+          let block = places VU.! k
+              end = maybe count (+ k) (VU.findIndex (/= block) (VU.drop k places))
+           in Just ((block, offset + k, offset + end), end)
 
 -- | The address keys, of any order, that the seen set holds: the
 -- check of a window of 100,001 addresses when an account is added. A
@@ -241,16 +284,19 @@ seenAmong snapshot keys = do
     let seenFps = Map.fromList (zip sorted (VU.toList flags))
     pure [key | (key, fp) <- zip keys fps, Map.findWithDefault False fp seenFps]
 
--- | Runs an action on each item, so many at a time, and gives the
--- results in the order of the items.
-forConcurrentlyIn :: Int -> [a] -> (a -> IO b) -> IO [b]
-forConcurrentlyIn lanes items action = do
-  let numbered = zip [0 :: Int ..] items
-      lane k = [x | (i, x) <- numbered, i `mod` lanes == k]
-  parts <- forConcurrently [0 .. min lanes (length items) - 1] (mapM action . lane)
-  -- Back to the order of the items: lane k holds items k, k + lanes, ...
-  pure (interleave parts)
+-- | 'seenAmong' of keys given one after the other, 'addressKeySize'
+-- bytes each, in their order: the check of the first window of an
+-- account that a later start adds, 200,000 keys, with no list of them.
+-- The fingerprints are sorted packed, and only the keys that the seen
+-- set holds are made, which are few.
+seenAmongBytes :: Snapshot -> ByteString -> IO (Either String [AddressKey])
+seenAmongBytes snapshot keys = case fingerprintsOf snapshot.width keys of
+  Left why -> pure (Left why)
+  Right sorted -> do
+    mask <- seenMask snapshot sorted
+    pure $ do
+      flags <- mask
+      let seenPrints = Set.fromList [BS.take bytes (BS.drop (i * bytes) sorted) | i <- VU.toList (VU.findIndices id flags)]
+      pure [AddressKey (toShort key) | i <- [0 .. BS.length keys `div` addressKeySize - 1], let key = BS.take addressKeySize (BS.drop (i * addressKeySize) keys), Set.member (BS.take bytes key) seenPrints]
   where
-    interleave parts
-      | all null parts = []
-      | otherwise = [x | x : _ <- parts] <> interleave (map (drop 1) parts)
+    bytes = widthBytes snapshot.width

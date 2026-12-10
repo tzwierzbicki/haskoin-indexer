@@ -45,6 +45,22 @@ spec = do
       chainUsed (noteUses (noteUses fresh [w 2]).window [w 1]).window 0 `shouldBe` 2
     it "counts a use for every chain that watches the key" $
       let both = noteUses twoChains [w 1] in (chainUsed both.window 0, chainUsed both.window 1) `shouldBe` (1, 1)
+  describe "addChains" $ do
+    it "adds a chain after the others, from no use, with its first window: 0 to 9" $
+      let added = fst (addChains fresh [startOf "v" []])
+       in (chainUsed added 1, chainEnd added 1, map fst (chainKeys added 1)) `shouldBe` (-1, 9, [0 .. 9])
+    it "watches the keys of the added chain: v0 to v9" $
+      let added = fst (addChains fresh [startOf "v" []])
+       in map snd (chainKeys added 1) `shouldBe` map v [0 .. 9]
+    it "leaves the chains of the window as they were: u 2 and the end 13 of a chain that grew" $
+      let added = fst (addChains (noteUses fresh [w 2]).window [startOf "v" []])
+       in (chainUsed added 0, chainEnd added 0) `shouldBe` (2, 13)
+    it "names no key joined when no address of the window had a key of the added chain" $
+      snd (addChains fresh [startOf "v" []]) `shouldBe` []
+    it "names joined a key that a chain of the window watched with the same script: w0, at index 0 of the added chain" $
+      snd (addChains fresh [listed "w0"]) `shouldBe` [w 0]
+    it "does not name joined a key that an added address shares with a watched address of another script: w3, at index 0 of the added chain" $
+      snd (addChains fresh [startOf "v" [(0, "w3")]]) `shouldBe` []
   describe "chainKeysFrom" $ do
     it "lists the keys of a chain from an index on: 7 to 9 of a first window of 10" $
       chainKeysFrom fresh 0 7 `shouldBe` [(i, w i) | i <- [7 .. 9]]
@@ -86,10 +102,16 @@ spec = do
        in ChainStart {source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = \i -> Just (scriptOf (if i == 0 then name else "l" <> show i)), used = -1, keys = packKeys [keyAt i | i <- [0 .. 9]]}
     -- The chain of the names w0, w1..., but the indexes of a list, which
     -- have the key of another name and keep their own script
-    startWith others =
-      let keyAt i = maybe (w i) (keyOfName kinds) (lookup i others)
-       in ChainStart {source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = \i -> Just (scriptOf ("w" <> show i)), used = -1, keys = packKeys [keyAt i | i <- [0 .. 9]]}
+    startWith = startOf "w"
+    -- The same, of the names of a prefix and an index
+    startOf prefix others =
+      let keyAt i = maybe (keyOfName kinds (prefix <> show i)) (keyOfName kinds) (lookup i others)
+       in ChainStart {source = \from count -> [(i, keyAt i) | i <- [from .. from + count - 1]], scripts = \i -> Just (scriptOf (prefix <> show i)), used = -1, keys = packKeys [keyAt i | i <- [0 .. 9]]}
 
 -- | The key of the address of the name w and an index.
 w :: Int -> AddressKey
 w index = keyOfName (addressKinds btcRegTest) ("w" <> show index)
+
+-- | The key of the address of the name v and an index.
+v :: Int -> AddressKey
+v index = keyOfName (addressKinds btcRegTest) ("v" <> show index)

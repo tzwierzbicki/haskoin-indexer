@@ -54,6 +54,13 @@ The start of a node in C: `managed.md`.
   public key) are written by a script that encodes Base58Check apart from
   haskoin-core.
 
+## A console of the README
+
+- `--yes` answers the questions of wallet mode, not `Run a node of its
+  own?` of `Managed.Choice`: run the start in a pseudo-terminal (Python
+  `pty`) and answer each `[y/N] `, or give `--bitcoind`. Then put the
+  README's paths and ports in place of the run's.
+
 ## The node on regtest
 
 - A prune that deletes a file, on Bitcoin Core: `fastprune=1` under

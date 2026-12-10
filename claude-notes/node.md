@@ -106,11 +106,11 @@ and the node"; what the node sends in each case is in
 - `scantxoutset` names an output by a descriptor it infers, such as
   `rawtr(KEY)`: find its address by its script (`validateaddress`).
 - `POST /transactions` with curl needs `-H 'Content-Type: text/plain'`:
-  a form body is read as parameters (400 "Unknown parameter"), as
-  haskoin-store does.
-- Most testnet4 blocks hold the coinbase alone. Those with transactions
-  (`bits` 190215ed) came every one to two hours, with four or five empty
-  ones at once: a payment waits that long. Wait in steps under 180 s.
+  a form body is read as parameters (400 "Unknown parameter").
+- Most testnet4 blocks hold the coinbase alone; those with transactions
+  come every 1 to 2 hours. Wait for a payment in steps under 180 s.
+- A failed bind of 127.0.0.1:48332 (`debug.log`) leaves the RPC on `[::1]`
+  alone: stop the node on `http://[::1]:48332/`, and start it again.
 
 ## haskoin-store beside a regtest node
 

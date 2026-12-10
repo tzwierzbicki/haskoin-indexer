@@ -9,8 +9,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The question before the first sync of wallet mode, and the one before
--- a new first sync in place.
+-- The question before the first sync of wallet mode, the one before a
+-- new first sync in place, and the one before accounts are added.
 --
 -- == The problem
 --
@@ -51,6 +51,15 @@
 -- ends ('inPlaceQuestion'). The option is the user's word for that way;
 -- the question, or @--yes@, the word for the accounts.
 --
+-- An account that a later start adds has a question of its own
+-- ('addQuestion'): it lists the accounts that the index follows and those
+-- that it adds, and says of each added one whether the index answers it
+-- whole at once, or refuses the addresses that blocks it read before paid,
+-- which stops every sync of @hw@ for a wallet that holds it until a new
+-- first sync ("Haskoin.Indexer.Wallet.Added"). The blocks of the tip
+-- layer do not count: a start reads them again, with the added chains. Without a terminal and
+-- without @--yes@, the accounts are not added, and the start goes on.
+--
 -- A node folder that holds the blocks of another, such as the node of a
 -- whole index given with @--node-data@, is a node of the user's: the
 -- question names what the folder holds, and that the indexer will delete
@@ -72,6 +81,12 @@ module Haskoin.Indexer.Wallet.Mode.Question
     noInPlace,
     cannotAskInPlace,
     agreedInPlace,
+    AddFacts (..),
+    addQuestion,
+    addText,
+    noAdd,
+    cannotAskAdd,
+    agreedAdd,
     keptMinutes,
     nodeFolderQuestion,
     nodeFolderText,
@@ -191,6 +206,50 @@ cannotAskInPlace = "The indexer cannot ask whether to start a new first sync: it
 -- option said yes in advance.
 agreedInPlace :: String
 agreedInPlace = "The option --yes says yes: the new first sync starts."
+
+-- | What the question of added accounts says.
+data AddFacts = AddFacts
+  { -- | the accounts that the index follows, as their type and origin
+    followed :: ![String],
+    -- | each account added, with whether a block that the index folded
+    -- paid it, so that the index lacks some of its history
+    added :: ![(String, Bool)]
+  }
+  deriving (Eq, Show)
+
+-- | The question of added accounts: the text, then the line that waits
+-- for the answer.
+addQuestion :: AddFacts -> String
+addQuestion facts = addText facts <> "Add " <> these (map fst facts.added) <> "? [y/N] "
+
+-- | The text of 'addQuestion', without the line that waits: what the log
+-- keeps when the option said yes, or when it cannot ask.
+addText :: AddFacts -> String
+addText facts =
+  unlines $
+    ["The index follows " <> these facts.followed <> ":"]
+      <> map ("  " <>) facts.followed
+      <> ["--descriptors adds " <> these (map fst facts.added) <> ":"]
+      <> map added facts.added
+      <> ["Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before." | any snd facts.added]
+  where
+    added (label, False) = "  " <> label <> ": the index lacks none of its history, and answers it whole at once."
+    added (label, True) = "  " <> label <> ": the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync (" <> newSyncInPlaceOption <> ")."
+
+-- | What the indexer says after an answer to 'addQuestion' that is not a
+-- yes.
+noAdd :: String
+noAdd = "Nothing was changed. Start without --descriptors to go on with the accounts that the index follows."
+
+-- | What the indexer says when it should ask 'addQuestion' and has no
+-- terminal: it goes on without the accounts.
+cannotAskAdd :: String
+cannotAskAdd = "The indexer cannot ask whether to add these accounts: its standard input is not a terminal. It goes on with the accounts that it follows. Start it once in a terminal to answer, or give --yes to say yes in advance."
+
+-- | The line of the log after the text of 'addQuestion', when the option
+-- said yes in advance.
+agreedAdd :: String
+agreedAdd = "The option --yes says yes: the accounts are added."
 
 -- | The question of a node folder that holds the blocks of another, at a
 -- start after the first sync: the folder, what holds them in a few words,

@@ -77,8 +77,3 @@ givenSpec = describe "the accounts that a later start gives" $ do
     givenAgain [testWpkh, testPkh] [parsed btcRegTest testWpkhVpub] `shouldBe` Given {followed = [parsed btcRegTest testWpkhVpub], new = []}
   it "are new when the index does not keep them" $
     givenAgain [testWpkh] [testPkh, testWpkh] `shouldBe` Given {followed = [testWpkh], new = [testPkh]}
-  it "go on when the index follows them all" $
-    describeGiven Given {followed = [testWpkh], new = []} `shouldBe` Right "The accounts of --descriptors are those that the index follows already."
-  it "refuse the start when one is new, and name it by its type and origin" $
-    describeGiven Given {followed = [testWpkh], new = [testPkh]}
-      `shouldBe` Left "The index follows the accounts of its first start, and this version cannot add one: pkh [0d434833/44h/1h/0h]. Start without --descriptors, or build a new index of every account in another folder with --dir."

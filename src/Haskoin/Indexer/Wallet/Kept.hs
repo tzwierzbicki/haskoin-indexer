@@ -33,8 +33,10 @@
 -- checks it passes again, the mode of the file included. Wallet mode
 -- makes its files with the mode 0600 and its folders with 0700, as @hw@
 -- keeps @~\/.hw@, and this file has 0600 whatever the mask of the
--- process. It is written once, before the mode file of the first start,
--- under another name, synced, then renamed.
+-- process. It is written before the mode file of the first start, into
+-- the generation of each new first sync, and again when a later start
+-- adds accounts: each time whole, under another name, synced, then
+-- renamed.
 --
 -- 'chainSettings' gives the chains of the wallet index, receiving then
 -- change for each account in the order of the file, each named by
@@ -46,7 +48,12 @@
 -- 'givenAgain' compares the accounts that a later start gives with the
 -- ones kept, by what derives their addresses
 -- ("Haskoin.Indexer.Wallet.Account"): an account given again in another
--- form is the same account.
+-- form is the same account. The new ones are added after the others, so
+-- that the chains of the accounts followed keep their places, which the
+-- files of the window name in their order: the program asks first
+-- ("Haskoin.Indexer.Wallet.Mode.Question.addQuestion"), then writes the
+-- file again with them, and the open of the index adds their chains
+-- ('Haskoin.Indexer.Wallet.Index.openWallet').
 module Haskoin.Indexer.Wallet.Kept
   ( -- * The file
     keptPath,
@@ -60,13 +67,13 @@ module Haskoin.Indexer.Wallet.Kept
     -- * Accounts given again
     Given (..),
     givenAgain,
-    describeGiven,
+    followedAlready,
   )
 where
 
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
-import Data.List (intercalate, partition)
+import Data.List (partition)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -74,7 +81,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Haskoin.Indexer.Build.Drive (writePrivately)
 import Haskoin.Indexer.Wallet.Account (accountId, chainLabel)
 import Haskoin.Indexer.Wallet.Derive (addressKeys, chainScript)
-import Haskoin.Indexer.Wallet.Descriptor (Chain, Descriptor (..), accountLabel, descriptorText)
+import Haskoin.Indexer.Wallet.Descriptor (Chain, Descriptor (..), descriptorText)
 import Haskoin.Indexer.Wallet.Descriptor.Refusal (inputRefusalText)
 import Haskoin.Indexer.Wallet.Index (ChainSetting (..))
 import Haskoin.Indexer.Wallet.Input (Source (..), inputAccounts, readSource)
@@ -139,13 +146,7 @@ givenAgain kept given = uncurry Given (partition ((`Set.member` keptIds) . accou
   where
     keptIds = Set.fromList (map accountId kept)
 
--- | What a later start says of the accounts that it gives: they are
--- followed already, which goes on, or some are not, which refuses the
--- start, since this version cannot add an account to an index. A
--- refusal names the accounts that the index does not follow, by their
--- type and origin. Says which with 'Left' for a refusal.
-describeGiven :: Given -> Either String String
-describeGiven given = case given.new of
-  [] -> Right "The accounts of --descriptors are those that the index follows already."
-  new ->
-    Left ("The index follows the accounts of its first start, and this version cannot add one: " <> intercalate ", " (map (Text.unpack . accountLabel) new) <> ". Start without --descriptors, or build a new index of every account in another folder with --dir.")
+-- | What a later start says when the accounts that it gives are those
+-- that the index follows already.
+followedAlready :: String
+followedAlready = "The accounts of --descriptors are those that the index follows already."

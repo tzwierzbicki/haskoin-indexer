@@ -23,6 +23,7 @@ module Haskoin.Indexer.Wallet.WalletRun
     foldWhileDue,
     sourceOf,
     orFail,
+    Stop (..),
 
     -- * What a wallet holds
     walletRecords,
@@ -31,6 +32,7 @@ module Haskoin.Indexer.Wallet.WalletRun
   )
 where
 
+import Control.Exception (Exception)
 import Control.Monad (foldM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -140,6 +142,13 @@ sourceOf blocks hash = pure (maybe (Left "no such block") Right (Map.lookup hash
 -- | The value of a step, or the failure of the test with its reason.
 orFail :: Either String a -> IO a
 orFail = either fail pure
+
+-- | Thrown at the point of a write where a run stops, as a kill would
+-- stop it there.
+data Stop = Stop
+  deriving (Eq, Show)
+
+instance Exception Stop
 
 -- | The files of the store of a wallet, but its manifest and its seen
 -- set, by kind (@txids@ for @txids-12.dat@), with the bytes that the

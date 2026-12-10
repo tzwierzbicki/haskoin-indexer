@@ -11,7 +11,7 @@ module Haskoin.Indexer.Wallet.CasesSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, poll, wait)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (Exception, IOException, bracket, throwIO, try)
+import Control.Exception (IOException, bracket, throwIO, try)
 import Control.Monad (foldM, forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
@@ -917,12 +917,6 @@ everyWrite :: FilePath -> IO Ran
 everyWrite folder = do
   wallet <- openedWallet everySettings folder [namedChain (addressKinds btcRegTest) "w"] quietHooks
   Ran <$> stepsOf quietHooks everySource wallet (map fst everySteps)
-
--- | Thrown at the point of a write where a run stops.
-data Stop = Stop
-  deriving (Show)
-
-instance Exception Stop
 
 -- | For each point of a write of the chain of every write: a run that
 -- stops there, a start, which must find the store as it was before the

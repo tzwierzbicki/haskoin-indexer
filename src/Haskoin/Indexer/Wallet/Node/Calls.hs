@@ -164,10 +164,11 @@ claimUsersNode network rpc place =
     Just why -> pure (Left why)
     Nothing -> fmap UsersNode <$> claimNode place
 
--- | Why the first start refuses a node of the user's that prunes on
--- request, before its question and before it writes anything: the node
--- cannot be claimed, or another index claimed it. Reads, and writes
--- nothing: the follower claims the node.
+-- | Why a start refuses a node of the user's that prunes on request,
+-- before its question and before it writes anything: the first start,
+-- and a later start that asks about added accounts or a new first sync.
+-- The node cannot be claimed, or another index claimed it. Reads, and
+-- writes nothing: the follower claims the node.
 claimRefusalNow :: Network -> Rpc -> ClaimPlace -> IO (Maybe String)
 claimRefusalNow network rpc place =
   nodeFolderRefusal network rpc place >>= \case

@@ -361,5 +361,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   with `-reindex`, once, whatever the stops. It is the way out of a
   reorganisation deeper than the index can undo, of a node that deleted
   blocks that the index had not read, and of an address refused because
-  a deleted block paid it. A stop at any moment leaves the old index or
-  the new one, whole.
+  the index read a block that paid it before it watched it. A stop at
+  any moment leaves the old index or the new one, whole.
+- Accounts added to a wallet index at a later start, with
+  `--descriptors`, after a question: an account never used is answered
+  whole at once. One that blocks already read paid is answered too, but
+  the addresses that they paid are refused until a new first sync, and
+  the question says so before the account is added.

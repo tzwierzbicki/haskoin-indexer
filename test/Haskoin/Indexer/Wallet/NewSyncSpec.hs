@@ -99,6 +99,12 @@ filesSpec = describe "the files of the new generation" $ do
     withBefore $ \(old, next) -> do
       _ <- newGeneration settings defaultWidth old next [chain] seenOnly
       readCarried next `shouldReturn` Right (Just Carried {reach = 2, ids = Set.fromList [coinbaseId 0 "w0", coinbaseId 6 "w3"]})
+  it "carry no id, but the folded height, after a generation before that held no transaction: the end of the sync is told all the same" $
+    -- Blocks 0 to 7 pay x0 to x7, which the chain w does not watch;
+    -- blocks 0 to 2 are folded
+    withBeforeOf (chainPaying ["x" <> show n | n <- [0 .. 7 :: Int]]) $ \(old, next) -> do
+      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      readCarried next `shouldReturn` Right (Just Carried {reach = 2, ids = Set.empty})
   it "keep the left ids of the generation before" $
     withBefore $ \(old, next) -> do
       writeIds old "left-ids" (Set.fromList [goneId])
@@ -206,10 +212,14 @@ goneId = fromJust (hexToTxHash "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77a
 -- | Runs a case on the folder of a generation that followed 'oldChain',
 -- closed, and the folder of the next one, not made.
 withBefore :: ((FilePath, FilePath) -> IO a) -> IO a
-withBefore action = withFolderOf [] $ \root -> do
+withBefore = withBeforeOf oldChain
+
+-- | 'withBefore', with the generation before at the end of another chain.
+withBeforeOf :: [Made] -> ((FilePath, FilePath) -> IO a) -> IO a
+withBeforeOf made action = withFolderOf [] $ \root -> do
   let old = root </> "wallet-1"
   createDirectory old
-  _ <- withWallet old $ \wallet -> stepsOf quietHooks (madeSource oldChain) wallet (connects oldChain)
+  _ <- withWallet old $ \wallet -> stepsOf quietHooks (madeSource made) wallet (connects made)
   action (old, root </> "wallet-2")
 
 -- | An action on the wallet of a generation folder, opened, then closed:

@@ -12,6 +12,7 @@ spec :: Spec
 spec = do
   questionSpec
   inPlaceSpec
+  addSpec
   othersSpec
   askingSpec
   sizesSpec
@@ -83,6 +84,28 @@ inPlaceSpec = describe "the question before a new first sync in place" $ do
   it "names the option of the sync when it cannot ask" $
     cannotAskInPlace
       `shouldBe` "The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. Start it once in a terminal to answer, or give --yes with --new-sync-in-place to say yes in advance."
+
+addSpec :: Spec
+addSpec = describe "the question of accounts that a later start adds" $ do
+  it "lists the accounts followed and those added, says of each added one whether the index read blocks that paid it, and that hw cannot sync a portfolio that holds a refused one" $
+    addQuestion AddFacts {followed = take 1 twoAccounts, added = [("tr 0d434833/86'/0'/0'", False), ("pkh 0d434833/44'/0'/0'", True)]}
+      `shouldBe` "The index follows this account:\n\
+                 \  wpkh 0d434833/84'/0'/0'\n\
+                 \--descriptors adds these 2 accounts:\n\
+                 \  tr 0d434833/86'/0'/0': the index lacks none of its history, and answers it whole at once.\n\
+                 \  pkh 0d434833/44'/0'/0': the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync (--new-sync-in-place).\n\
+                 \Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.\n\
+                 \Add these 2 accounts? [y/N] "
+  it "says nothing of refused addresses when the index lacks none of the history of the accounts added" $
+    addText AddFacts {followed = twoAccounts, added = [("pkh 0d434833/44'/0'/0'", False)]}
+      `shouldBe` "The index follows these 2 accounts:\n\
+                 \  wpkh 0d434833/84'/0'/0'\n\
+                 \  tr 0d434833/86'/0'/0'\n\
+                 \--descriptors adds this account:\n\
+                 \  pkh 0d434833/44'/0'/0': the index lacks none of its history, and answers it whole at once.\n"
+  it "goes on without the accounts when it cannot ask, and names the option that says yes" $
+    cannotAskAdd
+      `shouldBe` "The indexer cannot ask whether to add these accounts: its standard input is not a terminal. It goes on with the accounts that it follows. Start it once in a terminal to answer, or give --yes to say yes in advance."
 
 othersSpec :: Spec
 othersSpec = describe "a node folder that holds the blocks of another" $ do

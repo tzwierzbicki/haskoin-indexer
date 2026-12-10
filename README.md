@@ -1356,11 +1356,61 @@ $ curl 'http://127.0.0.1:3000/address/balances?addresses=bcrt1q7zp7skc27tyywn7g6
 [{"address":"bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073","confirmed":5000000000,"unconfirmed":0,"utxo":1,"txs":1,"received":5000000000}]
 ```
 
-Choose the accounts with care at the first start: this version cannot
-add an account to an index. At a later start, `--descriptors` may give
-the accounts of the index again, in any form, and the indexer goes on;
-an account that the index does not follow is refused, and a new index
-of every account, in another folder, reads the whole chain again.
+### Adding an account
+
+A later start adds the accounts of `--descriptors` that the index does
+not follow, after a question. The file may give the accounts of the
+index again, in any form, beside the new ones. Here, on the index above,
+`both.txt` gives its account and the first `pkh` account of the same
+wallet, which no block paid:
+
+```console
+$ cat both.txt
+wpkh([0d434833/84h/1h/0h]tpubDD7F3M2NNQsKm86zYcfCD8QeTCkYdn92knMsh6AVmro1qkSxbUwrK2QU3p2yysteUPBvFFfxZQQ3zZ8QgkxNC5pntKHL88RW9T8PdVbz53E/<0;1>/*)
+pkh([0d434833/44h/1h/0h]tpubDCpmJuXSTGSqj7FF76maHntnD37P3yVbuePVvgRu6NhHZh4uk4LSDYDL4Fsrons99RwNeafoSCi28sa6C6MqVDVNr4X37Kh1A1bmZfm69gm/<0;1>/*)
+$ haskoin-indexer --net btcreg --dir index --descriptors both.txt
+The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of the PATH: /usr/local/bin/bitcoind.
+The index follows this account:
+  wpkh [0d434833/84h/1h/0h]
+--descriptors adds this account:
+  pkh [0d434833/44h/1h/0h]: the index lacks none of its history, and answers it whole at once.
+Add this account? [y/N] y
+Starting the node of the indexer, with its files in /home/u/index/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
+Opening the wallet index of 2 accounts in index.
+Serving the wallet index on 127.0.0.1:3000 with 4 cores.
+It follows the node through its RPC at http://127.0.0.1:42489, its REST interface and its ZeroMQ notifications.
+The indexer hears the node at tcp://127.0.0.1:37709, and reads its whole mempool.
+The indexer has the node's mempool: 0 transactions.
+The wallet index has the node's chain: blocks 0 to 1. It follows the node.
+```
+
+A yes writes the accounts in the file `descriptors` of the index, after
+the others: each later start follows them all, with or without
+`--descriptors`. A no ends the program and changes nothing. Without a
+terminal and without `--yes`, the indexer writes the question in its
+log, with a line that says that it cannot ask, and goes on with the
+accounts that it follows.
+
+Before the question, the indexer looks for the addresses of each added
+account among the fingerprints of the addresses that the blocks of the
+index have paid. The newest blocks do not count: each start reads them
+again, with every account. An account never used is answered whole at
+once. An account that those blocks paid is answered too, but the index
+lacks the payments of those blocks: it refuses each address that they
+paid (`The address ADDRESS is refused: the index read a block that paid
+it before it watched the address. …`), and the question says so:
+
+```
+  pkh [0d434833/44h/1h/0h]: the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync (--new-sync-in-place).
+Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.
+```
+
+`hw sync` then says `not synced` for the network of such a portfolio,
+with the refusal, and ends with an error. A wallet of the accounts that
+the index followed before syncs as before. A new first sync, at once or
+later, reads the whole chain again with every account, and answers each
+address ("A new first sync").
 
 ### What the folder of a wallet index holds
 
@@ -1512,8 +1562,10 @@ or a refusal of an address says so, as in these cases:
   not read: the program stops, with `The node has deleted its blocks
   below height HEIGHT, but the index has read the blocks up to height
   HEIGHT only: …`.
-- An address is refused because `a block that the node has deleted
-  paid it`: the index did not watch it yet when it read that block.
+- An address is refused because `the index read a block that paid it
+  before it watched the address`: the window of its chain had not
+  reached it yet, or its account was added later ("Adding an
+  account").
 
 `--new-sync-in-place` starts one, at a later start, after a question.
 On the node that the indexer runs, here on regtest:
@@ -1856,14 +1908,16 @@ and writes the line `The indexer hears the node at ADDRESS, and reads its
 whole mempool.`, or on Bitcoin Cash `…, and compares its whole mempool
 with the node's.`
 
-In wallet mode ("Wallet mode"), the program prints these lines on its
-standard output, beside those of its node:
+In wallet mode ("Wallet mode"), the program prints these lines, beside
+those of its node:
 
 | Line | When |
 |---|---|
 | `Wallet mode follows only this account, and keeps the whole history of it: …`, with `Start the first sync with this account? [y/N]`, or `these N accounts` | The first start of wallet mode: the accounts, and what adding one later costs |
 | `The folder DIR holds …. The node in DIR keeps SIZE of blocks. …`, with `Run the node of wallet mode in this folder? [y/N]` | The first start, on a folder of a node that holds the blocks of a whole index |
-| `The option --yes says yes: the first sync starts.`, `The option --yes says yes: the node of wallet mode runs in this folder.`, `The option --yes says yes: the new first sync starts.` | `--yes` answered a question |
+| `The index follows this account: …`, `--descriptors adds this account: …`, with `Add this account? [y/N]`, or `these N accounts` | A later start names accounts that the index does not follow: "Adding an account" |
+| `The indexer cannot ask whether to add these accounts: its standard input is not a terminal. It goes on with the accounts that it follows. …` | After that question, with no terminal and no `--yes` |
+| `The option --yes says yes: the first sync starts.`, `The option --yes says yes: the node of wallet mode runs in this folder.`, `The option --yes says yes: the new first sync starts.`, `The option --yes says yes: the accounts are added.` | `--yes` answered a question |
 | `A new first sync reads the whole chain again, from its first block, for …`, with `Start a new first sync of this account? [y/N]`, or `these N accounts` | `--new-sync-in-place`: the accounts, and what the sync costs on the node |
 | `Starting a new first sync of the wallet index in DIR.` | After a yes to that question |
 | `The node of the indexer starts with -reindex: it deletes its blocks, and downloads the whole chain again.` | A new first sync, on the node that the indexer runs, until the node answers |
@@ -1888,7 +1942,7 @@ error that says why it does not start, and what to do. Among them:
 | `FILE is open to other users (mode MODE), and it holds the keys of the wallet: …` | The file of `--descriptors` is not its owner's only |
 | `The folder DIR holds a whole index: wallet mode needs a folder of its own. Give another folder with --dir.` | `--wallet` on the folder of a whole index |
 | `The folder DIR holds a wallet index, which does not take …` | An option of the whole index, on the folder of a wallet index |
-| `The index follows the accounts of its first start, and this version cannot add one: …` | A later start names an account that the index does not follow |
+| `Nothing was changed. Start without --descriptors to go on with the accounts that the index follows.` | The answer to the question of added accounts was not a yes |
 | `Nothing was changed. Start without --new-sync-in-place to go on with the index as it is.` | The answer to the question of a new first sync was not a yes |
 | `The indexer cannot ask whether to start a new first sync: its standard input is not a terminal. …` | `--new-sync-in-place` with no terminal, and no `--yes` |
 | `The first start of wallet mode reads the whole chain: --new-sync-in-place is for an index that has done so already. Start without it.` | `--new-sync-in-place` at the first start |

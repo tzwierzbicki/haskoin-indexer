@@ -41,10 +41,11 @@
 -- * A file that names another index refuses the start, and a prune
 --   after it: the sentence names the file and the node's folder, and
 --   says how to free the node. A first start reads the file before its
---   question, and writes nothing then ('peekClaim'). Only the user releases a claim, by
---   deleting the file: an index cannot know that another is gone for
---   good. A file deleted under a running index is claimed again at its
---   next prune.
+--   question, and writes nothing then ('peekClaim'), as does a later
+--   start before the question of an added account or of a new first
+--   sync. Only the user releases a claim, by deleting the file: an index
+--   cannot know that another is gone for good. A file deleted under a
+--   running index is claimed again at its next prune.
 -- * A node that keeps its blocks serves any number of indexes: nothing is
 --   written, and a file that is there does not count.
 -- * The node that the indexer runs is not claimed here: its node file

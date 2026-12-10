@@ -78,6 +78,7 @@ module Haskoin.Indexer.Wallet.KeyTable
     bytesWords,
     vectorWords,
     packKeys,
+    unpackKeys,
 
     -- * Lookups
     firstRank,
@@ -217,6 +218,12 @@ wordsKey (a, b, c) = AddressKey (SBS.pack (concatMap bytesOf [a, b, c]))
 -- list is read: a key that is read is no longer held.
 packKeys :: [AddressKey] -> ByteString
 packKeys keys = BL.toStrict (BB.toLazyByteString (foldMap (\(AddressKey key) -> BB.shortByteString key) keys))
+
+-- | The keys of bytes that 'packKeys' made, in their order. Made as the
+-- list is read: a key that is read is no longer held, so that a pass
+-- over 100,000 keys holds none of them.
+unpackKeys :: ByteString -> [AddressKey]
+unpackKeys bytes = [AddressKey (SBS.toShort (BS.take addressKeySize (BS.drop (i * addressKeySize) bytes))) | i <- [0 .. BS.length bytes `div` addressKeySize - 1]]
 
 -- | The words of the 12 bytes of a string from an offset, which must
 -- hold them: not checked.

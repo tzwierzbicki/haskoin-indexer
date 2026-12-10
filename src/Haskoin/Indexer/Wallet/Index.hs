@@ -221,6 +221,7 @@ import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.Foldable (toList)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
@@ -234,11 +235,11 @@ import Haskoin.Indexer.Files.Address.Record (AddressData (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
-import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, emptyTable, insertKeys, packKeys)
+import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, emptyTable, insertKeys, packKeys, unpackKeys)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
-import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot, seenAmong)
+import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot, seenAmong, seenAmongBytes)
 import Haskoin.Indexer.Wallet.Store
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Tip
@@ -389,10 +390,18 @@ quietHooks = Hooks {point = \_ -> pure (), mempoolUses = \_ _ _ -> pure []}
 -- empty: the caller reads the blocks above 'storeHeight' with
 -- 'connectBlock'.
 --
+-- Chains after those that the files name are those of accounts that a
+-- later start adds: their first window is derived. Their keys that the
+-- window watched already enter as those of a growth do ('addChains');
+-- the new ones are checked against the seen set as the bytes of their
+-- chain ('seenAmongBytes'), and those that it holds are refused, as
+-- 'enterKeys' refuses them. The files are written again with them, the
+-- window last, so that an open stopped before it adds them again.
+--
 -- Refused, with the reason: a store that does not open, files of the
--- window of other chains than these, a store that holds blocks without
--- the file @window@, and files that do not read. A wallet that is
--- refused, or whose opening throws, holds no file open.
+-- window of other chains than the first of these, a store that holds
+-- blocks without the file @window@, and files that do not read. A wallet
+-- that is refused, or whose opening throws, holds no file open.
 openWallet :: WalletSettings -> Width -> FilePath -> [ChainSetting] -> Hooks -> IO (Either String Wallet)
 openWallet settings width folder chains hooks =
   openStore width folder >>= \case
@@ -406,13 +415,20 @@ openWallet settings width folder chains hooks =
 startWallet :: WalletSettings -> FilePath -> [ChainSetting] -> Hooks -> Store -> ExceptT String IO Wallet
 startWallet settings folder chains hooks store = do
   lines' <- ExceptT (readWindow folder)
-  starts <- case lines' of
+  (starts, added) <- case lines' of
     Just saved -> do
-      unless (map (\line -> line.label) saved == map (\chain -> chain.label) chains) $
+      let (known, more) = splitAt (length saved) chains
+      unless (map (\line -> line.label) saved == map (\chain -> chain.label) known) $
         throwE "the chains of the wallet are not those of its files"
-      forM (zip3 [0 ..] chains saved) $ \(n, chain, line) -> do
+      starts <- forM (zip3 [0 ..] known saved) $ \(n, chain, line) -> do
         keys <- ExceptT (readKeys folder n line.end)
         pure ChainStart {source = chain.source, scripts = chain.scripts, used = line.used, keys}
+      -- The chains of accounts that a later start adds, after the others:
+      -- 'saveSmall' writes their keys
+      added <- lift . forM more $ \chain -> do
+        keys <- deriveKeys settings.cores chain.source 0 settings.window.lookahead
+        pure ChainStart {source = chain.source, scripts = chain.scripts, used = -1, keys}
+      pure (starts, added)
     -- A first window derived now would not be checked against the seen
     -- set: a key that a folded block paid would pass for whole
     Nothing | storeHeight store >= 0 -> throwE "the wallet store holds blocks, but its file window is missing"
@@ -428,9 +444,13 @@ startWallet settings folder chains hooks store = do
       unless (Map.null shared) $ writeUnknown folder shared >> hooks.point (WroteFile "unknown")
       writeWindowOf folder (map (\chain -> chain.label) chains) first
       hooks.point (WroteFile "window")
-      pure starts
+      pure (starts, [])
   let window = newWindow settings.window starts
+      (widened, joining) = addChains window added
   unknown <- ExceptT (readUnknown folder)
+  -- The keys of the added chains that a folded block paid, but those
+  -- that the window watched already, whose past the store holds
+  seen <- if null added then pure [] else ExceptT (bracket (openSnapshot (storeSeen store)) closeSnapshot (`seenAmongBytes` BS.concat [start.keys | start <- added]))
   saved <- ExceptT (readIds folder "recent-ids")
   savedLeft <- ExceptT (readIds folder "left-ids")
   carried <- ExceptT (readCarried folder)
@@ -444,9 +464,11 @@ startWallet settings folder chains hooks store = do
   -- A stop inside 'endCarry' left the carried ids among the recent ones
   let waiting = maybe recent (\c -> Set.difference recent c.ids) carried
       wallet = Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, tipIds = emptyTable, prunedBelow = -1, recent = waiting, left, carried}
-      grown = noteUses window [address.key | address <- addresses]
+      grown = noteUses widened [address.key | address <- addresses]
+      marked = wallet {watched = grown.window, unknown = seenWhenEntered [key | key <- seen, not (isWatched window key)] unknown}
+      entering = Entered {new = [], joined = joining} <> grown.entered
       noSource _ = pure (Left "no block is read again at a start")
-  entered <- if noneEntered grown.entered then pure wallet {watched = grown.window} else ExceptT (enterKeys hooks noSource wallet {watched = grown.window} Nothing grown.entered)
+  entered <- if noneEntered entering then pure marked else ExceptT (enterKeys hooks noSource marked Nothing entering)
   lift (saveSmall hooks wallet entered)
 
 -- | Writes the file @window@ of a window.
@@ -590,12 +612,16 @@ saveSmall :: Hooks -> Wallet -> Wallet -> IO Wallet
 saveSmall hooks before grown = do
   let ends w = [(chainUsed w n, chainEnd w n) | n <- [0 .. chainCount w - 1]]
       folder = storeFolder grown.store
-      -- The keys that each chain that grew added
-      added = [(n, map snd (chainKeysFrom grown.watched n (chainEnd before.watched n + 1))) | n <- [0 .. chainCount grown.watched - 1], chainEnd grown.watched n > chainEnd before.watched n]
-      after = grown {unknown = withShared grown.watched (concatMap snd added) grown.unknown}
+      -- The first index that a chain adds: past its end before, or 0 for
+      -- a chain that a start added
+      from n = if n < chainCount before.watched then chainEnd before.watched n + 1 else 0
+      -- The keys that each chain that grew or was added brought, packed:
+      -- an added chain brings 100,000
+      added = [(n, packKeys (map snd (chainKeysFrom grown.watched n (from n)))) | n <- [0 .. chainCount grown.watched - 1], chainEnd grown.watched n >= from n]
+      after = grown {unknown = withShared grown.watched (concatMap (unpackKeys . snd) added) grown.unknown}
   when (before.unknown /= after.unknown) $ writeUnknown folder after.unknown >> hooks.point (WroteFile "unknown")
   forM_ added $ \(n, keys) -> do
-    appendKeys folder n (chainEnd before.watched n + 1) (packKeys keys)
+    appendKeys folder n (from n) keys
     hooks.point (WroteFile (keysName n))
   when (ends before.watched /= ends after.watched) $ writeWindowOf folder after.labels after.watched >> hooks.point (WroteFile "window")
   pure after
@@ -639,11 +665,17 @@ enterRounds hooks source wallet current entered = do
       afterPool = afterTip {watched = grown.window}
   -- 4. The seen set, for the new keys only
   seen <- if null entered.new then pure [] else ExceptT (bracket (openSnapshot (storeSeen wallet.store)) closeSnapshot (`seenAmong` entered.new))
-  let marked = afterPool {unknown = foldr (\key -> Map.insertWith (\_ old -> old) key SeenWhenEntered) afterPool.unknown seen}
+  let marked = afterPool {unknown = seenWhenEntered seen afterPool.unknown}
       more = moreTip <> grown.entered
   if noneEntered more
     then pure (marked, earliest)
     else fmap (\later -> (min <$> earliest <*> later) <|> earliest <|> later) <$> enterRounds hooks source marked current more
+
+-- | Unknown addresses with keys that the seen set held when they entered
+-- the window: a folded block paid them, and their past is not in the
+-- store. A key that is unknown already keeps its reason.
+seenWhenEntered :: [AddressKey] -> Map AddressKey Unknown -> Map AddressKey Unknown
+seenWhenEntered keys unknown = foldr (\key -> Map.insertWith (\_ old -> old) key SeenWhenEntered) unknown keys
 
 -- | Reads a block of the tip layer again, in passes: the wallet, the
 -- keys that entered meanwhile, and whether it keeps more than before: a

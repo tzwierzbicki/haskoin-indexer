@@ -177,8 +177,8 @@ refusedCounts wallet = (addressesOf SeenWhenEntered, addressesOf SharedKey)
 -- that it did not keep paid them.
 refusedWarning :: Int -> Text
 refusedWarning = \case
-  1 -> "1 address is refused: a block that the node has deleted paid it; see the log"
-  count -> T.pack (show count) <> " addresses are refused: blocks that the node has deleted paid them; see the log"
+  1 -> "1 address is refused: the index read a block that paid it before it watched the address; see the log"
+  count -> T.pack (show count) <> " addresses are refused: the index read blocks that paid them before it watched the addresses; see the log"
 
 -- | The warning of the addresses that the index refuses because another
 -- address of the wallet has their key.

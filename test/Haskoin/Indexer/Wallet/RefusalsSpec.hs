@@ -95,7 +95,7 @@ addressSpec = describe "an address" $ do
   it "refuses a watched address that a folded block paid before it was watched, w4, and says the way out" $ \made -> do
     app <- served made
     get app "/address/balances?addresses=mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"
-      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: a block that the node has deleted paid it. A new first sync makes it exact again: start the indexer again with --new-sync-in-place."
+      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: start the indexer again with --new-sync-in-place."
   it "refuses an address that it does not watch and that a folded block paid, x2, which the seen set holds" $ \made -> do
     app <- served made
     get app "/address/balances?addresses=msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx" `shouldReturn` notWatched "msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx"
@@ -154,7 +154,7 @@ healthSpec = describe "/health" $ do
     (reply.status, fieldsOf ["ok", "warnings", "wallet"] reply.body)
       `shouldBe` ( 200,
                    [ Bool True,
-                     toJSON ["1 address is refused: a block that the node has deleted paid it; see the log" :: Text],
+                     toJSON ["1 address is refused: the index read a block that paid it before it watched the address; see the log" :: Text],
                      object ["refused-addresses" .= (1 :: Int), "first-sync" .= Null]
                    ]
                  )
@@ -164,7 +164,7 @@ healthSpec = describe "/health" $ do
     (reply.status, fieldsOf ["ok", "warnings", "wallet"] reply.body)
       `shouldBe` ( 503,
                    [ Bool False,
-                     toJSON ["1 address is refused: a block that the node has deleted paid it; see the log", "A first sync runs: it has reached block 14 of 20" :: Text],
+                     toJSON ["1 address is refused: the index read a block that paid it before it watched the address; see the log", "A first sync runs: it has reached block 14 of 20" :: Text],
                      object ["refused-addresses" .= (1 :: Int), "first-sync" .= object ["height" .= (14 :: Int), "node-height" .= (20 :: Int)]]
                    ]
                  )

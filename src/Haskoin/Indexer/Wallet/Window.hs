@@ -103,6 +103,7 @@ module Haskoin.Indexer.Wallet.Window
     ChainStart (..),
     Window,
     newWindow,
+    addChains,
     windowTable,
     windowSettingsOf,
     chainCount,
@@ -225,22 +226,57 @@ data Window = Window
 -- go into the table at once, which is made at its size: one run of ranks
 -- for each chain that has keys.
 newWindow :: WindowSettings -> [ChainStart] -> Window
-newWindow settings starts =
-  Window
-    { settings,
-      sources = V.fromList [start.source | start <- starts],
-      scriptSources = V.fromList [start.scripts | start <- starts],
+newWindow settings = appendChains empty
+  where
+    empty =
+      Window
+        { settings,
+          sources = V.empty,
+          scriptSources = V.empty,
+          chains = V.empty,
+          table = emptyTable,
+          runRanks = VU.empty,
+          runChains = VU.empty,
+          runIndexes = VU.empty
+        }
+
+-- | A window with chains added after its own, as 'newWindow' starts them:
+-- the accounts that a later start adds to an index. It gives the keys of
+-- the added chains that addresses of the window had already, with one
+-- script: their uses so far count for the new addresses too (the
+-- @joined@ keys of an t'Entered'). A key that an added address shares
+-- with a watched address of another script counts for no use, as after a
+-- growth. The other keys are new to the window, and stay packed in the
+-- starts: the caller checks them against the seen set as they are
+-- ('Haskoin.Indexer.Wallet.Seen.Snapshot.seenAmongBytes'), with no list
+-- of the 100,000 keys of each chain.
+addChains :: Window -> [ChainStart] -> (Window, [AddressKey])
+addChains window starts = (withoutFarUses added shared, joined)
+  where
+    added = appendChains window starts
+    known = nubOrd [key | start <- starts, key <- unpackKeys start.keys, isWatched window key]
+    (shared, joined) = partition (isShared added) known
+
+-- | A window with chains after its own, each with its keys: one run of
+-- ranks for each chain that has keys, and the keys of every chain into
+-- the table at once.
+appendChains :: Window -> [ChainStart] -> Window
+appendChains window starts =
+  window
+    { sources = window.sources V.++ V.fromList [start.source | start <- starts],
+      scriptSources = window.scriptSources V.++ V.fromList [start.scripts | start <- starts],
       -- Each state is evaluated here: a lazy one would hold the keys of
       -- its chain until the first use
-      chains = V.fromList (foldr (\state rest -> state `seq` state : rest) [] [ChainState {used = start.used, end = max (start.used + settings.lookahead) (count - 1), far = IntSet.empty} | (start, count) <- zip starts counts]),
-      table = insertBytes emptyTable [start.keys | start <- starts],
-      runRanks = VU.fromList [first | (_, first) <- runs],
-      runChains = VU.fromList [chain | (chain, _) <- runs],
-      runIndexes = VU.fromList [0 | _ <- runs]
+      chains = window.chains V.++ V.fromList (foldr (\state rest -> state `seq` state : rest) [] [ChainState {used = start.used, end = max (start.used + settings.lookahead) (count - 1), far = IntSet.empty} | (start, count) <- zip starts counts]),
+      table = insertBytes window.table [start.keys | start <- starts],
+      runRanks = window.runRanks VU.++ VU.fromList [first | (_, first) <- runs],
+      runChains = window.runChains VU.++ VU.fromList [chain | (chain, _) <- runs],
+      runIndexes = window.runIndexes VU.++ VU.fromList [0 | _ <- runs]
     }
   where
+    settings = window.settings
     counts = [BS.length start.keys `div` addressKeySize | start <- starts]
-    runs = [(chain, first) | (chain, first, count) <- zip3 [0 ..] (scanl (+) 0 counts) counts, count > 0]
+    runs = [(chain, first) | (chain, first, count) <- zip3 [V.length window.chains ..] (scanl (+) (tableCount window.table) counts) counts, count > 0]
 
 -- | The window with keys of a chain added, each with the next rank: a
 -- new run at each index that does not follow the one before.

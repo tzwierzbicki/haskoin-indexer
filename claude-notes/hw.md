@@ -30,6 +30,12 @@ apart from the user's wallet, and what it asks of a server.
   then an empty line for no passphrase; `newportfolio --existing` asks
   the words twice. Write the output to a file, and show it only after a
   check that it holds none of the words.
+- A second `newportfolio` does not make the new portfolio active, and
+  `receive`, `txs` and `coins` work on the active one: `hw switch 1`
+  first. `sync` syncs every portfolio, one `syncres` each.
+- A portfolio with an address that the server refuses: `sync` keeps the
+  portfolios before it, puts its network in `notsynced` with the refusal,
+  and ends with status 1 (seen with 0.10.0 in `hw_trial.py`).
 - `hw txs` and `hw coins` show what the last sync stored: sync first.
 - On Bitcoin Cash, `hw` locks a coin whose `pkscript` starts with `ef`,
   refuses `send --coin` of it, and leaves it out of `sendall`; a sync

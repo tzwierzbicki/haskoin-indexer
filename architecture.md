@@ -5701,7 +5701,7 @@ other form with its own message:
 - a key of mainnet on a test network, or the reverse;
 - an account of which the input gives one chain only. A wallet uses both
   chains, and a chain added later, once its past is in blocks that the
-  node has deleted, would cost a new first sync.
+  index has read, would cost a new first sync.
 
 No message names a key or an address: a message names the type, the
 origin, a network or a line.
@@ -5993,11 +5993,14 @@ claim gives for a node of the user's.
   of its own, then links it to `indexer-wallet`, which fails when the
   file is there. One link wins, and both read back the same file.
 - The first start refuses a claimed node before its question, by a read
-  that writes nothing. On a node that the other index has pruned, the
-  claim is said, not the blocks that the node lacks (`othersClaim`): a
-  `-reindex` would not let this index use the node. So the follower
-  reads the file before it waits for a node of the user's that lacks the
-  first blocks of a new first sync, and refuses such a node instead.
+  that writes nothing; so does a later start before the question of an
+  added account or of a new first sync, whose yes writes the accounts
+  or the next generation before the follower claims the node. On a
+  node that the other index has pruned, the claim is said, not the
+  blocks that the node lacks (`othersClaim`): a `-reindex` would not let
+  this index use the node. So the follower reads the file before it
+  waits for a node of the user's that lacks the first blocks of a new
+  first sync, and refuses such a node instead.
 - Only the user releases a claim, by deleting the file: an index cannot
   tell that another is gone for good. A file deleted under a running
   index is claimed again at its next prune.
@@ -6907,12 +6910,31 @@ build, at a load of 1.5 to 2.2, A B B A:
   that runs (14 MB less with `+RTS -A1m`, which the program does not
   set: the whole index allocates more). The binary is 24 to 27 MB more
   of pages that the system shares with its cache of files.
+- **The add.** On 2026-12-09, on testnet4 with `--node`, a start that
+  adds an account of 2 chains, which blocks paid long before, to an
+  index of one account, stopped once it follows the node, in a build
+  with `-O1` as the release and the threads of the runtime of the
+  program (`-N`, 24): 27.4 GB allocated, a largest live heap of 44.7 MB,
+  238 MiB that the runtime held and 225 MB resident (a second run: 53.2
+  MB, 229 MiB and 222 MB). A start of the same
+  index that adds nothing: 98.6 MB, 33.4 MB, 152 MiB and 91 MB. Most of
+  the allocation is the derivation, 6.4 GB a chain, which runs twice for
+  each added chain: for the question, then at the open, which does not
+  take the keys of the question, since a start after a stop that
+  followed the yes asks none. Before the keys of the added chains stayed
+  bytes, the add held a largest live heap of 109.8 MB, 388 MiB and 391
+  MB resident; the check of the seen set alone held 24 MB more than the
+  store, in lists of indices and places, and holds 4.4 MB more. The
+  answers for the 4,000 first addresses of the four chains, 5 of them
+  refused, and the 27 files of the index were the same before and
+  after, byte for byte.
 - **The derivation.** The first window of a chain of an extended public
   key, 100,000 keys: 2.05 s on one core, 20 µs a key, and 0.72 to 0.75 s
   on four, each with as many threads of the runtime (`-N1`, `-N4`). With
   `-N` on a machine of 24 cores, as the program runs, 3.0 s and 1.6 to
   1.8 s; on four cores with one thread that collects (`-N -qg`), 1.3 s.
-  The derivation allocates, and its collections stop all 24 threads.
+  The derivation allocates, and its collections stop all 24 threads:
+  64 kB a key, 6.4 GB for the chain (testnet4, 2026-12-09, `-O1`).
 - **A lookup.** In the outputs of a block as the scan writes them: 12 to
   13 ns, a hit or a miss, in a window of one chain; 16 ns a hit and 24
   ns a miss in a window of 20 chains, whose 58 MB do not fit the cache.
@@ -7474,8 +7496,8 @@ each chain by its type, its branch and 8 bytes of the SHA-256 of its key
 (`Wallet.Account.chainLabel`): they name no key, and a file of accounts
 that derives other keys is refused by `openWallet`, never followed with
 the keys of other chains. A later start that gives `--descriptors` again
-goes on when they are the accounts kept, compared by their keys; it is
-refused when one is new, since this version cannot add an account.
+goes on when they are the accounts kept, compared by their keys; a new
+one is added after a question ("Adding an account").
 
 **The run.** The program opens the wallet index of the generation of the
 mode file on `--cores` capabilities, 4 by default (below), then serves
@@ -7530,11 +7552,12 @@ watched whose past the index needs: a fork below the blocks that the
 index can undo, which stops the follower; a node of the user's that
 deleted blocks that the index had not read, which stops it too; and an
 address that a block paid before it entered the window, which the index
-refuses for good, since the node has deleted that block. An account
-with transactions, added to an index, needs the same read. A new first
-sync in the background, beside the index that answers, needs a second
-node and the room of two chains; in place, the index stops answering
-for the time of the sync, and needs neither. In place is written first.
+refuses for good, since it does not read a folded block again. An
+account with transactions, added to an index, needs the same read. A
+new first sync in the background, beside the index that answers, needs
+a second node and the room of two chains; in place, the index stops
+answering for the time of the sync, and needs neither. In place is
+written first.
 
 **The switch.** `--new-sync-in-place`, at a later start, asks its
 question (`Wallet.Mode.Question.inPlaceQuestion`: the accounts, what the
@@ -7594,7 +7617,9 @@ nor named gone: a block that the sync has not read yet may hold it, and
 an answer of gone would make `hw` drop a payment. The file
 `carried-ids` keeps them apart from the recent ids; the open of the
 store takes them out of the recent ids, where a stop in the middle of
-the end leaves them.
+the end leaves them. The file is written also with no id, after an old
+generation that answered no transaction: it marks the sync until its
+end, which the mode file marks only for the node that the indexer runs.
 
 **The end.** `Wallet.Follow.Course.newSyncEnd` decides it, pure: the
 index at the node's best block, at or above the height that the old
@@ -7634,6 +7659,56 @@ A reorganisation of 400 blocks under a journal of 288 stopped the
 follower, and the sync gave the answers of a whole index again. `hw`
 saw the same wallet after the sync, on Bitcoin Core with `--node`, on
 a pruned node of its own, and on Bitcoin Cash Node.
+
+### Adding an account
+
+**The problem.** An account that a later start names is new to every
+layer of the index: the window has no chain of it, and the store none of
+its history. Its past in the blocks that the index folded is lost, since
+the index keeps no block and its node deletes them. Its past in the tip
+layer is not: a start reads the blocks above the store again. Only the
+seen set tells which: it holds the key of every address that a folded
+block paid, those of the new account among them.
+
+**The question.** Before it, and before the node starts,
+`Wallet.Added.addedPast` derives the first window of each chain of each
+added account, the 100,000 keys of the lookahead, and looks for them in
+the seen set of the live generation. The question
+(`Wallet.Mode.Question.addQuestion`) says of each account whether the
+index lacks none of its history, and answers it whole, or refuses the
+addresses that the folded blocks paid until a new first sync; and then
+that `hw` cannot sync a portfolio that holds such an account, since the
+refusal of one of its addresses fails the sync of the portfolio, while
+the accounts already followed answer as before. Without a terminal and
+without `--yes`, the log keeps the question and the start goes on
+without the accounts: a program that a service starts again with the
+same options must not stop for good on a question.
+
+**The add.** A yes writes the file of the accounts again, the added ones
+after the others (`Wallet.Kept.writeKept`, of mode 0600 from its
+temporary file on): that write is the commit. `openWallet` then takes
+the chains of the file: those that the file `window` names come first,
+and the others are added. Their first window is derived from index 0,
+as bytes, and `Wallet.Window.addChains` puts them in the table at once,
+with no use. A key that a watched address with the same script had has
+joined, and enters as those of a growth do (`enterKeys`). The other
+keys are new: the open looks for them in the seen set as the bytes of
+their chains (`Wallet.Seen.Snapshot.seenAmongBytes`), and a new key that
+the seen set holds is unknown, and its address refused. No value of the
+heap is made for a key, but for the few that the seen set holds
+("Measured", the add). The open writes the unknown keys, the keys of
+the new chains, then the window. A stop before the window leaves the
+files of the old one, and the next open adds the chains again, to the
+same files (`Wallet.AddedSpec`).
+
+**Rejected.** A refusal of every account that the index does not
+follow, the way before: a new index of every account in another folder,
+which reads the whole chain again even for an account never used. A
+read of the folded blocks again for the added account alone: the node
+that the indexer runs has deleted them, and on a node of the user's it
+is the read of a new first sync, for one account. A question that stops
+a start with no terminal, as the first one does: the index answers
+nothing then, also for the accounts that it follows.
 
 ## Build order
 
@@ -7719,9 +7794,10 @@ a pruned node of its own, and on Bitcoin Cash Node.
    runs wallet mode ("The program in wallet mode"), with the node that it
    runs or a node of the user's, and was tried on regtest of both
    programs with `hw`, and on testnet4. A new first sync in place ("A new
-   first sync in place"), tried on regtest. Not written yet: adding an
-   account to an index, a new first sync in the background, and a run on
-   mainnet.
+   first sync in place"), tried on regtest. Adding an account ("Adding an
+   account"), tried on regtest of both programs with `hw`, and on
+   testnet4. Not written yet: removing an account, a new first sync in
+   the background, and a run on mainnet.
 
 ## Why these choices
 

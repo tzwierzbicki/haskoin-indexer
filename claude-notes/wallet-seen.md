@@ -18,6 +18,10 @@ says why.
 - The record update of a field that `Step`, `RunFile` and `Merging` share
   (`part`, `output`, `inputs`, `bits`) is ambiguous: build the value with
   its constructor.
+- The memory of a batch check (`seenMask`): `VU.filter` and
+  `VU.findIndices` give a slice of an array of the size of their input,
+  so `VU.force` what is kept to the end (200,000 keys on testnet4: 32 MB
+  above the store, 4.4 MB forced). Measure it with a probe, `+RTS -hT`.
 
 ## Tests
 

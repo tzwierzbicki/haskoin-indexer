@@ -203,6 +203,7 @@ library
       Haskoin.Indexer.Settled.Index
       Haskoin.Indexer.Settled.Txs
       Haskoin.Indexer.Wallet.Account
+      Haskoin.Indexer.Wallet.Added
       Haskoin.Indexer.Wallet.Derive
       Haskoin.Indexer.Wallet.Descriptor
       Haskoin.Indexer.Wallet.Descriptor.Checksum
@@ -494,6 +495,7 @@ test-suite spec
       Haskoin.Indexer.StoreValues
       Haskoin.Indexer.TokensSpec
       Haskoin.Indexer.Wallet.AccountSpec
+      Haskoin.Indexer.Wallet.AddedSpec
       Haskoin.Indexer.Wallet.CasesSpec
       Haskoin.Indexer.Wallet.DeriveSpec
       Haskoin.Indexer.Wallet.Descriptor.ChecksumSpec

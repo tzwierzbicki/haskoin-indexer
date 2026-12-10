@@ -16,8 +16,9 @@
 -- == The problem
 --
 -- A wallet index refuses an address that a block paid before the address
--- entered the window: the node has deleted that block, and the index does
--- not have its past (an unknown address, "Haskoin.Indexer.Wallet.Index").
+-- entered the window, or before its account was added: the index does not
+-- read a folded block again, and does not have its past (an unknown
+-- address, "Haskoin.Indexer.Wallet.Index").
 -- An index whose node forked below what it can undo, or deleted blocks
 -- that it had not read, cannot go on at all. The way out of both is to
 -- read the chain again from the first block, with every address watched
@@ -64,7 +65,9 @@
 --   generation before, its recent ids and those that it still carried,
 --   are carried ('Haskoin.Indexer.Wallet.Store.Small.Carried'), until the
 --   sync has read the chain again past the folded height of the
---   generation before. Its left ids stay left ids.
+--   generation before. The file of the carried ids is written also when
+--   there is none: it marks the sync until its end. Its left ids stay
+--   left ids.
 -- * __Deleted__ with the generation before: its wallet store, its
 --   journal and its unknown addresses.
 --
@@ -179,7 +182,10 @@ newGeneration settings width before after chains others =
       let ids = Set.unions [Set.fromList stored, recent, maybe Set.empty (\c -> c.ids) still]
           reach = max (storeHeight store) (maybe (-1) (\c -> c.reach) still)
       lift (writeIds after "left-ids" left)
-      lift (when (not (Set.null ids)) (writeCarried after Carried {reach, ids}))
+      -- Also with no id: the file marks the sync, whose end the follower
+      -- then looks for and tells, also on a node of the user's, which no
+      -- field of the mode file marks
+      lift (writeCarried after Carried {reach, ids})
 
 -- | The keys of a chain from an index: those of the generation before
 -- while it has them (12 bytes a key, as its file holds them), then

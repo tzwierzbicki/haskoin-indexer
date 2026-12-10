@@ -181,6 +181,18 @@ spec = do
       bracket (openSnapshot writer) closeSnapshot $ \snapshot ->
         seenAmong snapshot (map keyOf probes)
           `shouldReturn` Right (map keyOf (filter (\key -> Set.member (BS.take 6 key) addedPrints) probes))
+    it "says the same of keys given packed, one after the other, in their order" $ withFolderOf [] $ \folder -> do
+      let added = crowdedKeys 83 10000
+          probes = crowdedKeys 84 20000
+          addedPrints = Set.fromList (map (BS.take 6) added)
+      writer <- openNew width48 folder >>= \w -> foldAll w (map (\keys -> [BS.concat keys]) (chunks 1000 added)) ignore
+      bracket (openSnapshot writer) closeSnapshot $ \snapshot ->
+        seenAmongBytes snapshot (BS.concat probes)
+          `shouldReturn` Right (map keyOf (filter (\key -> Set.member (BS.take 6 key) addedPrints) probes))
+    it "refuses packed keys that are not whole keys" $ withFolderOf [] $ \folder -> do
+      writer <- openNew width48 folder >>= \w -> foldAll w [[hex "0102030405060708090a0b0c"]] ignore
+      bracket (openSnapshot writer) closeSnapshot (`seenAmongBytes` BS.replicate 13 1)
+        `shouldReturn` Left "the address keys of a fold are not whole keys"
     it "gives false alarms at the rate that the fingerprints held set, within a quarter" $ withFolderOf [] $ \folder -> do
       -- 10,000 keys added in a space of 2^20 = 1,048,576 fingerprints:
       -- about 9,953 distinct, so a key not added is seen with a chance of
