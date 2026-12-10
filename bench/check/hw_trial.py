@@ -254,13 +254,16 @@ def wait_until_served(txid=None, state=None, ports=None):
     the mempool of its node again when the chain moves by more than two
     blocks at once, and waits 20 seconds for its peers to send it. Wallet
     mode, just started, may have the node's best block before it has read
-    the node's mempool, which hw refuses: its mempool is not yet synced."""
+    the node's mempool, which hw refuses: its mempool is not yet synced.
+    Until its first sync, or a new one, has ended, it refuses every
+    question about transactions, and says so: a moment after /health
+    is well, at the end of a sync."""
     for port in ports or list(servers):
         for _ in range(900):
             best = rpc("getbestblockhash")
             block = served(port, "/block/best?notx=true")
             sync = (served(port, "/health") or {}).get("mempool", {}).get("sync")
-            loading = sync == "syncing" or (port == WALLET and sync != "synced")
+            loading = sync == "syncing" or (port == WALLET and (sync != "synced" or syncing(port)))
             if block and block["hash"] == best and not loading:
                 found = served(port, f"/transactions?txids={txid}") if txid else None
                 if txid is None or found and (state is None or found[0]["block"].get("height", "mempool") == state):
@@ -268,6 +271,13 @@ def wait_until_served(txid=None, state=None, ports=None):
             time.sleep(0.2)
         else:
             fail("wait", f"the server on port {port} does not have the node's best block" + (f", nor {txid} at {state}" if txid else ""))
+
+
+def syncing(port):
+    """Whether wallet mode refuses questions for a sync that has not
+    ended: asked for an id that no chain holds, it says so."""
+    answer = asked(port, "/transactions?txids=" + "00" * 32)
+    return answer is not None and b"first sync" in answer[1]
 
 
 def mine(count=1):

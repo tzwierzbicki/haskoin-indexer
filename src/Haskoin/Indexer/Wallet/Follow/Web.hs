@@ -61,6 +61,10 @@
 --   the wallet, and the node's best height as last read. That stage also
 --   covers the read of the blocks that came while the program was
 --   stopped, at each start: @\/health@ then says how far that read is.
+-- * __A sync that has not ended__, the first or a new one, by the marks
+--   of the index ('Haskoin.Indexer.Wallet.Index.walletSync'), whatever
+--   the stage, with the stage: the answers refuse the questions about
+--   addresses and transactions meanwhile.
 -- * __A warning__ while the node is behind the index, and once the
 --   follower ended ('Haskoin.Indexer.Wallet.Follow.followWallet' gives
 --   the readers its last value with the reason): the sentence of the
@@ -78,10 +82,10 @@ import Haskoin.Indexer.Layers.Mempool (Mempool, emptyMempool, hasTx, mempoolNetw
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps (Follower (..))
-import Haskoin.Indexer.Wallet.Index (Readers, newestHeight, walletCarried)
+import Haskoin.Indexer.Wallet.Index (Readers, newestHeight, walletCarried, walletSync)
 import Haskoin.Indexer.Wallet.Store.Small (Carried (..))
 import Haskoin.Indexer.Wallet.Web.Answers (walletSource)
-import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving)
+import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving, SyncRun (..))
 import Haskoin.Indexer.Web.Answers (Source)
 import Haskoin.Indexer.Web.Health (warningOf)
 import Haskoin.Transaction.Common (TxHash)
@@ -103,6 +107,7 @@ webPublishedOf follower =
       mempool = answered,
       heldBack,
       firstSync = syncOf follower,
+      syncing = (\kind -> SyncRun {kind, stage = follower.stage}) <$> walletSync follower.wallet,
       warnings = warningsOf follower.stage <> carriedWarning follower
     }
   where

@@ -66,6 +66,22 @@
 -- the start of a list at a hash, and for the transactions of a block
 -- that is not in the tip layer.
 --
+-- == During a sync
+--
+-- Until the first sync of the index, or a new first sync, has ended
+-- ('Haskoin.Indexer.Wallet.Index.walletSync'), the index has not read
+-- every block of the node's chain: an address whose blocks it has not
+-- read would be answered as never used, and a transaction that it has
+-- not read as unknown. haskoin-wallet asks @\/health@ first and syncs
+-- with no such index, but another client would be misled. So every
+-- question about addresses and transactions is refused meanwhile, with
+-- one sentence ('syncRefusal'): what runs, how far, in the words of the
+-- program's progress lines ("Haskoin.Indexer.Wallet.Follow.Course"), and
+-- when it answers. A stop does not end a sync: a later start refuses
+-- until the sync has ended. A later start of an index whose sync has
+-- ended reads the blocks that came meanwhile, and answers as an index
+-- behind the node, which @\/health@ says.
+--
 -- == What a sentence names
 --
 -- A refusal names what the client asked, the address or the id, so that
@@ -84,6 +100,9 @@ module Haskoin.Indexer.Wallet.Web.Refusals
     prunedBlock,
     refusedBlockIds,
     noBlockYet,
+
+    -- * During a sync
+    syncRefusal,
   )
 where
 
@@ -97,10 +116,13 @@ import Haskoin.Address (Address, addrToText)
 import Haskoin.Block.Common (BlockHash, blockHashToHex)
 import Haskoin.Indexer.Layers.Mempool (Mempool, addressPool)
 import Haskoin.Indexer.Scan.AddressKey (addressScript, scriptKey)
-import Haskoin.Indexer.Wallet.Index (Wallet, WalletSettings (..), walletSeen, walletSettingsOf, walletTip, walletUnknown, walletWindow)
+import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
+import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), SyncWait (..), WaitReason (..), describeStage, describeSyncWait, nodeDownloads, readingLine)
+import Haskoin.Indexer.Wallet.Index (Wallet, WalletSettings (..), WalletSync (..), walletSeen, walletSettingsOf, walletTip, walletUnknown, walletWindow)
 import Haskoin.Indexer.Wallet.Node.Kind (newSyncAdvice)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Tip (holdsAny)
+import Haskoin.Indexer.Wallet.Web.Published (SyncRun (..))
 import Haskoin.Indexer.Wallet.Window (isWatchedScript, sharedAmong)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (TxHash, txHashToHex)
@@ -192,3 +214,34 @@ refusedBlockIds = "The ids of the transactions of a block are refused: the index
 -- | The sentence that refuses a block when the index has none.
 noBlockYet :: String
 noBlockYet = "The indexer holds no block yet."
+
+-- | The sentence that refuses a question about addresses or
+-- transactions, given the network, the sync of the index that has not
+-- ended if one has not, the height of the newest block of the index, -1
+-- before the first, and what the node said of itself last, if it said
+-- it: 'Nothing', the question is answered, when every sync has ended. The
+-- one rule of every route (the head of the module). The sentence says
+-- which sync runs; how far it is, as the program says it: how far the
+-- index has read of the node's best header ('readingLine'), after the
+-- node's download while the index stands at the node's best block and
+-- the node downloads the chain ('nodeDownloads'), or else why the index
+-- waits ('describeStage'); and when it answers. With nothing from the
+-- node yet, it does not say how far. A proposal.
+syncRefusal :: Network -> Maybe SyncRun -> Int -> Maybe NodeFacts -> Maybe String
+syncRefusal network run newest node = sentence <$> run
+  where
+    sentence sync = unwords ((opening sync.kind : progress sync.stage) <> ["It answers questions about addresses and transactions once it has the node's chain: /health says when."])
+    opening = \case
+      FirstSyncRuns -> "The wallet index is in its first sync."
+      NewSyncRuns -> "The wallet index is in a new first sync."
+    progress = \case
+      Syncing -> reading False
+      Following -> reading True
+      waiting -> [describeStage waiting]
+    -- At the node's best block, the node's download says why the index
+    -- does not have the chain yet
+    reading atBest = case node of
+      Nothing -> []
+      Just facts ->
+        let best = max newest (fromIntegral facts.headers)
+         in [describeSyncWait SyncWait {why = NodeDownloads, newest, bestHeader = best} | atBest && nodeDownloads network facts newest] <> [readingLine newest best]

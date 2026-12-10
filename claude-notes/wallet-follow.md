@@ -66,9 +66,8 @@ follower of wallet mode".
   the index's best block, and a start reads no mempool: the layer misses
   new transactions, which `Chain.listHeld` lists (`Steps.heldIds`).
 - A loop of wakes shows only in the node's `debug.log`: count the
-  `method=` lines over a quiet window (the trial's `rpcCalls`). Wallet
-  mode reads blocks through REST, which only `-debug=http` logs: count
-  `request for /rest/` too.
+  `method=` lines (the trial's `rpcCalls`), and for REST, under
+  `-debug=http`, `request for /rest/`.
 - After a failure that may mend, such as a stopped node, the follower
   pauses 60 s (`retrySeconds`): a trial that stops and starts the node
   sees the next block up to a minute later (48 to 53 s on regtest).
@@ -80,9 +79,11 @@ follower of wallet mode".
   blocks, shows the follower the node below the index first: the line
   `N blocks left the index's chain` names that lower best block.
 - The log of the node's download (`Course.nodeDownloads`) on regtest: a
-  fast peer keeps the first read chasing the node (stage `Syncing`). A
   peer behind a proxy of 20 kB/s, given by `addnode=` under `[regtest]`
   in `DIR/node/bitcoin.conf` before the first start, shows that log.
+- A first sync held half way on regtest: a node of `--node` that has
+  every header and half the blocks before the start (a proxy that stops
+  passing bytes). A peer found after the first look ends it at once.
 
 ## Traps
 

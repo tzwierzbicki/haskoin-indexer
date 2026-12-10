@@ -24,6 +24,10 @@ index: `web.md`.
   a report not `ok` gives its reasons (blocks behind, no peer, old
   block); "still loading" only shows for an `ok` report whose mempool is
   `syncing`. The report of wallet mode: `Web.Health.beforeFollowing`.
+- During a first sync (file `first-sync` of the generation) or a new
+  one (`carried-ids`), `checkSync` of `Web.Answers` refuses by
+  `Refusals.syncRefusal`; it needs `Published.syncing` and
+  `Serving.nodeFacts`. A new refused route goes through `synced` there.
 - A test that a question holds its files must make the follower commit
   (a fold) while the question runs: with no commit, a source that only
   peeks answers alike ("a question while the follower goes on").
@@ -51,6 +55,8 @@ index: `web.md`.
   next two blocks changed no balance; the next 8 transactions of the
   chain do (`nextTxs`). No spender record of the regtest chains has a
   spent output.
+- A spec builds `Published` with `syncing = Nothing` and `Serving` with
+  `nodeFacts = pure Nothing`; a sync: `servedDuringSync` of `RefusalsSpec`.
 - Made blocks (`MadeChain`) are dated 1,700,000,000 + 1,000 × height:
   block 14 is at 1,700,014,000.
 - A key forced by hand (`forcedChain`, `withForced` of `RefusalsSpec`)

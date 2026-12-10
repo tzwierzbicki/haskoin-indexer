@@ -28,7 +28,7 @@ import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..), pendingIds)
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
-import Haskoin.Indexer.Wallet.Store.Small (Carried (..), readCarried, writeCarried, writeIds)
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..), readCarried, writeCarried, writeFirstSync, writeIds)
 import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, txHash)
@@ -112,6 +112,31 @@ spec = do
       state <- currentState steps
       closeFollower steps.readers
       (walletCarried state.wallet, Set.toList (walletRecent state.wallet)) `shouldBe` (Just Carried {reach = 5, ids = carriedIds}, [])
+  describe "the mark of the first sync of the index" $ do
+    it "names the first sync of a wallet whose folder has the mark that a first start writes" $ withFolderOf [] $ \folder -> do
+      writeFirstSync folder
+      steps <- followerIn folder noLookups (\_ -> pure ()) (\_ -> pure (Left "no read again"))
+      state <- currentState steps
+      closeFollower steps.readers
+      walletSync state.wallet `shouldBe` Just FirstSyncRuns
+    it "names a new first sync for a wallet that carries the ids of the generation before" $ withCarried $ \steps -> do
+      state <- currentState steps
+      walletSync state.wallet `shouldBe` Just NewSyncRuns
+    it "names no sync for a folder with no mark, as the index of a version that wrote none" $ withFolderOf [] $ \folder -> do
+      steps <- followerIn folder noLookups (\_ -> pure ()) (\_ -> pure (Left "no read again"))
+      state <- currentState steps
+      closeFollower steps.readers
+      walletSync state.wallet `shouldBe` Nothing
+    it "is gone after the end of the first sync, also for a later open of the folder" $ withFolderOf [] $ \folder -> do
+      writeFirstSync folder
+      steps <- followerIn folder noLookups (\_ -> pure ()) (\_ -> pure (Left "no read again"))
+      ended <- currentState steps >>= firstSyncStep steps
+      given <- currentState steps
+      closeFollower steps.readers
+      later <- followerIn folder noLookups (\_ -> pure ()) (\_ -> pure (Left "no read again"))
+      reopened <- currentState later
+      closeFollower later.readers
+      (walletSync ended.wallet, walletSync given.wallet, walletSync reopened.wallet) `shouldBe` (Nothing, Nothing, Nothing)
   describe "a node that was behind the index" $ do
     it "makes the follower hold no block while it is behind, so that each block that it connects wakes the follower" $ withRun $ \run -> do
       state <- peekReaders run.readers

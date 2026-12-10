@@ -21,7 +21,9 @@
 -- t'Wallet' (its store with the seen set of its commit, its tip layer,
 -- its window), the mempool layer of the whole index, and what it says of
 -- itself in @\/health@: the addresses that it refuses, and a first sync
--- that runs. A question must read all of them as they were at one
+-- that runs; and a sync that has not ended, during which the answers
+-- refuse the questions about addresses and transactions
+-- ("Haskoin.Indexer.Wallet.Web.Refusals"). A question must read all of them as they were at one
 -- moment, or its answer could join two states of the chain. It also asks
 -- the node: for @\/health@, to publish a transaction, and for the blocks
 -- of its tip layer, through REST.
@@ -64,6 +66,7 @@
 module Haskoin.Indexer.Wallet.Web.Published
   ( Published (..),
     FirstSync (..),
+    SyncRun (..),
     Serving (..),
     walletHealth,
     refusedCounts,
@@ -85,7 +88,9 @@ import Haskoin.Block.Common (BlockHash, BlockHeader (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Layers.Mempool (Mempool, mempoolNetwork, newestTime)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
-import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight, walletStore, walletTip, walletUnknown, walletWindow)
+import Haskoin.Indexer.Node.Rpc (NodeFacts)
+import Haskoin.Indexer.Wallet.Follow.Course (Stage)
+import Haskoin.Indexer.Wallet.Index (Wallet, WalletSync, newestHeight, walletStore, walletTip, walletUnknown, walletWindow)
 import Haskoin.Indexer.Wallet.Node.Kind (newSyncAdvice)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure)
@@ -112,8 +117,13 @@ data Published = Published
     -- is left out of an answer, never refused
     -- ("Haskoin.Indexer.Wallet.Follow.Web").
     heldBack :: !(TxHash -> Bool),
-    -- | a first sync that runs, if one does
+    -- | a first sync that reads the node's chain by height, if one does,
+    -- for @\/health@
     firstSync :: !(Maybe FirstSync),
+    -- | a first sync or a new first sync that has not ended, if one has
+    -- not: the answers refuse the questions about addresses and
+    -- transactions until it has
+    syncing :: !(Maybe SyncRun),
     -- | the warnings of the follower, a sentence each without its last
     -- period, as "Haskoin.Indexer.Web.Health" writes them
     warnings :: ![Text]
@@ -124,6 +134,15 @@ data Published = Published
 data FirstSync = FirstSync
   { height :: !Int,
     nodeHeight :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | A sync of the index that has not ended, at one moment: which one
+-- ('Haskoin.Indexer.Wallet.Index.walletSync'), and the stage of the
+-- follower, which says why it does not go on when it waits.
+data SyncRun = SyncRun
+  { kind :: !WalletSync,
+    stage :: !Stage
   }
   deriving (Eq, Show)
 
@@ -138,7 +157,10 @@ data Serving = Serving
     -- checked through the node's REST interface
     -- ('Haskoin.Indexer.Wallet.Rest.Range.readBlock'): for
     -- @\/transactions\/block@.
-    readBlock :: !(BlockHash -> IO (Either ReadFailure CheckedBlock))
+    readBlock :: !(BlockHash -> IO (Either ReadFailure CheckedBlock)),
+    -- | what the node said of itself last, if it said it: for the
+    -- sentence that refuses a question while a sync has not ended
+    nodeFacts :: !(IO (Maybe NodeFacts))
   }
 
 -- | The report of @\/health@ at one moment, with the node's report: see

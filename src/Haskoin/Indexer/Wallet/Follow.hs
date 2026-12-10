@@ -64,6 +64,13 @@
 --   the end waits when the reason changes, and how far the index has
 --   read every 30 seconds.
 --
+-- The first sync of an index ends by the same rule, with no id carried
+-- and no line of its own, and also waits while a node of regtest that a
+-- peer feeds downloads: its mark goes ('firstSyncStep'), and the program
+-- says that the index has the node's chain. Until a sync has
+-- ended, the answers refuse every question about addresses and
+-- transactions ("Haskoin.Indexer.Wallet.Web.Refusals").
+--
 -- When the node restarted, or another node took its place
 -- ('Haskoin.Indexer.Wallet.Follow.Course.restarted'), it runs steps 1
 -- and 2 again, in place: a node that a start refuses ends it with the
@@ -115,7 +122,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently, race, withAsync)
 import Control.Concurrent.STM (STM, atomically)
-import Control.Monad (forM_, join, replicateM, void, when)
+import Control.Monad (forM_, join, replicateM, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.Either (isRight)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
@@ -135,15 +142,16 @@ import Haskoin.Indexer.Layers.Mempool (Coin, Mempool)
 import Haskoin.Indexer.Node.Rest (chainInfo, restIsOff, spentCoins)
 import Haskoin.Indexer.Node.Rest.Client (Connection, closeConnection, defaultSettings, describeFailure, newConnection)
 import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcAddress, describeRpcFailure, mempoolEntries, rpcAddress)
+import Haskoin.Indexer.Node.Rpc qualified as Rpc (nodeFacts)
 import Haskoin.Indexer.Node.Sequence (Change (..))
 import Haskoin.Indexer.Wallet.Follow.Chain
-import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), SyncEnd (..), Uptime, WaitReason, blocksGoneAt, describeStage, newSyncEnd, nodeAtStart, pruneNotice, restartLine, syncEndedLine, syncWaitLine)
+import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), SyncEnd (..), Uptime, WaitReason, blocksGoneAt, describeStage, newSyncEnd, nodeAtStart, nodeDownloads, pruneNotice, restartLine, syncEndedLine, syncWaitLine)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Follow.TipTxids (holdsTxid)
 import Haskoin.Indexer.Wallet.Follow.Web (followerSource, webPublishedOf)
 import Haskoin.Indexer.Managed.Sync (chainState)
-import Haskoin.Indexer.Wallet.Index (JournalKeep (..), Point, Readers, Wallet, closeWallet, newReaders, newestHeight, peekReaders, setJournalKeep, walletCarried, walletStore, withReader)
+import Haskoin.Indexer.Wallet.Index (JournalKeep (..), Point, Readers, Wallet, closeWallet, newReaders, newestHeight, peekReaders, setJournalKeep, WalletSync (..), walletCarried, walletStore, walletSync, withReader)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
 import Haskoin.Indexer.Wallet.Node.Calls (claimUsersNode, nodeFacts, othersClaim, turnOnIfOff)
@@ -454,7 +462,8 @@ afterCatchUp settings again ending env timing = \case
       Right checked -> guardedCatchUp checked >>= afterCatchUp settings again ending checked timing
   Left (Lasting why) -> pure why
 
--- | Looks for the end of a new first sync ('newSyncEnd'), after a wake
+-- | Looks for the end of a new first sync, or of the first sync of the
+-- index ('newSyncEnd'), after a wake
 -- and after each read of the node's whole mempool, given the last reason
 -- to wait that the log told with the second of its last line
 -- ('Haskoin.Indexer.Wallet.Follow.Course.syncWaitLine'), and whether the
@@ -462,23 +471,34 @@ afterCatchUp settings again ending env timing = \case
 -- ids go to the recent ids before the mark of the mode file is cleared,
 -- so that a stop between the two leaves a sync that the next start
 -- ends. A node that does not answer is asked again at the next wake.
+-- The first sync says nothing here: the program tells how far it is.
 endNewSync :: Env -> IORef (Maybe (WaitReason, Double)) -> Bool -> IO ()
 endNewSync env told whole = do
   follower <- currentState env.context
   mode <- currentMode env.modeWriter
   let carried = walletCarried follower.wallet
       newest = newestHeight follower.wallet
+      first = walletSync follower.wallet == Just FirstSyncRuns
       marked = isJust mode.reindex
-  when (isJust carried || marked) $
+  when (isJust carried || marked || first) $
     chainState env.rpc >>= \case
       Left _ -> pure ()
-      Right chain -> case newSyncEnd env.indexNetwork newest carried marked whole chain of
+      Right chain -> case newSyncEnd env.indexNetwork newest carried (marked || first) whole chain of
         NoNewSync -> pure ()
         SyncWaitsForMempool -> pure ()
+        -- No generation of a first sync carries ids, nor has the mark of
+        -- the mode file. 'newSyncEnd' takes a node of regtest for past its
+        -- first download, so that a node of a new chain with no peer has
+        -- its chain at once; one that a peer feeds still downloads, as the
+        -- log says ('nodeDownloads'), and the first sync waits for it.
+        SyncEnds | first -> do
+          downloading <- either (const True) (\(facts, _) -> nodeDownloads env.indexNetwork facts newest) <$> Rpc.nodeFacts env.rpc
+          unless downloading (void (firstSyncStep env.context follower))
         SyncEnds -> do
           _ <- carryStep env.context follower
           _ <- changeMode env.modeWriter (\_ -> pure True) (\m -> m {reindex = Nothing})
           env.context.logLine (syncEndedLine newest)
+        SyncWaits _ | first -> pure ()
         SyncWaits wait -> do
           now <- getMonotonicTime
           (next, line) <- (\said -> syncWaitLine said now wait) <$> readIORef told

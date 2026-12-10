@@ -148,7 +148,7 @@ import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, claimRefusalNow, netw
 import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace (..), newClaimHold)
 import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks (..), NodeKind (..), Pruning (..), Validation (..), describeKindRefusal, kindOf)
 import Haskoin.Indexer.Wallet.Rest.Range qualified as Range
-import Haskoin.Indexer.Wallet.Store.Small (readCarried)
+import Haskoin.Indexer.Wallet.Store.Small (readCarried, writeFirstSync)
 import Haskoin.Indexer.Wallet.Web.Published (Serving (..), newlyRefused, refusedKeys, refusedLine)
 import Haskoin.Indexer.Web.Answers (nodeAnswers)
 import Haskoin.Indexer.Web.Application (application)
@@ -441,6 +441,8 @@ settle options logs index start accounts identity facts = case start of
     createDirectoryIfMissing False generation
     setFileMode generation 0o700
     writeKept options.network generation accounts.followed
+    -- The first sync is a fact of the index from here to its end
+    writeFirstSync generation
     writeIndexId index identity
     (mode, accounts.followed) <$ writeModeFile index mode
 
@@ -552,7 +554,8 @@ follow options logs index writer accounts linking onSignal = do
         Serving
           { network,
             node = nodeAnswers beforeFollowing HealthLimits {blockTimeout = options.blockTimeout, txTimeout = options.txTimeout} (showVersion Paths.version) node,
-            readBlock = Range.readBlock routes kinds
+            readBlock = Range.readBlock routes kinds,
+            nodeFacts = (\state -> state.facts) <$> readNodeState node
           }
   source <- followerSource serving readers
   claimHold <- newClaimHold linking.locks
@@ -581,10 +584,12 @@ follow options logs index writer accounts linking onSignal = do
 -- longer downloads it ('nodeDownloads'), as at a first start on the node
 -- of the indexer: until then, why, then how far every 30 seconds at
 -- most, as a new first sync that waits says it ('syncWaitLine'), which
--- tells its own wait. In the log, each later change of the stage: a node
--- behind the index, and its end; and the addresses refused for blocks
--- that the index did not keep, once the index has the node's chain and
--- each time that more are ('refusedLine'). It peeks at the state that the
+-- tells its own wait; and only once the first sync of the index has
+-- ended, when the answers take questions about addresses
+-- ('Haskoin.Indexer.Wallet.Index.walletSync'). In the log, each later
+-- change of the stage: a node behind the index, and its end; and the
+-- addresses refused for blocks that the index did not keep, once the
+-- index has the node's chain and each time that more are ('refusedLine'). It peeks at the state that the
 -- routes read, and at what the node said of itself last, every half
 -- second, and holds only the keys of the refused addresses told.
 tellCourse :: Network -> Log -> Follow.Node -> Index.Readers Follower -> IO ()
@@ -618,6 +623,9 @@ tellCourse network logs node readers = reading Nothing
               let (next, line) = syncWaitLine told now SyncWait {why = NodeDownloads, newest, bestHeader = fromIntegral facts.headers}
               unless (isJust (Index.walletCarried follower.wallet)) (mapM_ say line)
               wait >> settling next
+          -- The mark of the first sync goes a moment after the node's
+          -- download, once the follower has seen the node whole
+          | Index.walletSync follower.wallet == Just Index.FirstSyncRuns -> wait >> settling told
           | otherwise -> say (caughtUpLine newest) >> following Following Set.empty
         -- What the node says of itself is not known yet
         (Following, Nothing) -> wait >> settling told

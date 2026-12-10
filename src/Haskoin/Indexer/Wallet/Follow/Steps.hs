@@ -79,6 +79,7 @@ module Haskoin.Indexer.Wallet.Follow.Steps
     replaceStep,
     mendStep,
     carryStep,
+    firstSyncStep,
     sweepStep,
 
     -- * The state
@@ -442,6 +443,18 @@ carryStep :: Context -> Follower -> IO Follower
 carryStep context follower = do
   wallet <- endCarry (quiet context) follower.wallet
   done <- unheard context follower {wallet}
+  give context done
+  pure done
+
+-- | The end of the first sync of the index
+-- ('Haskoin.Indexer.Wallet.Index.endFirstSync'), then given: the
+-- answers take questions about addresses and transactions from then on.
+-- The caller runs it once the sync has read the node's whole chain, as
+-- 'carryStep'.
+firstSyncStep :: Context -> Follower -> IO Follower
+firstSyncStep context follower = do
+  wallet <- endFirstSync (quiet context) follower.wallet
+  let done = follower {wallet}
   give context done
   pure done
 

@@ -420,11 +420,12 @@ data SyncEnd
 
 -- | Whether a new first sync ends ('SyncEnd'), given the network of the
 -- node, the height of the newest block of the index, the ids that the
--- sync carries, whether the mode file still marks the sync (its field
--- @reindex@), whether the indexer has the node's whole mempool, and how
--- far the node is. A sync that carries no id more ends at the node's
--- best block: the ids went to the recent ids before a stop that left the
--- mark.
+-- sync carries, whether another mark says that a sync runs (the field
+-- @reindex@ of the mode file, or the mark of the first sync of the
+-- index), whether the indexer has the node's whole mempool, and how far
+-- the node is. A sync that carries no id more ends at the node's best
+-- block: the ids went to the recent ids before a stop that left the
+-- mark. The first sync of an index ends by the same rule, with no id.
 newSyncEnd :: Network -> Int -> Maybe Carried -> Bool -> Bool -> ChainState -> SyncEnd
 newSyncEnd network newest carried marked whole node = case carried of
   Nothing | not marked -> NoNewSync

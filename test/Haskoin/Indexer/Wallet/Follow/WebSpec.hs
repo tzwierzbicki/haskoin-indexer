@@ -143,7 +143,7 @@ steppedAnswers folder = do
   differences <- newIORef []
   let ask step = do
         state <- currentState run
-        (fixed, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = state.wallet, mempool = state.pool.layer, heldBack = const False, firstSync = Nothing, warnings = []}
+        (fixed, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = state.wallet, mempool = state.pool.layer, heldBack = const False, firstSync = Nothing, syncing = Nothing, warnings = []}
         found <- forM questions $ \question -> do
           (mine, theirs) <- (,) <$> get joined question <*> get fixed question
           pure [(step, question) | mine /= theirs || mine.status /= 200]
@@ -172,7 +172,8 @@ serving =
   Serving
     { network = btcRegTest,
       node = noNode defaultHealthLimits btcRegTest "0.1.0",
-      readBlock = \_ -> pure (Left (Failed (Rest.NotFound "not asked")))
+      readBlock = \_ -> pure (Left (Failed (Rest.NotFound "not asked"))),
+      nodeFacts = pure Nothing
     }
 
 -- | Something of the state of a follower after blocks 0 to 2.

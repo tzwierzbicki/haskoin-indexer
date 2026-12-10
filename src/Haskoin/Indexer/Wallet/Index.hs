@@ -124,6 +124,18 @@
 -- each start ("Haskoin.Indexer.Wallet.Follow.Steps"). Until then, the
 -- wallet knows such an id as no transaction and no left one.
 --
+-- == A sync that has not ended
+--
+-- A first sync, and a new first sync, last until the follower has seen
+-- the index reach the node's whole chain once ("Haskoin.Indexer.Wallet.Follow"):
+-- until then an address whose blocks the index has not read looks never
+-- used, and the answers refuse every question about addresses and
+-- transactions ("Haskoin.Indexer.Wallet.Web.Refusals"). The mark of the
+-- first sync is a file of the generation that the first start writes
+-- ('firstSyncName'), and that of a new first sync its carried ids: both
+-- are facts of the index, which a stop leaves for the next start
+-- ('walletSync'). 'endFirstSync' deletes the mark of the first sync.
+--
 -- == Readers
 --
 -- The answers read a wallet from many threads while the follower goes
@@ -179,6 +191,8 @@ module Haskoin.Indexer.Wallet.Index
     walletRecent,
     walletLeft,
     walletCarried,
+    WalletSync (..),
+    walletSync,
     walletSettingsOf,
     newestHeight,
     newestHash,
@@ -211,6 +225,7 @@ module Haskoin.Indexer.Wallet.Index
     noteRecent,
     noteLeft,
     endCarry,
+    endFirstSync,
   )
 where
 
@@ -248,6 +263,7 @@ import Haskoin.Indexer.Wallet.Window
 import Haskoin.Transaction.Common (TxHash)
 import Data.Serialize (encode)
 import Haskoin.Indexer.Build.Drive (removeIfThere)
+import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
 -- | How deep the journal of the store reaches.
@@ -304,7 +320,9 @@ data Wallet = Wallet
     recent :: !(Set TxHash),
     left :: !(Set TxHash),
     -- | the ids of the generation before, during a new first sync
-    carried :: !(Maybe Carried)
+    carried :: !(Maybe Carried),
+    -- | whether the first sync of the index runs ('firstSyncName')
+    firstSync :: !Bool
   }
 
 -- | The store of a wallet.
@@ -331,6 +349,20 @@ walletLeft wallet = wallet.left
 -- | The ids that a new first sync carries, until 'endCarry'.
 walletCarried :: Wallet -> Maybe Carried
 walletCarried wallet = wallet.carried
+
+-- | A sync of the index that has not ended: see the head of the module.
+data WalletSync
+  = -- | the first sync, until 'endFirstSync'
+    FirstSyncRuns
+  | -- | a new first sync, until 'endCarry'
+    NewSyncRuns
+  deriving (Eq, Show)
+
+-- | The sync of a wallet that has not ended, if one has not.
+walletSync :: Wallet -> Maybe WalletSync
+walletSync wallet
+  | wallet.firstSync = Just FirstSyncRuns
+  | otherwise = NewSyncRuns <$ wallet.carried
 
 -- | The settings of a wallet.
 walletSettingsOf :: Wallet -> WalletSettings
@@ -454,6 +486,7 @@ startWallet settings folder chains hooks store = do
   saved <- ExceptT (readIds folder "recent-ids")
   savedLeft <- ExceptT (readIds folder "left-ids")
   carried <- ExceptT (readCarried folder)
+  firstSync <- lift (doesFileExist (folder </> firstSyncName))
   -- A stop between a fold and 'forgetFolded' left ids of the store there
   held <- Map.keysSet <$> lift (lookupFundings store (Set.toList (Set.union saved savedLeft)))
   let recent = Set.difference saved held
@@ -463,7 +496,7 @@ startWallet settings folder chains hooks store = do
   addresses <- ExceptT (allAddresses store)
   -- A stop inside 'endCarry' left the carried ids among the recent ones
   let waiting = maybe recent (\c -> Set.difference recent c.ids) carried
-      wallet = Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, tipIds = emptyTable, prunedBelow = -1, recent = waiting, left, carried}
+      wallet = Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, tipIds = emptyTable, prunedBelow = -1, recent = waiting, left, carried, firstSync}
       grown = noteUses widened [address.key | address <- addresses]
       marked = wallet {watched = grown.window, unknown = seenWhenEntered [key | key <- seen, not (isWatched window key)] unknown}
       entering = Entered {new = [], joined = joining} <> grown.entered
@@ -596,6 +629,16 @@ endCarry hooks wallet = case wallet.carried of
     writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
     removeIfThere (folder </> carriedName) >> hooks.point (WroteFile carriedName)
     pure wallet {recent, carried = Nothing}
+
+-- | The end of the first sync of an index: its mark goes ('firstSyncName').
+-- The caller calls it once the sync has read the node's whole chain,
+-- as the end of a new first sync ('endCarry').
+endFirstSync :: Hooks -> Wallet -> IO Wallet
+endFirstSync hooks wallet
+  | not wallet.firstSync = pure wallet
+  | otherwise = do
+      removeIfThere (storeFolder wallet.store </> firstSyncName) >> hooks.point (WroteFile firstSyncName)
+      pure wallet {firstSync = False}
 
 -- | The prune height that the node gave back after a prune: the journal
 -- of a pruned node keeps the folds of the blocks from there on.

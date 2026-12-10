@@ -37,6 +37,12 @@
 --   sync must reach before the ids may become left ids, 8 bytes signed
 --   most significant first, then the ids that the generation before held,
 --   as above; in memory, a t'Carried'.
+-- * @first-sync@, during the first sync of an index only: empty. The
+--   first start writes it, before the mode file that makes the index;
+--   the follower deletes it once the sync has ended. A generation of a
+--   new first sync has @carried-ids@ instead, which marks its sync the
+--   same way. An index of a version that wrote no such file is past its
+--   first sync.
 module Haskoin.Indexer.Wallet.Store.Small
   ( -- * The window
     ChainLine (..),
@@ -58,6 +64,10 @@ module Haskoin.Indexer.Wallet.Store.Small
     carriedName,
     writeCarried,
     readCarried,
+
+    -- * The first sync
+    firstSyncName,
+    writeFirstSync,
   )
 where
 
@@ -246,6 +256,15 @@ readCarried folder = do
             reach <- runGet getInt64be (BS.take 8 bytes)
             ids <- mapM (\n -> decode (BS.take 32 (BS.drop (8 + n * 32) bytes))) [0 .. (BS.length bytes - 8) `div` 32 - 1]
             Right (Just Carried {reach = fromIntegral reach, ids = Set.fromList ids})
+
+-- | The file that marks the first sync of an index, from the first start
+-- to the end of the sync: see the head of the module.
+firstSyncName :: FilePath
+firstSyncName = "first-sync"
+
+-- | Marks the first sync of the generation of a folder.
+writeFirstSync :: FilePath -> IO ()
+writeFirstSync folder = writeDurably (folder </> firstSyncName) BS.empty
 
 -- | The ids of a file: none when there is no file. Refused: a file that
 -- is not whole ids.

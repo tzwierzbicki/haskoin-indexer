@@ -50,13 +50,15 @@ import Haskoin.Indexer.RegtestData (Fixture (..), bitcoinRegtest, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
 import Haskoin.Indexer.RestNode (loadRestChain)
 import Haskoin.Indexer.Wallet.Followed (checkedOf, followedWhere)
-import Haskoin.Indexer.Wallet.Index (Wallet, closeWallet, giveReaders, newReaders, newestHash, quietHooks)
+import Haskoin.Indexer.Wallet.Follow.Course qualified as Course
+import Haskoin.Indexer.Wallet.Index (Wallet, WalletSync (..), closeWallet, giveReaders, newReaders, newestHash, quietHooks)
 import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, genesisPrev, keyOfName, madeChain, scriptOf, spending)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
 import Haskoin.Indexer.Wallet.WalletRun (Step (..), forcedChain, openedWallet, smallSettings, sourceOf, stepsOf)
 import Haskoin.Indexer.Wallet.Web.Answers (fixedWalletSource, walletPool, walletSource)
-import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..), newlyRefused, refusedKeys, refusedLine)
+import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..), SyncRun (..), newlyRefused, refusedKeys, refusedLine)
+import Haskoin.Indexer.Wallet.Web.Refusals (syncRefusal)
 import Haskoin.Indexer.Wallet.Web.Handed (keptAt)
 import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (NoNode), noNode, withAnswers)
 -- The constructor of a publication that the node took has the name of
@@ -66,7 +68,7 @@ import Haskoin.Store.Data (Balance (..))
 import Haskoin.Indexer.Web.Health (defaultHealthLimits, healthOf)
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Indexer.WebCalls (Reply (..), get, post, serveLayers, serveSource)
-import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Constants (btc, btcRegTest)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, txHash, txHashToHex)
 import Haskoin.Util (encodeHex)
@@ -85,6 +87,8 @@ spec = do
   describe "on blocks made in the test, a transaction that the routes hand to the node" $ aroundAll (withMade madeBlocks) handedSpec
   describe "the ids that the routes handed to the node" keptSpec
   describe "the line of the log of refused addresses" refusedLineSpec
+  describe "the rule of a question during a sync" syncRuleSpec
+  describe "on blocks made in the test, during a first sync that has read blocks 0 to 14 of 0 to 20" $ aroundAll (withMade madeBlocks) duringSyncSpec
   describe "a question while the follower goes on" questionSpec
   describe "a stranger's script s with the key of an address of the wallet, by force" strangerSpec
   describe "two addresses of the wallet with different scripts and one key: index 2 has the key of w1, by force" $ aroundAll (withForced [(2, "w1")] [[coinbase 0 "w0"]]) sharedSpec
@@ -235,6 +239,63 @@ handedSpec = do
     _ <- post app "/transactions" "text/plain" (hexOf strangerTx)
     (.status) <$> get app strangerAsked `shouldReturn` 400
 
+syncRuleSpec :: Spec
+syncRuleSpec = do
+  it "answers when no sync runs" $
+    syncRefusal btc Nothing 52000 (Just NodeFacts {connections = 8, headers = 900000, initial = False}) `shouldBe` Nothing
+  it "refuses during the first sync, and says how far the index has read of the node's best header" $
+    syncRefusal btc (Just SyncRun {kind = FirstSyncRuns, stage = Course.Syncing}) 52000 (Just NodeFacts {connections = 8, headers = 900000, initial = False})
+      `shouldBe` Just "The wallet index is in its first sync. The wallet index has read blocks 0 to 52000 of 0 to 900000. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+  it "says the first line of the program before the first block" $
+    syncRefusal btc (Just SyncRun {kind = FirstSyncRuns, stage = Course.Syncing}) (-1) (Just NodeFacts {connections = 8, headers = 900000, initial = False})
+      `shouldBe` Just "The wallet index is in its first sync. The wallet index reads the node's chain: blocks 0 to 900000. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+  it "says that the node downloads the chain while the index stands at the node's best block in the node's first download" $
+    syncRefusal btc (Just SyncRun {kind = FirstSyncRuns, stage = Course.Following}) 52000 (Just NodeFacts {connections = 8, headers = 900000, initial = True})
+      `shouldBe` Just "The wallet index is in its first sync. The node downloads the chain: the wallet index reads each block that the node gets, and has the node's chain once the download ends. The wallet index has read blocks 0 to 52000 of 0 to 900000. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+  it "does not say the download while the index reads below the node's best block" $
+    syncRefusal btc (Just SyncRun {kind = FirstSyncRuns, stage = Course.Syncing}) 52000 (Just NodeFacts {connections = 8, headers = 900000, initial = True})
+      `shouldBe` Just "The wallet index is in its first sync. The wallet index has read blocks 0 to 52000 of 0 to 900000. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+  it "still refuses at the node's best block once the download is over, until the sync has ended" $
+    syncRefusal btc (Just SyncRun {kind = FirstSyncRuns, stage = Course.Following}) 900000 (Just NodeFacts {connections = 8, headers = 900000, initial = False})
+      `shouldBe` Just "The wallet index is in its first sync. The wallet index has read blocks 0 to 900000 of 0 to 900000. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+  it "says why a new first sync waits for a node that deleted its blocks, which -reindex downloads again" $
+    syncRefusal btc (Just SyncRun {kind = NewSyncRuns, stage = Course.BlocksGone 2200}) (-1) (Just NodeFacts {connections = 8, headers = 2504, initial = False})
+      `shouldBe` Just "The wallet index is in a new first sync. The node has deleted its blocks below height 2200, and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+  it "says that a new first sync runs, and how far" $
+    syncRefusal btc (Just SyncRun {kind = NewSyncRuns, stage = Course.Syncing}) 1041 (Just NodeFacts {connections = 8, headers = 1300, initial = False})
+      `shouldBe` Just "The wallet index is in a new first sync. The wallet index has read blocks 0 to 1041 of 0 to 1300. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+  it "does not say how far before the node has said anything of itself" $
+    syncRefusal btc (Just SyncRun {kind = FirstSyncRuns, stage = Course.Syncing}) 14 Nothing
+      `shouldBe` Just "The wallet index is in its first sync. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+
+duringSyncSpec :: SpecWith Small
+duringSyncSpec = do
+  it "refuses the balance, the transactions and the unspent outputs of a watched address, w0, with the sentence of the sync" $ \made -> do
+    app <- servedDuringSync made
+    mapM (get app) ["/address/balances?addresses=mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM", "/address/mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM/transactions", "/address/unspent?addresses=mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM"]
+      `shouldReturn` replicate 3 (refused duringFirstSync)
+  it "refuses an address that nothing paid, y9, which it would answer as never used" $ \made -> do
+    app <- servedDuringSync made
+    get app "/address/balances?addresses=mwFhAGSvuchJ44bNmjVtwamPgTNbG1Pie3" `shouldReturn` refused duringFirstSync
+  it "refuses a transaction and its raw bytes by id: the coinbase of block 0, which it holds" $ \made -> do
+    app <- servedDuringSync made
+    mapM (get app) ["/transactions?txids=18dbe33ff607a212398e9a99e7578f84aea60932ce160e28829f6b467f6423ce", "/transactions/raw?txids=18dbe33ff607a212398e9a99e7578f84aea60932ce160e28829f6b467f6423ce"]
+      `shouldReturn` replicate 2 (refused duringFirstSync)
+  it "refuses the transactions of a block of its tip layer, block 14" $ \made -> do
+    app <- servedDuringSync made
+    get app "/transactions/block/303869efab76e02efa2e1466f109e6156620b134102c7d32637d05eba2502192" `shouldReturn` refused duringFirstSync
+  it "refuses to publish a transaction, and hands nothing to the node" $ \made -> do
+    app <- servedDuringSync made
+    post app "/transactions" "text/plain" (hexOf strangerTx) `shouldReturn` refused duringFirstSync
+  it "answers the blocks that it has read, block 14 the best, and gives the report of /health, not well 6 blocks below the node's best header" $ \made -> do
+    app <- servedDuringSync made
+    best <- get app "/block/best?notx=true"
+    others <- mapM (get app) ["/block/heights?heights=13,14&notx=true", "/block/latest?notx=true"]
+    health <- get app "/health"
+    -- 20 - 14 = 6 blocks behind, more than the 3 that /health allows
+    (best.status, fieldsOf ["height"] best.body, map (.status) others, health.status, fieldsOf ["ok"] health.body)
+      `shouldBe` (200, [Number 14], [200, 200], 503, [Bool False])
+
 keptSpec :: Spec
 keptSpec =
   it "forgets an id handed over 60 s or more before a time, and keeps one handed over less" $
@@ -259,6 +320,20 @@ strangerRawAsked = "/transactions/raw?txids=" <> T.encodeUtf8 (txHashToHex (txHa
 hexOf :: Tx -> L.ByteString
 hexOf = L.fromStrict . T.encodeUtf8 . encodeHex . encode
 
+-- | The routes of a case during a first sync that has read its blocks,
+-- 0 to 14, beside a node that the indexer follows, whose best header is
+-- block 20 and that hands no transaction to anyone.
+servedDuringSync :: Small -> IO Application
+servedDuringSync made = do
+  let node = following btcRegTest 1700014600 20
+      serving = (servingOf node made.blocks) {nodeFacts = pure (Just NodeFacts {connections = 8, headers = 20, initial = False})}
+  fst <$> (serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = made.wallet, mempool = emptyMempool btcRegTest, heldBack = const False, firstSync = Nothing, syncing = Just SyncRun {kind = FirstSyncRuns, stage = Course.Syncing}, warnings = []})
+
+-- | The sentence that refuses a question during the first sync of
+-- 'servedDuringSync'.
+duringFirstSync :: L.ByteString
+duringFirstSync = "The wallet index is in its first sync. The wallet index has read blocks 0 to 14 of 0 to 20. It answers questions about addresses and transactions once it has the node's chain: /health says when."
+
 -- | A node whose report is that of no node, which gives each transaction
 -- handed to it the same fate.
 nodeGiving :: Publication -> NodeAnswers
@@ -277,7 +352,7 @@ questionSpec =
       -- Blocks 15 to 17 pay w0 50 coins each; the tip layer then holds 12
       -- to 17, and 12 to 14 fold: the store commits new files
       let paying = madeChain (addressKinds btcRegTest) Map.empty (fromMaybe genesisPrev (newestHash made.wallet)) 15 0 [[coinbase h "w0"] | h <- [15 .. 17]]
-          moment wallet = Published {wallet, mempool = emptyMempool btcRegTest, heldBack = const False, firstSync = Nothing, warnings = []}
+          moment wallet = Published {wallet, mempool = emptyMempool btcRegTest, heldBack = const False, firstSync = Nothing, syncing = Nothing, warnings = []}
           confirmedOf answers = fmap (map (\balance -> balance.confirmed)) <$> answers.balances [addressOfName btcRegTest "w0"]
       readers <- newReaders (\published -> published.wallet) (moment made.wallet)
       newer <- stepsOf quietHooks (sourceOf made.blocks) made.wallet [Connect one.checked | one <- paying]
@@ -367,7 +442,7 @@ coinbase height name = coinbaseOf height 0 name 5000000000
 -- mempool and a first sync; and the lines of their log.
 servedLogged :: NodeAnswers -> Map.Map BlockHash CheckedBlock -> Small -> Mempool -> Maybe FirstSync -> IO (Application, IO [String])
 servedLogged node blocks made mempool firstSync =
-  serveSource defaultLimits =<< fixedWalletSource (servingOf node blocks) Published {wallet = made.wallet, mempool, heldBack = const False, firstSync, warnings = []}
+  serveSource defaultLimits =<< fixedWalletSource (servingOf node blocks) Published {wallet = made.wallet, mempool, heldBack = const False, firstSync, syncing = Nothing, warnings = []}
 
 -- | What the program gives the answers of a case: a node, and the blocks
 -- that it holds.
@@ -376,7 +451,8 @@ servingOf node blocks =
   Serving
     { network = btcRegTest,
       node,
-      readBlock = \hash -> pure (maybe (Left (Failed (Rest.NotFound "Block not available (pruned data)"))) Right (Map.lookup hash blocks))
+      readBlock = \hash -> pure (maybe (Left (Failed (Rest.NotFound "Block not available (pruned data)"))) Right (Map.lookup hash blocks)),
+      nodeFacts = pure Nothing
     }
 
 -- | The routes of a case, with an empty mempool and no node.
@@ -426,9 +502,10 @@ withRegtest action = withRegtestIndex $ \regtest -> withFolderOf [] $ \folder ->
           Serving
             { network = bitcoinRegtest.network,
               node = noNode defaultHealthLimits bitcoinRegtest.network "0.1.0",
-              readBlock = \hash -> pure (Right (checkedOf rest hash))
+              readBlock = \hash -> pure (Right (checkedOf rest hash)),
+              nodeFacts = pure Nothing
             }
-    (app, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool = emptyMempool bitcoinRegtest.network, heldBack = const False, firstSync = Nothing, warnings = []}
+    (app, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool = emptyMempool bitcoinRegtest.network, heldBack = const False, firstSync = Nothing, syncing = Nothing, warnings = []}
     action (regtest, app)
 
 -- | An answer of 200 in JSON.

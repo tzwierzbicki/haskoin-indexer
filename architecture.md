@@ -7034,6 +7034,46 @@ from the whole list, where the whole index reads only the page.
 | `POST /transactions` | a transaction of the records is in a block, as the whole index answers; any other goes to the node, and the answer goes at once; the routes keep the id of one that the node took for 60 s (`Wallet.Web.Handed`) | |
 | `/health` | the checks of the whole index on the newest block of the wallet, with the node's peers before the indexer follows the node, and the refused addresses and a first sync | |
 
+Every refusal of the last column but those of the blocks, and
+`POST /transactions`, also holds for every question until the first
+sync of the index, or a new first sync, has ended ("During a sync"
+below). The blocks and `/health` are answered then too.
+
+**During a sync.** Until a sync has read the node's whole chain, an
+address whose blocks the index has not read would be answered as never
+used, and a transaction that it has not read as unknown, which
+haskoin-store, whose index is never partial by design, does not do:
+the whole index serves only once its first build is over. `hw` asks
+`/health` before any other question, and syncs with no index that is
+behind, but another client would be misled. So from the first start
+(the file `first-sync` of the generation) or from the start of a new
+first sync (its file `carried-ids`) until the sync has ended, every
+question about addresses and transactions, the transactions of a
+block, a start at a hash and `POST /transactions` are refused, with one
+sentence (`Wallet.Web.Refusals.syncRefusal`): which sync runs, how far
+the index has read of the node's best header, in the words of the
+program's progress lines, and that the index answers once it has the
+node's chain. Both marks are files of the index: a stop does not end a
+sync, and a later start refuses until it has ended. A sync ends by the
+rule of the end of a new first sync (`Course.newSyncEnd`): the index is
+at the node's best block, the node has every block of its headers and
+is past its first download, and the indexer has read the node's whole
+mempool. A node of regtest counts as past its first download, since a
+node of a new chain with no peer stays in it until a block is mined; the
+first sync also waits while a peer feeds such a node (`nodeDownloads`).
+A peer that the node finds only after the index's first look comes too
+late: the sync has ended at the node's chain as it was, as on a new
+chain. A later start of an index whose sync has ended reads the
+blocks that came meanwhile and answers as an index behind its node,
+which `/health` says, as haskoin-store does. An index of a version that
+wrote no mark is past its first sync. The blocks are answered during a
+sync: a height is answered only once the index has read it, as
+haskoin-store answers a height that it has. `/health` is how a client
+learns the state. The status of a refusal is that of the others, 400
+with `user-error`: haskoin-store's `behind-fleet` (503) says "not now",
+but its message is fixed, and the sentence of how far the sync is
+would be lost.
+
 **A transaction that the routes publish.** The node announces it to the
 follower a moment after it takes it. `hw` asks for it at once, and then
 once a second for 10 s, until the server lists it: haskoin-store and the

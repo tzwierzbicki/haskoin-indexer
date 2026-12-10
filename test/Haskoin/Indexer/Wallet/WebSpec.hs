@@ -102,9 +102,10 @@ withState fixture wanted pooledAt action = do
               Serving
                 { network = fixture.network,
                   node = noNode defaultHealthLimits fixture.network "0.1.0",
-                  readBlock = \hash -> pure (if Map.member hash rest.spent then Right (checkedOf rest hash) else Left (Failed (Rest.NotFound "not available (pruned data)")))
+                  readBlock = \hash -> pure (if Map.member hash rest.spent then Right (checkedOf rest hash) else Left (Failed (Rest.NotFound "not available (pruned data)"))),
+                  nodeFacts = pure Nothing
                 }
-        (mine, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool, heldBack = const False, firstSync = Nothing, warnings = []}
+        (mine, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool, heldBack = const False, firstSync = Nothing, syncing = Nothing, warnings = []}
         walletTxs <- recordsOfKind WalletTx wallet
         spenders <- recordsOfKind SpenderRecord wallet
         action

@@ -1324,7 +1324,8 @@ chain once the download is over. On regtest, a node of a new chain has
 no chain to download, and the index has its chain at once, as above.
 haskoin-wallet does not sync with the indexer meanwhile: `hw sync` says
 `The store at URL says it is not healthy: its index is N blocks behind
-the chain it knows, …`. At each start, once it has the node's chain,
+the chain it knows, …`. Any question about addresses and transactions
+is refused until the sync has ended ("What wallet mode answers"). At each start, once it has the node's chain,
 the indexer reads the node's mempool, and `hw sync` says that the store
 `is still loading its unconfirmed transactions` for that moment.
 
@@ -1604,6 +1605,28 @@ out of the answers, and not refused, until the indexer hears of the
 transaction from the node, a moment later: haskoin-wallet asks for it
 again until it is listed, as with haskoin-store.
 
+Until its first sync has ended, and during a new first sync, the index
+has not read every block of the node's chain, and an address whose
+blocks it has not read would look never used. So wallet mode then
+refuses every question about addresses and transactions, the
+transactions of a block, and `POST /transactions`, from the first start
+to the end of the sync, also after a stop and a later start:
+
+```console
+$ curl 'http://127.0.0.1:3000/address/balances?addresses=bcrt1q7zp7skc27tyywn7g6w6z6tlsrg6chkcyt8s073'
+{"error":"user-error","message":"The wallet index is in its first sync. The node downloads the chain: the wallet index reads each block that the node gets, and has the node's chain once the download ends. The wallet index has read blocks 0 to 1000 of 0 to 2000. It answers questions about addresses and transactions once it has the node's chain: /health says when."}
+```
+
+The sentence says how far the index has read of the node's best
+header, and while the node downloads the chain, it says so (`The node
+downloads the chain: …`). While a new first sync waits for a node of
+yours, it says why, in the words of the log. The blocks that the index
+has read, and `/health`, are answered meanwhile. haskoin-wallet asks
+`/health` before any other question, and does not sync until the sync
+has ended. A later start of an index whose sync has
+ended answers at once, while it reads the blocks that came meanwhile, as
+an index behind its node, which `/health` says.
+
 Wallet mode listens on 127.0.0.1 only, and refuses `--host`: its
 answers are those of one wallet, which no other machine may ask.
 
@@ -1688,14 +1711,13 @@ it: the indexer waits, and says `The node has deleted its blocks below
 height HEIGHT, and the new first sync reads every block: start the node
 again with -reindex, …` until you do.
 
-While the sync runs, the routes answer as during the first sync, and
-`hw sync` does not sync this wallet. A transaction that the index
-answered before, and that no block read since holds, is refused until
-the sync has read the chain to the height of the index before it:
-answered as gone before, haskoin-wallet would drop a transaction of a
-block that the sync has not read yet. The sync
+While the sync runs, the routes refuse every question about addresses
+and transactions, as during the first sync ("What wallet mode
+answers"), and `hw sync` does not sync this wallet. The sync
 ends once the index has the node's best block, the node has every block
-of its headers, and the indexer has read the node's whole mempool. If
+of its headers, and the indexer has read the node's whole mempool. A
+transaction that the index answered before, and that the sync found in
+no block, is answered as gone from then on. If
 the node's chain is shorter than the index's was, the sync waits for it,
 says so in the log, and `/health` warns until it ends.
 
@@ -1728,9 +1750,10 @@ $ haskoin-indexer --net btcreg --dir index-2 --port 3001 --wallet --descriptors 
 It runs a node of its own, beside the node of the first: the node that
 the indexer runs keeps its files in the folder of its index, takes free
 ports, and listens to no peer, so two of them run on one machine. hw
-syncs through the first meanwhile. The second is ready when its
-`/health` answers 200, which hw checks before each sync; then hw can
-sync through it:
+syncs through the first meanwhile, whose first sync has ended. The
+second refuses every question about addresses and transactions until
+its own has, and is ready when its `/health` answers 200, which hw
+checks before each sync; then hw can sync through it:
 
 ```console
 $ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/health
@@ -2066,7 +2089,7 @@ those of its node:
 | `It follows the node through its RPC at URL, its REST interface and its ZeroMQ notifications.` | The server listens |
 | `The wallet index reads the node's chain: blocks 0 to HEIGHT.`, `The wallet index has read blocks 0 to HEIGHT of 0 to HEIGHT.` | The first sync, or a later start that the node passed: when the node's height is known, then every 30 seconds at most. Also while the node downloads the chain, every 30 seconds at most |
 | `The node downloads the chain: the wallet index reads each block that the node gets, and has the node's chain once the download ends.` | The index is at the node's best block, but the node is in its first download, or has headers more than 3 blocks above the index, as at a first start on the node of the indexer: until the download ends |
-| `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block, and the node does not download the chain |
+| `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block, and the node does not download the chain; at a first start, once the first sync has ended and the routes answer |
 | `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node's chain has less work than the index's up to its last fold, as after a reindex (the same line below). The second height is that of the newest block of the index |
 | `The node has deleted its blocks below height HEIGHT, and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it.` | A new first sync, on a node of `--node` with `prune=1` |
 | `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |

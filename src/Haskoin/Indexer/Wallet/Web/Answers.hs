@@ -71,6 +71,15 @@
 --   a while ('handOver').
 -- * @\/health@: "Haskoin.Indexer.Wallet.Web.Published".
 --
+-- Until the first sync of the index, or a new first sync, has ended, the
+-- routes of addresses, of transactions, of the transactions of a block,
+-- a start at a hash, and publishing are refused, with the sentence of
+-- 'syncRefusal' ("During a sync" in
+-- "Haskoin.Indexer.Wallet.Web.Refusals"): each could answer from blocks
+-- not read yet. The blocks and @\/health@ are answered: a block is
+-- answered only once the index has read it, and @\/health@ says how far
+-- the sync is.
+--
 -- == One state for each question
 --
 -- A question reads one t'Published' from its start to its end: the one
@@ -147,18 +156,20 @@ walletAnswers serving handed lately published =
     { bestBlock = runLookup . bestOf network published,
       blocksAtHeights = \list -> runLookup . blocksAt network published list,
       latestBlocks = \list -> runLookup (blocksAt network published list (takeWhile (> 0) (take 100 [top, top - 1 ..]))),
-      blockTransactions = runLookup . blockTransactionsOf serving published,
-      transactions = runLookup . transactionsOf network lately published,
-      rawTransactions = runLookup . rawOf lately published,
-      balances = runLookup . balancesOf network published,
-      addressTxs = \address -> runLookup . addressTxsOf network published address,
-      unspents = \addresses -> runLookup . unspentsOf network published addresses,
-      startOf = runLookup . startOf published,
+      blockTransactions = runLookup . synced . blockTransactionsOf serving published,
+      transactions = runLookup . synced . transactionsOf network lately published,
+      rawTransactions = runLookup . synced . rawOf lately published,
+      balances = runLookup . synced . balancesOf network published,
+      addressTxs = \address -> runLookup . synced . addressTxsOf network published address,
+      unspents = \addresses -> runLookup . synced . unspentsOf network published addresses,
+      startOf = runLookup . synced . startOf published,
       health = (\report -> report.check) <$> walletHealth serving.node published,
-      publish = publishOf serving.node handed published
+      publish = publishOf serving handed published
     }
   where
     network = serving.network
+    synced :: Lookup a -> Lookup a
+    synced answer = checkSync serving published >> answer
     top = fromIntegral (max 0 (newestHeight published.wallet)) :: BlockHeight
 
 -- | The answers of the follower's value of now, given the readers that
@@ -194,6 +205,13 @@ fromStore = ExceptT . fmap (first (Unreadable . ("the wallet index: " <>)))
 -- | Refuses the question, with the sentence for the client.
 refuse :: String -> Lookup a
 refuse = throwE . Refusal
+
+-- | Refuses a question while a sync of the index has not ended
+-- ('syncRefusal').
+checkSync :: Serving -> Published -> Lookup ()
+checkSync serving published = do
+  facts <- lift serving.nodeFacts
+  mapM_ refuse (syncRefusal serving.network published.syncing (newestHeight published.wallet) facts)
 
 -- | The newest block.
 bestOf :: Network -> Published -> TxList -> Lookup BlockData
@@ -382,13 +400,15 @@ startOf published = \case
     timeAt height = fmap (\entry -> entry.header.timestamp) <$> fromStore (blockLine published.wallet (fromIntegral height))
 
 -- | What becomes of a transaction to publish, given where the ids that
--- the node takes are kept: see the head of the module.
-publishOf :: NodeAnswers -> Handed -> Published -> Tx -> IO (Either Failure Publication)
-publishOf node handed published tx =
-  runLookup (fromStore (recordOfId published.wallet (txHash tx))) >>= \case
+-- the node takes are kept: see the head of the module. Refused while a
+-- sync of the index has not ended: a wallet that cannot be synced has
+-- nothing sound to send.
+publishOf :: Serving -> Handed -> Published -> Tx -> IO (Either Failure Publication)
+publishOf serving handed published tx =
+  runLookup (checkSync serving published >> fromStore (recordOfId published.wallet (txHash tx))) >>= \case
     Left failure -> pure (Left failure)
     Right (Just _) -> pure (Right InBlock)
     Right Nothing -> do
-      publication <- node.send tx
+      publication <- serving.node.send tx
       when (publication == Publication.Published) (handOver handed (txHash tx))
       pure (Right publication)
