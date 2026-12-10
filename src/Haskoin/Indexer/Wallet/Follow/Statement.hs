@@ -37,17 +37,22 @@
 -- * each batch of RPC hashes asks the best height too, and holds only
 --   while the RPC still names the best block there ('namedOf'): a chain
 --   that holds that block at that height holds its ancestors below it.
---   A batch that does not is a node that moved: the step ends, and the
---   next reads the node's best block again.
+--   A batch that does not, or that finds no block at a height at or
+--   below the best one, is a node that moved, or one whose RPC
+--   contradicts itself ('RpcNames'): the step ends, as after a
+--   disagreement of REST below.
 --
 -- REST is trusted for bytes only: each block is checked against its hash
 -- ("Haskoin.Indexer.Wallet.Rest.Block"). A block of another hash, or a
 -- REST chain that ends or turns below the best block, is a
--- 'Disagreement'. The first is read again at once, from a new statement:
--- the ordinary race of a tip that moves gives a new best block, and
--- agrees. The same disagreement under the same best block twice in a row
--- persists ('respond'): the follower says so (@\/health@ and the log), stays
--- where it is, and asks again after a pause.
+-- 'Disagreement', and so is an RPC whose hashes contradict its best
+-- block. The first is read again at once, from a new statement: the
+-- ordinary race of a tip that moves gives a new best block, and agrees.
+-- The same disagreement under the same best block twice in a row
+-- persists ('respond'): the follower says so (@\/health@ and the log),
+-- stays where it is, and asks again after a pause. Without the pause, a
+-- node whose RPC names another block at its best height than its best
+-- block was asked again at once, about 100 times a second, with no word.
 --
 -- Rejected: a check of REST's hash at the best height only, before the
 -- undo. A REST that names the best block right and another branch below
@@ -62,6 +67,7 @@ module Haskoin.Indexer.Wallet.Follow.Statement
 
     -- * Disagreements
     Disagreement (..),
+    disagreementLine,
     describeDisagreement,
     Response (..),
     respond,
@@ -100,7 +106,7 @@ forkIn ours named = case [height | (height, Just hash) <- ours, IntMap.lookup he
   height : _ -> Just height
   [] -> Nothing
 
--- | How REST departs from the chain that the RPC names for a step.
+-- | How the node departs from the chain that its RPC names for a step.
 data Disagreement
   = -- | at this height, REST gives the first block, and the RPC names the
     -- second
@@ -108,7 +114,20 @@ data Disagreement
   | -- | REST's chain ends or turns below the best block: the reader's
     -- sentence ("Haskoin.Indexer.Wallet.Rest.Range")
     RestSays !String
+  | -- | the RPC's @getblockhash@ names, at this height, this block, which
+    -- is not the best block at the best height, or no block at a height
+    -- at or below the best one
+    RpcNames !Int !(Maybe BlockHash)
   deriving (Eq, Show)
+
+-- | The sentence of a disagreement for the log and @\/health@: what
+-- disagrees, then 'describeDisagreement'. A proposal.
+disagreementLine :: BlockHash -> Int -> Disagreement -> String
+disagreementLine best height disagreement = lead <> " " <> describeDisagreement best height disagreement
+  where
+    lead = case disagreement of
+      RpcNames _ _ -> "The node's RPC contradicts itself."
+      _ -> "The node's REST and its RPC disagree."
 
 -- | A sentence that says a disagreement, given the best block that the
 -- RPC names and its height. A proposal.
@@ -116,6 +135,7 @@ describeDisagreement :: BlockHash -> Int -> Disagreement -> String
 describeDisagreement best height = \case
   OtherBlock at rest rpc -> "Its REST gives block " <> hex rest <> " at height " <> show at <> "; its RPC names block " <> hex rpc <> " there, on its chain to its best block " <> hex best <> " at height " <> show height <> "."
   RestSays why -> "Its REST: " <> why <> " Its RPC: the best block is " <> hex best <> " at height " <> show height <> "."
+  RpcNames at named -> "It names block " <> hex best <> " as its best block, at height " <> show height <> ", and " <> maybe "no block" (("block " <>) . hex) named <> " at height " <> show at <> "."
   where
     hex = T.unpack . blockHashToHex
 

@@ -9,6 +9,7 @@ module Haskoin.Indexer.Programs
     argumentsOf,
     nodesOn,
     stopNodeIn,
+    terminate,
     fakeNode,
     tellInto,
     lifeOnly,
@@ -17,6 +18,7 @@ module Haskoin.Indexer.Programs
     withUserNode,
     withPruningUserNode,
     mine,
+    mustCall,
     builtIndexer,
     withProgram,
     Started (..),
@@ -39,6 +41,8 @@ import Data.ByteString.Char8 qualified as C
 import Data.IORef (IORef, atomicModifyIORef')
 import Data.List (isPrefixOf)
 import Data.Maybe (mapMaybe)
+import Data.Text (Text)
+import GHC.Stack (HasCallStack)
 import Haskoin.Indexer.Managed.Command (NodeSettings (..))
 import Haskoin.Indexer.Managed.IndexId (newIndexId)
 import Haskoin.Indexer.Managed.Node (NodeEvent (..), NodeFile (..), checkNodeFolder, describeStartFailure, parseNodeFile, runsOn, withManagedNode, withWalletNode)
@@ -62,13 +66,17 @@ import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), create
 import Test.Hspec (expectationFailure, pendingWith)
 import Text.Read (readMaybe)
 
--- | Waits for a condition, for so many seconds at most.
-eventually :: Int -> IO Bool -> IO ()
+-- | Waits for a condition, for so many seconds at most, and fails the
+-- case at the line of its call when the condition still does not hold.
+-- A wait that gave up in silence let the case go on, and fail later on
+-- a check that hid the cause, or pass with no proof.
+eventually :: (HasCallStack) => Int -> IO Bool -> IO ()
 eventually seconds condition = go (seconds * 10 :: Int)
   where
-    go left = do
-      holds <- condition
-      unless (holds || left == 0) (threadDelay 100000 >> go (left - 1))
+    go left = condition >>= \holds -> unless holds (next left)
+    next left
+      | left == 0 = expectationFailure ("The condition still did not hold after " <> show seconds <> " seconds.")
+      | otherwise = threadDelay 100000 >> go (left - 1)
 
 -- | Whether a process runs as a node on a folder.
 runsNode :: FilePath -> ProcessID -> IO Bool
@@ -114,7 +122,13 @@ stopNodeIn folder = do
   when there $
     (parseNodeFile <$> readFile' (folder </> "indexer-node")) >>= mapM_ (\noted -> do
       alive <- runsNode folder noted.pid
-      when alive (signalProcess sigTERM noted.pid >> eventually 10 (not <$> runsNode folder noted.pid)))
+      when alive (terminate noted.pid >> eventually 10 (not <$> runsNode folder noted.pid)))
+
+-- | Sends SIGTERM to a process that a look found running. It may have
+-- ended since, by itself or stopped by the code under test, and been
+-- reaped: the signal then finds no process, which is no failure.
+terminate :: ProcessID -> IO ()
+terminate pid = void (try @IOException (signalProcess sigTERM pid))
 
 -- | A port of the loopback where nothing listens: one that the system gave
 -- a socket, which is closed again. A program may listen there, and a
@@ -160,12 +174,20 @@ withPruningUserNode folder action = withBitcoind $ \binary -> do
 
 -- | Mines blocks on a regtest node of Bitcoin Core, to an output that
 -- anyone spends.
-mine :: Rpc -> Int -> IO ()
+mine :: (HasCallStack) => Rpc -> Int -> IO ()
 mine rpc count = do
   -- The descriptor with its checksum, which the call wants
   Right (Object info) <- call rpc "getdescriptorinfo" [String "raw(51)"]
   Just descriptor <- pure (KeyMap.lookup "descriptor" info)
-  void (call rpc "generatetodescriptor" [Number (fromIntegral count), descriptor])
+  mustCall rpc "generatetodescriptor" [Number (fromIntegral count), descriptor]
+
+-- | A call of the node's RPC that must succeed, such as the mining of a
+-- block that the case then waits for: a refusal fails the case at the
+-- line of the call, with the node's reason. Ignored, it left the case to
+-- wait in vain, and to fail later with no sign of the cause.
+mustCall :: (HasCallStack) => Rpc -> Text -> [Value] -> IO ()
+mustCall rpc method parameters =
+  call rpc method parameters >>= either (\failure -> expectationFailure ("The node refused " <> show method <> ": " <> show failure)) (const (pure ()))
 
 -- | The program @haskoin-indexer@ that Stack built with the specs: it is
 -- in the folder beside the one of the program of the specs. 'Nothing'
@@ -318,6 +340,4 @@ stopStarted :: Started -> IO ()
 stopStarted started =
   getPid started.process >>= \case
     Nothing -> pure ()
-    Just pid -> do
-      void (try @IOException (signalProcess sigTERM pid))
-      void (waitForProcess started.process)
+    Just pid -> terminate pid >> void (waitForProcess started.process)

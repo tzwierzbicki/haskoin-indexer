@@ -132,6 +132,17 @@ spec = do
     it "is true for another node that ran before, whose uptime grew more than the time between two looks" $
       -- 9000 - 1000 = 8000 s of uptime, 30 s between the looks
       restarted (Uptime 1000 50 50.01) (Uptime 9000 80 80.01) `shouldBe` True
+  describe "the looks of the follower by itself" $ do
+    let block120 = blockHash "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
+        block121 = blockHash "11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2"
+    it "go on after the first look that follows a restart" $
+      afterLook (LookAgain Nothing) block120 `shouldBe` LookAgain (Just block120)
+    it "go on after a look that ends at another best block than the look before" $
+      afterLook (LookAgain (Just block120)) block121 `shouldBe` LookAgain (Just block121)
+    it "end when two looks in a row end at the same best block" $
+      afterLook (LookAgain (Just block120)) block120 `shouldBe` Heard
+    it "do not start with no restart: the follower waits for the notifications" $
+      afterLook Heard block120 `shouldBe` Heard
   describe "nodeAtStart, at a start and after a restart of the node" $ do
     it "follows a node of the network that prunes by hand, and prunes it" $
       atStart btcRegTest regtestGenesis "{\"chain\":\"regtest\",\"blocks\":5000,\"size_on_disk\":9000,\"pruned\":true,\"pruneheight\":2001,\"automatic_pruning\":false}"

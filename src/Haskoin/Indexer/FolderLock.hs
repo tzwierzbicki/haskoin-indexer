@@ -37,7 +37,12 @@
 -- @--temp@ folder that is not the folder of the index for the time of
 -- the first build, which is all that uses it. A start that finds a lock
 -- held is refused, and changes nothing. A node of the user's (@--node@)
--- gets no lock: the indexer writes nothing in its folder.
+-- gets no lock, as the indexer writes nothing in its folder; but a
+-- wallet index writes a claim in the folder of one that prunes on
+-- request ("Haskoin.Indexer.Wallet.Node.Claim"), and holds the lock of
+-- that file from the claim to its end: a copy of the index folder has
+-- the same id, which the claim cannot tell apart, and is refused while
+-- the index runs on the node.
 --
 -- __The lock of the system.__ A lock is @flock(LOCK_EX | LOCK_NB)@ on a
 -- file, made with mode 0600, and its folder too when missing. The system
@@ -68,7 +73,8 @@
 -- each folder has two lock files, and a start tries both, in this order:
 -- a file of the home folder, @~\/.haskoin-indexer\/locks\/DEV-INODE-NAME@,
 -- named after the folder ('homeLockName'), then the file @NAME@ in the
--- folder: @lock@, or @indexer-lock@ for the folder of a node. The start
+-- folder: @lock@, @indexer-lock@ for the folder of a node, or
+-- @indexer-wallet@ for a claimed node ('lockFileName'). The start
 -- is refused when either is held by another process. It goes on when it
 -- took one of them at least: the log says when it took only one. It is
 -- refused when it took neither, with both reasons. Both every time, and
@@ -127,6 +133,7 @@ module Haskoin.Indexer.FolderLock
     FileLock,
     LockFailure (..),
     lockFile,
+    lockExisting,
     releaseLock,
 
     -- * Pure parts
@@ -161,13 +168,18 @@ data Guarded
     NodeFolder
   | -- | a folder of the temporary files of the first build
     TemporaryFolder
+  | -- | the data folder of a node of the user's that a wallet index
+    -- claimed
+    ClaimedNode
   deriving (Eq, Show)
 
 -- | The name of the lock file in a folder of this kind: @lock@, or
--- @indexer-lock@ beside the file @indexer-node@ of the folder of a node.
+-- @indexer-lock@ beside the file @indexer-node@ of the folder of a node,
+-- or the file of the claim, @indexer-wallet@, in a claimed node's.
 lockFileName :: Guarded -> FilePath
 lockFileName = \case
   NodeFolder -> "indexer-lock"
+  ClaimedNode -> "indexer-wallet"
   _ -> "lock"
 
 -- | The locks that the process holds on a folder.
@@ -307,6 +319,7 @@ describeLockRefusal guarded folder = \case
     IndexFolder -> "Another indexer runs on this folder."
     NodeFolder -> "Another indexer runs the node in " <> folder <> ": two indexers cannot share one node. Give this one another folder for its node with --node-data, or stop the other."
     TemporaryFolder -> "Another indexer uses the folder " <> folder <> ", as its index or for the temporary files of its first build, and two first builds in one folder delete each other's files. Give this one another folder with --temp, or start it when the other build is done."
+    ClaimedNode -> "A copy of this wallet index runs on the node in " <> folder <> ": the copy has the same id, which " <> (folder </> lockFileName ClaimedNode) <> " names. The node deletes its blocks on request (prune=1), and two copies would each delete the blocks that they have read, which the other may not have read yet. Stop the other copy first, or give this one a node that keeps its blocks (no prune setting)."
   Unusable path why -> "The indexer cannot use " <> path <> ", which keeps a second indexer off the folder " <> folder <> ": " <> why <> "."
   Unlockable why home why' ->
     "The indexer cannot lock the folder " <> folder <> ": " <> why <> ". Nor can it lock " <> home <> " in its place: " <> why' <> ". It does not start without a lock, which keeps a second indexer of this machine off the folder."
@@ -339,8 +352,18 @@ data LockFailure
 -- the module. The file is made with mode 0600, and its folder when
 -- missing.
 lockFile :: FilePath -> IO (Either LockFailure FileLock)
-lockFile path =
-  try @IOException (createDirectoryIfMissing True (takeDirectory path) >> openFd path ReadWrite defaultFileFlags {creat = Just (unionFileModes ownerReadMode ownerWriteMode), cloexec = True}) >>= \case
+lockFile path = lockOpened path (createDirectoryIfMissing True (takeDirectory path) >> openFd path ReadWrite defaultFileFlags {creat = Just (unionFileModes ownerReadMode ownerWriteMode), cloexec = True})
+
+-- | 'lockFile' of a file that must be there, opened to read only: the
+-- file of a claim ("Haskoin.Indexer.Wallet.Node.Claim"), which an empty
+-- file made in its place would turn into a claim of no index.
+lockExisting :: FilePath -> IO (Either LockFailure FileLock)
+lockExisting path = lockOpened path (openFd path ReadOnly defaultFileFlags {cloexec = True})
+
+-- | The system lock on a file, given how to open it.
+lockOpened :: FilePath -> IO Fd -> IO (Either LockFailure FileLock)
+lockOpened path open =
+  try @IOException open >>= \case
     Left e -> pure (Left (Failed e.ioe_description))
     Right fd ->
       flockNow fd >>= \case

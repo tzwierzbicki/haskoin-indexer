@@ -19,12 +19,11 @@ import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
 import Haskoin.Indexer.Managed.Node (NodeEvent (..), NodeFile (..), Readiness (..), StartFailure, parseNodeFile, withManagedNode)
 import Haskoin.Indexer.Managed.Nodes
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), RpcFailure (..), call, rpcAddress)
-import Haskoin.Indexer.Programs (eventually, fakeNode, lifeOnly, runsNode, tellInto)
+import Haskoin.Indexer.Programs (eventually, fakeNode, lifeOnly, runsNode, tellInto, terminate)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (canonicalizePath, doesFileExist)
 import System.FilePath ((</>))
-import System.Posix.Signals (sigTERM, signalProcess)
 import Test.Hspec
 
 spec :: Spec
@@ -135,7 +134,7 @@ withTwo check = withFolderOf [] $ \scratch -> do
   check two `finally` mapM_ stopLeft [two.first, two.second]
   where
     stopLeft folder =
-      noted folder >>= mapM_ (\file -> runsNode folder file.pid >>= (`when` signalProcess sigTERM file.pid))
+      noted folder >>= mapM_ (\file -> runsNode folder file.pid >>= (`when` terminate file.pid))
 
 -- | Runs an action beside a node of the program in the place of
 -- @bitcoind@ on one of the two folders, named in the events, whose RPC is

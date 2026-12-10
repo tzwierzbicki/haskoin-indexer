@@ -67,7 +67,10 @@
 -- ('Haskoin.Indexer.Wallet.Follow.Course.restarted'), it runs steps 1
 -- and 2 again, in place: a node that a start refuses ends it with the
 -- sentence of the start; else it goes on with the kind of the node now,
--- and stays subscribed to the notifications.
+-- and stays subscribed to the notifications. It then looks at the node
+-- by itself every few seconds, until two looks in a row end at the same
+-- best block ('Haskoin.Indexer.Wallet.Follow.Course.afterLook'): the
+-- notifications may come from another node than the RPC that answered.
 --
 -- It ends when the caller's signal of a stop comes, with the node's
 -- network turned on again if the indexer turned it off, or with a
@@ -143,7 +146,7 @@ import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
 import Haskoin.Indexer.Wallet.Node.Calls (claimUsersNode, nodeFacts, othersClaim, turnOnIfOff)
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..))
-import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace, PruneRight, RightNeeded (..), othersFile, rightNeeded)
+import Haskoin.Indexer.Wallet.Node.Claim (ClaimHold, ClaimPlace, PruneRight, RightNeeded (..), othersFile, rightNeeded)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..))
 import Haskoin.Indexer.Wallet.Store (storeHeight)
 import Haskoin.Network.Data (Network)
@@ -164,6 +167,9 @@ data FollowSettings = FollowSettings
     retrySeconds :: !Int,
     -- | the seconds between two looks at a node that is behind: 1
     behindSeconds :: !Int,
+    -- | the seconds between two looks at a node after its restart, or
+    -- another node in its place, until two agree: 5
+    lookSeconds :: !Int,
     -- | Runs before each wake of the follower of the node: nothing. A
     -- test holds it, to hold the handling of the node's notifications
     -- back.
@@ -177,7 +183,7 @@ data FollowSettings = FollowSettings
 -- and the ceiling of a network.
 followSettings :: AddressKinds -> Word64 -> Word64 -> FollowSettings
 followSettings kinds budget top =
-  FollowSettings {connections = 4, kinds, budget, ceiling = top, retrySeconds = 60, behindSeconds = 1, beforeWake = pure (), point = \_ -> pure ()}
+  FollowSettings {connections = 4, kinds, budget, ceiling = top, retrySeconds = 60, behindSeconds = 1, lookSeconds = 5, beforeWake = pure (), point = \_ -> pure ()}
 
 -- | How the follower reaches its node.
 data NodeAccess = NodeAccess
@@ -192,7 +198,10 @@ data NodeAccess = NodeAccess
     -- | where a node of the user's is claimed for the index before the
     -- follower prunes it ("Haskoin.Indexer.Wallet.Node.Claim"); 'Nothing'
     -- for the node that the indexer runs
-    claimPlace :: !(Maybe ClaimPlace)
+    claimPlace :: !(Maybe ClaimPlace),
+    -- | the lock of the claim, which the running index holds once it
+    -- claimed the node
+    claimHold :: !ClaimHold
   }
 
 -- | How the follower ended.
@@ -307,7 +316,7 @@ checkNode settings access context asker = do
       where
         rightOf = \case
           Given right -> pure (Right right)
-          ToClaim place -> claimUsersNode network rpc place
+          ToClaim place -> claimUsersNode context.logLine network rpc access.claimHold place
 
 -- | The node after a restart, or another node in its place, checked as a
 -- start checks it ('checkNode'): a node that the start refuses ends the
@@ -398,8 +407,11 @@ syncFirst settings again env =
 -- pause. The block that a wake names is not used: the node's best block
 -- is read again, which a wake follows anyway. After a restart of the
 -- node, the node is checked again ('checkedAgain', given), and the index
--- brought to its best block at once. It ends with the sentence of a
--- failure that lasts.
+-- brought to its best block at once; then the loop looks at the node
+-- again every 'lookSeconds', with no wake, until two looks in a row end
+-- at the same best block ('Haskoin.Indexer.Wallet.Follow.Course.afterLook').
+-- The notifications wait meanwhile, and the wakes read them after. It
+-- ends with the sentence of a failure that lasts.
 --
 -- While the node is behind, a wake waits 'behindSeconds' first. The
 -- follower of the node may wake the loop at once, again and again, then:
@@ -411,10 +423,11 @@ syncFirst settings again env =
 -- best block, and sees soon that it is level.
 followLoop :: FollowSettings -> (Env -> IO (Either String Env)) -> IO () -> Env -> Bool -> Timing -> IO String
 followLoop settings again ending env retrying timing = do
-  woke <-
-    if retrying
-      then Right () <$ pause settings.retrySeconds
-      else settings.beforeWake >> (void <$> guarded timing.wake)
+  looking <- looksAgain env
+  woke <- case (retrying, looking) of
+    (True, _) -> Right () <$ pause settings.retrySeconds
+    (_, True) -> Right () <$ pause settings.lookSeconds
+    _ -> settings.beforeWake >> (void <$> guarded timing.wake)
   either (pure . Left . Retry) (const (guardedCatchUp env)) woke >>= afterCatchUp settings again ending env timing
 
 -- | What 'followLoop' does after a catch-up: looks for the end of a new

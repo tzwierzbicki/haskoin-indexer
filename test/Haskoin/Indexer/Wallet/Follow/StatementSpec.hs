@@ -2,8 +2,9 @@
 
 -- | The chain that the node's RPC names for a step of the follower of
 -- wallet mode: the heights that a step asks, the hashes that hold, the
--- fork, and what a disagreement of REST does. The hashes are those of
--- blocks 236 to 239 of @chain.json@ of @test\/data\/regtest@.
+-- fork, and what a disagreement of REST, or of the RPC with itself,
+-- does. The hashes are those of blocks 236 to 239 of @chain.json@ of
+-- @test\/data\/regtest@.
 module Haskoin.Indexer.Wallet.Follow.StatementSpec (spec) where
 
 import Data.IntMap.Strict qualified as IntMap
@@ -52,7 +53,7 @@ forkSpec = describe "the fork" $ do
     forkIn [(238, Nothing), (237, Just block239)] named `shouldBe` Nothing
 
 disagreementSpec :: Spec
-disagreementSpec = describe "a disagreement of REST" $ do
+disagreementSpec = describe "a disagreement of REST, or of the RPC with itself" $ do
   it "is read again at once the first time under a best block" $
     respond Nothing block238 `shouldBe` ReadAgain
   it "is read again at once under another best block than the time before: the node moved" $
@@ -65,3 +66,12 @@ disagreementSpec = describe "a disagreement of REST" $ do
   it "gives the sentence of the reader when REST's chain ends or turns below the best block" $
     describeDisagreement block238 238 (RestSays "The node has no block at height 237 yet.")
       `shouldBe` "Its REST: The node has no block at height 237 yet. Its RPC: the best block is 6295a55cc615e472ba40ee0d5cbaa122139414873c944e35b4f0059fc6f6c5ed at height 238."
+  it "names, for an RPC that contradicts itself, its best block and the other block that it names at the best height" $
+    describeDisagreement block238 238 (RpcNames 238 (Just block239))
+      `shouldBe` "It names block 6295a55cc615e472ba40ee0d5cbaa122139414873c944e35b4f0059fc6f6c5ed as its best block, at height 238, and block 11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2 at height 238."
+  it "says in its line that the RPC contradicts itself when it names no block below its best height" $
+    disagreementLine block238 238 (RpcNames 237 Nothing)
+      `shouldBe` "The node's RPC contradicts itself. It names block 6295a55cc615e472ba40ee0d5cbaa122139414873c944e35b4f0059fc6f6c5ed as its best block, at height 238, and no block at height 237."
+  it "says in its line that REST and the RPC disagree when REST departs" $
+    disagreementLine block238 238 (RestSays "The node has no block at height 237 yet.")
+      `shouldBe` "The node's REST and its RPC disagree. Its REST: The node has no block at height 237 yet. Its RPC: the best block is 6295a55cc615e472ba40ee0d5cbaa122139414873c944e35b4f0059fc6f6c5ed at height 238."

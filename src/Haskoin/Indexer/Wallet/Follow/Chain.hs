@@ -24,7 +24,9 @@
 --
 -- * stops, when the node restarted since the last look
 --   ('Haskoin.Indexer.Wallet.Follow.Course.restarted'): the follower then
---   checks it again as a start does ('Restarted');
+--   checks it again as a start does ('Restarted'), and looks again by
+--   itself until two looks in a row end at the same best block
+--   ('looksAgain');
 -- * nothing, when the index ends at the node's best block;
 -- * waits, when the node is behind ("Haskoin.Indexer.Wallet.Follow.Course"),
 --   and prunes it at each new best block past the budget, to the block
@@ -45,9 +47,9 @@
 -- ("Haskoin.Indexer.Wallet.Follow.Statement"): the fork is found on the
 -- RPC's hashes, each block that REST gives must have the RPC's hash for
 -- its height before it is connected, and no block above the best one is
--- read. A REST that departs from it is read again at once; the same
--- departure under the same best block is a stage ('NodeDisagrees'), and
--- the index stays where it is.
+-- read. A REST that departs from it, or an RPC that contradicts it, is
+-- read again at once; the same under the same best block is a stage
+-- ('NodeDisagrees'), and the index stays where it is.
 --
 -- Each block read is a step of "Haskoin.Indexer.Wallet.Follow.Steps",
 -- given to the readers before the next; the folds that it makes due
@@ -92,6 +94,7 @@ module Haskoin.Indexer.Wallet.Follow.Chain
     relinked,
     Halt (..),
     catchUp,
+    looksAgain,
     nodeUptime,
 
     -- * Re-reads
@@ -109,6 +112,7 @@ import Data.ByteString qualified as BS
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
+import Data.Set qualified as Set
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Data.Aeson (Value (..), toJSON)
@@ -117,9 +121,9 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.Rest.Client (Connection)
-import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call, callMany, describeRpcFailure, rpcAddress)
+import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call, callMany, describeRpcFailure, mempoolIds, rpcAddress)
 import Haskoin.Indexer.Wallet.Follow.Course
-import Haskoin.Indexer.Wallet.Follow.Statement (Disagreement (..), Response (..), describeDisagreement, forkIn, forkWindow, namedOf, namedWindow, respond)
+import Haskoin.Indexer.Wallet.Follow.Statement (Disagreement (..), Response (..), disagreementLine, forkIn, forkWindow, namedOf, namedWindow, respond)
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index (BlockSource, newestHash, newestHeight, setPrunedBelow, walletStore)
 import Haskoin.Indexer.Wallet.Mode.File (Reads (..))
@@ -184,22 +188,29 @@ data NodeLink = NodeLink
     uptime :: !Uptime,
     -- | the best block of the last step whose REST departed from the
     -- chain of the RPC, until a step ends at the node's best block
-    disagreedAt :: !(Maybe BlockHash)
+    disagreedAt :: !(Maybe BlockHash),
+    -- | whether the follower looks at the node again by itself, after a
+    -- restart of the node ('Haskoin.Indexer.Wallet.Follow.Course.afterLook')
+    looks :: !Looks,
+    -- | when the ids of the node's mempool were last listed while it was
+    -- behind, in seconds of the monotonic clock
+    listedAt :: !Double
   }
 
 -- | What the follower knows of the node's network at a start: as the
 -- indexer set it, on since the node's height when it turned it on
 -- again; with the node's uptime at the start.
 newNodeLink :: Link -> Uptime -> NodeLink
-newNodeLink network uptime = NodeLink {network, sizes = IntMap.empty, seeded = False, checked = 0, behindAt = Nothing, uptime, disagreedAt = Nothing}
+newNodeLink network uptime = NodeLink {network, sizes = IntMap.empty, seeded = False, checked = 0, behindAt = Nothing, uptime, disagreedAt = Nothing, looks = Heard, listedAt = 0}
 
 -- | What the follower knows of the node after a restart: the network as
 -- the indexer set it again, and the uptime of the new look. The bytes of
 -- the blocks that the index read, the last look at the ceiling and the
 -- last prune stay: the restart changed none of them. A disagreement of
--- the node before is forgotten: the node may answer otherwise now.
+-- the node before is forgotten: the node may answer otherwise now. The
+-- follower looks at the node again by itself, until two looks agree.
 relinked :: Link -> Uptime -> NodeLink -> NodeLink
-relinked network uptime nodeLink = NodeLink {network, sizes = nodeLink.sizes, seeded = nodeLink.seeded, checked = nodeLink.checked, behindAt = nodeLink.behindAt, uptime, disagreedAt = Nothing}
+relinked network uptime nodeLink = NodeLink {network, sizes = nodeLink.sizes, seeded = nodeLink.seeded, checked = nodeLink.checked, behindAt = nodeLink.behindAt, uptime, disagreedAt = Nothing, looks = LookAgain Nothing, listedAt = nodeLink.listedAt}
 
 -- | Why the blocks of the follower stopped, with the sentence.
 data Halt
@@ -291,16 +302,24 @@ settled env facts = do
   setStage env stage (Just (indexHeight facts.blocks.height))
 
 -- | The index ends at the node's best block: the stage of a node that is
--- not behind, and no disagreement stands.
+-- not behind, no disagreement stands, and the look counts ('looked').
 agreed :: Env -> ChainFacts -> IO ()
 agreed env facts = do
   modifyIORef' env.link (\nodeLink -> nodeLink {disagreedAt = Nothing})
+  looked env facts
   stage <- readIORef env.stageOf
   setStage env stage (Just (indexHeight facts.blocks.height))
 
--- | A step whose REST departed from the chain that the RPC names: read
--- again at once, or, when the same best block departed the time before,
--- said in the stage, and the index stays where it is
+-- | A look that ended where the follower stays, at the index's newest
+-- block or behind it: it counts towards the two looks in a row that end
+-- the looks after a restart of the node
+-- ('Haskoin.Indexer.Wallet.Follow.Course.afterLook').
+looked :: Env -> ChainFacts -> IO ()
+looked env facts = modifyIORef' env.link (\nodeLink -> nodeLink {looks = afterLook nodeLink.looks facts.best})
+
+-- | A step that left the chain that the RPC names, by REST or by the RPC
+-- itself: read again at once, or, when the same best block departed the
+-- time before, said in the stage, and the index stays where it is
 -- ("Haskoin.Indexer.Wallet.Follow.Statement").
 departed :: Env -> ChainFacts -> Disagreement -> IO (Either Halt ())
 departed env facts disagreement = do
@@ -308,7 +327,13 @@ departed env facts disagreement = do
   let height = indexHeight facts.blocks.height
   case respond before.disagreedAt facts.best of
     ReadAgain -> modifyIORef' env.link (\nodeLink -> nodeLink {disagreedAt = Just facts.best}) >> catchUp env
-    Persists -> Right () <$ setStage env (NodeDisagrees (describeDisagreement facts.best height disagreement)) (Just height)
+    Persists -> Right () <$ setStage env (NodeDisagrees (disagreementLine facts.best height disagreement)) (Just height)
+
+-- | Whether the follower looks at the node again by itself, with no
+-- notification: after a restart of the node, until two looks agree
+-- ('Haskoin.Indexer.Wallet.Follow.Course.afterLook').
+looksAgain :: Env -> IO Bool
+looksAgain env = (\nodeLink -> nodeLink.looks /= Heard) <$> readIORef env.link
 
 -- | Sets the stage and the node's height of the follower, and gives
 -- them when they change.
@@ -318,7 +343,9 @@ setStage env stage height = do
   when (follower.stage /= stage || follower.nodeHeight /= height) $
     give env.context follower {stage, nodeHeight = height}
 
--- | The node is behind: the stage says so, and on a node that the
+-- | The node is behind: the stage says so, the look counts ('looked'),
+-- the ids of the node's mempool are listed for the answers
+-- ('listHeld'), and on a node that the
 -- indexer prunes, at each new best block past the budget, the node is
 -- pruned to the block below the bottom of the journal. The bottom of the
 -- journal is the lowest height that the node held at the last prune,
@@ -330,6 +357,8 @@ behind env facts = do
   let store = walletStore follower.wallet
       height = indexHeight facts.blocks.height
   setStage env (behindStage height follower.wallet) (Just height)
+  looked env facts
+  listHeld env
   now <- readIORef env.link
   case journalBottom (journalHeights store) of
     Just bottom | env.nodeKind == PrunesByHand, now.behindAt /= Just height -> do
@@ -337,13 +366,36 @@ behind env facts = do
       pruned <$> pruneDue env.indexNetwork env.pruneRight env.rpc env.budget Nothing (Behind (nodeHeightOf bottom))
     _ -> pure (Right ())
 
--- | The node was behind, and is no longer: the mempool swept, then the
--- stage of a node that is not behind.
+-- | While the node is behind, the ids of its mempool, listed again at
+-- most every 5 seconds, and given: the answers leave them out, never
+-- refuse them ('Haskoin.Indexer.Wallet.Follow.Steps.heldIds'). The
+-- layer holds those that the follower of the node made, but not one
+-- that came while the node was behind (the follower of the node may wake
+-- the loop for each block first, or compare the mempool only at the
+-- index's best block), nor one that came before a start while the node
+-- is behind (the notifications start once the index has the node's
+-- chain). A list that failed is asked again at the next look.
+listHeld :: Env -> IO ()
+listHeld env = do
+  now <- getMonotonicTime
+  before <- readIORef env.link
+  when (now - before.listedAt >= 5) $
+    mempoolIds env.rpc >>= \case
+      Left _ -> pure ()
+      Right txids -> do
+        modifyIORef' env.link (\nodeLink -> nodeLink {listedAt = now})
+        follower <- currentState env.context
+        let held = Set.fromList txids
+        when (held /= follower.heldIds) $ give env.context follower {heldIds = held}
+
+-- | The node was behind, and is no longer: the mempool swept, the ids
+-- that it listed while behind dropped, then the stage of a node that is
+-- not behind.
 caughtUp :: Env -> ChainFacts -> Follower -> IO (Either Halt ())
 caughtUp env facts follower =
   sweepStep env.context follower >>= \case
     Left why -> pure (Left (Retry why))
-    Right _ -> Right () <$ settled env facts
+    Right swept -> Right () <$ (give env.context swept {heldIds = Set.empty} >> settled env facts)
 
 -- | The heights of the entries of the journal of a store.
 journalHeights :: Store -> [Int]
@@ -364,17 +416,13 @@ pruned = \case
 data Stepped
   = -- | as it should: the next step reads the node's best block again
     Stepped
-  | -- | REST departed from the chain that the RPC names
+  | -- | the node departed from the chain that its RPC named for the
+    -- step: by REST, or by the RPC itself, which may also have moved
     Disagreed !Disagreement
 
 -- | Why a step leaves the chain that the RPC named for it, thrown from
 -- within the reading.
-data OffChain
-  = -- | the RPC no longer names the best block of the step at its height:
-    -- the node moved, and the next step reads its best block again
-    Moved
-  | -- | REST departed from the chain of the RPC
-    Departs !Disagreement
+newtype OffChain = OffChain Disagreement
   deriving (Show)
 
 instance Exception OffChain
@@ -383,13 +431,9 @@ instance Exception OffChain
 -- blocks above the fork, and reads the node's from there, up to the best
 -- block that the RPC names. Throws a halt.
 follow :: Env -> ChainFacts -> IO Stepped
-follow env facts =
-  try (followChain env facts) >>= \case
-    Left Moved -> pure Stepped
-    Left (Departs disagreement) -> pure (Disagreed disagreement)
-    Right stepped -> pure stepped
+follow env facts = either (\(OffChain disagreement) -> Disagreed disagreement) id <$> try (followChain env facts)
 
--- | 'follow', which throws 'OffChain' when the step leaves the chain of
+-- | 'follow', which throws t'OffChain' when the step leaves the chain of
 -- the RPC.
 followChain :: Env -> ChainFacts -> IO Stepped
 followChain env facts = do
@@ -432,22 +476,23 @@ forkHeight env facts = do
   go (min (indexHeight facts.blocks.height) (newestHeight follower.wallet))
 
 -- | The hashes that the node's RPC names at heights, in one request that
--- also asks the best height of the step. Throws 'Moved' when the RPC no
--- longer names the best block there, or no block at a height (its chain
--- is shorter now), and a halt that may mend when the request fails.
+-- also asks the best height of the step. Throws t'OffChain' when the RPC
+-- no longer names the best block there, or no block at a height (its
+-- chain is shorter now): a node that moved, or that contradicts itself;
+-- and a halt that may mend when the request fails.
 namedHashes :: Env -> ChainFacts -> [Int] -> IO (IntMap BlockHash)
 namedHashes env facts heights = do
   let top = indexHeight facts.blocks.height
       asked = heights <> [top]
   answers <- callMany env.rpc [("getblockhash", [toJSON height]) | height <- asked]
-  hashes <- either (throwIO . Retry . describe) (traverse hashOf) answers
-  maybe (throwIO Moved) pure (namedOf facts.best top (zip asked hashes))
+  named <- either (throwIO . Retry . describe) (traverse hashAt . zip asked) answers
+  maybe (throwIO (OffChain (RpcNames top (lookup top named)))) pure (namedOf facts.best top named)
   where
     describe = describeRpcFailure (rpcAddress env.rpc)
-    hashOf = \case
-      Right (String text) | Just hash <- hexToBlockHash text -> pure hash
+    hashAt (height, answer) = case answer of
+      Right (String text) | Just hash <- hexToBlockHash text -> pure (height, hash)
       -- The node refuses a height above its chain
-      Left (NodeError _ _) -> throwIO Moved
+      Left (NodeError _ _) -> throwIO (OffChain (RpcNames height Nothing))
       Left failure -> throwIO (Retry (describe failure))
       Right _ -> throwIO (Retry "The answer to getblockhash is not the hash of a block.")
 
@@ -460,7 +505,8 @@ namedHash env facts named height =
     Nothing -> do
       window <- namedHashes env facts (namedWindow 500 (indexHeight facts.blocks.height) height)
       writeIORef named window
-      maybe (throwIO Moved) pure (IntMap.lookup height window)
+      -- Never above the best height, which the reading takes as its top
+      maybe (throwIO (OffChain (RpcNames height Nothing))) pure (IntMap.lookup height window)
 
 -- | Undoes the index's blocks above a height, newest first, each given
 -- to the readers before the next.
@@ -472,13 +518,13 @@ undoTo env fork = do
 
 -- | A block read: its step, the folds that it made due, the prune after
 -- them, and a look at the ceiling at most once a second. A block that the
--- RPC does not name at its height is not connected ('Departs'). A block 0
+-- RPC does not name at its height is not connected ('OtherBlock'). A block 0
 -- that is not the first block of the network is refused, whatever the
 -- node said of its chain before. Throws a halt.
 deliver :: Env -> ChainFacts -> IORef (IntMap BlockHash) -> BlockHeight -> CheckedBlock -> IO ()
 deliver env facts named height block = do
   stated <- namedHash env facts named (indexHeight height)
-  when (block.hash /= stated) $ throwIO (Departs (OtherBlock (indexHeight height) block.hash stated))
+  when (block.hash /= stated) $ throwIO (OffChain (OtherBlock (indexHeight height) block.hash stated))
   when (height == 0) $ mapM_ (throwIO . Lasting) (firstBlockRefusal env.indexNetwork block.hash)
   follower <- currentState env.context
   connected <- connectStep env.context follower block >>= either (throwIO . Retry) pure

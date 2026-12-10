@@ -354,7 +354,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   its kind: wallet mode never prunes it or turns its network off or on.
   A node given with `--node` that prunes on request (`prune=1`) serves one
   wallet index: the index notes its id in the node's folder before it
-  prunes the node, and another index is refused there.
+  prunes the node, and another index is refused there, as is a copy of
+  the index while the index runs on it.
 - A new first sync of a wallet index in its folder, with
   `--new-sync-in-place`: after a question, the index reads the whole
   chain again, which the node that the indexer runs downloads again

@@ -41,9 +41,9 @@ follower of wallet mode".
   a rule of it in a pure function of `Course`, and check it on a wallet
   of `FollowerRun` (`behindStage` in `CourseSpec`: after blocks 0 to 5,
   blocks 0 to 2 are folded and 3 to 5 in the tip layer).
-- A node behind in a spec: give the stage `NodeBehind` and a mempool
-  with a transaction of a folded block (`Follow/WebSpec.hs`, `behindRun`):
-  the follower of the node keeps out one of the tip layer
+- A node behind in a spec: give the stage `NodeBehind`, a mempool with a
+  transaction of a folded block, and `heldIds` (`Follow/WebSpec.hs`,
+  `behindRun`): the follower of the node keeps out one of the tip layer
   (`Keeper.tipHoldsTx`), which `takeEntries` alone does not.
 
 ## Trials against a node
@@ -61,10 +61,10 @@ follower of wallet mode".
   block with the node's mempool" holds before that step.
 - A program that reads `getRTSStats` needs `+RTS -T`, or it dies at the
   first read, after a first sync that may have taken half an hour.
-- While the node is behind, Bitcoin Core's whole list replaces the layer
-  with the node's mempool; Bitcoin Cash Node's comparison applies only at
-  the index's best block, so the layer keeps what it held and the log
-  never says "The indexer has the node's mempool" until the node is level.
+- While the node is behind, Bitcoin Core's mempool message waits behind
+  its block messages (1 s each), Bitcoin Cash Node is compared only at
+  the index's best block, and a start reads no mempool: the layer misses
+  new transactions, which `Chain.listHeld` lists (`Steps.heldIds`).
 - A loop of wakes shows only in the node's `debug.log`: count the
   `method=` lines over a quiet window (the trial's `rpcCalls`). Wallet
   mode reads blocks through REST, which only `-debug=http` logs: count

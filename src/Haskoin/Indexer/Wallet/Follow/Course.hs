@@ -131,6 +131,8 @@ module Haskoin.Indexer.Wallet.Follow.Course
     uptimeOf,
     restarted,
     restartLine,
+    Looks (..),
+    afterLook,
     nodeAtStart,
     blocksGoneAt,
 
@@ -221,10 +223,11 @@ data Stage
     -- node to download them again, started with @-reindex@ by the user,
     -- and prunes nothing.
     BlocksGone !Int
-  | -- | The node's REST and its RPC name different chains under the same
-    -- best block, twice in a row: the sentence
-    -- ("Haskoin.Indexer.Wallet.Follow.Statement"). The index stays where
-    -- it is, answers as it stands, and asks again after a pause.
+  | -- | The node's REST and its RPC name different chains, or its RPC
+    -- contradicts itself, under the same best block, twice in a row: the
+    -- sentence ("Haskoin.Indexer.Wallet.Follow.Statement.disagreementLine").
+    -- The index stays where it is, answers as it stands, and asks again
+    -- after a pause.
     NodeDisagrees !String
   | -- | The follower ended for good, for this reason: the answers stay
     -- those of its last state.
@@ -246,7 +249,7 @@ describeStage = \case
   Following -> "The wallet index follows the node."
   NodeBehind node folded -> "The node is behind the index (its height " <> show node <> ", the index's " <> show folded <> "). The index waits for it."
   BlocksGone lowest -> "The node has deleted its blocks below height " <> show lowest <> ", and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it."
-  NodeDisagrees why -> "The node's REST and its RPC disagree. " <> why <> " The index stays where it is, and asks the node again after a pause."
+  NodeDisagrees why -> why <> " The index stays where it is, and asks the node again after a pause."
   Ended why -> "The wallet index stopped. " <> why
 
 -- | The line of the program that says how far the wallet index has read
@@ -328,6 +331,33 @@ restarted before now = moved >= 1 + took before || moved <= -(1 + took now)
 -- A proposal.
 restartLine :: String
 restartLine = "The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start."
+
+-- | Whether the follower looks at the node by itself, with no
+-- notification. After a restart of the node, or another node in its
+-- place, the notifications may come from another node than the RPC
+-- that answers: a proxy or a balancer in front of two nodes, or a port
+-- that another node took during a restart. A look then left the index on
+-- the chain of the node that answered, until the next notification: on
+-- mainnet, up to a block interval. So the follower looks again after a
+-- pause, until two looks in a row end at the same best block, and then
+-- waits for the notifications again: a quiet node costs nothing more
+-- once it answers the same twice.
+data Looks
+  = -- | the follower waits for the notifications
+    Heard
+  | -- | it looks again after a pause: the best block where the last look
+    -- ended, none before the first look
+    LookAgain !(Maybe BlockHash)
+  deriving (Eq, Show)
+
+-- | The looks after a look that ended at the node's best block, given
+-- that block: two looks in a row that end at the same block end the
+-- looks.
+afterLook :: Looks -> BlockHash -> Looks
+afterLook looks best = case looks of
+  LookAgain (Just before) | before == best -> Heard
+  LookAgain _ -> LookAgain (Just best)
+  Heard -> Heard
 
 -- | What the follower does with the node at its start, and again after
 -- a restart of the node, given the network of the index, how the node is

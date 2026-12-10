@@ -125,12 +125,18 @@ data Follower = Follower
     tipTxids :: !TipTxids,
     -- | the height of the node's best block, when it was last read
     nodeHeight :: !(Maybe Int),
-    stage :: !Stage
+    stage :: !Stage,
+    -- | The ids of the node's mempool, as the node last listed them while
+    -- it was behind the index; empty otherwise. The answers leave them
+    -- out, never refuse them, as the ids of the layer then
+    -- ("Haskoin.Indexer.Wallet.Follow.Web"): a transaction that comes
+    -- while the node is behind may never reach the layer.
+    heldIds :: !(Set TxHash)
   }
 
 -- | The follower of a wallet just opened, with an empty mempool.
 newFollower :: Network -> Wallet -> Follower
-newFollower network wallet = Follower {wallet, pool = emptyPool network, tipTxids = emptyTipTxids, nodeHeight = Nothing, stage = Syncing}
+newFollower network wallet = Follower {wallet, pool = emptyPool network, tipTxids = emptyTipTxids, nodeHeight = Nothing, stage = Syncing, heldIds = Set.empty}
 
 -- | Whether the chain of a follower holds the block of a hash, as far as
 -- it knows without a read: a block of the tip layer, or the last folded

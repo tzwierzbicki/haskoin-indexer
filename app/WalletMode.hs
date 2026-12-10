@@ -138,7 +138,7 @@ import Haskoin.Indexer.Wallet.Mode.Question
 import Haskoin.Indexer.Wallet.Mode.Question qualified as Question
 import Haskoin.Indexer.Wallet.Mode.Start (Refusal (..), describeRefusal, walletHost)
 import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, claimRefusalNow, networkRefusal, nodeBlocks, nodeFacts, othersClaim)
-import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace (..))
+import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace (..), newClaimHold)
 import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks (..), NodeKind (..), Pruning (..), Validation (..), describeKindRefusal, kindOf)
 import Haskoin.Indexer.Wallet.Rest.Range qualified as Range
 import Haskoin.Indexer.Wallet.Web.Published (Serving (..))
@@ -150,7 +150,7 @@ import Haskoin.Indexer.Web.Health (HealthLimits (..), beforeFollowing)
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Network.Data (Network (..))
 import Lines (Log, ask, failWith, logLine, say, warn)
-import NodeStart (Preparation (..), prepareNode, startVersion, tellNode)
+import NodeStart (Preparation (..), indexerHome, prepareNode, startVersion, tellNode)
 import Paths_haskoin_indexer qualified as Paths
 import Serve (Listen (..), Work (..), serveBeside)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory, removeDirectoryRecursive)
@@ -178,7 +178,7 @@ runWalletMode options logs home index choice start onSignal = do
   setFileMode index 0o700
   accounts <- accountsOf options index start
   case choice of
-    TheirNode folder -> theirNode options logs index start accounts folder onSignal
+    TheirNode folder -> theirNode options logs home index start accounts folder onSignal
     OwnNode -> ownNode options logs home index start accounts onSignal
 
 -- | The accounts of a start: those that the index follows, and those of
@@ -227,8 +227,8 @@ readGiven network path = do
 
 -- | Wallet mode beside a node that the user runs: see the head of the
 -- module.
-theirNode :: Options -> Log -> FilePath -> WalletStart -> Accounts -> FilePath -> (IO () -> IO ()) -> IO ()
-theirNode options logs index start accounts folder onSignal = do
+theirNode :: Options -> Log -> FilePath -> FilePath -> WalletStart -> Accounts -> FilePath -> (IO () -> IO ()) -> IO ()
+theirNode options logs home index start accounts folder onSignal = do
   let network = options.network
   address <- either failWith pure (rpcAddressOf options)
   rpc <- newRpc address (cookiePath network folder)
@@ -261,7 +261,7 @@ theirNode options logs index start accounts folder onSignal = do
       | otherwise -> pure ()
   (mode, followed) <- settle options logs index start accounts identity (factsWith True)
   writer <- newModeWriter index mode
-  follow options logs index writer followed Linking {rpc, address, described, version, runBy = RunByUser, claimPlace = Just place} onSignal
+  follow options logs index writer followed Linking {rpc, address, described, version, runBy = RunByUser, claimPlace = Just place, locks = indexerHome home </> "locks"} onSignal
 
 -- | The refusal of a node of the user's that deletes its blocks on
 -- request, before a question of a later start: the follower claims such
@@ -332,7 +332,7 @@ ownNode options logs home index start accounts onSignal = do
     let address = Rpc.rpcAddress linked.rpc
         described = describeRpcAddress address
     version <- checkedVersion network address linked.rpc
-    follow options logs index writer followed Linking {rpc = linked.rpc, address, described, version, runBy = RunByIndexer, claimPlace = Nothing} onSignal
+    follow options logs index writer followed Linking {rpc = linked.rpc, address, described, version, runBy = RunByIndexer, claimPlace = Nothing, locks = indexerHome home </> "locks"} onSignal
   either (failWith . describeStartFailure) pure ran
 
 -- | The question of a start with the node that the indexer runs, given
@@ -489,7 +489,10 @@ data Linking = Linking
     runBy :: !RunBy,
     -- | where the follower claims a node of the user's before it prunes
     -- it ("Haskoin.Indexer.Wallet.Node.Claim")
-    claimPlace :: !(Maybe ClaimPlace)
+    claimPlace :: !(Maybe ClaimPlace),
+    -- | the folder of the locks in the home folder, where the running
+    -- index also locks its claim ("Haskoin.Indexer.FolderLock")
+    locks :: !FilePath
   }
 
 -- | Opens the wallet index of the mode file, follows the node and serves
@@ -520,7 +523,8 @@ follow options logs index writer accounts linking onSignal = do
             readBlock = Range.readBlock routes kinds
           }
   source <- followerSource serving readers
-  let access = NodeAccess {node, restHost = host, restPort = port, modeWriter = writer, claimPlace = linking.claimPlace}
+  claimHold <- newClaimHold linking.locks
+  let access = NodeAccess {node, restHost = host, restPort = port, modeWriter = writer, claimPlace = linking.claimPlace, claimHold}
       app = compressed (application (logLine logs) defaultLimits gate source)
       ready = do
         say ("Serving the wallet index on " <> walletHost <> ":" <> show options.port <> " with " <> show cores <> " cores.")

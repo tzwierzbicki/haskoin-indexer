@@ -11,10 +11,10 @@ tried are in `architecture.md`, "The node that the indexer runs".
   fake-node.sh` in the place of `bitcoind`: `withNode` of
   `Managed/NodeSpec`. One case needs a `bitcoind` on the `PATH`, and is
   pending without one. Two nodes at once: `withTwo` of `Managed/NodesSpec`.
-- A spec that runs the program itself: `withProgram`, `startIndexer` and
-  `stopNodeIn` of `test/Haskoin/Indexer/Programs.hs`. With `--bitcoind` of
-  `fake-node.sh` it waits for an RPC that never answers, its locks held,
-  until SIGTERM: `withRunning` of `FolderLockSpec`.
+- A spec that runs the program itself: `withProgram`, `startIndexer`,
+  `stopNodeIn` and `terminate` of `Programs` (a dead child may be reaped
+  already, and `signalProcess` then throws). With `fake-node.sh` as
+  `--bitcoind`, locks held until SIGTERM: `withRunning` of `FolderLockSpec`.
 - Its outputs in pipes, the standard error broken or full: `withPiped`
   and `Errors`, whose read ends are close-on-exec. With `createPipe` of
   `System.Process` the program holds a copy of the read end, and the pipe

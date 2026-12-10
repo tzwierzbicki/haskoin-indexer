@@ -243,7 +243,7 @@ questionSpec =
       -- Blocks 15 to 17 pay w0 50 coins each; the tip layer then holds 12
       -- to 17, and 12 to 14 fold: the store commits new files
       let paying = madeChain (addressKinds btcRegTest) Map.empty (fromMaybe genesisPrev (newestHash made.wallet)) 15 0 [[coinbase h "w0"] | h <- [15 .. 17]]
-          moment wallet = Published {wallet, mempool = emptyMempool btcRegTest, heldBack = emptyMempool btcRegTest, firstSync = Nothing, warnings = []}
+          moment wallet = Published {wallet, mempool = emptyMempool btcRegTest, heldBack = const False, firstSync = Nothing, warnings = []}
           confirmedOf answers = fmap (map (\balance -> balance.confirmed)) <$> answers.balances [addressOfName btcRegTest "w0"]
       readers <- newReaders (\published -> published.wallet) (moment made.wallet)
       newer <- stepsOf quietHooks (sourceOf made.blocks) made.wallet [Connect one.checked | one <- paying]
@@ -333,7 +333,7 @@ coinbase height name = coinbaseOf height 0 name 5000000000
 -- mempool and a first sync; and the lines of their log.
 servedLogged :: NodeAnswers -> Map.Map BlockHash CheckedBlock -> Small -> Mempool -> Maybe FirstSync -> IO (Application, IO [String])
 servedLogged node blocks made mempool firstSync =
-  serveSource defaultLimits =<< fixedWalletSource (servingOf node blocks) Published {wallet = made.wallet, mempool, heldBack = emptyMempool btcRegTest, firstSync, warnings = []}
+  serveSource defaultLimits =<< fixedWalletSource (servingOf node blocks) Published {wallet = made.wallet, mempool, heldBack = const False, firstSync, warnings = []}
 
 -- | What the program gives the answers of a case: a node, and the blocks
 -- that it holds.
@@ -394,7 +394,7 @@ withRegtest action = withRegtestIndex $ \regtest -> withFolderOf [] $ \folder ->
               node = noNode defaultHealthLimits bitcoinRegtest.network "0.1.0",
               readBlock = \hash -> pure (Right (checkedOf rest hash))
             }
-    (app, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool = emptyMempool bitcoinRegtest.network, heldBack = emptyMempool bitcoinRegtest.network, firstSync = Nothing, warnings = []}
+    (app, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet, mempool = emptyMempool bitcoinRegtest.network, heldBack = const False, firstSync = Nothing, warnings = []}
     action (regtest, app)
 
 -- | An answer of 200 in JSON.

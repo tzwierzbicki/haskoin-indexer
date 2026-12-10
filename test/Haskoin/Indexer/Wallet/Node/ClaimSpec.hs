@@ -4,7 +4,8 @@
 -- | The claim of a node of the user's that wallet mode prunes: one node
 -- that prunes on request serves one wallet index. The rule, the file of
 -- the claim in the node's data folder, the check that the folder is the
--- node's, and the claim in a scratch folder, also by two indexes at once.
+-- node's, the claim in a scratch folder, also by two indexes at once,
+-- and the lock that a running index holds on it.
 module Haskoin.Indexer.Wallet.Node.ClaimSpec (spec) where
 
 import Control.Concurrent.Async (concurrently)
@@ -32,6 +33,7 @@ spec = describe "the claim of a node of the user's" $ do
   refusalSpec
   folderSpec
   claimSpec
+  holdSpec
   pruneSpec
 
 -- | The id of this index, and of another.
@@ -54,6 +56,12 @@ otherIndexSentence folder =
 cannotOpenSentence :: FilePath -> String
 cannotOpenSentence folder =
   "The indexer cannot open " <> folder <> "/indexer-wallet (Permission denied), the file that names the wallet index that the node in " <> folder <> " serves. Make it readable to the indexer, or, if no other wallet index follows this node, delete it to free the node."
+
+-- | The sentence that refuses a copy of this index on the node in a
+-- folder, while this index runs there.
+copySentence :: FilePath -> String
+copySentence folder =
+  "A copy of this wallet index runs on the node in " <> folder <> ": the copy has the same id, which " <> folder <> "/indexer-wallet names. The node deletes its blocks on request (prune=1), and two copies would each delete the blocks that they have read, which the other may not have read yet. Stop the other copy first, or give this one a node that keeps its blocks (no prune setting)."
 
 -- | The end of the sentences of a node that cannot be claimed.
 unclaimedEnd :: String
@@ -191,6 +199,37 @@ claimSpec = describe "a claim" $ do
       writeFile (folder </> "indexer-wallet") "index 0a1b2c3d4e5f60718293a4b5c6d7e8f9\n"
       taken <- peekClaim (placeIn folder)
       (free, untouched, taken) `shouldBe` (Nothing, [], Just (otherIndexSentence folder))
+
+holdSpec :: Spec
+holdSpec = describe "the lock of a running index on its claim" $ do
+  -- Two homes: the lock of the node's folder refuses, as for two users
+  it "refuses a copy of the index, which has the same id, while the index holds its claim" $
+    withFolderOf [] $ \scratch -> do
+      let folder = scratch </> "node"
+      createDirectory folder
+      Right claim <- claimNode (placeIn folder)
+      running <- newClaimHold (scratch </> "home" </> "locks")
+      copy <- newClaimHold (scratch </> "home-of-the-copy" </> "locks")
+      first <- holdClaim (\_ -> pure ()) running claim
+      second <- holdClaim (\_ -> pure ()) copy claim
+      (first, second) `shouldBe` (Nothing, Just (copySentence folder))
+  it "takes its own claim again after a restart of the node, with no refusal" $
+    withFolderOf [] $ \scratch -> do
+      let folder = scratch </> "node"
+      createDirectory folder
+      Right claim <- claimNode (placeIn folder)
+      running <- newClaimHold (scratch </> "home" </> "locks")
+      first <- holdClaim (\_ -> pure ()) running claim
+      again <- holdClaim (\_ -> pure ()) running claim
+      (first, again) `shouldBe` (Nothing, Nothing)
+  it "leaves the file of the claim as it was" $
+    withFolderOf [] $ \scratch -> do
+      let folder = scratch </> "node"
+      createDirectory folder
+      Right claim <- claimNode (placeIn folder)
+      running <- newClaimHold (scratch </> "home" </> "locks")
+      _ <- holdClaim (\_ -> pure ()) running claim
+      readFile' (folder </> "indexer-wallet") `shouldReturn` "index 5f0c2b7e9a14d3c68e21f0a4b7d95c3e\n"
 
 pruneSpec :: Spec
 pruneSpec = describe "a prune" $ do

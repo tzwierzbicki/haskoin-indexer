@@ -50,7 +50,12 @@
 --   ('Haskoin.Indexer.Wallet.Web.Published.heldBack'): haskoin-wallet
 --   asks for the parents of its pending transactions at each sync, and a
 --   refusal, which says that the id is unknown, fails the sync. A list
---   that starts at such an id starts at its newest entry.
+--   that starts at such an id starts at its newest entry. The ids of the
+--   node's mempool are those of the layer, and those that the node
+--   listed while it was behind
+--   ('Haskoin.Indexer.Wallet.Follow.Steps.heldIds'): a transaction that
+--   comes while the node is behind may never reach the layer, nor one
+--   that came before a start while the node is behind.
 -- * __A first sync__ while the stage is
 --   'Haskoin.Indexer.Wallet.Follow.Course.Syncing': the newest height of
 --   the wallet, and the node's best height as last read. That stage also
@@ -67,8 +72,9 @@ module Haskoin.Indexer.Wallet.Follow.Web
   )
 where
 
+import Data.Set qualified as Set
 import Data.Text (Text)
-import Haskoin.Indexer.Layers.Mempool (Mempool, emptyMempool, mempoolNetwork)
+import Haskoin.Indexer.Layers.Mempool (Mempool, emptyMempool, hasTx, mempoolNetwork)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), describeStage)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps (Follower (..))
@@ -78,6 +84,7 @@ import Haskoin.Indexer.Wallet.Web.Answers (walletSource)
 import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving)
 import Haskoin.Indexer.Web.Answers (Source)
 import Haskoin.Indexer.Web.Health (warningOf)
+import Haskoin.Transaction.Common (TxHash)
 
 -- | The routes of wallet mode over the readers of a follower: see the
 -- head of the module.
@@ -86,9 +93,9 @@ followerSource serving readers = walletSource serving readers webPublishedOf
 
 -- | What a question reads in a value of the follower: its wallet, its
 -- mempool layer, except while the node is behind, when the answers leave
--- the ids of the layer out instead, a first sync and its warnings (the
--- head of the module). The pending entries are not in the answers: their
--- spent outputs are not all known.
+-- the ids of the layer and of the node's last list out instead, a first
+-- sync and its warnings (the head of the module). The pending entries are
+-- not in the answers: their spent outputs are not all known.
 webPublishedOf :: Follower -> Published
 webPublishedOf follower =
   Published
@@ -101,15 +108,14 @@ webPublishedOf follower =
   where
     (answered, heldBack) = mempoolsOf follower
 
--- | The mempool that the answers read, and the one whose ids they leave
--- out: none and the layer while the node is behind the index, the layer
--- and none otherwise (the head of the module).
-mempoolsOf :: Follower -> (Mempool, Mempool)
+-- | The mempool that the answers read, and whether they leave an id out:
+-- while the node is behind the index, no mempool, and the ids of the
+-- layer and of the node's last list left out; the layer, and none left
+-- out, otherwise (the head of the module).
+mempoolsOf :: Follower -> (Mempool, TxHash -> Bool)
 mempoolsOf follower = case follower.stage of
-  NodeBehind _ _ -> (none, follower.pool.layer)
-  _ -> (follower.pool.layer, none)
-  where
-    none = emptyMempool (mempoolNetwork follower.pool.layer)
+  NodeBehind _ _ -> (emptyMempool (mempoolNetwork follower.pool.layer), \txid -> hasTx follower.pool.layer txid || Set.member txid follower.heldIds)
+  _ -> (follower.pool.layer, const False)
 
 -- | A first sync that runs, while the follower reads the node's chain.
 syncOf :: Follower -> Maybe FirstSync

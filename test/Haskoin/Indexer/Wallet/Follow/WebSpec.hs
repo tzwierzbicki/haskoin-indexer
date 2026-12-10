@@ -29,7 +29,7 @@ import Haskoin.Address (addrToText)
 import Haskoin.Indexer.Answers (Limits (..), Start)
 import Haskoin.Indexer.Hex qualified as Hex
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
-import Haskoin.Indexer.Layers.Mempool (emptyMempool, memberIds)
+import Haskoin.Indexer.Layers.Mempool (memberIds)
 import Haskoin.Indexer.Node.Rest.Client qualified as Rest
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Settled.Index (Failure (..))
@@ -66,7 +66,7 @@ spec = do
     it "warns while the node is behind the index, with the sentence of the follower without its last period" $
       withState (\state -> (webPublishedOf state {stage = NodeBehind 5 7}).warnings) `shouldReturn` ["The node is behind the index (its height 5, the index's 7). The index waits for it"]
     it "warns while the node's REST and RPC disagree, with the sentence of the follower without its last period" $
-      withState (\state -> (webPublishedOf state {stage = NodeDisagrees "Its REST: The node has no block at height 7 yet."}).warnings)
+      withState (\state -> (webPublishedOf state {stage = NodeDisagrees "The node's REST and its RPC disagree. Its REST: The node has no block at height 7 yet."}).warnings)
         `shouldReturn` ["The node's REST and its RPC disagree. Its REST: The node has no block at height 7 yet. The index stays where it is, and asks the node again after a pause"]
     it "warns once the follower ended, with its reason" $
       withState (\state -> (webPublishedOf state {stage = Ended "A failure that lasts."}).warnings) `shouldReturn` ["The wallet index stopped. A failure that lasts"]
@@ -99,6 +99,10 @@ spec = do
       -- know: the list starts at its newest entry
       it "gives no start to a list that starts at the child of T while the node is behind, and does not refuse it" $ \run ->
         run.childStart `shouldBe` Right Nothing
+      -- A transaction that came while the node was behind, or before a
+      -- start while it is behind, reaches the node's list, not the layer
+      it "leaves out of the transactions asked by id, while the node is behind, an id that only the node's last list of its mempool holds, and does not refuse it" $ \run ->
+        run.listedAsked `shouldBe` Right []
       it "still refuses, while the node is behind, an id that neither the index nor the node's mempool holds" $ \run ->
         run.otherAsked `shouldBe` Left (Refusal "The transaction 1111111111111111111111111111111111111111111111111111111111111111 is refused: the indexer keeps only the transactions of the addresses that it watches, and those of the mempool.")
       it "counts T once and its child again in the balances once the node is level and the sweep has run" $ \run ->
@@ -139,7 +143,7 @@ steppedAnswers folder = do
   differences <- newIORef []
   let ask step = do
         state <- currentState run
-        (fixed, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = state.wallet, mempool = state.pool.layer, heldBack = emptyMempool btcRegTest, firstSync = Nothing, warnings = []}
+        (fixed, _) <- serveSource defaultLimits =<< fixedWalletSource serving Published {wallet = state.wallet, mempool = state.pool.layer, heldBack = const False, firstSync = Nothing, warnings = []}
         found <- forM questions $ \question -> do
           (mine, theirs) <- (,) <$> get joined question <*> get fixed question
           pure [(step, question) | mine /= theirs || mine.status /= 200]
@@ -210,10 +214,14 @@ data BehindRun = BehindRun
     -- is behind, or their refusal
     childAsked :: Either Failure [TxHash],
     -- | the raw transactions that the routes answer for the child of T,
-    -- the start of a list at the child of T, and the ids answered for an
-    -- id that nothing holds, while the node is behind; or their refusal
+    -- and the start of a list at the child of T, while the node is
+    -- behind; or their refusal
     childRaw :: Either Failure [ByteString],
     childStart :: Either Failure (Maybe Start),
+    -- | the ids answered for an id that only the node's list holds, and
+    -- for an id that nothing holds, while the node is behind; or their
+    -- refusal
+    listedAsked :: Either Failure [TxHash],
     otherAsked :: Either Failure [TxHash],
     level :: Answered
   }
@@ -236,9 +244,11 @@ behindChain :: [Made]
 behindChain = madeChain (addressKinds btcRegTest) Map.empty genesisPrev 0 0 ([[coinbase0], [coinbaseOf 1 0 "x1" 5000000000, payW1]] <> [[coinbaseOf height 0 ("x" <> show height) 5000000000] | height <- [2 .. 5]])
 
 -- | The follower reads the chain; the node falls behind, at height 0, and
--- its mempool holds T and its child; then the node is level again: its
--- blocks confirmed T, and its mempool holds the child. The follower's
--- steps, as its chain part runs them (the stage given, the sweep).
+-- its mempool holds T and its child, and a transaction 2222… that the
+-- node listed and that never reached the layer; then the node is level
+-- again: its blocks confirmed T, and its mempool holds the child. The
+-- follower's steps, as its chain part runs them (the stage and the
+-- node's list given, the sweep).
 behindRun :: FilePath -> IO BehindRun
 behindRun folder = do
   nodePool <- newIORef [payW1, payW2]
@@ -252,21 +262,23 @@ behindRun folder = do
   mapM_ (\one -> follows run one.checked) behindChain
   read' <- currentState run
   when (any (\block -> block.hash == (behindChain !! 1).hash) (walletTip read'.wallet)) (fail "block 1 is not folded")
-  give run read' {stage = NodeBehind 0 2}
+  give run read' {stage = NodeBehind 0 2, heldIds = Set.fromList [listedOnly]}
   currentState run >>= \follower -> () <$ takeEntries run follower (entriesOf [payW1, payW2])
   behind <- answeredBy run
   childAsked <- askedById run [txHash payW2]
   childRaw <- askedOf run (\answers -> answers.rawTransactions [txHash payW2])
   childStart <- askedOf run (\answers -> answers.startOf (startAt (txHash payW2)))
+  listedAsked <- askedById run [listedOnly]
   otherAsked <- askedById run [Hex.txHash "1111111111111111111111111111111111111111111111111111111111111111"]
   kept <- (\follower -> sort (memberIds follower.pool.layer)) <$> currentState run
   writeIORef nodePool [payW2]
   currentState run >>= sweepStep run >>= either fail (\swept -> give run swept {stage = Following})
   level <- answeredBy run
   closeFollower run.readers
-  pure BehindRun {behind, kept, childAsked, childRaw, childStart, otherAsked, level}
+  pure BehindRun {behind, kept, childAsked, childRaw, childStart, listedAsked, otherAsked, level}
   where
     startAt (TxHash hash) = StartParamHash {hash}
+    listedOnly = Hex.txHash "2222222222222222222222222222222222222222222222222222222222222222"
 
 -- | One question to the routes, through the follower's readers.
 askedOf :: Context -> (Answers -> IO a) -> IO a

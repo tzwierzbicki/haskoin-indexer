@@ -29,7 +29,7 @@ import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.ModeFiles (firstWalletIndex)
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Programs (argumentsOf, eventually, fakeNode, freePort, lifeOnly, runsNode, tellInto)
+import Haskoin.Indexer.Programs (argumentsOf, eventually, fakeNode, freePort, lifeOnly, runsNode, tellInto, terminate)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Offline (..), Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (currentMode, newModeWriter)
@@ -179,7 +179,7 @@ runSpec = describe "the node of wallet mode" $ do
       started <- try @IOException (withWalletNode tell cleared (pure []) settings (const (pure Ready)) (\_ -> pure ()))
       running <- runsNode folder left.pid
       -- A node that runs on when the case fails
-      tryReadMVar left.ended >>= maybe (signalProcess sigTERM left.pid >> readMVar left.ended) pure
+      tryReadMVar left.ended >>= maybe (terminate left.pid >> readMVar left.ended) pure
       (either (const "the error of the line") (const "no error") started :: String, running) `shouldBe` ("the error of the line", False)
   it "takes, after a yes, the folder of a whole index whose node does not run, and notes its own node there" $
     withFolderOf [] $ \scratch -> do

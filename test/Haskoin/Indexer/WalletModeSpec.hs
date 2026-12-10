@@ -18,7 +18,7 @@
 module Haskoin.Indexer.WalletModeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (finally, try)
+import Control.Exception (finally, onException, try)
 import Data.Aeson (Value (..), decode, object, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -37,10 +37,10 @@ import Network.HTTP.Client (HttpException, RequestBody (..), defaultManagerSetti
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesPathExist, listDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.IO (readFile')
+import System.IO (hPutStr, readFile', stderr)
 import System.Posix.Files (setFileMode)
 import System.Posix.Signals (Signal, sigINT, sigTERM, signalProcess)
-import System.Process (ProcessHandle, callProcess, getPid, waitForProcess)
+import System.Process (ProcessHandle, callProcess, getPid, getProcessExitCode, waitForProcess)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -258,6 +258,21 @@ claimSpec = describe "beside a node of the user's that deletes its blocks on req
       eventually 60 (doesPathExist file) `finally` stopStarted started
       identity <- readFile' (scratch </> "index" </> "index-id")
       readFile' file `shouldReturn` ("index " <> identity)
+  -- A copy has the same id as the index, which the claim cannot tell
+  -- apart: two copies would each prune the node behind their own reads
+  it "ends with the code 1 a copy of its folder started on the same node while it runs there, and goes on" $
+    withPrunedNode $ \program scratch node -> do
+      first <- startBeside program scratch node
+      eventually 60 (doesPathExist (node.folder </> "indexer-wallet")) `finally` stopStarted first
+      callProcess "cp" ["-a", scratch </> "index", scratch </> "copy"]
+      running <- startBesideWith program scratch node "running" []
+      flip finally (stopStarted running) $ do
+        caughtUp running
+        copy <- startBesideIn program scratch (scratch </> "copy") node "copy" []
+        code <- timeout 60000000 (waitForProcess copy.process) `finally` stopStarted copy
+        said <- lines <$> readFile' copy.errors
+        alive <- getProcessExitCode running.process
+        (code, drop (length said - 1) said, alive) `shouldBe` (Just (ExitFailure 1), [copyRuns node.folder], Nothing)
   -- A yes to either question would write before the follower refused
   it "refuses, before the question of an added account and with the code 1, a node that another wallet index claimed since, and adds no account" $
     withClaimedSince $ \program scratch node -> do
@@ -276,6 +291,12 @@ claimSpec = describe "beside a node of the user's that deletes its blocks on req
       next <- doesPathExist (scratch </> "index" </> "wallet-2")
       kept <- filter (not . ("#" `isPrefixOf`)) . lines <$> readFile' (scratch </> "index" </> "wallet-1" </> "descriptors")
       (code, errors, next, length kept) `shouldBe` (Just (ExitFailure 1), servesOther node.folder, False, 1)
+
+-- | The line that ends a copy of the index started on a node of the
+-- user's, given the node's folder, while the index runs there.
+copyRuns :: FilePath -> String
+copyRuns folder =
+  "The wallet index stopped. A copy of this wallet index runs on the node in " <> folder <> ": the copy has the same id, which " <> folder <> "/indexer-wallet names. The node deletes its blocks on request (prune=1), and two copies would each delete the blocks that they have read, which the other may not have read yet. Stop the other copy first, or give this one a node that keeps its blocks (no prune setting)."
 
 -- | The refusal of a node of the user's whose file indexer-wallet names
 -- the index 0a1b2c3d4e5f60718293a4b5c6d7e8f9, given the node's folder.
@@ -312,16 +333,20 @@ startBeside program scratch node = do
 -- beside a node of the user's, with more arguments, its outputs named
 -- after a word.
 startBesideWith :: FilePath -> FilePath -> LinkedNode -> String -> [String] -> IO Started
-startBesideWith program scratch node word more = do
+startBesideWith program scratch = startBesideIn program scratch (scratch </> "index")
+
+-- | 'startBesideWith', on the index of a folder.
+startBesideIn :: FilePath -> FilePath -> FilePath -> LinkedNode -> String -> [String] -> IO Started
+startBesideIn program scratch index node word more = do
   cookie <- takeWhile (/= '\n') <$> readFile' (node.folder </> "regtest" </> ".cookie")
   port <- freePort
-  startIndexer program (scratch </> "home") scratch word (["--net", "btcreg", "--dir", scratch </> "index", "--node", node.folder, "--node-rpc", "http://" <> cookie <> "@127.0.0.1:" <> show node.ports.rpc, "--port", show port] <> more)
+  startIndexer program (scratch </> "home") scratch word (["--net", "btcreg", "--dir", index, "--node", node.folder, "--node-rpc", "http://" <> cookie <> "@127.0.0.1:" <> show node.ports.rpc, "--port", show port] <> more)
 
 runSpec :: Spec
 runSpec = describe "on the regtest node that it runs" $ do
   it "answers the balance of an address of the wallet that a block paid" $
     withWallet "y" [] $ \wallet -> do
-      _ <- payFirstAddress wallet
+      payFirstAddress wallet
       -- The coinbase of block 1 of regtest: 50 BTC, 5,000,000,000 sat
       eventually 60 ((== Just (5000000000, 1)) <$> received wallet.port)
       received wallet.port `shouldReturn` Just (5000000000, 1)
@@ -351,7 +376,7 @@ runSpec = describe "on the regtest node that it runs" $ do
     withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
       accounts <- accountsIn scratch
       first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
-      _ <- payFirstAddress first
+      payFirstAddress first
       eventually 60 ((== Just (5000000000, 1)) <$> received first.port)
       _ <- stopBy sigTERM first.process
       later <- startWallet program scratch bitcoind "later" []
@@ -363,13 +388,13 @@ runSpec = describe "on the regtest node that it runs" $ do
     withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
       accounts <- accountsIn scratch
       first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
-      _ <- payFirstAddress first
+      payFirstAddress first
       eventually 60 ((== Just (5000000000, 1)) <$> received first.port)
       _ <- stopBy sigTERM first.process
       callProcess "cp" ["-a", scratch </> "index", scratch </> "copy"]
       port <- freePort
       copy <- startIndexer program (scratch </> "home") scratch "copy" ["--net", "btcreg", "--dir", scratch </> "copy", "--bitcoind", bitcoind, "--port", show port]
-      caughtUp copy.output
+      caughtUp copy
       -- 50 BTC: 5,000,000,000 sat
       (received port `finally` stopStarted copy) `shouldReturn` Just (5000000000, 1)
   it "reads the chain again in place with --new-sync-in-place, from a node started once with -reindex, and answers the same balance" $
@@ -377,7 +402,7 @@ runSpec = describe "on the regtest node that it runs" $ do
       accounts <- accountsIn scratch
       let index = scratch </> "index"
       first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
-      _ <- payFirstAddress first
+      payFirstAddress first
       eventually 60 ((== Just (5000000000, 1)) <$> received first.port)
       _ <- stopBy sigTERM first.process
       kept <- readFile' (index </> "index-id")
@@ -418,7 +443,7 @@ addSpec = describe "with an account added at a later start" $ do
       _ <- stopBy sigTERM first.process
       both <- bothAccountsIn scratch
       later <- startWallet program scratch bitcoind "later" ["--descriptors", both, "--yes"]
-      _ <- payAddress later pkhAddress
+      payAddress later pkhAddress
       -- The coinbase of block 1 of regtest: 50 BTC, 5,000,000,000 sat
       eventually 60 ((== Just (5000000000, 1)) <$> receivedBy later.port pkhAddress)
       balance <- receivedBy later.port pkhAddress <* stopBy sigTERM later.process
@@ -428,7 +453,7 @@ addSpec = describe "with an account added at a later start" $ do
     withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
       accounts <- accountsIn scratch
       first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
-      _ <- payAddress first pkhAddress
+      payAddress first pkhAddress
       -- A fold takes the oldest 144 blocks once the index holds 244 that
       -- it has not folded: block 1 is folded at height 250
       rpc <- nodeRpcOf first
@@ -512,16 +537,16 @@ withWallet answer more check = withProgram $ \program scratch -> withBitcoind $ 
   (started, close) <- startAnswering program (scratch </> "home") scratch "start" (arguments scratch bitcoind port <> ["--wallet", "--descriptors", accounts] <> more) answer
   let wallet = Wallet {process = started.process, port, node = scratch </> "index" </> "node", errors = started.errors, output = started.output}
   flip finally (stopStarted started >> close) $ do
-    caughtUp started.output
+    caughtUp started
     check wallet
 
 -- | Starts the program, with more arguments, and waits until it has the
 -- node's chain.
-startWallet :: FilePath -> FilePath -> FilePath -> String -> [String] -> IO Wallet
+startWallet :: (HasCallStack) => FilePath -> FilePath -> FilePath -> String -> [String] -> IO Wallet
 startWallet program scratch bitcoind word more = do
   port <- freePort
   started <- startIndexer program (scratch </> "home") scratch word (arguments scratch bitcoind port <> more)
-  caughtUp started.output
+  caughtUp started
   pure Wallet {process = started.process, port, node = scratch </> "index" </> "node", errors = started.errors, output = started.output}
 
 -- | The arguments of every start of the cases: regtest, the folders of
@@ -529,10 +554,16 @@ startWallet program scratch bitcoind word more = do
 arguments :: FilePath -> FilePath -> Int -> [String]
 arguments scratch bitcoind port = ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", bitcoind, "--port", show port]
 
--- | Waits until the standard output of the program, in a file, says that
--- the wallet index has the node's chain: 120 seconds at most.
-caughtUp :: FilePath -> IO ()
-caughtUp output = eventually 120 (any ("The wallet index has the node's chain" `isPrefixOf`) . lines <$> readFile' output)
+-- | Waits until the standard output of a program says that the wallet
+-- index has the node's chain: 120 seconds at most. A case that waits in
+-- vain fails there, and shows the end of the program's log, which says
+-- why.
+caughtUp :: (HasCallStack) => Started -> IO ()
+caughtUp started =
+  eventually 120 (any ("The wallet index has the node's chain" `isPrefixOf`) . lines <$> readFile' started.output)
+    `onException` (readFile' started.errors >>= \logged -> hPutStr stderr ("The end of the log of the program, " <> started.errors <> ":\n" <> unlines (lastLines (lines logged))))
+  where
+    lastLines logged = drop (length logged - 20) logged
 
 -- | The RPC of the node of the program, by the ports that its file of
 -- the node notes.
@@ -548,16 +579,16 @@ nodeArguments wallet = do
   argumentsOf noted.pid
 
 -- | Mines one block on the node of the program to the first address of
--- the wallet, through the node's RPC: whether the node took the call.
-payFirstAddress :: Wallet -> IO Bool
+-- the wallet, through the node's RPC.
+payFirstAddress :: (HasCallStack) => Wallet -> IO ()
 payFirstAddress wallet = payAddress wallet firstAddress
 
 -- | Mines one block on the node of the program to an address, through
--- the node's RPC: whether the node took the call.
-payAddress :: Wallet -> String -> IO Bool
+-- the node's RPC. A refusal fails the case ('mustCall').
+payAddress :: (HasCallStack) => Wallet -> String -> IO ()
 payAddress wallet address = do
   rpc <- nodeRpcOf wallet
-  either (const False) (const True) <$> call rpc "generatetoaddress" [Number 1, String (Text.pack address)]
+  mustCall rpc "generatetoaddress" [Number 1, String (Text.pack address)]
 
 -- | Publishes a transaction in hex through the program: the id that its
 -- answer gives, if it gives one.

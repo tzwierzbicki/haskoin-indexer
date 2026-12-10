@@ -50,6 +50,16 @@
 --   sync. Only the user releases a claim, by deleting the file: an index
 --   cannot know that another is gone for good. A file deleted under a
 --   running index is claimed again at its next prune.
+-- * A copy of the folder of an index has the same id, so the file cannot
+--   tell the two apart. The running index holds the lock of the file
+--   from its first claim to its end ('holdClaim'), as the program locks
+--   the folders that it uses ("Haskoin.Indexer.FolderLock"): a copy
+--   started on the node meanwhile is refused, before any call that
+--   changes the node. The system releases the lock when the process
+--   ends, however it ends. A file deleted under the running index, and
+--   made again by its next prune, is not locked again: the lock of the
+--   home folder, which names the node's folder, still refuses a copy
+--   started by the same user.
 -- * A node that keeps its blocks serves any number of indexes: nothing is
 --   written, and a file that is there does not count.
 -- * The node that the indexer runs is not claimed here: its node file
@@ -82,6 +92,11 @@ module Haskoin.Indexer.Wallet.Node.Claim
     peekClaim,
     othersFile,
 
+    -- * The lock of a running index
+    ClaimHold,
+    newClaimHold,
+    holdClaim,
+
     -- * The node's folder
     folderRefusal,
   )
@@ -91,9 +106,11 @@ import Control.Exception (IOException, displayException, try)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
 import GHC.IO.Exception (IOException (..))
 import Haskoin.Indexer.Build.Drive (removeIfThere, syncFolder, writeDurably)
+import Haskoin.Indexer.FolderLock (Guarded (..), Locked, aloneOf, describeAlone, describeLockRefusal, lockExisting, lockFileName, lockFolderWith)
 import Haskoin.Indexer.Managed.IndexId (IndexId, indexIdText, parseIndexId)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeKind (..))
 import System.Directory (getPermissions, writable)
@@ -147,7 +164,7 @@ claimedPlace (Claim place) = place
 
 -- | The file of the claim, in the node's data folder.
 claimPath :: FilePath -> FilePath
-claimPath folder = folder </> "indexer-wallet"
+claimPath folder = folder </> lockFileName ClaimedNode
 
 -- | The lines of the file: the line @index ID@ of the node file of a
 -- wallet index.
@@ -248,6 +265,33 @@ peekClaim place =
 -- none, or cannot be opened ('claimRefusal'). Reads, and writes nothing.
 othersFile :: ClaimPlace -> IO (Maybe String)
 othersFile place = claimRefusal place.folder <$> readClaimState place
+
+-- | The lock of the file of the claim, which a running index holds from
+-- its first claim of the node to its end: see the head of the module.
+data ClaimHold = ClaimHold
+  { -- | the folder of the locks in the home folder
+    -- ("Haskoin.Indexer.FolderLock")
+    locks :: !FilePath,
+    held :: !(IORef (Maybe Locked))
+  }
+
+-- | No lock held yet, given the folder of the locks in the home folder.
+newClaimHold :: FilePath -> IO ClaimHold
+newClaimHold locks = ClaimHold locks <$> newIORef Nothing
+
+-- | Holds the lock of the file of a claim for the rest of the process,
+-- once: the claim again after a restart of the node finds it held
+-- already. The sentence that refuses the node when another process holds
+-- it, a copy of this index. The log says when the lock is in one place
+-- only, as for a folder.
+holdClaim :: (String -> IO ()) -> ClaimHold -> Claim -> IO (Maybe String)
+holdClaim logLine hold (Claim place) =
+  readIORef hold.held >>= \case
+    Just _ -> pure Nothing
+    Nothing ->
+      lockFolderWith lockExisting hold.locks ClaimedNode place.folder >>= \case
+        Left why -> pure (Just (describeLockRefusal ClaimedNode place.folder why))
+        Right locked -> Nothing <$ (writeIORef hold.held (Just locked) >> mapM_ (logLine . describeAlone place.folder) (aloneOf locked))
 
 -- | Why the indexer cannot claim the node in a folder, given the host of
 -- its RPC, the folder of its network's files in that folder, and the

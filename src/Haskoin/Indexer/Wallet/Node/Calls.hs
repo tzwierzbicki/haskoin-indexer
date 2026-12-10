@@ -67,7 +67,7 @@ import Haskoin.Indexer.Options (cookiePath)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reads)
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
 import Haskoin.Indexer.Wallet.Node.Ceiling (LinkFacts (..), OnAgain (..), countedHeights, isOffline, markOffline, onAgain)
-import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace (..), PruneRight (..), claimNode, claimedPlace, folderRefusal, othersFile, peekClaim)
+import Haskoin.Indexer.Wallet.Node.Claim (ClaimHold, ClaimPlace (..), PruneRight (..), claimNode, claimedPlace, folderRefusal, holdClaim, othersFile, peekClaim)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..), Validation, blocksOf, validationOf)
 import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal, nodeChainOf)
 import Haskoin.Indexer.Wallet.Node.Prune (PruneFailure, Reach, checkPruned, notYet, pruneTarget)
@@ -156,13 +156,17 @@ pruneTo right rpc height =
 
 -- | Claims a node of the user's that prunes on request for an index
 -- ("Haskoin.Indexer.Wallet.Node.Claim"), once its log path shows that
--- the folder is the node's, on this machine: the right to prune it, or
--- the sentence that refuses it.
-claimUsersNode :: Network -> Rpc -> ClaimPlace -> IO (Either String PruneRight)
-claimUsersNode network rpc place =
+-- the folder is the node's, on this machine, and holds the lock of the
+-- claim, given the log and the hold of the running index: the right to
+-- prune it, or the sentence that refuses it.
+claimUsersNode :: (String -> IO ()) -> Network -> Rpc -> ClaimHold -> ClaimPlace -> IO (Either String PruneRight)
+claimUsersNode logLine network rpc hold place =
   nodeFolderRefusal network rpc place >>= \case
     Just why -> pure (Left why)
-    Nothing -> fmap UsersNode <$> claimNode place
+    Nothing ->
+      claimNode place >>= \case
+        Left why -> pure (Left why)
+        Right claim -> maybe (Right (UsersNode claim)) Left <$> holdClaim logLine hold claim
 
 -- | Why a start refuses a node of the user's that prunes on request,
 -- before its question and before it writes anything: the first start,

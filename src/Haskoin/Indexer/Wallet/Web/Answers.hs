@@ -260,7 +260,7 @@ leftOut lately published txid
 -- id of the node's mempool that the answers leave out while the node is
 -- behind the index.
 unanswered :: Published -> TxHash -> Bool
-unanswered published txid = Set.member txid (walletLeft published.wallet) || hasTx published.heldBack txid
+unanswered published txid = Set.member txid (walletLeft published.wallet) || published.heldBack txid
 
 -- | Refuses a question when one of its addresses is refused.
 checkAddresses :: Network -> Published -> [Address] -> Lookup ()

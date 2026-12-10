@@ -88,6 +88,7 @@ import Haskoin.Indexer.Web.Health (Tips (..))
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (HealthCheck (..))
 import Haskoin.Store.Data qualified as Store
+import Haskoin.Transaction.Common (TxHash)
 
 -- | What the answers of wallet mode read at one moment: see the head of
 -- the module. The follower builds it from its own value.
@@ -96,11 +97,11 @@ data Published = Published
     wallet :: !Wallet,
     -- | the mempool of the node, as the whole index keeps it
     mempool :: !Mempool,
-    -- | The mempool of the node that the answers leave out, while the
-    -- node is behind the index; empty otherwise. An id that it holds is
-    -- left out of an answer, never refused
+    -- | Whether an id is one of the node's mempool that the answers leave
+    -- out, while the node is behind the index; none otherwise. Such an id
+    -- is left out of an answer, never refused
     -- ("Haskoin.Indexer.Wallet.Follow.Web").
-    heldBack :: !Mempool,
+    heldBack :: !(TxHash -> Bool),
     -- | a first sync that runs, if one does
     firstSync :: !(Maybe FirstSync),
     -- | the warnings of the follower, a sentence each without its last

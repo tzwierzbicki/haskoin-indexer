@@ -2314,8 +2314,11 @@ a step before it writes it again.
   start and before the node is started. A `--temp`
   folder that is not the folder of the index, for the time of the first
   build, which alone uses it. Not the folder of a node that the user
-  runs, in which the indexer writes nothing. A start that finds a lock
-  held ends with a line that names it, and changes nothing.
+  runs, in which the indexer writes nothing, but the file
+  `indexer-wallet` of one that prunes on request, which a wallet index
+  claims: from its claim to the end of the process ("One wallet index on
+  a node of the user's that prunes on request"). A start that finds a
+  lock held ends with a line that names it, and changes nothing.
 - **The lock of the system.** `flock(LOCK_EX | LOCK_NB)` on a file of mode
   0600. The system releases it when the process ends, however it ends:
   after a `kill -9`, the next start takes it. So no file of a process
@@ -6004,6 +6007,15 @@ claim gives for a node of the user's.
 - Only the user releases a claim, by deleting the file: an index cannot
   tell that another is gone for good. A file deleted under a running
   index is claimed again at its next prune.
+- A copy of the folder of an index has its id, and the file cannot tell
+  the two apart: two copies started on one node would each prune it
+  behind their own folds. So the running index holds the lock of the
+  file (`flock`, as for a folder: "One indexer on a folder") from its
+  first claim to its end, and a copy that starts meanwhile is refused
+  when it claims the node, before any call that changes the node. The
+  system releases the lock however the process ends, so a crash leaves
+  none behind. The check before the question does not look at the
+  lock: the yes of a copy writes only in the copy's own folder.
 - A node that keeps its blocks serves any number of indexes: nothing is
   written in its folder. The node that the indexer runs is not claimed:
   its node file names its index already.
@@ -6014,9 +6026,10 @@ claim gives for a node of the user's.
   the network's files on Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0),
   so a node with `-debuglogfile` elsewhere is refused too.
 
-Rejected: a lock (`flock`) on a file of the node's folder, which holds
-only while an index runs, when the deleted blocks are lost for good, also
-to an index that is stopped; and the node file `indexer-node`, whose pid
+Rejected: a lock (`flock`) on a file of the node's folder in place of
+the claim, which holds only while an index runs, when the deleted blocks
+are lost for good, also to an index that is stopped; the lock above
+only adds the case of a copy; and the node file `indexer-node`, whose pid
 and ports the indexer reads as those of its own node.
 
 ### Reading through REST
@@ -7220,9 +7233,17 @@ the start, and the program with code 1. Else the follower goes on in
 place, with the kind of the node now, and keeps what it knows of the
 blocks that the index read. It stays subscribed to the node's
 notifications, whose follower reads the whole mempool again, as after
-each loss of the notifications. A start again from the first step would
-leave the follower of the notifications for a time, and `/health` would
-count no peer while the node is behind. The node counts its uptime on
+each loss of the notifications. The notifications may then come from
+another node than the RPC that answers: a proxy or a balancer in front
+of two nodes, or a port that another node took during the restart. A
+look at a restart then left the index on the chain of the node that
+answered until the next notification, up to a block interval on
+mainnet. So the follower looks again by itself, every 5 seconds, until
+two looks in a row end at the same best block, and then waits for the
+notifications again (`Looks` of `Follow.Course`): a quiet node costs a
+few calls after a restart, and nothing more. A start again from the
+first step would leave the follower of the notifications for a time,
+and `/health` would count no peer while the node is behind. The node counts its uptime on
 the clock of the system, and the follower on a clock that stops while
 the computer sleeps: after a sleep, the follower checks a node that did
 not restart, which costs a few calls. The check of the program in
@@ -7293,17 +7314,23 @@ against its hash:
 - no height above the best block is read (the top of `Rest.Range`);
 - each batch asks the best height too, and holds only while the RPC
   names the best block there: a chain that holds that block at that
-  height holds its ancestors below it. A batch that does not is a node
-  that moved, and the next step reads its best block again.
+  height holds its ancestors below it. A batch that does not, or that
+  finds no block at a height at or below the best one, is a node that
+  moved, or one whose RPC contradicts itself.
 
-A block of another hash, or a REST chain that ends or turns below the
-best block, is a disagreement. It is read again at once, from a new
+A block of another hash, a REST chain that ends or turns below the
+best block, or an RPC that names at the best height another block than
+its best block, is a disagreement. It is read again at once, from a new
 best block: the race of a tip that moves gives another best block, and
 agrees. The same disagreement under the same best block twice in a row
 is a stage of the follower: `/health` warns of it, the log says it once,
 the index stays where it is and answers as it stands, and asks again
-every minute. The first sync is a step like the others: under such a
-REST, it stops at the first block of another hash. Rejected: a check of
+every minute. Without this rule for the RPC, a node whose
+`getblockhash` named another block at its best height than
+`getbestblockhash` was asked again at once, about 100 times a second on
+regtest (two requests each), and nothing said it. The first sync is a
+step like the others: under such a REST, it stops at the first block of
+another hash. Rejected: a check of
 REST's hash at the best height alone, before the undo. A REST that names
 the best block right and another branch below it passes it, and its
 blocks would be connected, and folded, before the end of the reading.
@@ -7379,7 +7406,15 @@ left out of an answer that asks for it, and not refused (`heldBack` of
 `Wallet.Web.Published`): `hw` asks for the parents of its pending
 transactions at each sync (`recordStanding`), and took the refusal,
 which says that the id is unknown, for a failure of the sync. A list
-that starts at such an id starts at its newest entry. What `hw` 0.10.0
+that starts at such an id starts at its newest entry. The ids are those
+of the mempool layer, and those of the node's own list
+(`getrawmempool`), which the follower reads again at most every 5
+seconds while the node is behind (`heldIds` of `Follow.Steps`). The
+layer alone missed a transaction that came while the node was behind:
+on Bitcoin Core its notification waits behind those of the node's
+blocks, one a second; Bitcoin Cash Node is compared only at the index's
+best block; and at a start while the node is behind, the notifications
+start only once the node is level. What `hw` 0.10.0
 then sees, checked on regtest with a pending transaction that spends the
 unconfirmed change of a payment P: its sync succeeds and shows the
 balance of the blocks alone, as before P; P, which the answers leave
