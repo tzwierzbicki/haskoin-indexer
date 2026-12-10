@@ -175,9 +175,9 @@ claimRefusalNow network rpc place =
     Just why -> pure (Just why)
     Nothing -> peekClaim place
 
--- | Why a node of the network that prunes on request is another index's,
--- from the file of its claim: before the blocks that the node deleted
--- refuse it, since the other index deleted them. Reads, and writes
+-- | Why a node of the network that prunes on request is refused by the
+-- file of its claim, as another index's above all: before the blocks that
+-- the node deleted refuse it, since the other index deleted them. Reads, and writes
 -- nothing. 'Nothing' for a node of another network, a node that does not
 -- prune on request, or a node that the RPC does not describe.
 othersClaim :: Network -> Rpc -> ClaimPlace -> IO (Maybe String)

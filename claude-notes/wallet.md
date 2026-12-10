@@ -57,9 +57,13 @@ The start of a node in C: `managed.md`.
 ## A console of the README
 
 - `--yes` answers the questions of wallet mode, not `Run a node of its
-  own?` of `Managed.Choice`: run the start in a pseudo-terminal (Python
-  `pty`) and answer each `[y/N] `, or give `--bitcoind`. Then put the
-  README's paths and ports in place of the run's.
+  own?` of `Managed.Choice`, nor the question of a node folder of another
+  (`nodeQuestion` of `app/WalletMode.hs`): run the start in a pseudo-terminal
+  (Python `pty`) and answer each `[y/N] `, or give `--bitcoind`. Then put
+  the README's paths and ports in place of the run's.
+- A node folder of another without a node: `indexer-node` of a whole index
+  (`pid N`, `rpc N`, `sequence N`) and any `regtest/blocks/blk00000.dat`;
+  the checks before the question read names and that file only.
 
 ## The node on regtest
 

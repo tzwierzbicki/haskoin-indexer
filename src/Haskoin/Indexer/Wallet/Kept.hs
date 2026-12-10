@@ -54,6 +54,13 @@
 -- ("Haskoin.Indexer.Wallet.Mode.Question.addQuestion"), then writes the
 -- file again with them, and the open of the index adds their chains
 -- ('Haskoin.Indexer.Wallet.Index.openWallet').
+--
+-- No account is ever removed: an account that a later start leaves out
+-- of @--descriptors@ stays in the file, and the index goes on following
+-- it ('leftOut' names it, for the start to say so). An account left in
+-- the index costs little, and tells the node nothing, since the index
+-- reads whole blocks; the way to drop one is a new index of the others,
+-- in another folder.
 module Haskoin.Indexer.Wallet.Kept
   ( -- * The file
     keptPath,
@@ -67,6 +74,7 @@ module Haskoin.Indexer.Wallet.Kept
     -- * Accounts given again
     Given (..),
     givenAgain,
+    leftOut,
     followedAlready,
   )
 where
@@ -146,7 +154,15 @@ givenAgain kept given = uncurry Given (partition ((`Set.member` keptIds) . accou
   where
     keptIds = Set.fromList (map accountId kept)
 
+-- | The accounts that the index keeps and that a later start does not
+-- give, in the order of the index, compared as 'givenAgain' compares
+-- them. The index goes on following them: no account is removed.
+leftOut :: [Descriptor] -> [Descriptor] -> [Descriptor]
+leftOut kept given = filter ((`Set.notMember` givenIds) . accountId) kept
+  where
+    givenIds = Set.fromList (map accountId given)
+
 -- | What a later start says when the accounts that it gives are those
--- that the index follows already.
+-- that the index follows already, no more and no fewer.
 followedAlready :: String
 followedAlready = "The accounts of --descriptors are those that the index follows already."

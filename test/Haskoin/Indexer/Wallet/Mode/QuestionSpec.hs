@@ -103,6 +103,12 @@ addSpec = describe "the question of accounts that a later start adds" $ do
                  \  tr 0d434833/86'/0'/0'\n\
                  \--descriptors adds this account:\n\
                  \  pkh 0d434833/44'/0'/0': the index lacks none of its history, and answers it whole at once.\n"
+  it "says, of accounts that --descriptors leaves out, that the index goes on following them, and how to drop them" $
+    leftOutText twoAccounts
+      `shouldBe` "--descriptors leaves out these 2 accounts, which the index follows:\n\
+                 \  wpkh 0d434833/84'/0'/0'\n\
+                 \  tr 0d434833/86'/0'/0'\n\
+                 \The index goes on following them: an account cannot be removed from a wallet index. A new index of the other accounts, in another folder, leaves them out, and reads the whole chain.\n"
   it "goes on without the accounts when it cannot ask, and names the option that says yes" $
     cannotAskAdd
       `shouldBe` "The indexer cannot ask whether to add these accounts: its standard input is not a terminal. It goes on with the accounts that it follows. Start it once in a terminal to answer, or give --yes to say yes in advance."
@@ -122,15 +128,23 @@ othersSpec = describe "a node folder that holds the blocks of another" $ do
       `shouldBe` "The folder /data/node holds the blocks of a node that haskoin-indexer did not start.\n\
                  \The node in /data/node keeps about 10 GB of blocks. Wallet mode deletes each block once it has read it; only a new download of the whole chain brings them back, and any other program that reads old blocks of this node stops working.\n\
                  \Run the node of wallet mode in this folder? [y/N] "
+  it "names, when it cannot ask, the folder, what holds it and the bytes of its blocks, says that --yes does not answer, and what to do" $
+    -- 9,876,543,210 bytes: about 10 GB
+    cannotAskNodeFolder "/data/node" "the node of a whole index of haskoin-indexer" 9876543210
+      `shouldBe` "The indexer cannot ask whether to run its node in /data/node, which holds the node of a whole index of haskoin-indexer: its standard input is not a terminal. The node would delete the blocks of that folder (about 10 GB). Only an answer at a terminal says yes to that; --yes does not. Start the indexer once in a terminal to answer, or give another folder for the node with --node-data, or none for the folder of the index."
 
 askingSpec :: Spec
-askingSpec = describe "whether the indexer asks before the first sync" $ do
+askingSpec = describe "whether the indexer asks a question" $ do
   it "asks on a terminal" $
-    asking True False `shouldBe` Ask
+    asking TerminalOrYes True False `shouldBe` Ask
   it "cannot ask without a terminal" $
-    asking False False `shouldBe` CannotAsk
+    asking TerminalOrYes False False `shouldBe` CannotAsk
   it "does not ask when the option said yes, with or without a terminal" $
-    map (`asking` True) [True, False] `shouldBe` [Agreed, Agreed]
+    map (\terminal -> asking TerminalOrYes terminal True) [True, False] `shouldBe` [Agreed, Agreed]
+  it "asks a question that only the terminal answers on its terminal, also when the option said yes" $
+    map (asking TerminalOnly True) [False, True] `shouldBe` [Ask, Ask]
+  it "cannot ask a question that only the terminal answers without a terminal, also when the option said yes" $
+    map (asking TerminalOnly False) [False, True] `shouldBe` [CannotAsk, CannotAsk]
 
 sizesSpec :: Spec
 sizesSpec = describe "a size in the question" $ do

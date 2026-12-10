@@ -2,11 +2,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The program in wallet mode, with the program of this build: its
--- question before the first sync, a refusal, and a first sync on the
+-- question before the first sync, a refusal, the question of a node
+-- folder that holds the blocks of a whole index, and a first sync on the
 -- regtest node that it runs, with the @bitcoind@ of the @PATH@ (pending
 -- without one), answered through HTTP, with a transaction that it
--- publishes, then stopped by a signal; a new first sync in place; and an
--- account added at a later start.
+-- publishes, then stopped by a signal; a new first sync in place; an
+-- account added at a later start, and one left out.
 --
 -- The wallet is the first wpkh account of the test networks of the wallet
 -- of hw ("Haskoin.Indexer.Wallet.TestKeys"), whose first receiving
@@ -21,6 +22,7 @@ import Control.Exception (finally, try)
 import Data.Aeson (Value (..), decode, object, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString qualified as B
 import Data.ByteString.Lazy.Char8 qualified as LC
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (fromMaybe)
@@ -45,6 +47,7 @@ import Test.Hspec
 spec :: Spec
 spec = describe "the program in wallet mode" $ do
   questionSpec
+  othersFolderSpec
   refusalSpec
   claimSpec
   runSpec
@@ -123,6 +126,88 @@ questionSpec = describe "before its first sync" $ do
       (started, close) <- startAnswering program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--wallet", "--descriptors", accounts] "n"
       _ <- waitForProcess started.process `finally` close
       readFile' started.output `shouldReturn` unlines questionLines <> "Start the first sync with this account? [y/N] "
+
+othersFolderSpec :: Spec
+othersFolderSpec = describe "on the folder of the node of a whole index, whose blocks its node would delete" $ do
+  it "stops at its first start without a terminal, also with --yes, after the question in its log and a line that says what to do, with the code 1" $
+    withProgram $ \program scratch -> do
+      (node, started) <- startOnWholeNode program scratch ["--yes"]
+      code <- waitForProcess started.process
+      errors <- lines <$> readFile' started.errors
+      (code, errors) `shouldBe` (ExitFailure 1, wholeQuestionLines node <> [cannotAskWhole node])
+  it "leaves the blocks and the node file of that folder, and makes no wallet index, when it stops without a terminal" $
+    withProgram $ \program scratch -> do
+      (node, started) <- startOnWholeNode program scratch ["--yes"]
+      _ <- waitForProcess started.process
+      left <- (,) <$> B.length <$> B.readFile (node </> "regtest" </> "blocks" </> "blk00000.dat") <*> readFile' (node </> "indexer-node")
+      made <- mapM (doesPathExist . ((scratch </> "index") </>)) ["wallet", "wallet-1", "index-id"]
+      (left, made) `shouldBe` ((3000000, "pid 4242\nrpc 4001\nsequence 4002\n"), [False, False, False])
+  it "asks on its terminal, also with --yes" $
+    withProgram $ \program scratch -> do
+      accounts <- accountsIn scratch
+      node <- wholeIndexNodeIn scratch
+      fake <- canonicalizePath fakeNode
+      (started, close) <- startAnswering program (scratch </> "home") scratch "start" ["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--node-data", node, "--wallet", "--descriptors", accounts, "--yes"] "n"
+      code <- waitForProcess started.process `finally` close
+      output <- readFile' started.output
+      (code, output) `shouldBe` (ExitFailure 1, unlines (wholeQuestionLines node) <> "Start the first sync with this account? [y/N] ")
+  it "stops at a later start with --new-sync-in-place and --yes, without a terminal, with the code 1, and starts no new first sync" $
+    withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
+      accounts <- accountsIn scratch
+      first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", accounts, "--yes"]
+      _ <- stopBy sigTERM first.process
+      node <- wholeIndexNodeIn scratch
+      port <- freePort
+      later <- startIndexer program (scratch </> "home") scratch "later" (arguments scratch bitcoind port <> ["--node-data", node, "--new-sync-in-place", "--yes"])
+      code <- waitForProcess later.process
+      errors <- lines <$> readFile' later.errors
+      next <- doesPathExist (scratch </> "index" </> "wallet-2")
+      (code, errors, next) `shouldBe` (ExitFailure 1, wholeFolderLines node <> [cannotAskWhole node], False)
+
+-- | Makes, in the scratch folder, the data folder of the stopped node of a
+-- whole index of regtest: its node file, which names no wallet index, and
+-- a block file of 3,000,000 bytes. Gives the folder.
+wholeIndexNodeIn :: FilePath -> IO FilePath
+wholeIndexNodeIn scratch = do
+  let node = scratch </> "whole"
+  createDirectoryIfMissing True (node </> "regtest" </> "blocks")
+  writeFile (node </> "indexer-node") "pid 4242\nrpc 4001\nsequence 4002\n"
+  B.writeFile (node </> "regtest" </> "blocks" </> "blk00000.dat") (B.replicate 3000000 0)
+  pure node
+
+-- | Starts the first start of wallet mode with no terminal, the node of
+-- the indexer in the folder of 'wholeIndexNodeIn', with more arguments:
+-- the folder, and the program.
+startOnWholeNode :: FilePath -> FilePath -> [String] -> IO (FilePath, Started)
+startOnWholeNode program scratch more = do
+  accounts <- accountsIn scratch
+  node <- wholeIndexNodeIn scratch
+  fake <- canonicalizePath fakeNode
+  started <- startIndexer program (scratch </> "home") scratch "start" (["--net", "btcreg", "--dir", scratch </> "index", "--bitcoind", fake, "--node-data", node, "--wallet", "--descriptors", accounts] <> more)
+  pure (node, started)
+
+-- | The lines of the question before the first sync for the wallet, on
+-- regtest, with the node of the indexer in the folder of the node of a
+-- whole index, given the folder: 'wholeFolderLines' inside the question.
+wholeQuestionLines :: FilePath -> [String]
+wholeQuestionLines node =
+  ["Wallet mode follows only this account, and keeps the whole history of it:", "  wpkh [0d434833/84h/1h/0h]"]
+    <> wholeFolderLines node
+    <> ["An account with transactions that you add after this first sync needs the whole chain downloaded again: less than 1 MB, and as long as this first sync. An account never used can be added at any time."]
+
+-- | The lines of the folder of the node of a whole index, given the
+-- folder, which a later start asks about on their own: 3,000,000 bytes of
+-- blocks are about 3 MB.
+wholeFolderLines :: FilePath -> [String]
+wholeFolderLines node =
+  [ "The folder " <> node <> " holds the node of a whole index of haskoin-indexer.",
+    "The node in " <> node <> " keeps about 3 MB of blocks. Wallet mode deletes each block once it has read it; only a new download of the whole chain brings them back, and any other program that reads old blocks of this node stops working."
+  ]
+
+-- | The line of a start that cannot ask whether to run its node in the
+-- folder of the node of a whole index, given the folder.
+cannotAskWhole :: FilePath -> String
+cannotAskWhole node = "The indexer cannot ask whether to run its node in " <> node <> ", which holds the node of a whole index of haskoin-indexer: its standard input is not a terminal. The node would delete the blocks of that folder (about 3 MB). Only an answer at a terminal says yes to that; --yes does not. Start the indexer once in a terminal to answer, or give another folder for the node with --node-data, or none for the folder of the index."
 
 refusalSpec :: Spec
 refusalSpec = describe "a start refused" $ do
@@ -371,6 +456,19 @@ addSpec = describe "with an account added at a later start" $ do
       asked <- filter (`elem` cannotLines) . lines <$> readFile' later.errors
       kept <- filter (not . ("#" `isPrefixOf`)) . lines <$> readFile' (scratch </> "index" </> "wallet-1" </> "descriptors")
       (asked, length kept) `shouldBe` (cannotLines, 1)
+  it "goes on following an account that a later --descriptors leaves out, and says so before its node" $
+    withProgram $ \program scratch -> withBitcoind $ \bitcoind -> do
+      both <- bothAccountsIn scratch
+      first <- startWallet program scratch bitcoind "first" ["--wallet", "--descriptors", both, "--yes"]
+      _ <- stopBy sigTERM first.process
+      accounts <- accountsIn scratch
+      later <- startWallet program scratch bitcoind "later" ["--descriptors", accounts]
+      _ <- stopBy sigTERM later.process
+      said <- lines <$> readFile' later.output
+      kept <- filter (not . ("#" `isPrefixOf`)) . lines <$> readFile' (scratch </> "index" </> "wallet-1" </> "descriptors")
+      let beforeNode = takeWhile (not . ("The node of the indexer is" `isPrefixOf`)) said
+          opened = "Opening the wallet index of 2 accounts in " <> (scratch </> "index") <> "."
+      (beforeNode, opened `elem` said, length kept) `shouldBe` (leftLines, True, 2)
   where
     -- The question of the pkh account, never used, and the yes of --yes
     addLines =
@@ -382,6 +480,12 @@ addSpec = describe "with an account added at a later start" $ do
       ]
     -- The same question, and the line of a start that cannot ask
     cannotLines = take 4 addLines <> ["The indexer cannot ask whether to add these accounts: its standard input is not a terminal. It goes on with the accounts that it follows. Start it once in a terminal to answer, or give --yes to say yes in advance."]
+    -- The pkh account, left out of the file of the wpkh account alone
+    leftLines =
+      [ "--descriptors leaves out this account, which the index follows:",
+        "  pkh [0d434833/44h/1h/0h]",
+        "The index goes on following it: an account cannot be removed from a wallet index. A new index of the other accounts, in another folder, leaves it out, and reads the whole chain."
+      ]
     pastLine = "  pkh [0d434833/44h/1h/0h]: the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync (--new-sync-in-place)."
     refusal = "The address n2MzgYLaqbLDxZQsJpJHBJsn4mchseuwCa is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: start the indexer again with --new-sync-in-place."
 
@@ -393,7 +497,9 @@ data Wallet = Wallet
     -- | the data folder of its node
     node :: FilePath,
     -- | the file of its log
-    errors :: FilePath
+    errors :: FilePath,
+    -- | the file of its standard output
+    output :: FilePath
   }
 
 -- | Runs a case beside the program at the first start of wallet mode, once
@@ -404,7 +510,7 @@ withWallet answer more check = withProgram $ \program scratch -> withBitcoind $ 
   accounts <- accountsIn scratch
   port <- freePort
   (started, close) <- startAnswering program (scratch </> "home") scratch "start" (arguments scratch bitcoind port <> ["--wallet", "--descriptors", accounts] <> more) answer
-  let wallet = Wallet {process = started.process, port, node = scratch </> "index" </> "node", errors = started.errors}
+  let wallet = Wallet {process = started.process, port, node = scratch </> "index" </> "node", errors = started.errors, output = started.output}
   flip finally (stopStarted started >> close) $ do
     caughtUp started.output
     check wallet
@@ -416,7 +522,7 @@ startWallet program scratch bitcoind word more = do
   port <- freePort
   started <- startIndexer program (scratch </> "home") scratch word (arguments scratch bitcoind port <> more)
   caughtUp started.output
-  pure Wallet {process = started.process, port, node = scratch </> "index" </> "node", errors = started.errors}
+  pure Wallet {process = started.process, port, node = scratch </> "index" </> "node", errors = started.errors, output = started.output}
 
 -- | The arguments of every start of the cases: regtest, the folders of
 -- the scratch folder, the bitcoind of the PATH, and the port.

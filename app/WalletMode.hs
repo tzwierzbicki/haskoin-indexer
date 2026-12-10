@@ -23,7 +23,10 @@
 -- the generation folders that the mode file does not name, reads them,
 -- and runs at once.
 --
--- __Adding accounts.__ A later start whose @--descriptors@ names accounts
+-- __Adding accounts.__ No account is removed: an account of the index
+-- that a later @--descriptors@ leaves out stays, and the start says so
+-- before anything else, so that a user who left it out to remove it is
+-- not misled. A later start whose @--descriptors@ names accounts
 -- that the index does not follow asks its own question, after the checks
 -- of the node and before anything is written or the node of the indexer
 -- starts: it says whether the index lacks some of the history of each
@@ -56,7 +59,8 @@
 -- confined, and stopped when the indexer ends, whatever the end
 -- ("Haskoin.Indexer.Managed.Node.withWalletNode"). Its folder may hold
 -- the blocks of another, as the node of a whole index: the question then
--- says that wallet mode deletes them. A node of the user's
+-- says that wallet mode deletes them, and only a yes at a terminal, never
+-- @--yes@, lets the node run there ('nodeQuestion'). A node of the user's
 -- (@--node@) must answer REST, and prune by hand or keep its blocks
 -- ("Haskoin.Indexer.Wallet.Node.Kind"); the first start refuses any other
 -- before its question. Every start refuses a node of the user's that
@@ -93,7 +97,7 @@ import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar
 import Control.Exception (bracket, finally)
 import Control.Monad (forM_, unless, void, when)
 import Data.List (isPrefixOf)
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, maybeToList)
 import Data.Text qualified as Text
 import Data.Version (showVersion)
 import Data.Word (Word64)
@@ -126,7 +130,7 @@ import Haskoin.Indexer.Wallet.Index (newestHeight, openWallet, peekReaders, quie
 import Haskoin.Indexer.Wallet.Index qualified as Index
 import Haskoin.Indexer.Wallet.Input (inputAccounts, readSource)
 import Haskoin.Indexer.Wallet.Added (addedPast)
-import Haskoin.Indexer.Wallet.Kept (Given (..), chainSettings, followedAlready, givenAgain, readKept, writeKept)
+import Haskoin.Indexer.Wallet.Kept (Given (..), chainSettings, followedAlready, givenAgain, leftOut, readKept, writeKept)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reindex (..), Width, firstGeneration, generationFolder, newModeFile, nextGeneration, reindexArguments, seenWidth)
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode, hardLinksWork, newModeWriter, removeUnnamed, writeModeFile)
 import Haskoin.Indexer.Wallet.NewSync (newGeneration, seenOnly)
@@ -204,10 +208,12 @@ accountsOf options index = \case
     removed <- removeUnnamed index mode
     forM_ removed (\name -> say ("Deleted " <> (index </> name) <> ", a folder of the wallet index that it no longer uses."))
     kept <- readKept options.network (index </> generationFolder mode.live) >>= either (\why -> failWith ("The folder " <> index <> " holds a wallet index, and " <> why)) pure
-    new <- case options.descriptors of
-      Nothing -> pure []
-      Just path -> (\again -> (givenAgain kept again).new) <$> readGiven options.network path
-    when (isJust options.descriptors && null new) (say followedAlready)
+    given <- mapM (readGiven options.network) options.descriptors
+    let new = maybe [] (\again -> (givenAgain kept again).new) given
+        left = maybe [] (leftOut kept) given
+    -- An account left out stays: see "Haskoin.Indexer.Wallet.Kept"
+    unless (null left) (mapM_ say (lines (leftOutText (labels left))))
+    when (isJust given && null new && null left) (say followedAlready)
     pure Accounts {followed = kept, added = new}
 
 -- | The accounts of the file of @--descriptors@, or of the standard
@@ -333,19 +339,27 @@ ownNode options logs home index start accounts onSignal = do
 -- what its folder holds: at the first start, the question before the
 -- first sync; at a later start, a question only for a folder that holds
 -- the blocks of another. The folder that the node may then use.
+--
+-- A folder that holds the blocks of another is cleared here only
+-- ('agreed'), by a yes at the terminal, whatever @--yes@ says: the node
+-- of wallet mode deletes those blocks. At the first start, its lines are
+-- part of the question of the first sync; at a later start, with
+-- @--new-sync-in-place@ or not, the question is its own.
 nodeQuestion :: Options -> Log -> WalletStart -> Accounts -> Either OthersFolder Cleared -> IO Cleared
-nodeQuestion options logs start accounts checked = case (start, checked) of
-  (FirstStart _, Right cleared) -> cleared <$ askWallet options logs (firstSync (facts IndexersNode))
-  (FirstStart _, Left others) -> do
-    size <- blocksBytes others.folder
-    agreed others <$ askWallet options logs (firstSync (facts (Question.OthersFolder others.folder (describeOtherOwner others.owner) size)))
-  (LaterStart _, Right cleared) -> pure cleared
-  (LaterStart _, Left others) -> do
-    size <- blocksBytes others.folder
-    agreed others <$ askWallet options logs (nodeFolder others.folder (describeOtherOwner others.owner) size)
+nodeQuestion options logs start accounts = \case
+  Right cleared -> cleared <$ case start of
+    FirstStart _ -> askWallet options logs (firstSync (facts IndexersNode))
+    LaterStart _ -> pure ()
+  Left others -> do
+    size <- filesBytes (blocksPath options.network others.folder)
+    let owner = describeOtherOwner others.owner
+        question = case start of
+          FirstStart _ -> firstSync (facts (Question.OthersFolder others.folder owner size))
+          LaterStart _ -> nodeFolder others.folder owner size
+    -- The one rule: at the terminal only, and without one, say what to do
+    agreed others <$ askWallet options logs question {cannot = cannotAskNodeFolder others.folder owner size, agreedLine = Nothing}
   where
     facts node = QuestionFacts {accounts = labels (every accounts), node, chain = (factsOf options.network).walletNode.chain}
-    blocksBytes folder = filesBytes (blocksPath options.network folder)
 
 -- | A question of wallet mode: what it says, with the line that waits,
 -- then without it, and the lines of a no, of no terminal, and of a yes
@@ -355,42 +369,46 @@ data Question = Question
     text :: !String,
     no :: !String,
     cannot :: !String,
-    agreedLine :: !String
+    -- | the line of the log after a yes of @--yes@; 'Nothing' for a
+    -- question that only the user at the terminal answers
+    -- ('TerminalOnly')
+    agreedLine :: !(Maybe String)
   }
 
 -- | The question before the first sync.
 firstSync :: QuestionFacts -> Question
-firstSync facts = Question (firstSyncQuestion facts) (firstSyncText facts) noFirstSync cannotAskFirstSync agreedFirstSync
+firstSync facts = Question (firstSyncQuestion facts) (firstSyncText facts) noFirstSync cannotAskFirstSync (Just agreedFirstSync)
 
 -- | The question before a new first sync in place.
 inPlace :: QuestionFacts -> Question
-inPlace facts = Question (inPlaceQuestion facts) (inPlaceText facts) noInPlace cannotAskInPlace agreedInPlace
+inPlace facts = Question (inPlaceQuestion facts) (inPlaceText facts) noInPlace cannotAskInPlace (Just agreedInPlace)
 
--- | The question of a node folder that holds the blocks of another.
+-- | The question of a node folder that holds the blocks of another, at a
+-- later start: 'nodeQuestion' says who may answer it.
 nodeFolder :: FilePath -> String -> Word64 -> Question
-nodeFolder folder owner size = Question (nodeFolderQuestion folder owner size) (nodeFolderText folder owner size) noNodeFolder cannotAskNodeFolder agreedNodeFolder
+nodeFolder folder owner size = Question (nodeFolderQuestion folder owner size) (nodeFolderText folder owner size) noNodeFolder (cannotAskNodeFolder folder owner size) Nothing
 
 -- | The question of accounts that a later start adds.
 adding :: AddFacts -> Question
-adding facts = Question (addQuestion facts) (addText facts) noAdd cannotAskAdd agreedAdd
+adding facts = Question (addQuestion facts) (addText facts) noAdd cannotAskAdd (Just agreedAdd)
 
 -- | Asks a question of wallet mode on the terminal, and ends the program
--- on any answer but a yes. With @--yes@, or without a terminal, the log
--- keeps the text of the question, then the yes, or the program ends and
--- names the option.
+-- on any answer but a yes. With @--yes@, for a question that it may
+-- answer, or without a terminal, the log keeps the text of the question,
+-- then the yes, or the program ends with the line of no terminal.
 askWallet :: Options -> Log -> Question -> IO ()
 askWallet options logs question = answered options logs question >>= \yes -> unless yes (failWith question.cannot)
 
 -- | The answer to a question of wallet mode: 'True' for a yes, at the
--- terminal or of @--yes@, whose text the log then keeps; any other answer
--- at the terminal ends the program. Without a terminal and without
--- @--yes@, the log keeps the text, and 'False'.
+-- terminal or of @--yes@ ('asking'), whose text the log then keeps; any
+-- other answer at the terminal ends the program. Without a terminal and
+-- without a yes of @--yes@, the log keeps the text, and 'False'.
 answered :: Options -> Log -> Question -> IO Bool
 answered options logs question = do
   terminal <- hIsTerminalDevice stdin
-  case asking terminal options.yes of
+  case asking (maybe TerminalOnly (const TerminalOrYes) question.agreedLine) terminal options.yes of
     Ask -> ask question.asked >>= \answer -> True <$ unless (saysYes answer) (failWith question.no)
-    Agreed -> True <$ mapM_ (logLine logs) (lines question.text <> [question.agreedLine])
+    Agreed -> True <$ mapM_ (logLine logs) (lines question.text <> maybeToList question.agreedLine)
     CannotAsk -> False <$ mapM_ (logLine logs) (lines question.text)
 
 -- | The mode file of the index, and the accounts that it follows, given

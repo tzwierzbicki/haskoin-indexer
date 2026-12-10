@@ -77,3 +77,7 @@ givenSpec = describe "the accounts that a later start gives" $ do
     givenAgain [testWpkh, testPkh] [parsed btcRegTest testWpkhVpub] `shouldBe` Given {followed = [parsed btcRegTest testWpkhVpub], new = []}
   it "are new when the index does not keep them" $
     givenAgain [testWpkh] [testPkh, testWpkh] `shouldBe` Given {followed = [testWpkh], new = [testPkh]}
+  it "leave out the accounts of the index that they do not give, which the index keeps" $
+    leftOut [testWpkh, testPkh] [parsed btcRegTest testWpkhVpub] `shouldBe` [testPkh]
+  it "leave out none when they give every account of the index, in any form, beside new ones" $
+    leftOut [testWpkh] [testPkh, parsed btcRegTest testWpkhVpub] `shouldBe` []

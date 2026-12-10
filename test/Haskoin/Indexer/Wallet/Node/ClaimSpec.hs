@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | The claim of a node of the user's that wallet mode prunes: one node
 -- that prunes on request serves one wallet index. The rule, the file of
@@ -8,6 +9,7 @@ module Haskoin.Indexer.Wallet.Node.ClaimSpec (spec) where
 
 import Control.Concurrent.Async (concurrently)
 import Control.Monad (forM)
+import Data.ByteString qualified as B
 import Data.Either (isRight)
 import Data.Maybe (fromMaybe)
 import Haskoin.Indexer.Managed.IndexId (IndexId, parseIndexId)
@@ -47,6 +49,12 @@ otherIndexSentence :: FilePath -> String
 otherIndexSentence folder =
   "The node in " <> folder <> " deletes its blocks on request (prune=1), and serves the wallet index 0a1b2c3d4e5f60718293a4b5c6d7e8f9: its file " <> folder <> "/indexer-wallet says so. Such a node serves one wallet index only: each index deletes the blocks that it has read, which another may not have read yet. Give this index a node that keeps its blocks (no prune setting), which serves any number of indexes, or another node. If the index 0a1b2c3d4e5f60718293a4b5c6d7e8f9 is deleted, or follows another node now, delete " <> folder <> "/indexer-wallet to free this node: the file index-id in the folder of an index holds its id."
 
+-- | The sentence that refuses the node in a folder whose file the indexer
+-- may not read.
+cannotOpenSentence :: FilePath -> String
+cannotOpenSentence folder =
+  "The indexer cannot open " <> folder <> "/indexer-wallet (Permission denied), the file that names the wallet index that the node in " <> folder <> " serves. Make it readable to the indexer, or, if no other wallet index follows this node, delete it to free the node."
+
 -- | The end of the sentences of a node that cannot be claimed.
 unclaimedEnd :: String
 unclaimedEnd = "The indexer prunes a node of --node only once it has noted there that the node serves this index, so that no other wallet index prunes it. Give --node the data folder of a node on this machine, in which the indexer can write, or give the index a node that keeps its blocks (no prune setting)."
@@ -74,7 +82,10 @@ fileSpec = describe "the file indexer-wallet" $ do
     claimState thisIndex (Just "index 0a1b2c3d4e5f60718293a4b5c6d7e8f9\n") `shouldBe` Others otherIndex
   it "names no index when it is empty, holds another line, an id that is not one, or two lines" $
     map (claimState thisIndex . Just) ["", "pid 12\n", "index zz\n", "index 5f0c2b7e9a14d3c68e21f0a4b7d95c3e\nindex 0a1b2c3d4e5f60718293a4b5c6d7e8f9\n"]
-      `shouldBe` [Unreadable, Unreadable, Unreadable, Unreadable]
+      `shouldBe` [NamesNone, NamesNone, NamesNone, NamesNone]
+  it "names this index when its line ends with CR LF, has spaces and a tab around its words, or an empty line after it" $
+    map (claimState thisIndex . Just) ["index 5f0c2b7e9a14d3c68e21f0a4b7d95c3e\r\n", "  index \t5f0c2b7e9a14d3c68e21f0a4b7d95c3e  \n", "index 5f0c2b7e9a14d3c68e21f0a4b7d95c3e\n\n"]
+      `shouldBe` [Ours, Ours, Ours]
 
 refusalSpec :: Spec
 refusalSpec = describe "the refusal of a node" $ do
@@ -83,8 +94,11 @@ refusalSpec = describe "the refusal of a node" $ do
   it "names the folder, the other index, and how to free the node, when another index claimed it" $
     claimRefusal "/data/node" (Others otherIndex) `shouldBe` Just (otherIndexSentence "/data/node")
   it "says how to free the node when its file names no index" $
-    claimRefusal "/data/node" Unreadable
+    claimRefusal "/data/node" NamesNone
       `shouldBe` Just "The node in /data/node deletes its blocks on request (prune=1), and its file /data/node/indexer-wallet, which names the wallet index that the node serves, names none. Such a node serves one wallet index only: each index deletes the blocks that it has read, which another may not have read yet. Give this index a node that keeps its blocks (no prune setting), which serves any number of indexes, or another node. If no other wallet index follows this node, delete /data/node/indexer-wallet to free it."
+  it "names the file and the reason when its file cannot be opened, and says what to do about the file" $
+    claimRefusal "/data/node" (CannotOpen "Permission denied")
+      `shouldBe` Just (cannotOpenSentence "/data/node")
 
 folderSpec :: Spec
 folderSpec = describe "the folder of a node" $ do
@@ -117,6 +131,22 @@ claimSpec = describe "a claim" $ do
       refused <- claimNode (placeIn folder)
       (,) (either Just (const Nothing) refused) <$> readFile' (folder </> "indexer-wallet")
         `shouldReturn` (Just (otherIndexSentence folder), "index 0a1b2c3d4e5f60718293a4b5c6d7e8f9\n")
+  it "says how to free the node when its file holds bytes that are no text" $
+    withFolderOf [] $ \folder -> do
+      -- A zero byte, the byte 255 and a line end: no text in UTF-8
+      B.writeFile (folder </> "indexer-wallet") (B.pack [0, 255, 10])
+      refused <- claimNode (placeIn folder)
+      either Just (const Nothing) refused
+        `shouldBe` Just ("The node in " <> folder <> " deletes its blocks on request (prune=1), and its file " <> folder <> "/indexer-wallet, which names the wallet index that the node serves, names none. Such a node serves one wallet index only: each index deletes the blocks that it has read, which another may not have read yet. Give this index a node that keeps its blocks (no prune setting), which serves any number of indexes, or another node. If no other wallet index follows this node, delete " <> folder <> "/indexer-wallet to free it.")
+  it "refuses a node whose file it may not read, and leaves the file as it is" $
+    withFolderOf [] $ \folder -> do
+      let file = folder </> "indexer-wallet"
+      writeFile file "index 0a1b2c3d4e5f60718293a4b5c6d7e8f9\n"
+      setFileMode file 0
+      refused <- claimNode (placeIn folder)
+      setFileMode file 0o600
+      (,) (either Just (const Nothing) refused) <$> readFile' file
+        `shouldReturn` (Just (cannotOpenSentence folder), "index 0a1b2c3d4e5f60718293a4b5c6d7e8f9\n")
   it "gives the node to one index only when two claim it at the same moment, 50 times out of 50" $ do
     rounds <- forM [1 :: Int .. 50] $ \_ -> withFolderOf [] $ \folder -> do
       (one, other) <- concurrently (claimNode (placeIn folder)) (claimNode ClaimPlace {folder, index = otherIndex})
@@ -134,7 +164,7 @@ claimSpec = describe "a claim" $ do
       refused <- claimNode (placeIn folder)
       setFileMode folder 0o755
       let sentence = either id (const "") refused
-          start = "The indexer cannot write or read " <> folder <> "/indexer-wallet ("
+          start = "The indexer cannot write " <> folder <> "/indexer-wallet ("
           end = "), where it notes which wallet index the node in " <> folder <> " serves. " <> unclaimedEnd
       (,,) (take (length start) sentence) (drop (length sentence - length end) sentence) <$> listDirectory folder
         `shouldReturn` (start, end, [])
@@ -146,6 +176,14 @@ claimSpec = describe "a claim" $ do
       refused <- peekClaim (placeIn folder)
       setFileMode folder 0o755
       refused `shouldBe` Just ("The indexer cannot write in " <> folder <> ", where it notes which wallet index the node serves. " <> unclaimedEnd)
+  it "is refused by the check before the question when its file may not be read" $
+    withFolderOf [] $ \folder -> do
+      let file = folder </> "indexer-wallet"
+      writeFile file "index 5f0c2b7e9a14d3c68e21f0a4b7d95c3e\n"
+      setFileMode file 0
+      refused <- peekClaim (placeIn folder)
+      setFileMode file 0o600
+      refused `shouldBe` Just (cannotOpenSentence folder)
   it "is not made by the check before the question, which refuses a node that another index claimed" $
     withFolderOf [] $ \folder -> do
       free <- peekClaim (placeIn folder)

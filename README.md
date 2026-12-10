@@ -1310,7 +1310,9 @@ spends an address of the accounts. A no, or no answer, starts nothing
 and writes nothing in the folder of the index, which can still take
 either mode. `--yes` answers yes in advance, for a program with no
 terminal: without it, such a program stops after the question, with a
-line that names the option. While the first sync runs, the indexer
+line that names the option. `--yes` does not answer the question of a
+node folder that holds the blocks of another ("The node of wallet
+mode"). While the first sync runs, the indexer
 writes how far it is every 30 seconds, and `/health` says it too.
 haskoin-wallet does not sync with the indexer meanwhile: `hw sync` says
 `The store at URL says it is not healthy: its index is N blocks behind
@@ -1412,6 +1414,36 @@ the index followed before syncs as before. A new first sync, at once or
 later, reads the whole chain again with every account, and answers each
 address ("A new first sync").
 
+An account cannot be removed from a wallet index. An account that stays
+costs little: 6 to 9 MB of memory, and a few MB on the drive. The node
+learns nothing of the accounts, since the index reads whole blocks, and
+the index answers an account only to a client that asks about its
+addresses. For an account added by mistake, or an extended public key
+that must leave the machine, start a new index of the other accounts in
+another folder (`--dir`), which reads the whole chain, then delete the
+folder of the old index, which holds the extended public key of each
+account.
+
+A later start whose `--descriptors` leaves out accounts that the index
+follows goes on following them, and says so first. Here `accounts.txt`
+gives the `wpkh` account alone, on the index of both accounts above:
+
+```console
+$ haskoin-indexer --net btcreg --dir index --descriptors accounts.txt
+--descriptors leaves out this account, which the index follows:
+  pkh [0d434833/44h/1h/0h]
+The index goes on following it: an account cannot be removed from a wallet index. A new index of the other accounts, in another folder, leaves it out, and reads the whole chain.
+The node of the indexer is Bitcoin Core 32.1.0, the bitcoind of the PATH: /usr/local/bin/bitcoind.
+Starting the node of the indexer, with its files in /home/u/index/node.
+The node is confined: it may write only in its folder, read only there and in the folders of the system, and open no Unix socket (Landlock ABI 8).
+Opening the wallet index of 2 accounts in index.
+Serving the wallet index on 127.0.0.1:3000 with 4 cores.
+It follows the node through its RPC at http://127.0.0.1:42489, its REST interface and its ZeroMQ notifications.
+The indexer hears the node at tcp://127.0.0.1:37709, and reads its whole mempool.
+The indexer has the node's mempool: 0 transactions.
+The wallet index has the node's chain: blocks 0 to 1. It follows the node.
+```
+
 ### What the folder of a wallet index holds
 
 | File | What it holds |
@@ -1472,9 +1504,13 @@ The program maps that file into its memory. An error of the drive on
 that file ends the program at once, with the signal `SIGBUS` and no
 line of its own: a later start reads those blocks again from the node.
 
-The folder of a node that held the blocks of a whole index can serve
-wallet mode: the first question then says that the node will delete
-them.
+The folder of a node that holds the blocks of another, such as the node
+of a whole index given with `--node-data`, can serve wallet mode: the
+question before the first sync then says that the node will delete
+them, and a later start asks a question of its own. Only an answer at a
+terminal says yes to it, never `--yes`: on mainnet, those blocks took
+days to download. Without a terminal, the start stops with the exit
+code 1, after the question in its log, and deletes no block.
 
 With `--node DIR`, wallet mode uses a node that you run. That node must
 answer REST (`rest=1` in its `bitcoin.conf`), and either keep every
@@ -1639,9 +1675,9 @@ says so in the log, and `/health` warns until it ends.
 | `--block-timeout SECONDS` | `14400` | `/health` fails when the best block is older: 4 hours, as in haskoin-store |
 | `--tx-timeout SECONDS` | `1800` | `/health` says that no transaction came for that long, but does not fail for it, as haskoin-store does |
 | `--wallet` | the whole index | At the first start of an index, wallet mode: an index of the accounts of `--descriptors` only. A later start needs no option of wallet mode: "Wallet mode" |
-| `--descriptors FILE` | | In wallet mode, the accounts: a file of output descriptors, one a line, or the file of `hw exportwallet`, that only its owner can read; `-` for the standard input. At the first start, and at a later one only to give the same accounts again |
+| `--descriptors FILE` | | In wallet mode, the accounts: a file of output descriptors, one a line, or the file of `hw exportwallet`, that only its owner can read; `-` for the standard input. At the first start, and at a later one to add accounts: "Adding an account" |
 | `--fingerprint-bits BITS` | `64` | At the first start of wallet mode, the width of the fingerprints of the addresses that the chain has paid: 48, 56, 64, 72, 80, 88 or 96 |
-| `--yes` | | In wallet mode, answers yes to its questions, for a program with no terminal |
+| `--yes` | | In wallet mode, answers yes to its questions, for a program with no terminal; not to the question of a node folder that holds the blocks of another, which only a terminal answers: "The node of wallet mode" |
 | `--new-sync-in-place` | | In wallet mode, at a later start: a new first sync of the index in its folder, after a question: "A new first sync" |
 | `--version` | | Prints the version |
 | `--help` | | Prints the options |
@@ -1914,10 +1950,11 @@ those of its node:
 | Line | When |
 |---|---|
 | `Wallet mode follows only this account, and keeps the whole history of it: …`, with `Start the first sync with this account? [y/N]`, or `these N accounts` | The first start of wallet mode: the accounts, and what adding one later costs |
-| `The folder DIR holds …. The node in DIR keeps SIZE of blocks. …`, with `Run the node of wallet mode in this folder? [y/N]` | The first start, on a folder of a node that holds the blocks of a whole index |
+| `The folder DIR holds …. The node in DIR keeps SIZE of blocks. …`, with `Run the node of wallet mode in this folder? [y/N]` | A later start, on a folder of a node that holds the blocks of another, such as the node of a whole index. At the first start, the same two lines are part of the first question. Only an answer at the terminal says yes to either, not `--yes` |
+| `--descriptors leaves out this account, which the index follows: …`, or `these N accounts` | A later start whose `--descriptors` leaves out accounts that the index follows: it goes on following them ("Adding an account") |
 | `The index follows this account: …`, `--descriptors adds this account: …`, with `Add this account? [y/N]`, or `these N accounts` | A later start names accounts that the index does not follow: "Adding an account" |
 | `The indexer cannot ask whether to add these accounts: its standard input is not a terminal. It goes on with the accounts that it follows. …` | After that question, with no terminal and no `--yes` |
-| `The option --yes says yes: the first sync starts.`, `The option --yes says yes: the node of wallet mode runs in this folder.`, `The option --yes says yes: the new first sync starts.`, `The option --yes says yes: the accounts are added.` | `--yes` answered a question |
+| `The option --yes says yes: the first sync starts.`, `The option --yes says yes: the new first sync starts.`, `The option --yes says yes: the accounts are added.` | `--yes` answered a question |
 | `A new first sync reads the whole chain again, from its first block, for …`, with `Start a new first sync of this account? [y/N]`, or `these N accounts` | `--new-sync-in-place`: the accounts, and what the sync costs on the node |
 | `Starting a new first sync of the wallet index in DIR.` | After a yes to that question |
 | `The node of the indexer starts with -reindex: it deletes its blocks, and downloads the whole chain again.` | A new first sync, on the node that the indexer runs, until the node answers |
@@ -1938,6 +1975,7 @@ error that says why it does not start, and what to do. Among them:
 |---|---|
 | `Nothing was started. The indexer starts the first sync after a yes.` | The answer to the first question was not a yes |
 | `The indexer cannot ask whether to start the first sync of wallet mode: its standard input is not a terminal. …` | No terminal, and no `--yes` |
+| `The indexer cannot ask whether to run its node in DIR, which holds …: its standard input is not a terminal. …` | No terminal, with or without `--yes`, on a folder of a node that holds the blocks of another: "The node of wallet mode" |
 | `Wallet mode needs the accounts of the wallet at its first start: …` | `--wallet` with no `--descriptors` |
 | `FILE is open to other users (mode MODE), and it holds the keys of the wallet: …` | The file of `--descriptors` is not its owner's only |
 | `The folder DIR holds a whole index: wallet mode needs a folder of its own. Give another folder with --dir.` | `--wallet` on the folder of a whole index |

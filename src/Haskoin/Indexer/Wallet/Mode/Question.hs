@@ -65,10 +65,16 @@
 -- question names what the folder holds, and that the indexer will delete
 -- its blocks. At the first start this is part of the question of the
 -- first sync ('OthersFolder'); at a later start, a question of its own
--- ('nodeFolderQuestion').
+-- ('nodeFolderQuestion'). Either question is answered at a terminal only
+-- ('TerminalOnly'): its yes deletes blocks that took days to download on
+-- mainnet, and @--yes@, given for the other questions of a service, must
+-- not give it by the way. Without a terminal the start stops, and says
+-- which folder, how much it holds, and what to do
+-- ('cannotAskNodeFolder').
 module Haskoin.Indexer.Wallet.Mode.Question
   ( Node (..),
     QuestionFacts (..),
+    Answerer (..),
     Asking (..),
     asking,
     firstSyncQuestion,
@@ -87,12 +93,12 @@ module Haskoin.Indexer.Wallet.Mode.Question
     noAdd,
     cannotAskAdd,
     agreedAdd,
+    leftOutText,
     keptMinutes,
     nodeFolderQuestion,
     nodeFolderText,
     noNodeFolder,
     cannotAskNodeFolder,
-    agreedNodeFolder,
     sizeText,
   )
 where
@@ -129,21 +135,32 @@ data QuestionFacts = QuestionFacts
   }
   deriving (Eq, Show)
 
--- | Whether the indexer asks before the first sync.
+-- | Who may say yes to a question of wallet mode.
+data Answerer
+  = -- | the user at the terminal, or the option @--yes@ in advance
+    TerminalOrYes
+  | -- | the user at the terminal only: the question of a node folder that
+    -- holds the blocks of another, whose yes lets the node of wallet mode
+    -- delete them
+    TerminalOnly
+  deriving (Eq, Show)
+
+-- | Whether the indexer asks a question.
 data Asking
   = -- | it asks, on its terminal
     Ask
   | -- | the option that says yes in advance was given
     Agreed
-  | -- | it has no terminal, and no option said yes
+  | -- | it has no terminal, and no option may say yes, or none did
     CannotAsk
   deriving (Eq, Show)
 
--- | Whether to ask, given whether the standard input is a terminal and
--- whether the option that says yes was given.
-asking :: Bool -> Bool -> Asking
-asking terminal yes
-  | yes = Agreed
+-- | Whether to ask a question, given who may answer it, whether the
+-- standard input is a terminal and whether the option that says yes was
+-- given.
+asking :: Answerer -> Bool -> Bool -> Asking
+asking answerer terminal yes
+  | yes && answerer == TerminalOrYes = Agreed
   | terminal = Ask
   | otherwise = CannotAsk
 
@@ -251,6 +268,21 @@ cannotAskAdd = "The indexer cannot ask whether to add these accounts: its standa
 agreedAdd :: String
 agreedAdd = "The option --yes says yes: the accounts are added."
 
+-- | What a later start says of the accounts that the index follows and
+-- that @--descriptors@ leaves out, given them: the index goes on
+-- following them, and how to drop them. Said before any question, so that
+-- a user who left an account out to remove it is not misled. A proposal.
+leftOutText :: [String] -> String
+leftOutText accounts =
+  unlines $
+    ["--descriptors leaves out " <> these accounts <> ", which the index follows:"]
+      <> map ("  " <>) accounts
+      <> ["The index goes on following " <> them <> ": an account cannot be removed from a wallet index. A new index of the other accounts, in another folder, leaves " <> them <> " out, and reads the whole chain."]
+  where
+    them = case accounts of
+      [_] -> "it"
+      _ -> "them"
+
 -- | The question of a node folder that holds the blocks of another, at a
 -- start after the first sync: the folder, what holds them in a few words,
 -- and their bytes. The answer is read on the line that waits.
@@ -258,7 +290,7 @@ nodeFolderQuestion :: FilePath -> String -> Word64 -> String
 nodeFolderQuestion folder owner size = nodeFolderText folder owner size <> "Run the node of wallet mode in this folder? [y/N] "
 
 -- | The text of 'nodeFolderQuestion', without the line that waits: what
--- the log keeps when the option said yes.
+-- the log keeps when the indexer cannot ask.
 nodeFolderText :: FilePath -> String -> Word64 -> String
 nodeFolderText folder owner size = unlines [holds folder owner, deletes folder size]
 
@@ -267,15 +299,13 @@ nodeFolderText folder owner size = unlines [holds folder owner, deletes folder s
 noNodeFolder :: String
 noNodeFolder = "Nothing was started. Give another folder for the node with --node-data, or none for the folder of the index."
 
--- | What the indexer says when it should ask 'nodeFolderQuestion' and has
--- no terminal.
-cannotAskNodeFolder :: String
-cannotAskNodeFolder = "The indexer cannot ask whether to run its node in a folder that holds the blocks of another: its standard input is not a terminal. Start it once in a terminal to answer, give --yes to say yes in advance, or give another folder with --node-data."
-
--- | The line of the log after the text of 'nodeFolderQuestion', when the
--- option said yes in advance.
-agreedNodeFolder :: String
-agreedNodeFolder = "The option --yes says yes: the node of wallet mode runs in this folder."
+-- | What the indexer says when it should ask whether to run its node in a
+-- folder that holds the blocks of another, at the first start or a later
+-- one, and has no terminal, with or without @--yes@: the folder, what
+-- holds it, the bytes of its blocks, and what to do. A proposal.
+cannotAskNodeFolder :: FilePath -> String -> Word64 -> String
+cannotAskNodeFolder folder owner size =
+  "The indexer cannot ask whether to run its node in " <> folder <> ", which holds " <> owner <> ": its standard input is not a terminal. The node would delete the blocks of that folder (" <> sizeText size <> "). Only an answer at a terminal says yes to that; --yes does not. Start the indexer once in a terminal to answer, or give another folder for the node with --node-data, or none for the folder of the index."
 
 -- | The line that names what a node folder holds.
 holds :: FilePath -> String -> String

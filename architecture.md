@@ -7460,7 +7460,13 @@ follows the whole index, and `WalletMode` runs wallet mode.
 an index, with the accounts in the file of `--descriptors FILE`, or on
 the standard input with `--descriptors -`; `--fingerprint-bits` gives the
 width of the seen set, 64 bits by default; `--yes` answers the questions
-of wallet mode for a program with no terminal; `--new-sync-in-place`, at
+of wallet mode for a program with no terminal, but one: the question of
+a node folder that holds the blocks of another, such as the node of a
+whole index, is answered at a terminal only, since its yes lets the node
+of wallet mode delete blocks that took days to download, and an option
+given for the other questions of a service must not give it by the way
+(`asking` of `Wallet.Mode.Question`, `nodeQuestion` of `WalletMode`);
+`--new-sync-in-place`, at
 a later start, reads the chain again ("A new first sync in place"). A
 later start needs none of them: the index keeps its mode in `wallet` and
 its accounts in the file `descriptors` of its generation. An option of wallet mode without `--wallet`, in a folder
@@ -7497,7 +7503,11 @@ each chain by its type, its branch and 8 bytes of the SHA-256 of its key
 that derives other keys is refused by `openWallet`, never followed with
 the keys of other chains. A later start that gives `--descriptors` again
 goes on when they are the accounts kept, compared by their keys; a new
-one is added after a question ("Adding an account").
+one is added after a question ("Adding an account"); one kept that it
+leaves out stays, and the start says so (`Wallet.Kept.leftOut`): no
+account is removed. One left in costs little and tells the node
+nothing, since the index reads whole blocks; a new index of the others,
+in another folder, drops it.
 
 **The run.** The program opens the wallet index of the generation of the
 mode file on `--cores` capabilities, 4 by default (below), then serves

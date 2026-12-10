@@ -40,7 +40,11 @@
 --   the file is there: one link wins, and both read back the same file.
 -- * A file that names another index refuses the start, and a prune
 --   after it: the sentence names the file and the node's folder, and
---   says how to free the node. A first start reads the file before its
+--   says how to free the node. The file is read as bytes, not as text in
+--   the locale: bytes that name no index, text or not, refuse the node
+--   with the sentence that says how to free it, and a file that cannot be
+--   opened refuses it with the system's reason and what to do about the
+--   file ('claimRefusal'). A first start reads the file before its
 --   question, and writes nothing then ('peekClaim'), as does a later
 --   start before the question of an added account or of a new first
 --   sync. Only the user releases a claim, by deleting the file: an index
@@ -72,6 +76,7 @@ module Haskoin.Indexer.Wallet.Node.Claim
     renderClaim,
     ClaimState (..),
     claimState,
+    readClaimState,
     claimRefusal,
     claimNode,
     peekClaim,
@@ -83,14 +88,16 @@ module Haskoin.Indexer.Wallet.Node.Claim
 where
 
 import Control.Exception (IOException, displayException, try)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.List (isPrefixOf)
+import GHC.IO.Exception (IOException (..))
 import Haskoin.Indexer.Build.Drive (removeIfThere, syncFolder, writeDurably)
 import Haskoin.Indexer.Managed.IndexId (IndexId, indexIdText, parseIndexId)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeKind (..))
 import System.Directory (getPermissions, writable)
 import System.FilePath (takeDirectory, (</>))
-import System.IO (readFile')
 import System.IO.Error (isAlreadyExistsError, isDoesNotExistError)
 import System.Posix.Files (createLink)
 
@@ -155,21 +162,42 @@ data ClaimState
     Ours
   | -- | the file names another index
     Others !IndexId
-  | -- | the file names no index: written by hand, or damaged
-    Unreadable
+  | -- | the file holds bytes that name no index: written by hand,
+    -- damaged, or not text at all
+    NamesNone
+  | -- | the file is there, but cannot be opened: the reason that the
+    -- system gives, such as @Permission denied@
+    CannotOpen !String
   deriving (Eq, Show)
 
--- | What the file says, given its text, if any, for an index.
-claimState :: IndexId -> Maybe String -> ClaimState
+-- | What the file says, given its bytes, if any, for an index. The claim
+-- is one line @index ID@: spaces and tabs around its words, a carriage
+-- return at its end, and empty lines around it do not count, as an editor
+-- may leave them.
+claimState :: IndexId -> Maybe ByteString -> ClaimState
 claimState index = \case
   Nothing -> Free
-  Just text -> case map words (lines text) of
+  Just bytes -> case filter (not . null) (map wordsOf (C.lines bytes)) of
     [["index", name]] | Just named <- parseIndexId name -> if named == index then Ours else Others named
-    _ -> Unreadable
+    _ -> NamesNone
+  where
+    wordsOf = map C.unpack . filter (not . B.null) . C.splitWith (`elem` " \t\r")
 
--- | Why a start or a prune refuses a node whose file is another's,
--- given the node's data folder: 'Nothing' when the index may prune it.
--- A proposal.
+-- | What the file of a node's folder says for an index, as it is now:
+-- read as bytes, so that bytes that are no text are 'NamesNone', not a
+-- failure of a decoder. Reads, and writes nothing.
+readClaimState :: ClaimPlace -> IO ClaimState
+readClaimState place =
+  try (B.readFile (claimPath place.folder)) >>= \case
+    Right bytes -> pure (claimState place.index (Just bytes))
+    Left e
+      | isDoesNotExistError e -> pure Free
+      | otherwise -> pure (CannotOpen e.ioe_description)
+
+-- | Why a start or a prune refuses a node whose file is another's, names
+-- no index, or cannot be opened, given the node's data folder: 'Nothing'
+-- when the index may prune it. Each sentence says what to do about the
+-- file, which only the user may delete. A proposal.
 claimRefusal :: FilePath -> ClaimState -> Maybe String
 claimRefusal folder = \case
   Free -> Nothing
@@ -177,7 +205,8 @@ claimRefusal folder = \case
   Others other ->
     let named = indexIdText other
      in Just ("The node in " <> folder <> " deletes its blocks on request (prune=1), and serves the wallet index " <> named <> ": its file " <> file <> " says so. " <> oneIndex <> " If the index " <> named <> " is deleted, or follows another node now, delete " <> file <> " to free this node: the file index-id in the folder of an index holds its id.")
-  Unreadable -> Just ("The node in " <> folder <> " deletes its blocks on request (prune=1), and its file " <> file <> ", which names the wallet index that the node serves, names none. " <> oneIndex <> " If no other wallet index follows this node, delete " <> file <> " to free it.")
+  NamesNone -> Just ("The node in " <> folder <> " deletes its blocks on request (prune=1), and its file " <> file <> ", which names the wallet index that the node serves, names none. " <> oneIndex <> " If no other wallet index follows this node, delete " <> file <> " to free it.")
+  CannotOpen why -> Just ("The indexer cannot open " <> file <> " (" <> why <> "), the file that names the wallet index that the node in " <> folder <> " serves. Make it readable to the indexer, or, if no other wallet index follows this node, delete it to free the node.")
   where
     file = claimPath folder
     oneIndex = "Such a node serves one wallet index only: each index deletes the blocks that it has read, which another may not have read yet. Give this index a node that keeps its blocks (no prune setting), which serves any number of indexes, or another node."
@@ -186,31 +215,28 @@ claimRefusal folder = \case
 -- none, whole and at once (see the head of the module), then reads it
 -- back. The claim, or the sentence that refuses the node.
 claimNode :: ClaimPlace -> IO (Either String Claim)
-claimNode place = do
-  noted <- readClaim file
-  case noted of
-    Right Nothing -> do
+claimNode place =
+  readClaimState place >>= \case
+    Free -> do
       written <- try @IOException (writeDurably own (C.pack (renderClaim place.index)) >> linkOnce >> syncFolder place.folder)
       removeIfThere own
-      either (pure . Left . cannotUse) (const (readClaim file >>= decided)) written
-    _ -> decided noted
+      either (pure . Left . cannotWrite) (const (decided <$> readClaimState place)) written
+    state -> pure (decided state)
   where
     file = claimPath place.folder
     -- A name of this index's own, beside the file
     own = file <> "." <> indexIdText place.index
-    decided = \case
-      Left e -> pure (Left (cannotUse e))
-      Right text -> pure (maybe (Right (Claim place)) Left (claimRefusal place.folder (claimState place.index text)))
+    decided state = maybe (Right (Claim place)) Left (claimRefusal place.folder state)
     -- A file that another start linked first counts as written
     linkOnce =
       try (createLink own file) >>= \case
         Left e | not (isAlreadyExistsError e) -> ioError e
         _ -> pure ()
-    cannotUse e =
-      "The indexer cannot write or read " <> file <> " (" <> displayException e <> "), where it notes which wallet index the node in " <> place.folder <> " serves. " <> unclaimed
+    cannotWrite e =
+      "The indexer cannot write " <> file <> " (" <> displayException e <> "), where it notes which wallet index the node in " <> place.folder <> " serves. " <> unclaimed
 
 -- | Why a claim would fail, from the folder and its file as they are:
--- the folder cannot be written, or the file is another index's
+-- the folder cannot be written, or the file refuses the node
 -- ('othersFile'). Reads, and writes nothing.
 peekClaim :: ClaimPlace -> IO (Maybe String)
 peekClaim place =
@@ -218,19 +244,10 @@ peekClaim place =
     Right False -> pure (Just ("The indexer cannot write in " <> place.folder <> ", where it notes which wallet index the node serves. " <> unclaimed))
     _ -> othersFile place
 
--- | Why the node is another index's, from its file as it is: reads, and
--- writes nothing. A file that cannot be read says nothing here: the claim
--- says why.
+-- | Why the file as it is refuses the node: it names another index, names
+-- none, or cannot be opened ('claimRefusal'). Reads, and writes nothing.
 othersFile :: ClaimPlace -> IO (Maybe String)
-othersFile place = either (const Nothing) (claimRefusal place.folder . claimState place.index) <$> readClaim (claimPath place.folder)
-
--- | The text of the file, 'Nothing' when there is none.
-readClaim :: FilePath -> IO (Either IOException (Maybe String))
-readClaim file =
-  try (readFile' file) >>= \case
-    Right text -> pure (Right (Just text))
-    Left e | isDoesNotExistError e -> pure (Right Nothing)
-    Left e -> pure (Left e)
+othersFile place = claimRefusal place.folder <$> readClaimState place
 
 -- | Why the indexer cannot claim the node in a folder, given the host of
 -- its RPC, the folder of its network's files in that folder, and the

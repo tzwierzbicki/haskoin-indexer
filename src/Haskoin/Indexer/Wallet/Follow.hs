@@ -334,9 +334,10 @@ checkedAgain settings access asker env = do
 -- user's, of the network, lacks the first blocks of a new first sync
 -- ('Haskoin.Indexer.Wallet.Follow.Course.blocksGoneAt'): the stage says
 -- so meanwhile, which the log and @\/health@ tell, until the user starts
--- the node again with @-reindex@. Not when the node's folder, given, says
--- that it serves another wallet index, which deletes those blocks again:
--- the follower refuses the node then, with the sentence of the claim
+-- the node again with @-reindex@. Not when the file of the claim in the
+-- node's folder, given, refuses the node: it names another wallet index,
+-- which deletes those blocks again, names none, or cannot be opened. The
+-- follower refuses the node then, with the sentence of the claim
 -- ("Haskoin.Indexer.Wallet.Node.Claim").
 startLook :: FollowSettings -> Context -> RunBy -> Maybe ClaimPlace -> Network -> Rpc -> Connection -> Wallet -> IO (Either String (Uptime, NodeKind, NodeBlocks))
 startLook settings context runBy claimPlace network rpc asker wallet = do
