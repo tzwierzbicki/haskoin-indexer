@@ -2314,10 +2314,10 @@ a step before it writes it again.
   start and before the node is started. A `--temp`
   folder that is not the folder of the index, for the time of the first
   build, which alone uses it. Not the folder of a node that the user
-  runs, in which the indexer writes nothing, but the file
-  `indexer-wallet` of one that prunes on request, which a wallet index
-  claims: from its claim to the end of the process ("One wallet index on
-  a node of the user's that prunes on request"). A start that finds a
+  runs, in which the indexer writes nothing, but the folder itself of
+  one that prunes on request, which a wallet index claims: from just
+  before its claim to the end of the process ("One wallet index on a
+  node of the user's that prunes on request"). A start that finds a
   lock held ends with a line that names it, and changes nothing.
 - **The lock of the system.** `flock(LOCK_EX | LOCK_NB)` on a file of mode
   0600. The system releases it when the process ends, however it ends:
@@ -2339,7 +2339,9 @@ a step before it writes it again.
   folder unable to lock, and a later start that takes only the file of
   the home folder, its folder now unable to lock.
 - **What counts as "cannot lock".** Only the errors of `flock` that say
-  that the filesystem cannot lock: `ENOLCK`, `EOPNOTSUPP` and `ENOSYS`.
+  that the filesystem cannot lock: `ENOLCK`, `EOPNOTSUPP` and `ENOSYS`;
+  and `EBADF`, which NFS gives for an exclusive lock on a descriptor that
+  is not open for writing (`flock(2)`), as that of a claimed node's folder.
   Any other failure of the file of the folder refuses the start, such as
   `EACCES` on the file of another user, whose indexer may run there.
 - **The name in the home folder.** The device and the number of file of
@@ -5998,13 +6000,19 @@ claim gives for a node of the user's.
   index is claimed again at its next prune.
 - A copy of the folder of an index has its id, and the file cannot tell
   the two apart: two copies started on one node would each prune it
-  behind their own folds. So the running index holds the lock of the
-  file (`flock`, as for a folder: "One indexer on a folder") from its
-  first claim to its end, and a copy that starts meanwhile is refused
-  when it claims the node, before any call that changes the node. The
-  system releases the lock however the process ends, so a crash leaves
-  none behind. The check before the question does not look at the
-  lock: the yes of a copy writes only in the copy's own folder.
+  behind their own folds. So the running index holds a lock (`flock`,
+  as for a folder: "One indexer on a folder") on the node's data folder
+  itself, from just before its first claim to its end. A copy that
+  starts meanwhile is refused when it claims the node, before it writes
+  the file and before any call that changes the node; of two copies that
+  start at the same moment, one takes the lock. The folder and not the
+  file, since the user may delete the file under the running index: a
+  copy would then write it again, lock the new file, and run beside the
+  index. Another index is refused there too, and writes no claim that
+  would stop the running index at its next prune. The system releases
+  the lock however the process ends, so a crash leaves none behind. The
+  check before the question does not look at the lock: the yes of a
+  copy writes only in the copy's own folder.
 - A node that keeps its blocks serves any number of indexes: nothing is
   written in its folder. The node that the indexer runs is not claimed:
   its node file names its index already.
@@ -6015,11 +6023,14 @@ claim gives for a node of the user's.
   the network's files on Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0),
   so a node with `-debuglogfile` elsewhere is refused too.
 
-Rejected: a lock (`flock`) on a file of the node's folder in place of
-the claim, which holds only while an index runs, when the deleted blocks
-are lost for good, also to an index that is stopped; the lock above
-only adds the case of a copy; and the node file `indexer-node`, whose pid
-and ports the indexer reads as those of its own node.
+Rejected: a lock (`flock`) in place of the claim, which holds only
+while an index runs, when the deleted blocks are lost for good, also to
+an index that is stopped: the lock above only adds the case of a copy,
+and of an index started while the file is deleted; a lock on the file of
+the claim, which the user may delete under the running index, when a
+copy writes it again and locks the new file; and the node file
+`indexer-node`, whose pid and ports the indexer reads as those of its
+own node.
 
 ### Reading through REST
 

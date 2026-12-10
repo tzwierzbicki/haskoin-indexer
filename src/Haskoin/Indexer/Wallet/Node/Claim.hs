@@ -51,15 +51,17 @@
 --   cannot know that another is gone for good. A file deleted under a
 --   running index is claimed again at its next prune.
 -- * A copy of the folder of an index has the same id, so the file cannot
---   tell the two apart. The running index holds the lock of the file
---   from its first claim to its end ('holdClaim'), as the program locks
---   the folders that it uses ("Haskoin.Indexer.FolderLock"): a copy
---   started on the node meanwhile is refused, before any call that
---   changes the node. The system releases the lock when the process
---   ends, however it ends. A file deleted under the running index, and
---   made again by its next prune, is not locked again: the lock of the
---   home folder, which names the node's folder, still refuses a copy
---   started by the same user.
+--   tell the two apart. The running index holds a lock of the node's
+--   folder from just before its first claim to its end ('holdClaim'), as
+--   the program locks the folders that it uses
+--   ("Haskoin.Indexer.FolderLock"): a copy started on the node meanwhile
+--   is refused before it writes anything, and before any call that
+--   changes the node; of two that start at the same moment, one takes
+--   the lock. The folder, not the file, since the user may delete the
+--   file under the running index: a copy would then write it again and
+--   lock the new file. Another index is refused there too, and writes no
+--   claim that would stop the running index at its next prune. The
+--   system releases the lock when the process ends, however it ends.
 -- * A node that keeps its blocks serves any number of indexes: nothing is
 --   written, and a file that is there does not count.
 -- * The node that the indexer runs is not claimed here: its node file
@@ -96,6 +98,7 @@ module Haskoin.Indexer.Wallet.Node.Claim
     ClaimHold,
     newClaimHold,
     holdClaim,
+    claimHeld,
 
     -- * The node's folder
     folderRefusal,
@@ -108,9 +111,10 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
+import Data.Maybe (fromMaybe)
 import GHC.IO.Exception (IOException (..))
 import Haskoin.Indexer.Build.Drive (removeIfThere, syncFolder, writeDurably)
-import Haskoin.Indexer.FolderLock (Guarded (..), Locked, aloneOf, describeAlone, describeLockRefusal, lockExisting, lockFileName, lockFolderWith)
+import Haskoin.Indexer.FolderLock (Guarded (..), LockRefusal (..), Locked, aloneOf, describeAlone, describeLockRefusal, lockExisting, lockFolderWith)
 import Haskoin.Indexer.Managed.IndexId (IndexId, indexIdText, parseIndexId)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeKind (..))
 import System.Directory (getPermissions, writable)
@@ -164,7 +168,7 @@ claimedPlace (Claim place) = place
 
 -- | The file of the claim, in the node's data folder.
 claimPath :: FilePath -> FilePath
-claimPath folder = folder </> lockFileName ClaimedNode
+claimPath folder = folder </> "indexer-wallet"
 
 -- | The lines of the file: the line @index ID@ of the node file of a
 -- wallet index.
@@ -266,8 +270,9 @@ peekClaim place =
 othersFile :: ClaimPlace -> IO (Maybe String)
 othersFile place = claimRefusal place.folder <$> readClaimState place
 
--- | The lock of the file of the claim, which a running index holds from
--- its first claim of the node to its end: see the head of the module.
+-- | The lock of the node's folder, which a running index holds from just
+-- before its first claim of the node to its end: see the head of the
+-- module.
 data ClaimHold = ClaimHold
   { -- | the folder of the locks in the home folder
     -- ("Haskoin.Indexer.FolderLock")
@@ -279,19 +284,38 @@ data ClaimHold = ClaimHold
 newClaimHold :: FilePath -> IO ClaimHold
 newClaimHold locks = ClaimHold locks <$> newIORef Nothing
 
--- | Holds the lock of the file of a claim for the rest of the process,
--- once: the claim again after a restart of the node finds it held
--- already. The sentence that refuses the node when another process holds
--- it, a copy of this index. The log says when the lock is in one place
--- only, as for a folder.
-holdClaim :: (String -> IO ()) -> ClaimHold -> Claim -> IO (Maybe String)
-holdClaim logLine hold (Claim place) =
+-- | Holds the lock of the node's folder for the rest of the process,
+-- once: the claim again after a restart of the node, or before a prune,
+-- finds it held already. The sentence that refuses the node when another
+-- process holds it, chosen by what the file of the claim says. The log
+-- says when the lock is in one place only, as for a folder.
+holdClaim :: (String -> IO ()) -> ClaimHold -> ClaimPlace -> IO (Maybe String)
+holdClaim logLine hold place =
   readIORef hold.held >>= \case
     Just _ -> pure Nothing
     Nothing ->
       lockFolderWith lockExisting hold.locks ClaimedNode place.folder >>= \case
+        Left HeldElsewhere -> Just <$> heldRefusal place
         Left why -> pure (Just (describeLockRefusal ClaimedNode place.folder why))
         Right locked -> Nothing <$ (writeIORef hold.held (Just locked) >> mapM_ (logLine . describeAlone place.folder) (aloneOf locked))
+
+-- | Claims a node of the user's for the running index: the lock of the
+-- node's folder first ('holdClaim'), then the file ('claimNode'), so
+-- that a start that another index or a copy keeps off writes nothing.
+-- The claim, or the sentence that refuses the node.
+claimHeld :: (String -> IO ()) -> ClaimHold -> ClaimPlace -> IO (Either String Claim)
+claimHeld logLine hold place = holdClaim logLine hold place >>= maybe (claimNode place) (pure . Left)
+
+-- | Why a node is refused whose folder another process locks, by the
+-- file of the claim: a copy of this index when the file names it, the
+-- sentence of the file when it names another index or none, and another
+-- index or a copy otherwise, as when the file was deleted. A proposal.
+heldRefusal :: ClaimPlace -> IO String
+heldRefusal place = sentence <$> readClaimState place
+  where
+    sentence = \case
+      Ours -> "A copy of this wallet index runs on the node in " <> place.folder <> ": the copy has the same id, which " <> claimPath place.folder <> " names. The node deletes its blocks on request (prune=1), and two copies would each delete the blocks that they have read, which the other may not have read yet. Stop the other copy first, or give this one a node that keeps its blocks (no prune setting)."
+      state -> fromMaybe (describeLockRefusal ClaimedNode place.folder HeldElsewhere) (claimRefusal place.folder state)
 
 -- | Why the indexer cannot claim the node in a folder, given the host of
 -- its RPC, the folder of its network's files in that folder, and the

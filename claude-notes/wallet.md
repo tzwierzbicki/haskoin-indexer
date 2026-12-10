@@ -32,6 +32,10 @@ The start of a node in C: `managed.md`.
   another network, also one swapped in under a running program.
 - A new prune passes `Env.pruneRight` to `pruneTo`: on a node of the
   user's it is the claim of `Wallet.Node.Claim`, held again at each call.
+- The lock of a claim is on the node's folder (`FolderLock.lockedIn`),
+  taken before the file is written (`Claim.claimHeld`): a lock on the
+  file let a copy run once the user deleted it. `flock` of a folder's
+  read-only descriptor holds on ext4 and tmpfs; on NFS, `EBADF` (`flock(2)`).
 
 ## The literals of the tests
 

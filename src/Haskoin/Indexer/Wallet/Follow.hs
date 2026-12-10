@@ -201,8 +201,8 @@ data NodeAccess = NodeAccess
     -- follower prunes it ("Haskoin.Indexer.Wallet.Node.Claim"); 'Nothing'
     -- for the node that the indexer runs
     claimPlace :: !(Maybe ClaimPlace),
-    -- | the lock of the claim, which the running index holds once it
-    -- claimed the node
+    -- | the lock of the node's folder, which the running index holds
+    -- from its first claim of the node
     claimHold :: !ClaimHold
   }
 

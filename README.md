@@ -1224,7 +1224,9 @@ The indexer also locks the data folder of the node that it runs, so that
 two indexers never share one node, and a `--temp` folder that is not the
 folder of the index, for the time of the first build: two builds in one
 folder delete each other's files. It does not lock the folder of a node
-that you run, in which it writes nothing.
+that you run, in which it writes nothing, but for a node with `prune=1`
+that a wallet index claims: the index locks that folder itself, with no
+lock file in it ("The node of wallet mode").
 
 Each folder has two lock files, and a start takes both: the file `lock`
 in the folder, or `indexer-lock` in the folder of a node, and a file of
@@ -1560,7 +1562,9 @@ the node, and the other stops with the same sentence when its first sync
 starts. A copy of the folder of the index has its id: while the index
 runs on the node, a copy that starts there stops with the exit code 1,
 before it changes the node, as two copies would each delete the blocks
-that they have read. Only you free the node: delete `indexer-wallet` once
+that they have read. So does any other index while the index runs, also
+after `indexer-wallet` was deleted: the running index locks the node's
+folder. Only you free the node: delete `indexer-wallet` once
 the index that it names is deleted, or follows another node. A node that
 keeps its blocks serves any number of indexes, and the indexer writes
 nothing in its folder.
@@ -1621,7 +1625,10 @@ or a refusal of an address says so, as in these cases:
   those above the blocks that a pruned node has deleted. The program stops,
   with `The wallet index stopped. The node's chain parts from the
   index's above height HEIGHT, below the folds that the index can undo.
-  …`.
+  …`. When the reorganisation replaced the block 100 below the last
+  block that `hw` synced, `hw sync` refuses the indexer, as a server on
+  another chain: after the new first sync, `hw sync --network NETWORK
+  --new-chain` takes the new chain.
 - A node of `--node` with `prune=1` deleted blocks that the index had
   not read: the program stops, with `The node has deleted its blocks
   below height HEIGHT, but the index has read the blocks up to height
@@ -2114,6 +2121,7 @@ block`. It writes these lines too:
 | `The wallet index stopped. The node deleted the block at height H: WORDS. The index has not read it, and needs a new first sync: start the indexer again with --new-sync: …` | The node deleted a block that the index has not read yet, by a `pruneblockchain` of another program or by hand: the indexer deletes only blocks that the index has read. The program ends with the exit code 1 |
 | `The wallet index stopped. The node has deleted its blocks below height LOW, but the index has read the blocks up to height HEIGHT only: …` | A later start, or a restart of the node under a running program, after the node deleted blocks that the index had not read. The program ends with the exit code 1 |
 | `The wallet index stopped. A copy of this wallet index runs on the node in DIR: …` | A copy of the folder of the index started on a node of `--node` with `prune=1`, while the index runs on it: "The node of wallet mode". The program ends with the exit code 1 |
+| `The wallet index stopped. Another wallet index runs on the node in DIR, or a copy of this one. …` | An index started on a node of `--node` with `prune=1` whose file `indexer-wallet` was deleted, while another index, or a copy, runs on it: "The node of wallet mode". The program ends with the exit code 1 |
 | `The new first sync has read the node's whole chain, to height HEIGHT: it has ended.` | A new first sync has ended |
 | `The new first sync has read the node's chain to height HEIGHT, below the height HEIGHT that the index before it had read: …` | A new first sync waits for the node's chain to reach the height of the index before it |
 | `The new first sync has read the node's chain to height HEIGHT, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download.` | A new first sync waits for the node's download |

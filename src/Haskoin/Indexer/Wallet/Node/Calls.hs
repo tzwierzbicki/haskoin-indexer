@@ -67,7 +67,7 @@ import Haskoin.Indexer.Options (cookiePath)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
 import Haskoin.Indexer.Wallet.Node.Ceiling (LinkFacts (..), OnAgain (..), countedHeights, onAgain)
-import Haskoin.Indexer.Wallet.Node.Claim (ClaimHold, ClaimPlace (..), PruneRight (..), claimNode, claimedPlace, folderRefusal, holdClaim, othersFile, peekClaim)
+import Haskoin.Indexer.Wallet.Node.Claim (ClaimHold, ClaimPlace (..), PruneRight (..), claimHeld, claimNode, claimedPlace, folderRefusal, othersFile, peekClaim)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..), Validation, blocksOf, validationOf)
 import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal, nodeChainOf)
 import Haskoin.Indexer.Wallet.Node.Prune (PruneFailure, Reach, checkPruned, notYet, pruneTarget)
@@ -155,17 +155,14 @@ pruneTo right rpc height =
 
 -- | Claims a node of the user's that prunes on request for an index
 -- ("Haskoin.Indexer.Wallet.Node.Claim"), once its log path shows that
--- the folder is the node's, on this machine, and holds the lock of the
--- claim, given the log and the hold of the running index: the right to
--- prune it, or the sentence that refuses it.
+-- the folder is the node's, on this machine, with the lock of the node's
+-- folder ('claimHeld'), given the log and the hold of the running index:
+-- the right to prune it, or the sentence that refuses it.
 claimUsersNode :: (String -> IO ()) -> Network -> Rpc -> ClaimHold -> ClaimPlace -> IO (Either String PruneRight)
 claimUsersNode logLine network rpc hold place =
   nodeFolderRefusal network rpc place >>= \case
     Just why -> pure (Left why)
-    Nothing ->
-      claimNode place >>= \case
-        Left why -> pure (Left why)
-        Right claim -> maybe (Right (UsersNode claim)) Left <$> holdClaim logLine hold claim
+    Nothing -> fmap UsersNode <$> claimHeld logLine hold place
 
 -- | Why a start refuses a node of the user's that prunes on request,
 -- before its question and before it writes anything: the first start,

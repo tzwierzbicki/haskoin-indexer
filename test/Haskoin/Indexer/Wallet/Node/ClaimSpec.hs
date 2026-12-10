@@ -63,6 +63,13 @@ copySentence :: FilePath -> String
 copySentence folder =
   "A copy of this wallet index runs on the node in " <> folder <> ": the copy has the same id, which " <> folder <> "/indexer-wallet names. The node deletes its blocks on request (prune=1), and two copies would each delete the blocks that they have read, which the other may not have read yet. Stop the other copy first, or give this one a node that keeps its blocks (no prune setting)."
 
+-- | The sentence that refuses the node in a folder whose file of the
+-- claim is gone, while another process locks the folder: another index
+-- or a copy of this one.
+goneSentence :: FilePath -> String
+goneSentence folder =
+  "Another wallet index runs on the node in " <> folder <> ", or a copy of this one. The node deletes its blocks on request (prune=1), and two indexes would each delete the blocks that they have read, which the other may not have read yet. Stop the other first, or give this one a node that keeps its blocks (no prune setting)."
+
 -- | The end of the sentences of a node that cannot be claimed.
 unclaimedEnd :: String
 unclaimedEnd = "The indexer prunes a node of --node only once it has noted there that the node serves this index, so that no other wallet index prunes it. Give --node the data folder of a node on this machine, in which the indexer can write, or give the index a node that keeps its blocks (no prune setting)."
@@ -204,32 +211,57 @@ holdSpec :: Spec
 holdSpec = describe "the lock of a running index on its claim" $ do
   -- Two homes: the lock of the node's folder refuses, as for two users
   it "refuses a copy of the index, which has the same id, while the index holds its claim" $
-    withFolderOf [] $ \scratch -> do
+    withNode $ \folder running copy -> do
+      first <- claimedPlace <<$>> claimHeld noLog running (placeIn folder)
+      second <- claimedPlace <<$>> claimHeld noLog copy (placeIn folder)
+      (first, second) `shouldBe` (Right (placeIn folder), Left (copySentence folder))
+  it "takes its own claim again after a restart of the node, with no refusal" $
+    withNode $ \folder running _ -> do
+      first <- claimedPlace <<$>> claimHeld noLog running (placeIn folder)
+      again <- claimedPlace <<$>> claimHeld noLog running (placeIn folder)
+      (first, again) `shouldBe` (Right (placeIn folder), Right (placeIn folder))
+  it "leaves the file of the claim as it was" $
+    withNode $ \folder running _ -> do
+      Right _ <- claimNode (placeIn folder)
+      _ <- holdClaim noLog running (placeIn folder)
+      readFile' (folder </> "indexer-wallet") `shouldReturn` "index 5f0c2b7e9a14d3c68e21f0a4b7d95c3e\n"
+  it "refuses a copy of the index while the index runs, after the user deleted the file of the claim" $
+    withNode $ \folder running copy -> do
+      Right _ <- claimHeld noLog running (placeIn folder)
+      removeFile (folder </> "indexer-wallet")
+      claimedPlace <<$>> claimHeld noLog copy (placeIn folder) `shouldReturn` Left (goneSentence folder)
+  it "refuses a copy of the index while the index runs, after the user deleted the file of the claim and the index wrote it again" $
+    withNode $ \folder running copy -> do
+      Right _ <- claimHeld noLog running (placeIn folder)
+      removeFile (folder </> "indexer-wallet")
+      -- The next prune of the running index writes the file again
+      Right _ <- claimNode (placeIn folder)
+      claimedPlace <<$>> claimHeld noLog copy (placeIn folder) `shouldReturn` Left (copySentence folder)
+  it "writes no file of another index while the index runs, after the user deleted the file of the claim" $
+    withNode $ \folder running other -> do
+      Right _ <- claimHeld noLog running (placeIn folder)
+      removeFile (folder </> "indexer-wallet")
+      _ <- claimHeld noLog other ClaimPlace {folder, index = otherIndex}
+      listDirectory folder `shouldReturn` []
+  it "refuses another index that runs on the node with the sentence of its file" $
+    withNode $ \folder running other -> do
+      Right _ <- claimHeld noLog other ClaimPlace {folder, index = otherIndex}
+      claimedPlace <<$>> claimHeld noLog running (placeIn folder) `shouldReturn` Left (otherIndexSentence folder)
+  it "lets one copy of two run when both start at the same moment, 50 times out of 50" $ do
+    rounds <- forM [1 :: Int .. 50] $ \_ -> withNode $ \folder running copy -> do
+      (one, other) <- concurrently (claimHeld noLog running (placeIn folder)) (claimHeld noLog copy (placeIn folder))
+      pure (length (filter isRight [one, other]))
+    rounds `shouldBe` replicate 50 1
+  where
+    noLog _ = pure ()
+    (<<$>>) = fmap . fmap
+    -- A node's folder, and the holds of two indexes with two homes
+    withNode run = withFolderOf [] $ \scratch -> do
       let folder = scratch </> "node"
       createDirectory folder
-      Right claim <- claimNode (placeIn folder)
       running <- newClaimHold (scratch </> "home" </> "locks")
       copy <- newClaimHold (scratch </> "home-of-the-copy" </> "locks")
-      first <- holdClaim (\_ -> pure ()) running claim
-      second <- holdClaim (\_ -> pure ()) copy claim
-      (first, second) `shouldBe` (Nothing, Just (copySentence folder))
-  it "takes its own claim again after a restart of the node, with no refusal" $
-    withFolderOf [] $ \scratch -> do
-      let folder = scratch </> "node"
-      createDirectory folder
-      Right claim <- claimNode (placeIn folder)
-      running <- newClaimHold (scratch </> "home" </> "locks")
-      first <- holdClaim (\_ -> pure ()) running claim
-      again <- holdClaim (\_ -> pure ()) running claim
-      (first, again) `shouldBe` (Nothing, Nothing)
-  it "leaves the file of the claim as it was" $
-    withFolderOf [] $ \scratch -> do
-      let folder = scratch </> "node"
-      createDirectory folder
-      Right claim <- claimNode (placeIn folder)
-      running <- newClaimHold (scratch </> "home" </> "locks")
-      _ <- holdClaim (\_ -> pure ()) running claim
-      readFile' (folder </> "indexer-wallet") `shouldReturn` "index 5f0c2b7e9a14d3c68e21f0a4b7d95c3e\n"
+      run folder running copy
 
 pruneSpec :: Spec
 pruneSpec = describe "a prune" $ do
