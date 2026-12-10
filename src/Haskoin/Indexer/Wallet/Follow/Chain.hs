@@ -126,13 +126,12 @@ import Haskoin.Indexer.Wallet.Follow.Course
 import Haskoin.Indexer.Wallet.Follow.Statement (Disagreement (..), Response (..), disagreementLine, forkIn, forkWindow, namedOf, namedWindow, respond)
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index (BlockSource, newestHash, newestHeight, setPrunedBelow, walletStore)
-import Haskoin.Indexer.Wallet.Mode.File (Reads (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter)
 import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer, linkFacts, networkRefusal, nodeFacts, pruneDue, turnOff, turnOn)
 import Haskoin.Indexer.Wallet.Node.Calls qualified as Calls (PruneAnswer (..))
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..), LinkStep (..), linkStep)
-import Haskoin.Indexer.Wallet.Node.Claim (PruneRight)
-import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..))
+import Haskoin.Indexer.Wallet.Node.Claim (PruneRight (..))
+import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning (..), SyncNode (..))
 import Haskoin.Indexer.Wallet.Node.Network (firstBlockRefusal)
 import Haskoin.Indexer.Wallet.Node.Prune (Reach (..), describePruneFailure)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
@@ -363,7 +362,7 @@ behind env facts = do
   case journalBottom (journalHeights store) of
     Just bottom | env.nodeKind == PrunesByHand, now.behindAt /= Just height -> do
       modifyIORef' env.link (\nodeLink -> nodeLink {behindAt = Just height})
-      pruned <$> pruneDue env.indexNetwork env.pruneRight env.rpc env.budget Nothing (Behind (nodeHeightOf bottom))
+      pruned <$> pruneDue env.indexNetwork env.pruneRight env.rpc env.budget (Behind (nodeHeightOf bottom))
     _ -> pure (Right ())
 
 -- | While the node is behind, the ids of its mempool, listed again at
@@ -441,7 +440,7 @@ followChain env facts = do
   follower <- currentState env.context
   let store = walletStore follower.wallet
   unless (undoable fork (storeHeight store) (journalHeights store)) $
-    throwIO (Lasting (deepForkLine fork))
+    throwIO (Lasting (deepForkLine (syncNodeOf env.pruneRight) fork))
   undoTo env fork
   mapM_ env.context.logLine (leftLine fork (newestHeight follower.wallet) facts.best (indexHeight facts.blocks.height))
   undone <- currentState env.context
@@ -457,8 +456,17 @@ followChain env facts = do
     -- REST's chain ends or turns below the best block of the RPC
     AtTip -> pure (Disagreed (RestSays (describeEnd at end)))
     Reorganised -> pure (Disagreed (RestSays (describeEnd at end)))
-    Pruned _ -> throwIO (Lasting (blocksGoneEnd (describeEnd at end)))
+    Pruned _ -> throwIO (Lasting (blocksGoneEnd (syncNodeOf env.pruneRight) (describeEnd at end)))
     _ -> throwIO (Retry (describeEnd at end))
+
+-- | The node of the index, as the cost of a new first sync depends on it,
+-- by the right to prune it: none for a node that the follower does not
+-- prune, which keeps its blocks.
+syncNodeOf :: PruneRight -> Maybe SyncNode
+syncNodeOf = \case
+  IndexersNode -> Just OwnNode
+  UsersNode _ -> Just UsersPrunedNode
+  NoPrune -> Just UsersKeptNode
 
 -- | The highest height at which the chain that the RPC names and the
 -- index hold the same block: -1 when they hold none. Asked in batches of
@@ -542,7 +550,7 @@ deliver env facts named height block = do
 pruneAfterFold :: Env -> IO ()
 pruneAfterFold env = when (env.nodeKind == PrunesByHand) $ do
   follower <- currentState env.context
-  answer <- pruneDue env.indexNetwork env.pruneRight env.rpc env.budget Nothing (Folded (nodeHeightOf (storeHeight (walletStore follower.wallet))))
+  answer <- pruneDue env.indexNetwork env.pruneRight env.rpc env.budget (Folded (nodeHeightOf (storeHeight (walletStore follower.wallet))))
   case answer of
     Just (Calls.Pruned bottom) -> currentState env.context >>= \now -> give env.context now {wallet = setPrunedBelow (indexHeight bottom) now.wallet}
     Just (Calls.CallFailed failure) -> env.context.logLine ("The indexer could not prune the node, and tries again after the next fold: " <> describeRpcFailure (rpcAddress env.rpc) failure)
@@ -571,8 +579,8 @@ checkCeiling env = when (env.nodeKind == PrunesByHand) $ do
       nodeLink <- readIORef env.link
       facts <- linkFacts (\from to -> pure (readBetween nodeLink.sizes from to)) (nodeHeightOf (newestHeight follower.wallet)) False node
       case linkStep env.ceiling nodeLink.network facts of
-        TurnOff -> setLink env Off (turnOff env.modeWriter FirstNode env.rpc) ("The node holds more than " <> show env.ceiling <> " bytes of blocks that the index has not read: the indexer turns the node's network off until it has read them.")
-        TurnOn -> setLink env (On (Just node.height)) (turnOn env.modeWriter FirstNode env.rpc) "The index has read every block that the node has: the indexer turns the node's network on again."
+        TurnOff -> setLink env Off (turnOff env.modeWriter env.rpc) ("The node holds more than " <> show env.ceiling <> " bytes of blocks that the index has not read: the indexer turns the node's network off until it has read them.")
+        TurnOn -> setLink env (On (Just node.height)) (turnOn env.modeWriter env.rpc) "The index has read every block that the node has: the indexer turns the node's network on again."
         Leave -> pure ()
 
 -- | The bytes that the index has read between two heights, both

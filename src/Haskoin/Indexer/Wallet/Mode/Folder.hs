@@ -15,21 +15,23 @@
 -- "Haskoin.Indexer.Wallet.Mode.File", and so is what a start does with
 -- them, in "Haskoin.Indexer.Wallet.Mode.Start".
 --
--- __One write at a time.__ Two threads of wallet mode change the mode
--- file: the one of the index that answers, and the one of a new first
--- sync beside it. Each change goes through 'changeMode': under a lock in
--- memory, it takes the fields as the last change left them, runs again
--- the check that the change depends on, changes its own fields, and
--- writes the whole file. So no change is lost to another, and none rests
--- on a state that changed while it waited, such as a hold of the node
--- written after a sync started over from the first block.
+-- __One write at a time.__ The start and the follower of wallet mode
+-- change the mode file, each its own fields: the start marks that the
+-- node answered after @-reindex@, the follower that it turned the
+-- node's network off or on, and the end of a new first sync. Each change
+-- goes through 'changeMode': under a lock in memory, it takes the fields
+-- as the last change left them, runs again the check that the change
+-- depends on, changes its own fields, and writes the whole file. So no
+-- change is lost to another, and none rests on a state that changed
+-- while it waited.
 --
 -- __Durable.__ The file is written under another name, synced, then
 -- renamed ("Haskoin.Indexer.Build.Drive.writeDurably"): a loss of power
 -- leaves the file before the change or after it, whole.
 --
--- __Hard links.__ A new first sync links the files that it shares with
--- the index that answers, rather than copy gigabytes. Some filesystems,
+-- __Hard links.__ A new first sync links the files of the seen set of
+-- the generation before into its own folder, rather than copy gigabytes
+-- ("Haskoin.Indexer.Wallet.NewSync"). Some filesystems,
 -- such as FAT and exFAT, make no hard link. The first start of wallet
 -- mode tests one in the folder, and is refused when it fails: the folder
 -- would work until its first new sync. 'linksWork' takes the call that
@@ -63,7 +65,7 @@ import Data.List (sort)
 import GHC.IO.Exception (IOException (..))
 import Haskoin.Indexer.Build.Drive (removeIfThere, writeDurably)
 import Haskoin.Indexer.Files.Manifest (manifestPath)
-import Haskoin.Indexer.Wallet.Mode.File (Background (..), ModeFile (..), ModeFileError (..), generationNamed, modeFilePath, parseModeFile, renderModeFile)
+import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), ModeFileError (..), generationNamed, modeFilePath, parseModeFile, renderModeFile)
 import Haskoin.Indexer.Wallet.Mode.Start (Holds (..))
 import System.Directory (doesFileExist, doesPathExist, listDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
@@ -132,8 +134,7 @@ changeMode writer holds change =
 removeUnnamed :: FilePath -> ModeFile -> IO [FilePath]
 removeUnnamed folder mode = do
   names <- sort <$> listDirectory folder
-  let named = mode.live : maybe [] (\sync -> [sync.new]) mode.background
-      unnamed = [name | name <- names, Just generation <- [generationNamed name], generation `notElem` named]
+  let unnamed = [name | name <- names, Just generation <- [generationNamed name], generation /= mode.live]
   forM_ unnamed (removeDirectoryRecursive . (folder </>))
   pure unnamed
 

@@ -10,7 +10,7 @@ tried are in `architecture.md`, "The node that the indexer runs".
 - The start, the watch and the stop run with `test/data/managed/
   fake-node.sh` in the place of `bitcoind`: `withNode` of
   `Managed/NodeSpec`. One case needs a `bitcoind` on the `PATH`, and is
-  pending without one. Two nodes at once: `withTwo` of `Managed/NodesSpec`.
+  pending without one.
 - A spec that runs the program itself: `withProgram`, `startIndexer`,
   `stopNodeIn` and `terminate` of `Programs` (a dead child may be reaped
   already, and `signalProcess` then throws). With `fake-node.sh` as

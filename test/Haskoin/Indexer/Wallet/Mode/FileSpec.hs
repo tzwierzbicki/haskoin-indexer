@@ -15,13 +15,13 @@ spec = do
   writeSpec
   readSpec
   refusalSpec
-  actedOnSpec
   partsSpec
   reindexSpec
 
--- | A file with every field: generation 8 is built beside 7.
+-- | A file with every field: generation 7 is a new first sync that the
+-- node has started, and the indexer turned the node's network off.
 fullFile :: String
-fullFile = "haskoin-indexer-wallet 1\nnetwork btc\nwidth 64\nlive wallet-7\nnew wallet-8\nreads first\nhold on\nwaits word\noffline first second\nend\n"
+fullFile = "haskoin-indexer-wallet 1\nnetwork btc\nwidth 64\nlive wallet-7\nreindex started\noffline first\nend\n"
 
 -- | What 'fullFile' says.
 fullMode :: ModeFile
@@ -30,10 +30,8 @@ fullMode =
     { network = btc,
       width = bits 64,
       live = generation 7,
-      background = Just Background {new = generation 8, reads = FirstNode, hold = True},
-      waits = True,
-      offline = Offline {first = True, second = True},
-      reindex = Nothing
+      reindex = Just ReindexStarted,
+      offline = True
     }
 
 writeSpec :: Spec
@@ -42,16 +40,9 @@ writeSpec = describe "the mode file that a start writes" $ do
     renderModeFile (newModeFile btcRegTest defaultWidth) `shouldBe` firstWalletFile
   it "holds every field, in its order, during a new first sync with every flag set" $
     renderModeFile fullMode `shouldBe` fullFile
-  it "holds reads with new always, even for the second node, and hold only when it is on" $
-    renderModeFile firstWalletIndex {background = Just Background {new = generation 2, reads = SecondNode, hold = False}}
-      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nnew wallet-2\nreads second\nend\n"
-  it "holds offline second alone when only the second node is off" $
-    renderModeFile
-      firstWalletIndex
-        { background = Just Background {new = generation 2, reads = SecondNode, hold = False},
-          offline = Offline {first = False, second = True}
-        }
-      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nnew wallet-2\nreads second\noffline second\nend\n"
+  it "holds offline first when the indexer turned the node's network off" $
+    renderModeFile firstWalletIndex {offline = True}
+      `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\noffline first\nend\n"
   it "holds reindex wanted after live, during a new first sync in place that the node has not started" $
     renderModeFile firstWalletIndex {live = generation 2, reindex = Just ReindexWanted}
       `shouldBe` "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-2\nreindex wanted\nend\n"
@@ -62,9 +53,9 @@ readSpec = describe "a mode file read" $ do
     parseModeFile firstWalletFile `shouldBe` Right (newModeFile btcRegTest defaultWidth)
   it "gives back every field that a start writes" $
     parseModeFile fullFile `shouldBe` Right fullMode
-  it "reads the second node, and no hold, when a file with new has neither reads nor hold" $
-    parseModeFile "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\nnew wallet-2\nend\n"
-      `shouldBe` Right firstWalletIndex {background = Just Background {new = generation 2, reads = SecondNode, hold = False}}
+  it "reads offline first as the node's network that the indexer turned off" $
+    parseModeFile "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-1\noffline first\nend\n"
+      `shouldBe` Right firstWalletIndex {offline = True}
   it "reads reindex started, after the node answered with the option" $
     parseModeFile "haskoin-indexer-wallet 1\nnetwork btcreg\nwidth 64\nlive wallet-2\nreindex started\nend\n"
       `shouldBe` Right firstWalletIndex {live = generation 2, reindex = Just ReindexStarted}
@@ -106,43 +97,19 @@ refusalSpec = describe "a mode file refused" $ do
     refusal (fields ["network btcreg ", "width 56", "live wallet-1"])
       `shouldBe` "its field network is \"btcreg \", where the name of a network, btc, btctest4, btcreg, bch, bchtest4 or bchreg is expected"
   it "is a line without a value" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-1", "waits"]) `shouldBe` "its line \"waits\" is not a field and its value"
+    refusal (fields ["network btcreg", "width 56", "live wallet-1", "offline"]) `shouldBe` "its line \"offline\" is not a field and its value"
   it "is a line that starts with a space" $
     refusal (fields [" network btcreg", "width 56", "live wallet-1"]) `shouldBe` "its line \" network btcreg\" is not a field and its value"
-  it "is reads without new" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-1", "reads first"]) `shouldBe` "it has the field reads without the field new"
-  it "is hold without new" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-1", "hold on"]) `shouldBe` "it has the field hold without the field new"
-  it "is the second node offline without new, since the second node runs only for a new first sync" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-1", "offline first second"]) `shouldBe` "it has the field offline second without the field new"
-  it "is not the first node offline without new" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-1", "offline first"]) `shouldBe` "read"
-  it "is a new generation that is the live one" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-3", "new wallet-3"]) `shouldBe` "its fields live and new name the same folder"
-  it "is both nodes offline written in another order" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-1", "offline second first"])
-      `shouldBe` "its field offline is \"second first\", where first, second or first second is expected"
-  it "is reindex beside new: a sync in place and one beside the index at once" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-1", "new wallet-2", "reindex wanted"])
-      `shouldBe` "it has both the field reindex, of a new first sync in place, and the field new, of one beside the index"
+  it "is a field of a sync beside the index, which no version acts on" $
+    refusal (fields ["network btcreg", "width 56", "live wallet-1", "new wallet-2"]) `shouldBe` "it has the field new, which this indexer does not know"
+  it "is a second node offline, which the indexer never runs" $
+    refusal (fields ["network btcreg", "width 56", "live wallet-1", "offline first second"])
+      `shouldBe` "its field offline is \"first second\", where first is expected"
   it "is reindex with another word than wanted or started" $
     refusal (fields ["network btcreg", "width 56", "live wallet-2", "reindex yes"]) `shouldBe` "its field reindex is \"yes\", where wanted or started is expected"
-  it "is a hold with another word than on" $
-    refusal (fields ["network btcreg", "width 56", "live wallet-1", "new wallet-2", "hold off"]) `shouldBe` "its field hold is \"off\", where on is expected"
   where
     refusal = either describeModeFileError (const "read") . parseModeFile
     fields lines' = unlines (["haskoin-indexer-wallet 1"] <> lines' <> ["end"])
-
-actedOnSpec :: Spec
-actedOnSpec = describe "the fields that this version acts on" $ do
-  it "are the network, the width, the live generation, the reindex of a sync in place and the nodes offline" $
-    actedOn `shouldBe` ["network", "width", "live", "reindex", "offline"]
-  it "leave no field out of the file of a first start" $
-    notActedOn firstWalletIndex `shouldBe` []
-  it "leave out the fields of a new first sync and of the word of the user, which later versions write" $
-    notActedOn fullMode `shouldBe` ["new", "reads", "hold", "waits"]
-  it "are said in the reason of a refusal of a field that a newer version wrote" $
-    describeModeFileError (NotActedOn "hold") `shouldBe` "it has the field hold, which a newer version of the indexer writes, and this version does not act on"
 
 partsSpec :: Spec
 partsSpec = describe "the parts of a mode file" $ do

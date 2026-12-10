@@ -84,6 +84,7 @@ module Haskoin.Indexer.Wallet.Mode.Question
     agreedFirstSync,
     inPlaceQuestion,
     inPlaceText,
+    newSyncCost,
     noInPlace,
     cannotAskInPlace,
     agreedInPlace,
@@ -105,6 +106,7 @@ where
 
 import Data.Word (Word64)
 import Haskoin.Indexer.Options (newSyncInPlaceOption)
+import Haskoin.Indexer.Wallet.Node.Kind (newSyncAdvice)
 
 -- | The node that wallet mode reads.
 data Node
@@ -199,15 +201,20 @@ inPlaceText facts =
   unlines
     ( ["A new first sync reads the whole chain again, from its first block, for " <> these facts.accounts <> ":"]
         <> map ("  " <>) facts.accounts
-        <> [cost, "Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync."]
+        <> [newSyncCost facts, "Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync."]
     )
+
+-- | What a new first sync costs on the node of the facts, in one line:
+-- the question of a new first sync says it, and that of an account added
+-- with a past, which needs one.
+newSyncCost :: QuestionFacts -> String
+newSyncCost facts = case facts.node of
+  IndexersNode -> "The node of the indexer deletes its blocks, and needs " <> download
+  OthersFolder {} -> "The node of the indexer deletes its blocks, and needs " <> download
+  PrunedNode folder _ -> "The node in " <> folder <> " has deleted old blocks: start it again with -reindex once the indexer runs. It needs " <> download
+  KeptNode least most -> "The indexer reads the whole chain again from your node: " <> sizeText facts.chain <> ", " <> minutes least most <> "."
   where
     download = "the whole chain downloaded again: " <> sizeText facts.chain <> ", and as long as the first sync."
-    cost = case facts.node of
-      IndexersNode -> "The node of the indexer deletes its blocks, and needs " <> download
-      OthersFolder {} -> "The node of the indexer deletes its blocks, and needs " <> download
-      PrunedNode folder _ -> "The node in " <> folder <> " has deleted old blocks: start it again with -reindex once the indexer runs. It needs " <> download
-      KeptNode least most -> "The indexer reads the whole chain again from your node: " <> sizeText facts.chain <> ", " <> minutes least most <> "."
 
 -- | What the indexer says after an answer to 'inPlaceQuestion' that is
 -- not a yes.
@@ -230,7 +237,10 @@ data AddFacts = AddFacts
     followed :: ![String],
     -- | each account added, with whether a block that the index folded
     -- paid it, so that the index lacks some of its history
-    added :: ![(String, Bool)]
+    added :: ![(String, Bool)],
+    -- | the node and the chain, for what the new first sync that such an
+    -- account needs costs ('newSyncCost'); 'Nothing' when none has a past
+    sync :: !(Maybe QuestionFacts)
   }
   deriving (Eq, Show)
 
@@ -248,10 +258,12 @@ addText facts =
       <> map ("  " <>) facts.followed
       <> ["--descriptors adds " <> these (map fst facts.added) <> ":"]
       <> map added facts.added
-      <> ["Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before." | any snd facts.added]
+      <> concat [["Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.", way] | any snd facts.added]
   where
     added (label, False) = "  " <> label <> ": the index lacks none of its history, and answers it whole at once."
-    added (label, True) = "  " <> label <> ": the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync (" <> newSyncInPlaceOption <> ")."
+    added (label, True) = "  " <> label <> ": the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync."
+    -- The command, and its cost on this node when the start knows it
+    way = "A new first sync makes them exact: " <> maybe (newSyncAdvice Nothing <> ".") (\sync -> "start the indexer again with " <> newSyncInPlaceOption <> ". " <> newSyncCost sync) facts.sync
 
 -- | What the indexer says after an answer to 'addQuestion' that is not a
 -- yes.

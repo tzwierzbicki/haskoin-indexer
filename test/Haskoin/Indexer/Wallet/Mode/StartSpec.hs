@@ -49,8 +49,6 @@ rowsSpec = describe "a start" $ do
     startOf (wallet (Right firstWalletIndex)) (asks Nothing ["--temp"]) `shouldBe` Refused (WholeOnlyHere ["--temp"])
   it "refuses a mode file that cannot be read, with its reason, and never takes it for no file" $
     startOf (wallet (Left CutShort)) (asks Nothing []) `shouldBe` Refused (DamagedModeFile CutShort)
-  it "refuses a mode file with a field that this version does not act on, which a newer version wrote" $
-    startOf (wallet (Right firstWalletIndex {waits = True})) (asks Nothing []) `shouldBe` Refused (DamagedModeFile (NotActedOn "waits"))
   it "refuses a folder that holds both a whole index and a wallet index, whatever it asks" $
     map (startOf both) [asks Nothing [], asks (Just Nothing) []]
       `shouldBe` [Refused BothIndexes, Refused BothIndexes]
@@ -89,7 +87,7 @@ givesOnly options = (asks Nothing []) {walletOnly = options, accounts = "--descr
 -- | The mode file of a wallet index of Bitcoin. The field network is also
 -- one of Asked: the value is built whole.
 ofBitcoin :: ModeFile
-ofBitcoin = ModeFile {network = btc, width = bits 56, live = generation 1, background = Nothing, waits = False, offline = Offline {first = False, second = False}, reindex = Nothing}
+ofBitcoin = ModeFile {network = btc, width = bits 56, live = generation 1, reindex = Nothing, offline = False}
 
 askedSpec :: Spec
 askedSpec = describe "what a command line asks" $ do
@@ -166,4 +164,4 @@ sentencesSpec = describe "what a refused start says" $ do
       `shouldBe` "Wallet mode listens on 127.0.0.1 only, and --host is 0.0.0.0: its answers are those of one wallet, which no other machine may ask. Start without --host."
   it "says why wallet mode needs hard links" $
     describeRefusal "/media/usb/index" (NoHardLinks "Operation not permitted")
-      `shouldBe` "The filesystem of /media/usb/index makes no hard link: Operation not permitted. Wallet mode needs hard links for a new first sync beside the index that answers. Give a folder on another filesystem with --dir."
+      `shouldBe` "The filesystem of /media/usb/index makes no hard link: Operation not permitted. Wallet mode needs hard links: a new first sync links the files of the index into its new folder, rather than copy them. Give a folder on another filesystem with --dir."

@@ -98,6 +98,8 @@ import Control.Exception (bracket, finally)
 import Control.Monad (forM_, unless, void, when)
 import Data.List (isPrefixOf)
 import Data.Maybe (isJust, maybeToList)
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Data.Version (showVersion)
 import Data.Word (Word64)
@@ -122,6 +124,7 @@ import Haskoin.Indexer.Node.Rpc qualified as Rpc
 import Haskoin.Indexer.Node.Version (NodeVersion)
 import Haskoin.Indexer.Options (Options (..), blocksPath, cookiePath, descriptorsSource, rpcAddressOf, serverCoresOn)
 import Haskoin.Indexer.Follow.Node (BlocksFrom (..), RunBy (..), newNode)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Descriptor (Descriptor, accountLabel)
 import Haskoin.Indexer.Wallet.Descriptor.Refusal (inputRefusalText)
 import Haskoin.Indexer.Wallet.Follow (Ended (..), Follower (..), NodeAccess (..), closeFollower, describeEnded, followSettings, followWallet, followerSource, shareWallet)
@@ -133,7 +136,7 @@ import Haskoin.Indexer.Wallet.Added (addedPast)
 import Haskoin.Indexer.Wallet.Kept (Given (..), chainSettings, followedAlready, givenAgain, leftOut, readKept, writeKept)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reindex (..), Width, firstGeneration, generationFolder, newModeFile, nextGeneration, reindexArguments, seenWidth)
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode, hardLinksWork, newModeWriter, removeUnnamed, writeModeFile)
-import Haskoin.Indexer.Wallet.NewSync (newGeneration, seenOnly)
+import Haskoin.Indexer.Wallet.NewSync (newGeneration)
 import Haskoin.Indexer.Wallet.Mode.Question
 import Haskoin.Indexer.Wallet.Mode.Question qualified as Question
 import Haskoin.Indexer.Wallet.Mode.Start (Refusal (..), describeRefusal, walletHost)
@@ -141,7 +144,7 @@ import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, claimRefusalNow, netw
 import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace (..), newClaimHold)
 import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks (..), NodeKind (..), Pruning (..), Validation (..), describeKindRefusal, kindOf)
 import Haskoin.Indexer.Wallet.Rest.Range qualified as Range
-import Haskoin.Indexer.Wallet.Web.Published (Serving (..))
+import Haskoin.Indexer.Wallet.Web.Published (Serving (..), newlyRefused, refusedKeys, refusedLine)
 import Haskoin.Indexer.Web.Answers (nodeAnswers)
 import Haskoin.Indexer.Web.Application (application)
 import Haskoin.Indexer.Web.Compress (compressed)
@@ -412,9 +415,10 @@ answered options logs question = do
     CannotAsk -> False <$ mapM_ (logLine logs) (lines question.text)
 
 -- | The mode file of the index, and the accounts that it follows, given
--- the id of the index and how to learn the facts of the question of a new
--- first sync. At the first start, the mode file is written with the file
--- of the accounts and the id of the index before it, once every question
+-- the id of the index and how to learn the facts of the node that the
+-- question of a new first sync, or of an account added with a past,
+-- says. At the first start, the mode file is written with the file of
+-- the accounts and the id of the index before it, once every question
 -- is answered, and before the node starts. A later start with
 -- @--new-sync-in-place@ starts a new first sync, of the added accounts
 -- too; without it, a later start adds them after their question: see the
@@ -424,7 +428,7 @@ settle options logs index start accounts identity facts = case start of
   LaterStart mode
     | options.newSyncInPlace -> (,every accounts) <$> (newSyncInPlace options logs index mode (every accounts) =<< facts)
     | null accounts.added -> pure (mode, accounts.followed)
-    | otherwise -> (mode,) <$> addAccounts options logs index mode accounts
+    | otherwise -> (mode,) <$> addAccounts options logs index mode accounts facts
   FirstStart width -> do
     let mode = newModeFile options.network width
         generation = index </> generationFolder firstGeneration
@@ -437,16 +441,20 @@ settle options logs index start accounts identity facts = case start of
 
 -- | Accounts that a later start adds, after their question: the file of
 -- the accounts of the live generation is written again with them, after
--- the others, and the open of the index adds their chains. The accounts
--- that the index then follows: without the added ones when the program
--- cannot ask. See the head of the module.
-addAccounts :: Options -> Log -> FilePath -> ModeFile -> Accounts -> IO [Descriptor]
-addAccounts options logs index mode accounts = do
+-- the others, and the open of the index adds their chains. The facts of
+-- the node are learnt only when an added account has a past, for what the
+-- new first sync that it needs costs. The accounts that the index then
+-- follows: without the added ones when the program cannot ask. See the
+-- head of the module.
+addAccounts :: Options -> Log -> FilePath -> ModeFile -> Accounts -> IO QuestionFacts -> IO [Descriptor]
+addAccounts options logs index mode accounts facts = do
   let network = options.network
       generation = index </> generationFolder mode.live
       settings = walletSettings (addressKinds network)
   paid <- addedPast settings (seenWidth mode.width) generation [chainSettings network [account] | account <- accounts.added] >>= either (\why -> failWith ("Cannot read the wallet index in " <> generation <> ": " <> why <> ".")) pure
-  yes <- answered options logs (adding AddFacts {followed = labels accounts.followed, added = zip (labels accounts.added) paid})
+  -- The node only when the question says what a new first sync costs on it
+  sync <- if or paid then Just <$> facts else pure Nothing
+  yes <- answered options logs (adding AddFacts {followed = labels accounts.followed, added = zip (labels accounts.added) paid, sync})
   if yes
     then every accounts <$ writeKept network generation (every accounts)
     else accounts.followed <$ logLine logs cannotAskAdd
@@ -471,7 +479,7 @@ newSyncInPlace options logs index mode accounts facts = do
       settings = walletSettings (addressKinds network)
   askWallet options logs (inPlace facts)
   say ("Starting a new first sync of the wallet index in " <> after <> ".")
-  newGeneration settings (seenWidth mode.width) before after (chainSettings network accounts) seenOnly >>= either (\why -> failWith ("Cannot start a new first sync in " <> index <> ": " <> why <> ".")) pure
+  newGeneration settings (seenWidth mode.width) before after (chainSettings network accounts) >>= either (\why -> failWith ("Cannot start a new first sync in " <> index <> ": " <> why <> ".")) pure
   writeKept network after accounts
   let changed = mode {live = next, reindex = if facts.node == IndexersNode then Just ReindexWanted else Nothing}
   writeModeFile index changed
@@ -529,7 +537,7 @@ follow options logs index writer accounts linking onSignal = do
       ready = do
         say ("Serving the wallet index on " <> walletHost <> ":" <> show options.port <> " with " <> show cores <> " cores.")
         say ("It follows the node through its RPC at " <> linking.described <> ", its REST interface and its ZeroMQ notifications.")
-      following = withAsync (tellCourse logs readers) $ \_ ->
+      following = withAsync (tellCourse network logs readers) $ \_ ->
         trySync (followWallet (followSettings kinds limits.budget limits.ceiling) access readers (logLine logs) (readTVar stop >>= check)) >>= \case
           Right StoppedBySignal -> pure Nothing
           -- Written in the log by the follower
@@ -546,10 +554,12 @@ follow options logs index writer accounts linking onSignal = do
 -- index has read the node's chain, once the node's height is known, then
 -- every 30 seconds at most, and once when it has the node's chain. In
 -- the log, each later change of the stage: a node behind the index, and
--- its end. It peeks at the state that the routes read every half second,
--- and holds nothing.
-tellCourse :: Log -> Index.Readers Follower -> IO ()
-tellCourse logs readers = reading Nothing
+-- its end; and the addresses refused for blocks that the index did not
+-- keep, once the index has the node's chain and each time that more are
+-- ('refusedLine'). It peeks at the state that the routes read every half
+-- second, and holds only the keys of the refused addresses told.
+tellCourse :: Network -> Log -> Index.Readers Follower -> IO ()
+tellCourse network logs readers = reading Nothing
   where
     reading :: Maybe Double -> IO ()
     reading lastLine = do
@@ -562,18 +572,22 @@ tellCourse logs readers = reading Nothing
             maybe True (\time -> now - time >= 30) lastLine ->
               say (readingLine newest height) >> wait >> reading (Just now)
           | otherwise -> wait >> reading lastLine
-        Following -> say (caughtUpLine newest) >> wait >> following Following
+        Following -> say (caughtUpLine newest) >> following Following Set.empty
         Ended _ -> pure ()
-        behind -> say (describeStage behind) >> wait >> following behind
-    following :: Stage -> IO ()
-    following told = do
+        behind -> say (describeStage behind) >> following behind Set.empty
+    -- The stage and the keys of the refused addresses that the log has told
+    following :: Stage -> Set AddressKey -> IO ()
+    following told refused = do
       follower <- peekReaders readers
+      let now = refusedKeys follower.wallet
+      unless (now `Set.isSubsetOf` refused) $
+        mapM_ (logLine logs . Text.unpack) (uncurry refusedLine (newlyRefused network follower.wallet refused))
       case follower.stage of
         -- The follower writes why in the log
         Ended _ -> pure ()
         stage
-          | sameStage stage told -> wait >> following told
-          | otherwise -> logLine logs (describeStage stage) >> wait >> following stage
+          | sameStage stage told -> wait >> following told now
+          | otherwise -> logLine logs (describeStage stage) >> wait >> following stage now
     wait = threadDelay 500000
 
 -- | Whether two stages are the same for the log, whatever the heights of

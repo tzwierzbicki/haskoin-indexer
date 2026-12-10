@@ -68,7 +68,6 @@ module Haskoin.Indexer.Wallet.Seen.Writer
     writerState,
     writerTables,
     openWriter,
-    setFrozen,
 
     -- * Changes
     Change (..),
@@ -107,7 +106,6 @@ import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Set (Set)
 import Data.Set qualified as Set
 import Haskoin.Indexer.Build.Drive (readDecoded, removeIfThere, syncFile, syncFolder, writeDurably)
 import Haskoin.Indexer.Files.Manifest (FileName, fileNameText)
@@ -131,9 +129,7 @@ data Writer = Writer
     state :: !SeenState,
     -- | for each file of the state, the first fingerprint of each of its
     -- blocks, one after the other
-    tables :: !(Map FileName ByteString),
-    -- | the names that no merge reads or writes ('plan')
-    frozen :: !(Set FileName)
+    tables :: !(Map FileName ByteString)
   }
 
 -- | The folder of a writer.
@@ -151,26 +147,19 @@ writerState writer = writer.state
 writerTables :: Writer -> Map FileName ByteString
 writerTables writer = writer.tables
 
--- | The seen set of a folder whose committed state is this one, with the
--- names that no merge may read or write (see
--- "Haskoin.Indexer.Wallet.Seen.State": empty unless a new first sync
--- runs). Deletes first the files of the folder that have the name of a
--- file of a seen set and that the state does not name: what a write
--- that stopped before its commit left, and what a commit left to delete.
+-- | The seen set of a folder whose committed state is this one. Deletes
+-- first the files of the folder that have the name of a file of a seen
+-- set and that the state does not name: what a write that stopped
+-- before its commit left, and what a commit left to delete.
 --
 -- Refused, with the reason: a file of the state that is not there, or
 -- whose size is not that of its counts, or whose table does not rise
 -- inside the range of its part.
-openWriter :: Policy -> FilePath -> SeenState -> Set FileName -> IO (Either String Writer)
-openWriter policy folder state frozen = runExceptT $ do
+openWriter :: Policy -> FilePath -> SeenState -> IO (Either String Writer)
+openWriter policy folder state = runExceptT $ do
   lift (removeUnnamed folder state)
   tables <- forM [file | run <- state.runs, file <- run.files] $ \file -> (file.name,) <$> ExceptT (loadTable folder state.width file)
-  pure Writer {folder, policy, state, tables = Map.fromList tables, frozen}
-
--- | A writer whose frozen names are these: when a new first sync links
--- the files, and when its switch or its abandon lets them merge again.
-setFrozen :: Set FileName -> Writer -> Writer
-setFrozen frozen writer = writer {frozen}
+  pure Writer {folder, policy, state, tables = Map.fromList tables}
 -- | Deletes the files of a folder that have the name of a file of a seen
 -- set and that a state does not name.
 removeUnnamed :: FilePath -> SeenState -> IO ()
@@ -326,7 +315,7 @@ holding piece Held {count, keys} = Held {count = count + BS.length piece `div` a
 -- | Writes the next step of a merge that is due, if any ('plan'): the
 -- change, or 'Nothing' when no merge is due.
 writeStep :: Writer -> (SeenPoint -> IO ()) -> IO (Either String (Maybe Change))
-writeStep writer tell = case plan writer.policy writer.frozen writer.state of
+writeStep writer tell = case plan writer.policy writer.state of
   Nothing -> pure (Right Nothing)
   Just step -> runExceptT $ do
     let width = writer.state.width
@@ -525,11 +514,10 @@ readAlone width folder = do
 -- | Links every file of the seen set of a writer into another folder,
 -- with the same names, and gives the state for that folder, whose new
 -- files have names of their own ('linkedState'): the start of a new
--- first sync, which takes the set of the live index with no copy and
--- adds the blocks that it folds after. The caller commits the
--- state in that folder, and gives both writers the names that both
--- states share as frozen ('sharedNames'). The folder must be on the same
--- file system; a name that is already there is replaced.
+-- first sync, which takes the set of the generation before with no copy
+-- and adds the blocks that it folds after. The caller commits the state
+-- in that folder. The folder must be on the same file system; a name
+-- that is already there is replaced.
 linkInto :: Writer -> FilePath -> IO (Either String SeenState)
 linkInto writer target = do
   linked <- try $ do

@@ -64,9 +64,9 @@ import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), RpcFailure (..), call, callMany, describeRpcAddress, describeRpcFailure, rpcAddress)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reads)
+import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
-import Haskoin.Indexer.Wallet.Node.Ceiling (LinkFacts (..), OnAgain (..), countedHeights, isOffline, markOffline, onAgain)
+import Haskoin.Indexer.Wallet.Node.Ceiling (LinkFacts (..), OnAgain (..), countedHeights, onAgain)
 import Haskoin.Indexer.Wallet.Node.Claim (ClaimHold, ClaimPlace (..), PruneRight (..), claimNode, claimedPlace, folderRefusal, holdClaim, othersFile, peekClaim)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..), Validation, blocksOf, validationOf)
 import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal, nodeChainOf)
@@ -124,16 +124,15 @@ data PruneAnswer
   deriving (Eq, Show)
 
 -- | Prunes a node of the network when the rule says so
--- ('Haskoin.Indexer.Wallet.Node.Prune.pruneTarget'), given the budget,
--- the hold of a new first sync, and where the index stands: 'Nothing'
--- when it does not.
-pruneDue :: Network -> PruneRight -> Rpc -> Word64 -> Maybe BlockHeight -> Reach -> IO (Maybe PruneAnswer)
-pruneDue network right rpc budget hold reach =
+-- ('Haskoin.Indexer.Wallet.Node.Prune.pruneTarget'), given the budget
+-- and where the index stands: 'Nothing' when it does not.
+pruneDue :: Network -> PruneRight -> Rpc -> Word64 -> Reach -> IO (Maybe PruneAnswer)
+pruneDue network right rpc budget reach =
   nodeFacts rpc >>= \case
     Left failure -> pure (Just (CallFailed failure))
     Right (chain, node) -> case networkRefusal network rpc chain of
       Just why -> pure (Just (OtherNetwork why))
-      Nothing -> traverse (pruneTo right rpc) (pruneTarget budget hold reach node)
+      Nothing -> traverse (pruneTo right rpc) (pruneTarget budget reach node)
 
 -- | Asks the node to delete its blocks up to a height, and reads back the
 -- lowest height that it holds then. A node of the user's is claimed again
@@ -224,21 +223,21 @@ linkFacts readBetween readHeight behind node = do
 setNetworkActive :: Rpc -> Bool -> IO (Either RpcFailure ())
 setNetworkActive rpc on = fmap (const ()) <$> call rpc "setnetworkactive" [Bool on]
 
--- | Turns a node's network off, once the mode file says so: a start
+-- | Turns the node's network off, once the mode file says so: a start
 -- after a crash turns it on again ('turnOnIfOff').
-turnOff :: ModeWriter -> Reads -> Rpc -> IO (Either RpcFailure ())
-turnOff writer node rpc = do
-  _ <- changeMode writer (const (pure True)) (withOffline node True)
+turnOff :: ModeWriter -> Rpc -> IO (Either RpcFailure ())
+turnOff writer rpc = do
+  _ <- changeMode writer (const (pure True)) (withOffline True)
   setNetworkActive rpc False
 
--- | Turns a node's network on, then clears the mode file's flag.
-turnOn :: ModeWriter -> Reads -> Rpc -> IO (Either RpcFailure ())
-turnOn writer node rpc =
+-- | Turns the node's network on, then clears the mode file's flag.
+turnOn :: ModeWriter -> Rpc -> IO (Either RpcFailure ())
+turnOn writer rpc =
   setNetworkActive rpc True >>= \case
-    Right () -> Right () <$ changeMode writer (const (pure True)) (withOffline node False)
+    Right () -> Right () <$ changeMode writer (const (pure True)) (withOffline False)
     Left failure -> pure (Left failure)
 
--- | At a start and at a clean stop: turns a node's network on when the
+-- | At a start and at a clean stop: turns the node's network on when the
 -- mode file says that the indexer turned it off, and the node is a node
 -- of the network that prunes by hand; on a node of the network that does
 -- not, only clears the flag
@@ -246,10 +245,10 @@ turnOn writer node rpc =
 -- it deletes its blocks at the time of the call. On a node of another
 -- network, it neither calls nor clears, and gives the sentence that
 -- refuses the node. Whether it turned the network on.
-turnOnIfOff :: Network -> ModeWriter -> Reads -> Rpc -> IO (Either String Bool)
-turnOnIfOff network writer node rpc = do
+turnOnIfOff :: Network -> ModeWriter -> Rpc -> IO (Either String Bool)
+turnOnIfOff network writer rpc = do
   mode <- currentMode writer
-  if not (isOffline node mode.offline)
+  if not mode.offline
     then pure (Right False)
     else
       nodeFacts rpc >>= \case
@@ -257,9 +256,9 @@ turnOnIfOff network writer node rpc = do
         Right (chain, blocks)
           | Just why <- networkRefusal network rpc chain -> pure (Left why)
           | otherwise -> case onAgain blocks.pruning of
-              TurnOnAgain -> bimap (describeRpcFailure (rpcAddress rpc)) (const True) <$> turnOn writer node rpc
-              ClearOnly -> Right False <$ changeMode writer (const (pure True)) (withOffline node False)
+              TurnOnAgain -> bimap (describeRpcFailure (rpcAddress rpc)) (const True) <$> turnOn writer rpc
+              ClearOnly -> Right False <$ changeMode writer (const (pure True)) (withOffline False)
 
--- | The change of the mode file that sets the flag of a node.
-withOffline :: Reads -> Bool -> ModeFile -> ModeFile
-withOffline node off mode = mode {offline = markOffline node off mode.offline}
+-- | The change of the mode file that sets the flag of the node.
+withOffline :: Bool -> ModeFile -> ModeFile
+withOffline off mode = mode {offline = off}

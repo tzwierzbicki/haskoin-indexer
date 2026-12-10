@@ -10,7 +10,6 @@ module Haskoin.Indexer.Wallet.Seen.StateSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as BC
 import Data.Maybe (fromJust)
-import Data.Set qualified as Set
 import Haskoin.Indexer.Files.Manifest (FileName, fileName)
 import Haskoin.Indexer.Wallet.Seen.Coder (Width, widthOfBits)
 import Haskoin.Indexer.Wallet.Seen.State
@@ -73,32 +72,29 @@ spec = do
 
   describe "plan" $ do
     it "merges four runs of tier 0 into one run of tier 1, in one step" $
-      plan policy Set.empty fourFresh
+      plan policy fourFresh
         `shouldBe` Just Step {output = 4, tier = Fresh 1, name = named "seen-0-4", inputs = fourFresh.runs, part = Part 0 0, starts = True, ends = True}
     it "leaves three runs of tier 0" $
-      plan policy Set.empty (fourFresh {runs = take 3 fourFresh.runs})
-        `shouldBe` Nothing
-    it "leaves runs that a new first sync linked" $
-      plan policy (Set.singleton (named "seen-0-3")) fourFresh
+      plan policy (fourFresh {runs = take 3 fourFresh.runs})
         `shouldBe` Nothing
     it "flushes the fresh runs into the base when they pass an eighth of it, in parts of at most a part's bytes" $
       -- The base has 80 blocks of 4,103 bytes, 328,240: an eighth is
       -- 41,030, the bytes of a part. The fresh runs have 11 blocks, 45,133
       -- bytes. All 91 blocks have 373,373 bytes: 2^3 parts of 41,030 hold
       -- 328,240, too few, and 2^4 parts hold them, so parts of 4 bits.
-      plan policy Set.empty flushDue
+      plan policy flushDue
         `shouldBe` Just Step {output = 4, tier = Base, name = named "seen-0-5", inputs = flushDue.runs, part = Part 4 0, starts = True, ends = False}
     it "leaves fresh runs of an eighth of the base" $
       -- 10 blocks: 41,030 bytes, not above an eighth of 328,240
-      plan policy Set.empty (flushDue {runs = take 3 flushDue.runs <> [freshRun 3 [file "seen-0-4" wholeRange 200 2]]})
+      plan policy (flushDue {runs = take 3 flushDue.runs <> [freshRun 3 [file "seen-0-4" wholeRange 200 2]]})
         `shouldBe` Nothing
     it "goes on with the merge that has not ended, at its next part" $
-      plan policy Set.empty (afterFirst flushDue)
+      plan policy (afterFirst flushDue)
         `shouldBe` Just Step {output = 4, tier = Base, name = named "seen-0-6", inputs = flushDue.runs, part = Part 4 1, starts = False, ends = False}
 
   describe "afterStep" $ do
     it "keeps every input file after the first part of a flush, and names the merge" $
-      afterStep (fromJust (plan policy Set.empty flushDue)) (Just firstPart) flushDue
+      afterStep (fromJust (plan policy flushDue)) (Just firstPart) flushDue
         `shouldBe` (afterFirst flushDue, [])
     it "drops a file of the base once the parts written cover it" $
       -- The part of 4 bits 7 ends where the half of 1 bit 0 ends

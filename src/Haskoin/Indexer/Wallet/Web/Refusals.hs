@@ -158,7 +158,7 @@ standingInMemory wallet mempool script
 addressRefusal :: Network -> [(Address, Standing)] -> Maybe String
 addressRefusal network = \case
   [] -> Nothing
-  (address, PastUnknown) : _ -> Just ("The address " <> textOf address <> " is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: " <> newSyncAdvice <> ".")
+  (address, PastUnknown) : _ -> Just ("The address " <> textOf address <> " is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: " <> newSyncAdvice Nothing <> ".")
   (address, KeyShared) : _ -> Just ("The address " <> textOf address <> " is refused: another address of the wallet has the same key in the index, so the indexer cannot tell their payments apart.")
   (address, NotWatched) : _ -> Just ("The address " <> textOf address <> " is refused: the indexer does not watch it, and cannot prove that it was never used. Add the account that holds it.")
   _ : more -> addressRefusal network more

@@ -41,8 +41,7 @@
 --
 -- In wallet mode the indexer reads the node's blocks through REST and
 -- deletes them itself once it has read them, so its node changes three
--- settings ('walletArguments'). The second node of a new first sync in
--- the background changes two more ('secondNodeArguments').
+-- settings ('walletArguments').
 --
 -- The indexer proves itself to the RPC with the cookie file that the node
 -- writes at each start. A node with a password of the RPC writes none,
@@ -55,7 +54,6 @@ module Haskoin.Indexer.Managed.Command
     Ports (..),
     nodeArguments,
     walletArguments,
-    secondNodeArguments,
     notificationArguments,
   )
 where
@@ -107,14 +105,6 @@ nodeArguments settings = argumentsWith ["-prune=0"] (notificationsOf settings) s
 --   anyway. The whole index keeps the program's default.
 walletArguments :: NodeSettings -> [String]
 walletArguments settings = argumentsWith walletChanges (notificationsOf settings) settings
-
--- | The arguments of @bitcoind@ for the second node of wallet mode, which
--- runs for the time of a new first sync in the background: those of
--- 'walletArguments', without the notifications, since nothing follows
--- that node, and with @-blocksonly=1@, since nothing reads its mempool.
--- Both programs take @-blocksonly@ and list it in their plain @-help@.
-secondNodeArguments :: NodeSettings -> [String]
-secondNodeArguments = argumentsWith (walletChanges <> ["-blocksonly=1"]) []
 
 -- | What wallet mode passes in the place of @-prune=0@: see
 -- 'walletArguments'.

@@ -26,7 +26,7 @@ import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Wallet.Seen.Coder (Width, defaultWidth, widthBits, widthOfBits, widths)
 import Haskoin.Indexer.Wallet.Seen.Snapshot
-import Haskoin.Indexer.Wallet.Seen.State (Policy (..), Run (..), RunFile (..), SeenState (..), Tier (..), sharedNames, stateNames)
+import Haskoin.Indexer.Wallet.Seen.State (Policy (..), Run (..), RunFile (..), SeenState (..), Tier (..), stateNames)
 import Haskoin.Indexer.Wallet.Seen.Writer
 import System.Directory (listDirectory, removeFile)
 import System.FilePath ((</>))
@@ -92,7 +92,7 @@ spec = do
       _ <- foldAll writer (fixedFolds 1 10) ignore
       removeFile (folder </> "seen-0-0")
       Right state <- readAlone width56 folder
-      opened <- openWriter testPolicy folder state Set.empty
+      opened <- openWriter testPolicy folder state
       either (const "refused") (const "opened") opened `shouldBe` ("refused" :: String)
     it "opens a set made at 56 bits at 56 bits when it is given the default width, and sees its keys" $ withFolderOf [] $ \folder -> do
       let folds = fixedFolds 2 10
@@ -125,14 +125,6 @@ spec = do
       closeSnapshot snapshot
 
   describe "linkInto" $ do
-    it "leaves the linked files to both folders while each merges its new runs" $ withFolderOf [] $ \first -> withFolderOf [] $ \second -> do
-      let (early, late) = splitAt 4 (fixedFolds 12 300)
-      (a, b) <- linkedPair first second early
-      a' <- foldAll a (take 4 late) ignore
-      b' <- foldAll b (drop 4 late) ignore
-      let linked = sharedNames (writerState a) (writerState b)
-      Set.isSubsetOf linked (Set.fromList (stateNames (writerState a'))) `shouldBe` True
-      Set.isSubsetOf linked (Set.fromList (stateNames (writerState b'))) `shouldBe` True
     it "keeps every key of the linked state in the new folder once the first one is deleted" $ withFolderOf [] $ \first -> withFolderOf [] $ \second -> do
       let (early, late) = splitAt 4 (fixedFolds 12 300)
       (a, b) <- linkedPair first second early
@@ -244,7 +236,7 @@ openNew = openUnder testPolicy
 
 -- | The writer of the set of a folder, under a policy.
 openUnder :: Policy -> Width -> FilePath -> IO Writer
-openUnder policy width folder = readAlone width folder >>= either fail pure >>= \state -> openWriter policy folder state Set.empty >>= either fail pure
+openUnder policy width folder = readAlone width folder >>= either fail pure >>= \state -> openWriter policy folder state >>= either fail pure
 
 -- | The writer of the state that the manifest of a folder holds.
 reopen :: Width -> FilePath -> IO Writer
@@ -335,16 +327,14 @@ seenAll writer keys = do
   pure (seen == Right (map keyOf keys) && all (== Right True) one)
 
 -- | Two writers: one that folded these blocks in a folder, and one of a
--- second folder that its files were linked into; each leaves the files
--- that both name.
+-- second folder that its files were linked into.
 linkedPair :: FilePath -> FilePath -> [[ByteString]] -> IO (Writer, Writer)
 linkedPair first second folds = do
   a <- openNew width56 first >>= \w -> foldAll w folds ignore
   linked <- linkInto a second >>= either fail pure
   commitAlone second linked
   b <- reopen width56 second
-  let frozen = sharedNames (writerState a) (writerState b)
-  pure (setFrozen frozen a, setFrozen frozen b)
+  pure (a, b)
 
 -- | A snapshot of a writer whose reads are counted, and the reads of
 -- each file so far.

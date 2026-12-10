@@ -73,22 +73,17 @@ startSpec = describe "the window of the new generation" $ do
     -- From w3: w5 among w4 to w6, then none among w6 to w8; the window
     -- ends 3 past w5
     withBefore $ \(old, next) -> do
-      newGeneration settings defaultWidth old next [chain] seenOnly `shouldReturn` Right ()
+      newGeneration settings defaultWidth old next [chain] `shouldReturn` Right ()
       readWindow next `shouldReturn` Right (Just [ChainLine {label = "w", used = 5, end = 8}])
-  it "goes on from the uses that another source holds, such as the tip layer of a running index" $
-    -- From w5: w7 of the tip layer, then w10 of the seen set, 3 past w7
-    withBefore $ \(old, next) -> do
-      newGeneration settings defaultWidth old next [chain] (holding ["w7"]) `shouldReturn` Right ()
-      readWindow next `shouldReturn` Right (Just [ChainLine {label = "w", used = 10, end = 13}])
   it "writes the keys of each chain to its end in the order of their indexes: those of the generation before, then derived ones" $
     -- w0 to w6 from the generation before, whose window ended at w6; w7
-    -- to w13 derived: 14 keys × 12 bytes = 168 bytes
+    -- and w8 derived, to the end at w8: 9 keys × 12 bytes = 108 bytes
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] (holding ["w7"])
-      readKeys next 0 13 `shouldReturn` Right (BS.concat [fromShort bytes | n <- [0 .. 13 :: Int], let AddressKey bytes = key ("w" <> show n)])
+      _ <- newGeneration settings defaultWidth old next [chain]
+      readKeys next 0 8 `shouldReturn` Right (BS.concat [fromShort bytes | n <- [0 .. 8 :: Int], let AddressKey bytes = key ("w" <> show n)])
   it "starts a chain that the generation before did not have from no use" $
     withBefore $ \(old, next) -> do
-      newGeneration settings defaultWidth old next [chain, namedChain kinds "v"] seenOnly `shouldReturn` Right ()
+      newGeneration settings defaultWidth old next [chain, namedChain kinds "v"] `shouldReturn` Right ()
       readWindow next `shouldReturn` Right (Just [ChainLine {label = "w", used = 5, end = 8}, ChainLine {label = "v", used = -1, end = 2}])
 
 filesSpec :: Spec
@@ -97,31 +92,31 @@ filesSpec = describe "the files of the new generation" $ do
     -- The coinbase of block 0 pays w0, and is folded; the one of block 6
     -- pays w3, in the tip layer. Blocks 0 to 2 are folded.
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       readCarried next `shouldReturn` Right (Just Carried {reach = 2, ids = Set.fromList [coinbaseId 0 "w0", coinbaseId 6 "w3"]})
   it "carry no id, but the folded height, after a generation before that held no transaction: the end of the sync is told all the same" $
     -- Blocks 0 to 7 pay x0 to x7, which the chain w does not watch;
     -- blocks 0 to 2 are folded
     withBeforeOf (chainPaying ["x" <> show n | n <- [0 .. 7 :: Int]]) $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       readCarried next `shouldReturn` Right (Just Carried {reach = 2, ids = Set.empty})
   it "keep the left ids of the generation before" $
     withBefore $ \(old, next) -> do
       writeIds old "left-ids" (Set.fromList [goneId])
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       readIds next "left-ids" `shouldReturn` Right (Set.fromList [goneId])
   it "freeze the lines of the blocks that the generation before folded" $
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       frozen <- BS.readFile (next </> "frozen.dat")
       map (fmap (headerHash . (.header)) . decodeEntry) (linesOf frozen) `shouldBe` map (Right . (.hash)) (take 3 oldChain)
   it "are in a folder of its owner's only" $
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       (.&. 0o777) . fileMode <$> getFileStatus next `shouldReturn` 0o700
   it "hold, in the seen set, the keys that the blocks folded before paid, and not those of its tip layer" $
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       seen <- withWallet next $ \wallet -> seenAmong (walletSeen wallet) (map key ["w0", "w5", "w10", "w7"])
       seen `shouldBe` Right (map key ["w0", "w5", "w10"])
 
@@ -131,20 +126,15 @@ answersSpec = describe "what the new first sync answers once it has read the cha
     -- The window w0 to w8: block 2 pays w10, outside it, and block 7 pays
     -- w7, which makes w10 enter, with its key in the seen set
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       standings <- followedAgain next oldChain $ \wallet -> standingsOf wallet (emptyMempool btcRegTest) (map address ["w10", "w5", "w7"])
       standings `shouldBe` Right [PastUnknown, Watched, Watched]
-  it "answers that address with its past when a source held that use" $
-    withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] (holding ["w7"])
-      standings <- followedAgain next oldChain $ \wallet -> standingsOf wallet (emptyMempool btcRegTest) (map address ["w10", "w5", "w7"])
-      standings `shouldBe` Right [Watched, Watched, Watched]
 
 frozenSpec :: Spec
 frozenSpec = describe "a fold of the new first sync" $ do
   it "adds no run to the seen set for blocks that the generation before folded" $
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       runs <- withWallet next $ \wallet -> do
         let start = (storeManifest (walletStore wallet)).seen.runs
         followed <- stepsOf quietHooks (madeSource oldChain) wallet (take 6 (connects oldChain))
@@ -153,7 +143,7 @@ frozenSpec = describe "a fold of the new first sync" $ do
   it "adds the keys of a block that differs from the one that the generation before folded at its height" $
     -- Block 1 of another chain pays y1, and block 2, after it, differs too
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       let other = chainPaying ["w0", "y1", "w10", "x3", "x4", "x5"]
       seen <- withWallet next $ \wallet -> do
         followed <- stepsOf quietHooks (madeSource other) wallet (connects other)
@@ -161,7 +151,7 @@ frozenSpec = describe "a fold of the new first sync" $ do
       seen `shouldBe` Right [key "y1"]
   it "deletes the frozen lines once the store holds a block at the height of each" $
     withBefore $ \(old, next) -> do
-      _ <- newGeneration settings defaultWidth old next [chain] seenOnly
+      _ <- newGeneration settings defaultWidth old next [chain]
       there <- withWallet next $ \wallet -> do
         early <- stepsOf quietHooks (madeSource oldChain) wallet (take 5 (connects oldChain))
         beforeFold <- doesFileExist (next </> "frozen.dat")

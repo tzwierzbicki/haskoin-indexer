@@ -1401,11 +1401,13 @@ again, with every account. An account never used is answered whole at
 once. An account that those blocks paid is answered too, but the index
 lacks the payments of those blocks: it refuses each address that they
 paid (`The address ADDRESS is refused: the index read a block that paid
-it before it watched the address. …`), and the question says so:
+it before it watched the address. …`), and the question says so, with
+the command of a new first sync and what it costs on the node:
 
 ```
-  pkh [0d434833/44h/1h/0h]: the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync (--new-sync-in-place).
+  pkh [0d434833/44h/1h/0h]: the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync.
 Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.
+A new first sync makes them exact: start the indexer again with --new-sync-in-place. The node of the indexer deletes its blocks, and needs the whole chain downloaded again: less than 1 MB, and as long as the first sync.
 ```
 
 `hw sync` then says `not synced` for the network of such a portfolio,
@@ -1604,7 +1606,15 @@ or a refusal of an address says so, as in these cases:
 - An address is refused because `the index read a block that paid it
   before it watched the address`: the window of its chain had not
   reached it yet, or its account was added later ("Adding an
-  account").
+  account"). A warning of `/health` and a line of the log say how many
+  addresses are refused.
+
+Each of these lines ends with the command, and with what the sync costs
+on the node: the node that the indexer runs downloads the whole chain
+again; the index reads the whole chain again from a node of yours that
+keeps its blocks; a node of yours with `prune=1` must be started again
+with `-reindex`, which downloads the whole chain again, and the index
+waits for it.
 
 `--new-sync-in-place` starts one, at a later start, after a question.
 On the node that the indexer runs, here on regtest:
@@ -1658,6 +1668,62 @@ ends once the index has the node's best block, the node has every block
 of its headers, and the indexer has read the node's whole mempool. If
 the node's chain is shorter than the index's was, the sync waits for it,
 says so in the log, and `/health` warns until it ends.
+
+### Answers during a new first sync
+
+hw cannot sync the wallet while its index runs a new first sync, which
+takes as long as the first sync. To keep the answers meanwhile, a
+second indexer does the sync in another folder while the first goes on
+answering, then takes its place. That costs, for the time of the sync, a second index on
+the drive, and a second node that downloads the whole chain, or a second
+read of the blocks of a node of yours that keeps them. It works while
+the first index answers: an account added with a past, or an address
+refused for a payment far past the window. After a stop for a
+reorganisation deeper than the index can undo, or for blocks that the
+node deleted before the index read them, the first answers no more.
+
+Here the index of the examples above is in `index` and answers on port
+3000. The line `live` of the file `wallet` names the wallet index in
+use, whose file `descriptors` holds every account. The second indexer
+starts in a folder and on a port of its own, with those accounts and any
+account to add, and asks the questions of a first start, whose lines
+are left out here:
+
+```console
+$ grep live index/wallet
+live wallet-1
+$ haskoin-indexer --net btcreg --dir index-2 --port 3001 --wallet --descriptors index/wallet-1/descriptors
+```
+
+It runs a node of its own, beside the node of the first: the node that
+the indexer runs keeps its files in the folder of its index, takes free
+ports, and listens to no peer, so two of them run on one machine. hw
+syncs through the first meanwhile. The second is ready when its
+`/health` answers 200, which hw checks before each sync; then hw can
+sync through it:
+
+```console
+$ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/health
+200
+$ hw setconfig --host btcreg=http://127.0.0.1:3001/
+host-btcreg: http://127.0.0.1:3001/
+Written to /home/u/.hw/config.toml
+```
+
+Then stop the first (Ctrl-C), and delete its folder, with its node:
+`rm -r index`. Or, in place of `hw setconfig`, stop the first and start
+the second on the port that hw names already: `haskoin-indexer --net
+btcreg --dir index-2`.
+
+A node of yours that keeps its blocks (no `prune` setting) serves both
+indexers: give the second the `--node` and `--node-rpc` of the first. A node of yours
+with `prune=1` has deleted the old blocks that the second reads, and
+serves one wallet index only: the second is refused with `The node in
+DIR deletes its blocks on request (prune=1), and serves the wallet index
+ID: …`. Give the second a node of its own (no `--node`) or a node that
+keeps its blocks. Once the first folder is deleted, delete the file
+`indexer-wallet` in the folder of the pruned node, as that line says,
+to free the node for another index.
 
 ## Options
 
@@ -2012,12 +2078,13 @@ block`. It writes these lines too:
 | `The indexer turned the node's network on again: it had turned it off before it stopped.` | A start after the indexer was killed while it held the node's network off |
 | `The block at height H could not be read. WHY` | A block that the node's REST interface gave is not the block asked, or does not match its header, or the scanner refuses it, or the connection failed: the indexer reads it again a minute later |
 | `The wallet index follows the node.` | The node is level with the index again, or its REST and RPC agree again |
+| `The address ADDRESS is refused: the index read a block that paid it before it watched the address. A new first sync makes the index exact again: start the indexer again with --new-sync-in-place. …`, `The addresses ADDRESS, ADDRESS are refused: …`, `N addresses are refused, among them ADDRESS, ADDRESS, ADDRESS: …` | Once the index has the node's chain, at each start, and each time that more addresses are refused: their account was added with a past, or a payment was far past the window of its chain. The line names the addresses refused since the last, three at most. Its end says what the sync costs on each kind of node, as the warning of `/health` does |
 | `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |
 | `The node's RPC contradicts itself. … The index stays where it is, and asks the node again after a pause.` | The node's RPC names at the height of its best block another block than its best block, or no block at a height at or below it, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index answers as it stands, and asks again every minute; `/health` warns meanwhile |
 | `The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start.` | The node's uptime grew otherwise than the time since the last look; also after the computer slept. A node that a start refuses then stops wallet mode, with the line of the start. Else the indexer looks at the node every 5 seconds, until two looks in a row find the same best block: the notifications may come from another node than the one that answers |
 | `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |
-| `The wallet index stopped. The node's chain parts from the index's above height HEIGHT, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync-in-place.` | The node reorganised its chain deeper than the index can undo: "A new first sync" |
-| `The wallet index stopped. The node deleted the block at height H: WORDS. The index has not read it, and needs a new first sync: start the indexer again with --new-sync-in-place.` | The node deleted a block that the index has not read yet, by a `pruneblockchain` of another program or by hand: the indexer deletes only blocks that the index has read. The program ends with the exit code 1 |
+| `The wallet index stopped. The node's chain parts from the index's above height HEIGHT, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync-in-place: …` | The node reorganised its chain deeper than the index can undo: "A new first sync". The end of the line says what the sync costs on this node. The program ends with the exit code 1, and each start after it stops with the same line until a new first sync |
+| `The wallet index stopped. The node deleted the block at height H: WORDS. The index has not read it, and needs a new first sync: start the indexer again with --new-sync-in-place: …` | The node deleted a block that the index has not read yet, by a `pruneblockchain` of another program or by hand: the indexer deletes only blocks that the index has read. The program ends with the exit code 1 |
 | `The wallet index stopped. The node has deleted its blocks below height LOW, but the index has read the blocks up to height HEIGHT only: …` | A later start, or a restart of the node under a running program, after the node deleted blocks that the index had not read. The program ends with the exit code 1 |
 | `The wallet index stopped. A copy of this wallet index runs on the node in DIR: …` | A copy of the folder of the index started on a node of `--node` with `prune=1`, while the index runs on it: "The node of wallet mode". The program ends with the exit code 1 |
 | `The new first sync has read the node's whole chain, to height HEIGHT: it has ended.` | A new first sync has ended |

@@ -74,6 +74,9 @@ module Haskoin.Indexer.Wallet.Node.Kind
     KindRefusal (..),
     kindOf,
     describeKindRefusal,
+
+    -- * What a new first sync costs
+    SyncNode (..),
     newSyncAdvice,
 
     -- * A node loaded from a snapshot
@@ -84,6 +87,7 @@ where
 
 import Data.Aeson (Value, withObject, (.:))
 import Data.Aeson.Types (Parser, parseEither)
+import Data.Char (toUpper)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Options (newSyncInPlaceOption)
@@ -173,12 +177,41 @@ kindOf folded rest node = case node.pruning of
       | lowest > height + 1 -> Left (UnreadBlocksGone lowest height)
     _ -> Right PrunesByHand
 
+-- | The node of an index, as far as the cost of a new first sync depends
+-- on it.
+data SyncNode
+  = -- | the node that the indexer runs, which deletes its blocks
+    OwnNode
+  | -- | a node of the user's that keeps its blocks
+    UsersKeptNode
+  | -- | a node of the user's with @prune=1@, which the indexer prunes
+    UsersPrunedNode
+  deriving (Eq, Show)
+
 -- | What the user does when the index needs a new first sync, at the
 -- end of the sentences that say so: the option that starts one in the
--- folder of the index ("Haskoin.Indexer.Wallet.NewSync"), whose question
--- says what it costs on the node.
-newSyncAdvice :: String
-newSyncAdvice = "start the indexer again with " <> newSyncInPlaceOption
+-- folder of the index ("Haskoin.Indexer.Wallet.NewSync"), and what it
+-- costs on the node of the index. A sentence that does not know the
+-- node ('Nothing'), such as the refusal of an address, says the cost on
+-- each kind, so that the user needs no other place to decide. A
+-- proposal.
+newSyncAdvice :: Maybe SyncNode -> String
+newSyncAdvice = \case
+  Just node -> start <> ": " <> cost node
+  Nothing -> start <> ". " <> capitalised (on OwnNode) <> "; " <> on UsersKeptNode <> "; " <> on UsersPrunedNode
+  where
+    start = "start the indexer again with " <> newSyncInPlaceOption
+    cost = \case
+      OwnNode -> "the node of the indexer downloads the whole chain again"
+      UsersKeptNode -> "the index reads the whole chain again from your node"
+      UsersPrunedNode -> "then start your node again with -reindex, which downloads the whole chain again, and the index waits for it"
+    on = \case
+      OwnNode -> "on the node that the indexer runs, " <> cost OwnNode
+      UsersKeptNode -> "on a node of yours that keeps its blocks, " <> cost UsersKeptNode
+      UsersPrunedNode -> "on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it"
+    capitalised = \case
+      c : rest -> toUpper c : rest
+      [] -> []
 
 -- | The sentence of a refusal. A proposal.
 describeKindRefusal :: KindRefusal -> String
@@ -190,7 +223,7 @@ describeKindRefusal = \case
   FirstBlocksGone lowest ->
     "The node has deleted its blocks below height " <> show lowest <> ", and the first sync of wallet mode reads every block: start the node with -reindex, which downloads them again, or give another node."
   UnreadBlocksGone lowest folded ->
-    "The node has deleted its blocks below height " <> show lowest <> ", but the index has read the blocks up to height " <> show folded <> " only: the blocks between are lost to it. The index needs a new first sync: " <> newSyncAdvice <> "."
+    "The node has deleted its blocks below height " <> show lowest <> ", but the index has read the blocks up to height " <> show folded <> " only: the blocks between are lost to it. The index needs a new first sync: " <> newSyncAdvice Nothing <> "."
   InBackground ->
     "The node started from a snapshot of the unspent outputs (loadtxoutset), and still validates the chain below the snapshot in the background: it does not hold those blocks yet, which wallet mode reads. Start the indexer again when the node has validated its whole chain (getchainstates then gives one chainstate, validated), or give another node."
 

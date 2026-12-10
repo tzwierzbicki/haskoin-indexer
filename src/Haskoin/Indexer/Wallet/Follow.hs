@@ -142,7 +142,7 @@ import Haskoin.Indexer.Wallet.Follow.TipTxids (holdsTxid)
 import Haskoin.Indexer.Wallet.Follow.Web (followerSource, webPublishedOf)
 import Haskoin.Indexer.Managed.Sync (chainState)
 import Haskoin.Indexer.Wallet.Index (JournalKeep (..), Point, Readers, Wallet, closeWallet, newReaders, newestHeight, peekReaders, setJournalKeep, walletCarried, walletStore, withReader)
-import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reads (..))
+import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
 import Haskoin.Indexer.Wallet.Node.Calls (claimUsersNode, nodeFacts, othersClaim, turnOnIfOff)
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..))
@@ -237,7 +237,7 @@ followWallet settings access readers logLine stop = do
   -- On every way out, a failure of the follower too: a node of the user's
   -- whose network the ceiling turned off would stay offline
   (either (const StoppedBySignal) id <$> race (atomically stop) (run settings access readers logLine asker (asker : others)))
-    `finallyEach` [void (turnOnIfOff (nodeNetwork access.node) access.modeWriter FirstNode (nodeRpc access.node)), mapM_ closeConnection (asker : others)]
+    `finallyEach` [void (turnOnIfOff (nodeNetwork access.node) access.modeWriter (nodeRpc access.node)), mapM_ closeConnection (asker : others)]
 
 -- | Closes the files of every wallet that the readers were given: after
 -- the follower and the last answer.
@@ -308,7 +308,7 @@ checkNode settings access context asker = do
       rightOf (rightNeeded access.claimPlace kind) >>= \case
         Left why -> pure (Left why)
         Right right -> do
-          turnedOn <- (== Right True) <$> turnOnIfOff network access.modeWriter FirstNode rpc
+          turnedOn <- (== Right True) <$> turnOnIfOff network access.modeWriter rpc
           follower <- currentState context
           -- The stage before the look, if a wait for the node's blocks changed it
           give context follower {wallet = setJournalKeep (if kind == KeepsBlocks then Newest 288 else ToPruneHeight) follower.wallet, stage = start.stage}

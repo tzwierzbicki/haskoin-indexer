@@ -31,7 +31,7 @@ import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
 import Haskoin.Indexer.Programs (argumentsOf, eventually, fakeNode, freePort, lifeOnly, runsNode, tellInto, terminate)
 import Haskoin.Indexer.RegtestData (withFolderOf)
-import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Offline (..), Reads (..))
+import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (currentMode, newModeWriter)
 import Haskoin.Indexer.Wallet.Node.Calls (PruneAnswer (..), nodeBlocks, pruneDue, pruneTo, setNetworkActive, turnOnIfOff)
 import Haskoin.Indexer.Wallet.Node.Claim (PruneRight (..))
@@ -233,15 +233,15 @@ bitcoindSpec = describe "a bitcoind that wallet mode runs" $ do
     answer `shouldBe` Right (Right (ByHand 0), NotYet "Blockchain is too short for pruning.", Right (), Right (Just (Bool False)))
   it "is neither turned on, nor its flag cleared, nor pruned, for an index of another network" $ do
     answer <- withRegtestNode $ \folder rpc ports -> do
-      writer <- newModeWriter folder firstWalletIndex {offline = Offline {first = True, second = False}}
+      writer <- newModeWriter folder firstWalletIndex {offline = True}
       off <- setNetworkActive rpc False
-      turned <- turnOnIfOff btcTest4 writer FirstNode rpc
-      pruned <- pruneDue btcTest4 IndexersNode rpc 0 Nothing (Folded 100)
+      turned <- turnOnIfOff btcTest4 writer rpc
+      pruned <- pruneDue btcTest4 IndexersNode rpc 0 (Folded 100)
       active <- networkActive rpc
       mode <- currentMode writer
       let refusal = "The node at http://127.0.0.1:" <> show ports.rpc <> " follows the chain \"regtest\" (block 0: 0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206), not the chain of --net btctest4, \"testnet4\" (block 0: 00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043). Give the indexer a node of btctest4 (--node, --node-rpc), or give --net the network of that node."
       pure (off, turned == Left refusal, pruned == Just (OtherNetwork refusal), active, mode.offline)
-    answer `shouldBe` Right (Right (), True, True, Right (Just (Bool False)), Offline {first = True, second = False})
+    answer `shouldBe` Right (Right (), True, True, Right (Just (Bool False)), True)
   where
     -- Runs an action beside a bitcoind of regtest that wallet mode runs,
     -- given the scratch folder, the node's RPC and its ports

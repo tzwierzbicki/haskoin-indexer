@@ -79,8 +79,6 @@ module Haskoin.Indexer.Wallet.Node.Ceiling
     unreadBytes,
 
     -- * The flag of the mode file
-    isOffline,
-    markOffline,
     OnAgain (..),
     onAgain,
   )
@@ -88,7 +86,6 @@ where
 
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Indexer.Wallet.Mode.File (Offline (..), Reads (..))
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..))
 
 -- | The node's network, as the indexer last set it.
@@ -148,19 +145,6 @@ countedHeights readHeight node = case node.pruning of
   _ -> Nothing
   where
     top = min readHeight node.height
-
--- | Whether the mode file says that the indexer turned the network of a
--- node off: the first node, or the second of a new first sync.
-isOffline :: Reads -> Offline -> Bool
-isOffline node offline = case node of
-  FirstNode -> offline.first
-  SecondNode -> offline.second
-
--- | The field of the mode file with the network of a node off, or on.
-markOffline :: Reads -> Bool -> Offline -> Offline
-markOffline node off offline = case node of
-  FirstNode -> Offline {first = off, second = offline.second}
-  SecondNode -> Offline {first = offline.first, second = off}
 
 -- | What a start does with the flag of a node whose network the indexer
 -- turned off.

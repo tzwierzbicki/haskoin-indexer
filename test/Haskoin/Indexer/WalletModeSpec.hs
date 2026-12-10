@@ -511,8 +511,8 @@ addSpec = describe "with an account added at a later start" $ do
         "  pkh [0d434833/44h/1h/0h]",
         "The index goes on following it: an account cannot be removed from a wallet index. A new index of the other accounts, in another folder, leaves it out, and reads the whole chain."
       ]
-    pastLine = "  pkh [0d434833/44h/1h/0h]: the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync (--new-sync-in-place)."
-    refusal = "The address n2MzgYLaqbLDxZQsJpJHBJsn4mchseuwCa is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: start the indexer again with --new-sync-in-place."
+    pastLine = "  pkh [0d434833/44h/1h/0h]: the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync."
+    refusal = "The address n2MzgYLaqbLDxZQsJpJHBJsn4mchseuwCa is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
 
 -- | The program in wallet mode, once it has the node's chain.
 data Wallet = Wallet

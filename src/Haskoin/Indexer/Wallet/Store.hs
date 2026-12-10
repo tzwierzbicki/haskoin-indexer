@@ -72,10 +72,11 @@
 -- the commit before are deleted once the manifest names the new ones.
 --
 -- Everything of a generation is in its folder: a new first sync makes
--- its own, and links the files of the seen set of the live one into it
--- ('Haskoin.Indexer.Wallet.Seen.Writer.linkInto'); it copies the lines
--- of @blocks.dat@ that it needs, since the live store writes over the
--- lines of the blocks that it undoes.
+-- its own, and links the files of the seen set of the generation before
+-- into it ('Haskoin.Indexer.Wallet.Seen.Writer.linkInto'); it copies the
+-- lines of @blocks.dat@ that the store before counts into its frozen
+-- lines, since its own @blocks.dat@ starts empty and the start deletes
+-- the folder before once the new one is live.
 --
 -- == Refusals
 --
@@ -351,7 +352,7 @@ openManifest folder m = do
   let named = Set.fromList (storeFiles m)
       ours name = name `elem` ["blocks.dat", "records.dat", "records-keys.dat"] || any (\kind -> (kind <> "-") `isPrefix` name) ["txids", "spenders", "addresses", "journal"] || ".new" `isSuffix` name
   forM_ [name | name <- names, ours name, Set.notMember name named] (removeIfThere . (folder </>))
-  seenOpened <- openWriter defaultPolicy folder m.seen Set.empty
+  seenOpened <- openWriter defaultPolicy folder m.seen
   case seenOpened of
     Left why -> pure (Left why)
     Right seen -> do

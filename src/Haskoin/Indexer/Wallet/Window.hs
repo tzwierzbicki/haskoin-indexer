@@ -116,6 +116,7 @@ module Haskoin.Indexer.Wallet.Window
     -- * Lookups
     isWatched,
     ownersOf,
+    scriptOfOwner,
     isWatchedScript,
     watchedKeyOf,
     watchedOutput,

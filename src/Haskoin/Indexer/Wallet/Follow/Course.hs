@@ -153,7 +153,7 @@ import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Managed.Sync (ChainState (..), downloaded)
 import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight)
-import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks, NodeKind (..), blocksOf, describeKindRefusal, kindOf, newSyncAdvice)
+import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks, NodeKind (..), blocksOf, describeKindRefusal, kindOf, newSyncAdvice, SyncNode)
 import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal)
 import Haskoin.Indexer.Wallet.Store.Small (Carried (..))
 import Haskoin.Network.Data (Network)
@@ -284,9 +284,10 @@ leftLine fork newest best height
     heights = if count == 1 then "at height " <> show newest else "at heights " <> show (fork + 1) <> " to " <> show newest
 
 -- | The end of the follower when the node deleted a block that the index
--- has not read, given the sentence of the reading on it. A proposal.
-blocksGoneEnd :: String -> String
-blocksGoneEnd deleted = deleted <> " The index has not read it, and needs a new first sync: " <> newSyncAdvice <> "."
+-- has not read, given the node, when the follower knows it, and the
+-- sentence of the reading on it. A proposal.
+blocksGoneEnd :: Maybe SyncNode -> String -> String
+blocksGoneEnd node deleted = deleted <> " The index has not read it, and needs a new first sync: " <> newSyncAdvice node <> "."
 
 -- | The node's uptime at a look: its whole seconds since it started,
 -- and when the indexer asked and when the answer came, on its monotonic
@@ -425,11 +426,11 @@ newSyncEnd network newest carried marked whole node = case carried of
     | otherwise -> SyncEnds
 
 -- | Why the follower ends when the node's chain parts from the index's
--- below what it can undo ('undoable'), given the height of the last
--- block of both. A start with @--new-sync-in-place@ reads the node's
--- chain again.
-deepForkLine :: Int -> String
-deepForkLine fork = "The node's chain parts from the index's above height " <> show fork <> ", below the folds that the index can undo. The index needs a new first sync: " <> newSyncAdvice <> "."
+-- below what it can undo ('undoable'), given the node, when the follower
+-- knows it, and the height of the last block of both. A start with
+-- @--new-sync-in-place@ reads the node's chain again.
+deepForkLine :: Maybe SyncNode -> Int -> String
+deepForkLine node fork = "The node's chain parts from the index's above height " <> show fork <> ", below the folds that the index can undo. The index needs a new first sync: " <> newSyncAdvice node <> "."
 
 -- | The line of the log at the end of a new first sync, given the height
 -- of the newest block of the index.

@@ -33,8 +33,8 @@
 -- * A folder with both a manifest and a mode file is refused: the
 --   indexer deletes neither, the user chooses.
 -- * A mode file that this version cannot read is refused with its
---   reason, never taken for no file, and so is one with a field that
---   this version does not act on: a newer version made it.
+--   reason, never taken for no file: one with a field that this version
+--   does not know too, which a newer version made.
 -- * A wallet index runs in wallet mode, with the network, the width and
 --   the generation of its mode file. A start with another network,
 --   another width, or an option that only the whole index takes
@@ -71,7 +71,7 @@ where
 import Data.List (intercalate)
 import Data.Maybe (fromMaybe, isJust)
 import Haskoin.Indexer.Options (Options (..), newSyncInPlaceOption)
-import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), ModeFileError (..), Width, defaultWidth, describeModeFileError, notActedOn, widthBits)
+import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), ModeFileError (..), Width, defaultWidth, describeModeFileError, widthBits)
 import Haskoin.Network.Data (Network (..))
 
 -- | What the folder of the index holds, for a start.
@@ -171,7 +171,6 @@ startOf holds asked = case holds.modeFile of
   Just _ | holds.manifest -> Refused BothIndexes
   Just (Left failure) -> Refused (DamagedModeFile failure)
   Just (Right mode)
-    | field : _ <- notActedOn mode -> Refused (DamagedModeFile (NotActedOn field))
     | mode.network.name /= asked.network.name -> Refused (OtherNetwork mode.network asked.network)
     | not (null asked.wholeOnly) -> Refused (WholeOnlyHere asked.wholeOnly)
     | Just width <- asked.width, width /= mode.width -> Refused (OtherWidth mode.width)
@@ -196,7 +195,7 @@ describeRefusal folder = \case
   OtherWidth width -> "This index keeps fingerprints of " <> show (widthBits width) <> " bits, chosen at its first start, and cannot change them. Start without the option, or build a new index in another folder with --dir."
   WholeOnlyHere options -> "The folder " <> folder <> " holds a wallet index, which does not take " <> wholeOnly options
   WholeOnlyAsked options -> "Wallet mode does not take " <> wholeOnly options
-  NoHardLinks why -> "The filesystem of " <> folder <> " makes no hard link: " <> why <> ". Wallet mode needs hard links for a new first sync beside the index that answers. Give a folder on another filesystem with --dir."
+  NoHardLinks why -> "The filesystem of " <> folder <> " makes no hard link: " <> why <> ". Wallet mode needs hard links: a new first sync links the files of the index into its new folder, rather than copy them. Give a folder on another filesystem with --dir."
   WalletOnlyAsked options -> walletOnly options
   NoAccounts -> "Wallet mode needs the accounts of the wallet at its first start: give them with --descriptors FILE, a file of descriptors or the file of hw exportwallet, or with --descriptors - on standard input."
   NewSyncAtFirst -> "The first start of wallet mode reads the whole chain: " <> newSyncInPlaceOption <> " is for an index that has done so already. Start without it."

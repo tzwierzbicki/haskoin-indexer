@@ -28,8 +28,8 @@
 -- == The design
 --
 -- 'pruneTarget' gives the height to ask, or none, from numbers that the
--- caller gives: where the index stands ('Reach'), the node's blocks, the
--- budget, and the hold of a new first sync in the background. The rules:
+-- caller gives: where the index stands ('Reach'), the node's blocks and
+-- the budget. The rules:
 --
 -- * nothing below the budget: the node's @size_on_disk@ must pass it;
 -- * never above what is durable: after a fold, the folded height;
@@ -41,8 +41,6 @@
 --   block is @J@. Without a prune during the wait, the node keeps every
 --   block that it downloads again, up to the folded height;
 -- * never above the node's height: both programs refuse it;
--- * never above the hold, the height that a new first sync in the
---   background has folded;
 -- * nothing when the blocks to that height are gone already;
 -- * nothing on a node that keeps its blocks.
 --
@@ -87,17 +85,16 @@ data Reach
   deriving (Eq, Show)
 
 -- | The height to ask @pruneblockchain@ for, or 'Nothing': see the head
--- of the module. The arguments: the budget in bytes, the height that a
--- new first sync in the background has folded, if one holds the node,
--- where the index stands, and the node's blocks.
-pruneTarget :: Word64 -> Maybe BlockHeight -> Reach -> NodeBlocks -> Maybe BlockHeight
-pruneTarget budget hold reach node = case node.pruning of
+-- of the module. The arguments: the budget in bytes, where the index
+-- stands, and the node's blocks.
+pruneTarget :: Word64 -> Reach -> NodeBlocks -> Maybe BlockHeight
+pruneTarget budget reach node = case node.pruning of
   ByHand lowest | node.size > budget -> do
     durable <- case reach of
       Folded height -> Just height
       -- Before any prune, J is 0, and nothing is below it
       Behind bottom -> if bottom == 0 then Nothing else Just (bottom - 1)
-    let target = minimum (durable : node.height : maybe [] pure hold)
+    let target = min durable node.height
     if target >= lowest then Just target else Nothing
   _ -> Nothing
 

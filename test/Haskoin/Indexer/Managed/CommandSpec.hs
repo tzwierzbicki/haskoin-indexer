@@ -102,26 +102,6 @@ spec = do
                      "-daemon=0",
                      "-printtoconsole=0"
                    ]
-  describe "the arguments of the second node of wallet mode" $
-    it "are those of the first node with no notifications, and blocks only" $
-      secondNodeArguments NodeSettings {binary = "/usr/bin/bitcoind", folder = "/data/sync-node", network = btc, ports = Ports {rpc = 4003, notifications = 4004}}
-        `shouldBe` [ "-datadir=/data/sync-node",
-                     "-blocksdir=/data/sync-node",
-                     "-chain=main",
-                     "-prune=1",
-                     "-rest=1",
-                     "-dbcache=450",
-                     "-blocksonly=1",
-                     "-server=1",
-                     "-rpcbind=127.0.0.1",
-                     "-rpcallowip=127.0.0.1",
-                     "-rpcport=4003",
-                     "-rpcpassword=",
-                     "-rpccookiefile=.cookie",
-                     "-listen=0",
-                     "-daemon=0",
-                     "-printtoconsole=0"
-                   ]
   where
     -- The arguments that name a chain
     chainOf network =

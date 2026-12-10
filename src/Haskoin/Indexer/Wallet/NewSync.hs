@@ -48,14 +48,12 @@
 --   steps of 'lookahead', a stranger with the extended key could make a
 --   window of millions of addresses with a few outputs of dust.
 --
---   The caller gives the sources that the fixed point reads: the seen set
---   of the generation before, and what holds the keys of blocks and
---   transactions that it has not folded. At a start of the program, the
---   tip layer and the mempool are empty, and the seen set is all there
---   is: a use that only an unfolded block or the mempool held is then not
---   seen, and its address can enter the window late, during the sync. It
---   is then refused, as any address whose key the seen set holds when it
---   enters; never answered without its past.
+--   The fixed point reads the seen set of the generation before: the
+--   sync starts with the program, whose tip layer and mempool are still
+--   empty. A use that only a block not yet folded or the mempool held is
+--   then not seen, and its address can enter the window late, during the
+--   sync. It is then refused, as any address whose key the seen set holds
+--   when it enters; never answered without its past.
 -- * __The seen set__ of the generation before is linked, not copied
 --   ('Haskoin.Indexer.Wallet.Seen.Writer.linkInto'): the new generation
 --   starts with every key that the old blocks paid, and adds only the
@@ -78,9 +76,9 @@ module Haskoin.Indexer.Wallet.NewSync
     fixedPoint,
     highestHeld,
 
-    -- * The new generation
     Held,
-    seenOnly,
+
+    -- * The new generation
     newGeneration,
   )
 where
@@ -109,12 +107,12 @@ import System.Directory (createDirectory, doesFileExist)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 
--- | Which keys among these the sources hold: a block or a transaction of
--- the mempool paid them, as far as the sources tell.
+-- | Which keys among these a block paid, as far as the source tells: in
+-- a new first sync, the seen set of the generation before.
 type Held = [AddressKey] -> IO (Either String (Set AddressKey))
 
 -- | The @u@ where a chain starts: from a @u@, the highest index at most
--- a gap past it whose key the sources hold, again until none is (see the
+-- a gap past it whose key the source holds, again until none is (see the
 -- head of the module). Given the keys of so many indexes from an index.
 fixedPoint :: Int -> KeySource -> Held -> Int -> IO (Either String Int)
 fixedPoint gap keys held = runExceptT . go
@@ -130,21 +128,15 @@ highestHeld keys found = case [index | (index, key) <- keys, Set.member key foun
   [] -> Nothing
   indexes -> Just (maximum indexes)
 
--- | The sources of a start of the program: the seen set alone, the rest
--- given by the caller (none, at a start).
-seenOnly :: Held
-seenOnly _ = pure (Right Set.empty)
-
 -- | Writes the generation of a new first sync into a new folder, from the
--- generation before in its folder, for chains given in their order, with
--- the keys of another source that the fixed point reads beside the seen
--- set. A chain is known by its label: one that the generation before did
--- not have starts at -1. The folder must not exist. Refused, with the
+-- generation before in its folder, for chains given in their order. A
+-- chain is known by its label: one that the generation before did not
+-- have starts at -1. The folder must not exist. Refused, with the
 -- reason: a generation before that does not open, and a link of the seen
 -- set that the filesystem refuses. The caller then writes the accounts
 -- into the folder, and makes it live with the mode file.
-newGeneration :: WalletSettings -> Width -> FilePath -> FilePath -> [ChainSetting] -> Held -> IO (Either String ())
-newGeneration settings width before after chains others =
+newGeneration :: WalletSettings -> Width -> FilePath -> FilePath -> [ChainSetting] -> IO (Either String ())
+newGeneration settings width before after chains =
   bracket (openStore width before) (either (const (pure ())) closeStore) $ \case
     Left why -> pure (Left why)
     Right store -> runExceptT $ do
@@ -154,10 +146,7 @@ newGeneration settings width before after chains others =
           old <- ExceptT (readKeys before n line.end)
           pure (line.used, old)
         [] -> pure (-1, BS.empty)
-      let held keys = do
-            seen <- bracket (openSnapshot (storeSeen store)) closeSnapshot (`seenAmong` keys)
-            other <- others keys
-            pure (Set.union <$> (Set.fromList <$> seen) <*> other)
+      let held keys = fmap Set.fromList <$> bracket (openSnapshot (storeSeen store)) closeSnapshot (`seenAmong` keys)
           window = settings.window
       lines' <- forM (zip chains starts) $ \(chain, (used, old)) -> do
         let keys = keysWith old chain.source

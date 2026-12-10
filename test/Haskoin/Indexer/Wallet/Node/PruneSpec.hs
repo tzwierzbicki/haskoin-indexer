@@ -17,29 +17,27 @@ targetSpec :: Spec
 targetSpec = describe "the height to prune to" $ do
   it "is the folded height once the node's blocks pass the budget" $
     -- 1001 bytes > a budget of 1000
-    pruneTarget 1000 Nothing (Folded 500) (pruned 0 800 1001) `shouldBe` Just 500
+    pruneTarget 1000(Folded 500) (pruned 0 800 1001) `shouldBe` Just 500
   it "is none while the node's blocks are within the budget" $
-    pruneTarget 1000 Nothing (Folded 500) (pruned 0 800 1000) `shouldBe` Nothing
+    pruneTarget 1000(Folded 500) (pruned 0 800 1000) `shouldBe` Nothing
   it "is never above the node's height" $
-    pruneTarget 1000 Nothing (Folded 900) (pruned 0 800 1001) `shouldBe` Just 800
-  it "is never above the height that a new first sync in the background has folded" $
-    pruneTarget 1000 (Just 300) (Folded 500) (pruned 0 800 1001) `shouldBe` Just 300
+    pruneTarget 1000(Folded 900) (pruned 0 800 1001) `shouldBe` Just 800
   it "is the block below the bottom of the journal while the node is behind" $
     -- J = 400: 400 - 1 = 399
-    pruneTarget 1000 Nothing (Behind 400) (pruned 0 800 1001) `shouldBe` Just 399
+    pruneTarget 1000(Behind 400) (pruned 0 800 1001) `shouldBe` Just 399
   it "is never above the node's height while it is behind" $
-    pruneTarget 1000 Nothing (Behind 400) (pruned 0 250 1001) `shouldBe` Just 250
+    pruneTarget 1000(Behind 400) (pruned 0 250 1001) `shouldBe` Just 250
   it "is none while the node is behind and nothing was pruned before" $
-    pruneTarget 1000 Nothing (Behind 0) (pruned 0 800 1001) `shouldBe` Nothing
+    pruneTarget 1000(Behind 0) (pruned 0 800 1001) `shouldBe` Nothing
   it "is none when the node has deleted the blocks up to it already" $
     -- the node holds its blocks from 501: those up to 500 are gone
-    pruneTarget 1000 Nothing (Folded 500) (pruned 501 800 1001) `shouldBe` Nothing
+    pruneTarget 1000(Folded 500) (pruned 501 800 1001) `shouldBe` Nothing
   it "is the folded height when the node still holds its block" $
-    pruneTarget 1000 Nothing (Folded 500) (pruned 500 800 1001) `shouldBe` Just 500
+    pruneTarget 1000(Folded 500) (pruned 500 800 1001) `shouldBe` Just 500
   it "is none on a node that keeps its blocks" $
-    pruneTarget 1000 Nothing (Folded 500) NodeBlocks {height = 800, size = 900000000000, pruning = KeepsAll} `shouldBe` Nothing
+    pruneTarget 1000(Folded 500) NodeBlocks {height = 800, size = 900000000000, pruning = KeepsAll} `shouldBe` Nothing
   it "is none on a node that prunes by itself" $
-    pruneTarget 1000 Nothing (Folded 500) NodeBlocks {height = 800, size = 1001, pruning = Automatic 0} `shouldBe` Nothing
+    pruneTarget 1000(Folded 500) NodeBlocks {height = 800, size = 1001, pruning = Automatic 0} `shouldBe` Nothing
   where
     pruned lowest height size = NodeBlocks {height, size, pruning = ByHand lowest}
 

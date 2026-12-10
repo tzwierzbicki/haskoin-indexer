@@ -66,23 +66,33 @@ module Haskoin.Indexer.Wallet.Web.Published
     FirstSync (..),
     Serving (..),
     walletHealth,
+    refusedCounts,
+    refusedKeys,
+    newlyRefused,
+    refusedLine,
   )
 where
 
 import Data.Aeson (Value, object, (.=))
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Haskoin.Address (addrToText, scriptToAddressBS)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Layers.Mempool (Mempool, newestTime)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight, walletStore, walletTip, walletUnknown, walletWindow)
+import Haskoin.Indexer.Wallet.Node.Kind (newSyncAdvice)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure)
 import Haskoin.Indexer.Wallet.Store (storeLastEntry)
 import Haskoin.Indexer.Wallet.Store.Small (Unknown (..))
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
-import Haskoin.Indexer.Wallet.Window (ownersOf)
+import Haskoin.Indexer.Wallet.Window (ownersOf, scriptOfOwner)
 import Haskoin.Indexer.Web.Answers (HealthReport (..), NodeAnswers (..))
 import Haskoin.Indexer.Web.Health (Tips (..))
 import Haskoin.Network.Data (Network)
@@ -175,11 +185,55 @@ refusedCounts wallet = (addressesOf SeenWhenEntered, addressesOf SharedKey)
     addressesOf reason = sum [length (ownersOf (walletWindow wallet) key) | (key, why) <- Map.toList (walletUnknown wallet), why == reason]
 
 -- | The warning of the addresses that the index refuses because blocks
--- that it did not keep paid them.
+-- that it did not keep paid them, with the way out and its cost.
 refusedWarning :: Int -> Text
-refusedWarning = \case
-  1 -> "1 address is refused: the index read a block that paid it before it watched the address; see the log"
-  count -> T.pack (show count) <> " addresses are refused: the index read blocks that paid them before it watched the addresses; see the log"
+refusedWarning count = T.pack (refused <> " A new first sync makes the index exact again: " <> newSyncAdvice Nothing)
+  where
+    refused = case count of
+      1 -> "1 address is refused: the index read a block that paid it before it watched the address."
+      _ -> show count <> " addresses are refused: the index read blocks that paid them before it watched the addresses."
+
+-- | The keys of the addresses that the index refuses because blocks that
+-- it did not keep paid them.
+refusedKeys :: Wallet -> Set AddressKey
+refusedKeys wallet = Map.keysSet (Map.filter (== SeenWhenEntered) (walletUnknown wallet))
+
+-- | The addresses refused since a look that saw these keys
+-- ('refusedKeys'): how many, and the first three as text, in the order
+-- of their keys. Only the new keys are derived to their addresses, so
+-- a look that finds none costs a comparison of sets.
+newlyRefused :: Network -> Wallet -> Set AddressKey -> (Int, [Text])
+newlyRefused network wallet before = (length owners, take 3 (mapMaybe textOf owners))
+  where
+    window = walletWindow wallet
+    owners = concatMap (ownersOf window) (Set.toAscList (refusedKeys wallet `Set.difference` before))
+    textOf owner = do
+      plain <- scriptOfOwner window owner
+      address <- either (const Nothing) Just (scriptToAddressBS network plain)
+      addrToText network address
+
+-- | The line of the log of addresses that the index refuses because
+-- blocks that it did not keep paid them, given how many were refused
+-- since the last look and the first ones as text ('newlyRefused'): the
+-- address, or how many with the first three, why, and the way out with
+-- its cost, as the warning of @\/health@ says. The follower writes it once
+-- at a start, then at each look that finds more, so that a user who
+-- reads only the log learns which addresses, and what to do.
+refusedLine :: Int -> [Text] -> Maybe Text
+refusedLine count named
+  | count <= 0 = Nothing
+  | otherwise = Just (subject <> why <> " A new first sync makes the index exact again: " <> T.pack (newSyncAdvice Nothing) <> ".")
+  where
+    subject = case (count, named) of
+      (1, [address]) -> "The address " <> address <> " is refused"
+      (1, _) -> "1 address is refused"
+      (_, []) -> T.pack (show count) <> " addresses are refused"
+      _
+        | length named == count -> "The addresses " <> T.intercalate ", " named <> " are refused"
+        | otherwise -> T.pack (show count) <> " addresses are refused, among them " <> T.intercalate ", " named
+    why
+      | count == 1 = ": the index read a block that paid it before it watched the address."
+      | otherwise = ": the index read blocks that paid them before it watched the addresses."
 
 -- | The warning of the addresses that the index refuses because another
 -- address of the wallet has their key.

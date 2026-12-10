@@ -9,27 +9,22 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The nodes that the indexer runs at once, each with an RPC of its own,
--- and their stop: one signal stops all of them, in a fixed order, each
--- with its wait.
+-- The node that the indexer runs, with an RPC of its own, and the stop
+-- of the program: one signal stops the server, the follower and the
+-- node, in a fixed order, each with its wait.
 --
 -- == The problem
 --
--- The whole index runs one node of its own. Wallet mode is to run a
--- second one for the time of a new first sync in the background, while
--- the first node goes on serving the index. The program knew one node
--- only. It made the RPC of its node at the first question, and gave that
--- one to every later question, whatever the ports: a second node would
--- have been asked through the RPC of the first. And once the
--- server listens, a signal closes the server and does nothing else. The
--- end of the program then stops the node around which the server runs,
--- but a node started beside the server would be left to the end of the
--- process, which waits for no thread: nothing would wait for that node,
--- and a node started without the death signal would run on.
+-- The program made the RPC of its node at the first question, and gave
+-- that one to every later question, whatever the ports. And once the
+-- server listens, a signal closes the server and does nothing else: the
+-- rest of the program must still stop in an order that lets each part
+-- end its work, and wait for the node, which writes its data to the
+-- drive as it stops.
 --
 -- == The design
 --
--- __One RPC for each node.__ 'withLinkedNode' starts a node with an RPC of
+-- __One RPC for the node.__ 'withLinkedNode' starts a node with an RPC of
 -- its own, on the node's port and with the cookie of its folder. It is
 -- made when the start first asks whether the node answers, and is the
 -- same for the rest of the node's life: the start asks every half
@@ -37,31 +32,24 @@
 --
 -- __Scopes, not a list of stops.__ A node stops at the end of the scope
 -- of its start, however the scope ends:
--- 'Haskoin.Indexer.Managed.Node.withManagedNode' is a bracket. A
--- node that runs beside an action runs in a thread that the action's
--- scope holds ('withBeside'): the end of the action ends the thread, and
--- waits for its end, so for the stop of its node. A signal ends only the
--- innermost thing that the program does, as before: until the server
+-- 'Haskoin.Indexer.Managed.Node.withManagedNode' is a bracket. A signal
+-- ends only the innermost thing that the program does: until the server
 -- listens, it interrupts the program's thread, and then it closes the
 -- server ('Signals'). The rest stops as the scopes end, from the inside
 -- out, which is the order of the code:
 --
 -- 1. the server, which gives the requests that run five seconds to end;
--- 2. the threads beside the server, the last started first: each ends
---    its work, then stops its node and waits for it;
--- 3. the follower of the chain, which closes the index;
--- 4. the node of the index, with its wait.
+-- 2. the follower of the chain, which closes the index;
+-- 3. the node of the index, with its wait.
 --
--- So the users of a node stop before the node, and a node started later,
--- whose work may need the first, stops before it. Until the server
+-- So the users of the node stop before the node. Until the server
 -- listens, the same scopes end from wherever the program is: a node that
 -- is starting is stopped once its process runs. The end of a scope runs
 -- whatever its inside threw: a stop whose line cannot be written stops
--- its node all the same, then throws, and the stops outside it run. A
--- stop has no time limit, since a node writes its data to
--- the drive first, and a second signal does not end a wait: a node that
--- never ends keeps the nodes outside its scope running, until a
--- @kill -9@ of the indexer. That stops the nodes started with the death
+-- its node all the same, then throws. A stop has no time limit, since a
+-- node writes its data to the drive first, and a second signal does not
+-- end a wait: a node that never ends keeps the program running, until a
+-- @kill -9@ of the indexer. That stops the node started with the death
 -- signal ("Haskoin.Indexer.Managed.Spawn"); a node of the whole index
 -- runs on, and the next start takes it again.
 --
@@ -70,7 +58,7 @@
 -- program's thread could end, and the process with it, before that stop
 -- had waited for its node. And an end that is not a signal, such as a
 -- follower that cannot go on, would stop nothing of the list. The scopes
--- stop every node at every end of the program but @kill -9@.
+-- stop the node at every end of the program but @kill -9@.
 --
 -- __The first signal only.__ 'Signals' keeps the action of a signal, which
 -- the program sets as it goes. The first signal takes it and runs it; a
@@ -83,9 +71,6 @@ module Haskoin.Indexer.Managed.Nodes
     StartNode,
     withLinkedNode,
 
-    -- * A node beside an action
-    withBeside,
-
     -- * The signals
     Signals,
     newSignals,
@@ -95,7 +80,6 @@ module Haskoin.Indexer.Managed.Nodes
   )
 where
 
-import Control.Concurrent.Async (withAsync)
 import Control.Monad (join, (<=<))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
@@ -144,19 +128,6 @@ withLinkedNode ready settingsOf start action = do
           let settings = settingsOf ports
           rpc <- newRpc RpcAddress {host = "127.0.0.1", port = ports.rpc, user = Nothing} (cookiePath settings.network settings.folder)
           rpc <$ writeIORef linked (Just rpc)
-
--- | Runs a thread beside an action, for the time of the action, and
--- gives what the action gives. The thread is most often a node with what
--- uses it ('withLinkedNode'), which must not outlive the action.
---
--- The end of the action, however it ends, a signal included, ends the
--- thread and waits for its end: so for the stop of its node, with no
--- limit of time. The thread may end before the action; its end, and an
--- exception that ended it, reach nobody: it says them itself. The caller
--- runs this within the scope that a signal ends, never in a thread that
--- the program forgets, or the end of the process would not wait.
-withBeside :: IO () -> IO a -> IO a
-withBeside thread action = withAsync thread (const action)
 
 -- | What the first SIGINT or SIGTERM does: see the head of the module.
 newtype Signals = Slot (IORef (Maybe (IO ())))

@@ -63,7 +63,6 @@ import Data.ByteString.Unsafe (unsafeIndex)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Set qualified as Set
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word64, Word8)
@@ -260,7 +259,7 @@ build folder given = do
       joined = number given "join" 1
       foldLog = Map.lookup "fold-log" given
   state <- either die pure =<< readAlone width folder
-  writer <- either die pure =<< openWriter policy folder state Set.empty
+  writer <- either die pure =<< openWriter policy folder state
   totals <- newIORef (Totals 0 0 0 0 0 0 0 (AtHeight 0 0) (AtHeight 0 0) (AtHeight 0 0) (AtHeight 0 0) 0 Map.empty 0)
   hSetBinaryMode stdin True
   start <- getMonotonicTime
@@ -406,7 +405,7 @@ check folder index given = do
   -- width would be other numbers
   state <- either die pure =<< readAlone defaultWidth folder
   let width = state.width
-  writer <- either die pure =<< openWriter defaultPolicy folder state Set.empty
+  writer <- either die pure =<< openWriter defaultPolicy folder state
   let checks = number given "checks" 200
       seed = fromIntegral (number given "seed" 1)
   line "set: files" (fileCount state)

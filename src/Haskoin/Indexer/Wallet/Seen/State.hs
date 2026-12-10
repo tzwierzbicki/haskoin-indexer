@@ -54,17 +54,15 @@
 -- * A check reads every file whose range holds the fingerprint, inputs
 --   and outputs of a merge alike: a fingerprint in both is found twice.
 --
--- == Runs that the writer must not merge
+-- == Linked files
 --
--- A new first sync in the background links the files of the live set
--- into the folder of a new generation, so that it starts with every key
--- of the live set and no copy. From then on, neither writer merges them:
--- a merge would only cost the drive, as the links keep the old files.
--- A run with a file in the given set of frozen names is not an input of
--- any merge, and a merge whose runs are frozen waits ('plan'). The names of both
--- generations' new files differ by their /lineage/, the first number of
--- a name, which a link raises: so the frozen names are those that both
--- states name ('sharedNames'), with no list of its own to keep.
+-- A new first sync links the files of the set of the generation before
+-- into the folder of the new generation, so that it starts with every
+-- key of that set and no copy ("Haskoin.Indexer.Wallet.NewSync"). The
+-- link raises the /lineage/, the first number of a name
+-- ('linkedState'): the files that the new generation writes then never
+-- take the name of a file of the generation before, which both folders
+-- hold until the start deletes the folder before.
 --
 -- == The manifest
 --
@@ -117,7 +115,6 @@ module Haskoin.Indexer.Wallet.Seen.State
     stateNames,
     stateBytes,
     fileCount,
-    sharedNames,
     linkedState,
     nameAt,
     isFileName,
@@ -145,8 +142,6 @@ import Data.ByteString.Char8 qualified as BC
 import Data.Char (isDigit)
 import Data.List (nub, sort)
 import Data.Maybe (isNothing, listToMaybe, maybeToList)
-import Data.Set (Set)
-import Data.Set qualified as Set
 import Haskoin.Indexer.Files.Manifest (FileName, fileName, fileNameText)
 import Haskoin.Indexer.Wallet.Seen.Coder (Width, blockBytes, maxPerBlock, widthBits, widthBytes, widthOfBits)
 import Text.Read (readMaybe)
@@ -263,11 +258,6 @@ stateBytes state = sum (map (runBytes state.width) state.runs)
 -- open, and that a check may read.
 fileCount :: SeenState -> Int
 fileCount state = length (stateNames state)
-
--- | The names that two states share: the files that a new first sync
--- linked from one folder into the other, which neither writer merges.
-sharedNames :: SeenState -> SeenState -> Set FileName
-sharedNames a b = Set.intersection (Set.fromList (stateNames a)) (Set.fromList (stateNames b))
 
 -- | The state of a folder whose files were linked from a state: the same
 -- runs, and a lineage of its own for the names of its new files.
@@ -474,16 +464,13 @@ data Step = Step
 -- | The next step of a merge that is due, if any: a merge of one step
 -- of 'fanIn' runs of a tier, smallest tier first; else the next step of
 -- the merge of several steps that runs; else the first step of a flush
--- that is due, or of a merge of a tier too large for one part. Runs that
--- hold a frozen name are no input, and a merge of several steps that
--- reads or writes one waits.
-plan :: Policy -> Set FileName -> SeenState -> Maybe Step
-plan policy frozen state = small <|> continued <|> started
+-- that is due, or of a merge of a tier too large for one part.
+plan :: Policy -> SeenState -> Maybe Step
+plan policy state = small <|> continued <|> started
   where
     width = state.width
     busy = maybe [] (\merging -> merging.output : merging.inputs) state.merging
-    thawed run = not (any ((`Set.member` frozen) . (.name)) run.files)
-    available run = run.number `notElem` busy && thawed run
+    available run = run.number `notElem` busy
     bytesOf' = sum . map (runBytes width)
     tiers = sort (nub [t | Run {tier = Fresh t} <- state.runs])
     freshOf t = [run | run <- state.runs, run.tier == Fresh t, available run]
@@ -494,7 +481,6 @@ plan policy frozen state = small <|> continued <|> started
       let runOf n = listToMaybe [run | run <- state.runs, run.number == n]
       output <- runOf merging.output
       inputs <- traverse runOf merging.inputs
-      guard (all thawed (output : inputs))
       pure
         Step
           { output = merging.output,

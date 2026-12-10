@@ -19,10 +19,10 @@
 -- nothing is said, and wallet mode, which a first start asks for. A
 -- later start asks nothing, so the folder must remember its mode, as it
 -- remembers its network. It must also hold the few states of wallet mode
--- that outlive a process: the generation of the index that answers, the
--- one that a new first sync builds beside it, the node that the new one
--- reads, and the flags that the indexer set on its nodes. A start reads
--- them all in one place, before it starts a node.
+-- that outlive a process: the generation of the index that answers,
+-- whether the node that the indexer runs still needs @-reindex@ for a new
+-- first sync, and whether the indexer turned the node's network off. A
+-- start reads them all in one place, before it starts a node.
 --
 -- == The format
 --
@@ -30,15 +30,15 @@
 -- ("Haskoin.Indexer.Files.Manifest"): a first line with the name of the
 -- format and its version, one field on each line, a name and a value
 -- with one space between them, and a last line @end@. During a new first
--- sync, for example:
+-- sync on the node that the indexer runs, whose network the indexer
+-- turned off, for example:
 --
 -- > haskoin-indexer-wallet 1
 -- > network btc
 -- > width 64
--- > live wallet-7
--- > new wallet-8
--- > reads second
--- > hold on
+-- > live wallet-8
+-- > reindex started
+-- > offline first
 -- > end
 --
 -- The fields, each with its values and what its absence means:
@@ -50,32 +50,19 @@
 --   the life of the index, a t'Width'. Required.
 -- * @live@: the folder of the generation that answers, @wallet-N@ with N
 --   from 1. Required.
--- * @new@: the folder of the generation that a new first sync builds
---   beside the live one. Absent: no such sync.
--- * @reads@: the node that the new generation reads, @second@ or
---   @first@. Absent: @second@. Only with @new@.
--- * @hold@: @on@ while the live index prunes the first node no lower than
---   the new generation has read. Absent: no hold. Only with @new@.
--- * @waits@: @word@ while no new first sync may start before the user
---   says so. Absent: one may start by itself, when the user allowed it.
--- * @offline@: the nodes whose network the indexer turned off, to turn
---   on again at the next start: @first@, @second@, or both as
---   @first second@. Absent: none. @second@ only with @new@: the second
---   node runs for the time of a new first sync.
--- * @reindex@: during a new first sync in place on the node that the
---   indexer runs, which deletes its blocks, whether that node still needs
+-- * @reindex@: during a new first sync on the node that the indexer
+--   runs, which deletes its blocks, whether that node still needs
 --   @-reindex@ to download the chain again: @wanted@ from the change that
 --   makes the new generation live, @started@ once the node answers after
---   a start with the option. Absent: no such sync, or it has ended. Not
---   with @new@. A start gives the option only while the field is
---   @wanted@: a second @-reindex@ would download the chain again from its
---   first block (Bitcoin Core and Bitcoin Cash Node both start over),
---   where a start without it goes on from where the node stopped.
---
--- A start acts only on the fields of 'actedOn'. A file that holds
--- another field, which a later version of the indexer writes, is
--- refused as made by a newer version: a program that read @hold@ and did
--- not act on it would prune the node behind a sync.
+--   a start with the option. Absent: no such sync, or it has ended. A
+--   start gives the option only while the field is @wanted@: a second
+--   @-reindex@ would download the chain again from its first block
+--   (Bitcoin Core and Bitcoin Cash Node both start over), where a start
+--   without it goes on from where the node stopped.
+-- * @offline@: @first@ while the indexer has turned off the network of
+--   the node that the index follows, to turn it on again at the next
+--   start. Absent: the indexer turned no network off. The value names
+--   the node of the index, the one node that the indexer acts on.
 --
 -- == The rules of the frame
 --
@@ -87,8 +74,9 @@
 -- given twice, a missing field that is required, another first line, a
 -- line with another form than a name, one space and a value, and a file
 -- without its last line @end@: a file cut short at the end of a
--- line would read as one with fewer fields, which may drop a sync that
--- runs or a network that the indexer turned off. A version that adds a
+-- line would read as one with fewer fields, which may drop the
+-- @-reindex@ of a sync or a network that the indexer turned off. A
+-- version that adds a
 -- field gives its absence the meaning of the state before it: a newer
 -- program reads an older file as it is, and an older program refuses a
 -- newer file that holds a field it does not know, a state that it cannot
@@ -105,15 +93,10 @@
 module Haskoin.Indexer.Wallet.Mode.File
   ( -- * The mode file
     ModeFile (..),
-    Background (..),
-    Reads (..),
-    Offline (..),
     Reindex (..),
     reindexArguments,
     newModeFile,
     modeFilePath,
-    actedOn,
-    notActedOn,
 
     -- * The width of a fingerprint
     Width,
@@ -154,19 +137,17 @@ data ModeFile = ModeFile
     width :: !Width,
     -- | the generation that answers
     live :: !Generation,
-    -- | the new first sync that runs beside the live generation, if any
-    background :: !(Maybe Background),
-    -- | whether a new first sync waits for the user's word
-    waits :: !Bool,
-    offline :: !Offline,
     -- | whether the node that the indexer runs needs @-reindex@, during a
-    -- new first sync in place
-    reindex :: !(Maybe Reindex)
+    -- new first sync
+    reindex :: !(Maybe Reindex),
+    -- | whether the indexer turned off the network of the node that the
+    -- index follows
+    offline :: !Bool
   }
   deriving (Eq, Show)
 
 -- | Where the node that the indexer runs stands with @-reindex@, during a
--- new first sync in place.
+-- new first sync.
 data Reindex
   = -- | its next start gives it the option
     ReindexWanted
@@ -181,38 +162,11 @@ data Reindex
 reindexArguments :: Maybe Reindex -> [String]
 reindexArguments reindex = ["-reindex" | reindex == Just ReindexWanted]
 
--- | A new first sync that builds a new generation beside the live one.
-data Background = Background
-  { -- | the generation that it builds
-    new :: !Generation,
-    -- | the node that it reads
-    reads :: !Reads,
-    -- | whether the live index prunes the first node no lower than the
-    -- new generation has read
-    hold :: !Bool
-  }
-  deriving (Eq, Show)
-
--- | The node that a new generation reads.
-data Reads
-  = -- | a second node, which runs for the time of the sync
-    SecondNode
-  | -- | the first node, the one of the live generation
-    FirstNode
-  deriving (Eq, Show)
-
--- | The nodes whose network the indexer turned off.
-data Offline = Offline
-  { first :: !Bool,
-    second :: !Bool
-  }
-  deriving (Eq, Show)
-
 -- | The mode file of the first start of wallet mode: the first
 -- generation, and nothing else.
 newModeFile :: Network -> Width -> ModeFile
 newModeFile network width =
-  ModeFile {network, width, live = firstGeneration, background = Nothing, waits = False, offline = Offline False False, reindex = Nothing}
+  ModeFile {network, width, live = firstGeneration, reindex = Nothing, offline = False}
 
 -- | The mode file of a folder: its file @wallet@.
 modeFilePath :: FilePath -> FilePath
@@ -293,17 +247,7 @@ lastLine = "end"
 
 -- | The fields, in the order of the file.
 knownFields :: [String]
-knownFields = ["network", "width", "live", "reindex", "new", "reads", "hold", "waits", "offline"]
-
--- | The fields that a start of this version acts on. A later step adds
--- the field that it acts on, in the change that acts on it.
-actedOn :: [String]
-actedOn = ["network", "width", "live", "reindex", "offline"]
-
--- | The fields of a mode file that a start of this version does not act
--- on: see the head of the module.
-notActedOn :: ModeFile -> [String]
-notActedOn mode = [name | (name, _) <- fieldLines mode, name `notElem` actedOn]
+knownFields = ["network", "width", "live", "reindex", "offline"]
 
 -- | The text of a mode file: its first line, its fields, then its last
 -- line.
@@ -312,16 +256,12 @@ renderModeFile mode = unlines ([firstLine] <> map (\(name, value) -> name <> " "
 
 -- | The fields of a mode file, each a name and a value, in the order of
 -- 'knownFields': an optional field only when it differs from its
--- absence, but @reads@, which is written with @new@ always.
+-- absence.
 fieldLines :: ModeFile -> [(String, String)]
 fieldLines mode =
   [("network", mode.network.name), ("width", show (widthBits mode.width)), ("live", generationFolder mode.live)]
     <> maybe [] (\state -> [("reindex", reindexValue state)]) mode.reindex
-    <> maybe [] backgroundLines mode.background
-    <> [("waits", "word") | mode.waits]
-    <> maybe [] (\value -> [("offline", value)]) (offlineValue mode.offline)
-  where
-    backgroundLines sync = [("new", generationFolder sync.new), ("reads", readsValue sync.reads)] <> [("hold", "on") | sync.hold]
+    <> [("offline", offlineValue) | mode.offline]
 
 -- | Why a mode file is refused.
 data ModeFileError
@@ -341,18 +281,9 @@ data ModeFileError
   | MissingField !String
   | -- | a field, and its value, which is not one of its set
     BadValue !String !String
-  | -- | @reads@, @hold@ or @offline second@ without @new@
-    NeedsNew !String
-  | -- | @live@ and @new@ name one generation
-    NewIsLive
-  | -- | @reindex@ with @new@: a sync in place with one beside the index
-    ReindexWithNew
   | -- | the file is there and cannot be read, with the reason of the
     -- system
     Unreadable !String
-  | -- | A field that the parser reads and a start of this version does not
-    -- act on ('notActedOn'): the start refuses it, not the parser.
-    NotActedOn !String
   deriving (Eq, Show)
 
 -- | The reason of a refusal, as a clause that follows "the file wallet
@@ -368,21 +299,14 @@ describeModeFileError = \case
   FieldTwice name -> "it has the field " <> name <> " twice"
   MissingField name -> "it has no field " <> name
   BadValue name value -> "its field " <> name <> " is \"" <> value <> "\", where " <> valuesOf name <> " is expected"
-  NeedsNew name -> "it has the field " <> name <> " without the field new"
-  NewIsLive -> "its fields live and new name the same folder"
-  ReindexWithNew -> "it has both the field reindex, of a new first sync in place, and the field new, of one beside the index"
   Unreadable why -> "it cannot be read: " <> why
-  NotActedOn name -> "it has the field " <> name <> ", which a newer version of the indexer writes, and this version does not act on"
   where
     valuesOf = \case
       "network" -> "the name of a network, " <> oneOf (map (.name) knownNetworks)
       "width" -> oneOf ["48", "56", "64", "72", "80", "88", "96"]
-      "reads" -> oneOf ["second", "first"]
-      "hold" -> "on"
-      "waits" -> "word"
       "reindex" -> oneOf ["wanted", "started"]
-      "offline" -> oneOf ["first", "second", "first second"]
-      -- live and new
+      "offline" -> offlineValue
+      -- live
       _ -> "wallet- and a number from 1"
     oneOf values = intercalate ", " (init values) <> " or " <> last values
 
@@ -409,19 +333,9 @@ parseModeFile text = do
   network <- required "network" networkNamed
   width <- required "width" (\value -> widthOf =<< decimal value)
   live <- required "live" generationNamed
-  new <- optional "new" generationNamed
-  reading <- optional "reads" (`lookup` [("second", SecondNode), ("first", FirstNode)])
-  hold <- optional "hold" (exactly "on")
-  waits <- optional "waits" (exactly "word")
-  offline <- optional "offline" (`lookup` [("first", Offline True False), ("second", Offline False True), ("first second", Offline True True)])
   reindex <- optional "reindex" (`lookup` [(reindexValue state, state) | state <- [ReindexWanted, ReindexStarted]])
-  when (isJust reindex && isJust new) (Left ReindexWithNew)
-  background <- case new of
-    Nothing -> Nothing <$ mapM_ (Left . NeedsNew) (["reads" | isJust reading] <> ["hold" | isJust hold] <> ["offline second" | maybe False (\nodes -> nodes.second) offline])
-    Just generation
-      | generation == live -> Left NewIsLive
-      | otherwise -> Right (Just Background {new = generation, reads = fromMaybe SecondNode reading, hold = isJust hold})
-  pure ModeFile {network, width, live, background, waits = isJust waits, offline = fromMaybe (Offline False False) offline, reindex}
+  offline <- optional "offline" (\value -> if value == offlineValue then Just () else Nothing)
+  pure ModeFile {network, width, live, reindex, offline = isJust offline}
   where
     addField seen line = case break (== ' ') line of
       (name, ' ' : value)
@@ -430,18 +344,11 @@ parseModeFile text = do
         | Map.member name seen -> Left (FieldTwice name)
         | otherwise -> Right (Map.insert name value seen)
       _ -> Left (BadLine line)
-    exactly word value = if value == word then Just () else Nothing
 
 -- | A number written as 'show' writes it: no sign, no zero in front, no
 -- space, so that each value has one text.
 decimal :: String -> Maybe Int
 decimal text = readMaybe text >>= \n -> if show n == text then Just n else Nothing
-
--- | The value of the field @reads@.
-readsValue :: Reads -> String
-readsValue = \case
-  SecondNode -> "second"
-  FirstNode -> "first"
 
 -- | The value of the field @reindex@.
 reindexValue :: Reindex -> String
@@ -449,10 +356,8 @@ reindexValue = \case
   ReindexWanted -> "wanted"
   ReindexStarted -> "started"
 
--- | The value of the field @offline@, when one node is off at least.
-offlineValue :: Offline -> Maybe String
-offlineValue = \case
-  Offline True True -> Just "first second"
-  Offline True False -> Just "first"
-  Offline False True -> Just "second"
-  Offline False False -> Nothing
+-- | The value of the field @offline@: the node of the index, whose
+-- network the indexer turned off. The files that the indexer wrote
+-- before hold this word, and keep their meaning.
+offlineValue :: String
+offlineValue = "first"

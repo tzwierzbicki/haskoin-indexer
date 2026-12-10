@@ -33,6 +33,7 @@ import Data.ByteString.Short (toShort)
 import Data.Foldable (toList)
 import Data.ByteString.Lazy qualified as L
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as T
@@ -55,7 +56,7 @@ import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.Rest.Range (ReadFailure (..))
 import Haskoin.Indexer.Wallet.WalletRun (Step (..), forcedChain, openedWallet, smallSettings, sourceOf, stepsOf)
 import Haskoin.Indexer.Wallet.Web.Answers (fixedWalletSource, walletPool, walletSource)
-import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..))
+import Haskoin.Indexer.Wallet.Web.Published (FirstSync (..), Published (..), Serving (..), newlyRefused, refusedKeys, refusedLine)
 import Haskoin.Indexer.Wallet.Web.Handed (keptAt)
 import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (NoNode), noNode, withAnswers)
 -- The constructor of a publication that the node took has the name of
@@ -78,10 +79,12 @@ spec = do
     addressSpec
     blockSpec
     healthSpec
+    newlyRefusedSpec
   describe "on blocks made in the test where a block spends the output of a spender record" $ aroundAll (withMade spentBlocks) spenderSpec
   describe "on the regtest chain of Bitcoin Core" $ aroundAll withRegtest transactionSpec
   describe "on blocks made in the test, a transaction that the routes hand to the node" $ aroundAll (withMade madeBlocks) handedSpec
   describe "the ids that the routes handed to the node" keptSpec
+  describe "the line of the log of refused addresses" refusedLineSpec
   describe "a question while the follower goes on" questionSpec
   describe "a stranger's script s with the key of an address of the wallet, by force" strangerSpec
   describe "two addresses of the wallet with different scripts and one key: index 2 has the key of w1, by force" $ aroundAll (withForced [(2, "w1")] [[coinbase 0 "w0"]]) sharedSpec
@@ -95,7 +98,7 @@ addressSpec = describe "an address" $ do
   it "refuses a watched address that a folded block paid before it was watched, w4, and says the way out" $ \made -> do
     app <- served made
     get app "/address/balances?addresses=mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"
-      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: start the indexer again with --new-sync-in-place."
+      `shouldReturn` refused "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: the index read a block that paid it before it watched the address. A new first sync makes it exact again: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
   it "refuses an address that it does not watch and that a folded block paid, x2, which the seen set holds" $ \made -> do
     app <- served made
     get app "/address/balances?addresses=msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx" `shouldReturn` notWatched "msaXtHbwrXLeD3ebtwuq4tmSyNfGKfifdx"
@@ -154,7 +157,7 @@ healthSpec = describe "/health" $ do
     (reply.status, fieldsOf ["ok", "warnings", "wallet"] reply.body)
       `shouldBe` ( 200,
                    [ Bool True,
-                     toJSON ["1 address is refused: the index read a block that paid it before it watched the address; see the log" :: Text],
+                     toJSON ["1 address is refused: the index read a block that paid it before it watched the address. A new first sync makes the index exact again: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it" :: Text],
                      object ["refused-addresses" .= (1 :: Int), "first-sync" .= Null]
                    ]
                  )
@@ -164,10 +167,33 @@ healthSpec = describe "/health" $ do
     (reply.status, fieldsOf ["ok", "warnings", "wallet"] reply.body)
       `shouldBe` ( 503,
                    [ Bool False,
-                     toJSON ["1 address is refused: the index read a block that paid it before it watched the address; see the log", "A first sync runs: it has reached block 14 of 20" :: Text],
+                     toJSON ["1 address is refused: the index read a block that paid it before it watched the address. A new first sync makes the index exact again: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it", "A first sync runs: it has reached block 14 of 20" :: Text],
                      object ["refused-addresses" .= (1 :: Int), "first-sync" .= object ["height" .= (14 :: Int), "node-height" .= (20 :: Int)]]
                    ]
                  )
+
+refusedLineSpec :: Spec
+refusedLineSpec = do
+  it "names the one address refused since the last look, says why and the way out" $
+    refusedLine 1 ["mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"]
+      `shouldBe` Just "The address mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R is refused: the index read a block that paid it before it watched the address. A new first sync makes the index exact again: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
+  it "names each address when it names them all" $
+    refusedLine 2 ["mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R", "mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM"]
+      `shouldBe` Just "The addresses mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R, mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM are refused: the index read blocks that paid them before it watched the addresses. A new first sync makes the index exact again: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
+  it "says how many, with the first ones, when there are more" $
+    refusedLine 5 ["mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R", "mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM", "n2MzgYLaqbLDxZQsJpJHBJsn4mchseuwCa"]
+      `shouldBe` Just "5 addresses are refused, among them mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R, mrHYcz4r5eEMZgPk2wmk9igSPgeVoE67LM, n2MzgYLaqbLDxZQsJpJHBJsn4mchseuwCa: the index read blocks that paid them before it watched the addresses. A new first sync makes the index exact again: start the indexer again with --new-sync-in-place. On the node that the indexer runs, the node of the indexer downloads the whole chain again; on a node of yours that keeps its blocks, the index reads the whole chain again from your node; on a node of yours with prune=1, start that node again with -reindex, which downloads the whole chain again, and the index waits for it."
+  it "says nothing when no address is refused since the last look" $
+    refusedLine 0 [] `shouldBe` Nothing
+
+-- | Which addresses were refused since a look, on the wallet of
+-- 'madeBlocks', which refuses w4.
+newlyRefusedSpec :: SpecWith Small
+newlyRefusedSpec = describe "the addresses refused since a look" $ do
+  it "are w4, as text, after a look that saw no refused key" $ \made ->
+    newlyRefused btcRegTest made.wallet Set.empty `shouldBe` (1, ["mst1KtbdcVk1VH5Fs9WsAxuM6jNsybrd2R"])
+  it "are none after a look that saw the key of w4" $ \made ->
+    newlyRefused btcRegTest made.wallet (refusedKeys made.wallet) `shouldBe` (0, [])
 
 transactionSpec :: SpecWith (Regtest, Application)
 transactionSpec = describe "a transaction" $ do

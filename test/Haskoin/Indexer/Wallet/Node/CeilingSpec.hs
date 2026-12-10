@@ -8,7 +8,6 @@ module Haskoin.Indexer.Wallet.Node.CeilingSpec (spec) where
 import Data.Aeson (decode)
 import Data.ByteString.Lazy (ByteString)
 import Data.Maybe (fromJust)
-import Haskoin.Indexer.Wallet.Mode.File (Offline (..), Reads (..))
 import Haskoin.Indexer.Wallet.Node.Ceiling
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..), blocksOf)
 import Test.Hspec
@@ -17,7 +16,6 @@ spec :: Spec
 spec = do
   stepSpec
   countSpec
-  flagSpec
   onAgainSpec
 
 stepSpec :: Spec
@@ -70,17 +68,6 @@ countSpec = describe "the count of the bytes read" $ do
       `shouldBe` 0
   where
     node pruning height = NodeBlocks {height, size = 1000, pruning}
-
-flagSpec :: Spec
-flagSpec = describe "the flag of the mode file" $ do
-  it "marks the first node offline, and leaves the second as it was" $
-    markOffline FirstNode True Offline {first = False, second = True} `shouldBe` Offline {first = True, second = True}
-  it "clears the second node, and leaves the first as it was" $
-    markOffline SecondNode False Offline {first = True, second = True} `shouldBe` Offline {first = True, second = False}
-  it "says that the first node is offline" $
-    isOffline FirstNode Offline {first = True, second = False} `shouldBe` True
-  it "says that the second node is not" $
-    isOffline SecondNode Offline {first = True, second = False} `shouldBe` False
 
 -- What a start does when the flag says that the indexer turned the
 -- network of a node off, by the node's answer to getblockchaininfo then

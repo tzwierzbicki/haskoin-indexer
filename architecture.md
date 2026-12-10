@@ -2634,24 +2634,22 @@ takes it whole. An indexer that stops when its log cannot be written was
 rejected: its clients would lose their server because nobody reads a
 log, which is not a failure of what they ask.
 
-**Several nodes at once.** Wallet mode is to run a second node beside
-the first, for the time of a new first sync, and the program is ready
-for it (`Haskoin.Indexer.Managed.Nodes`). Each node has an RPC of its
-own, on its port and with the cookie of its folder (`withLinkedNode`).
-A node stops at the end of the scope of its start, and a node that runs
-beside the server runs in a thread that the scope of the server holds
-(`withBeside`). One signal so stops everything from the inside out, in
-the order of the code: the server, with its five seconds; the threads
-beside the server, the last started first, each with the stop of its
-node and its wait; the follower, which closes the index; the node of
-the index, with its wait. The end of a scope runs whatever its inside
-threw, so a stop that throws does not skip the stops outside it. A list
-of stops that the signal runs was rejected: its thread would stop the
-nodes that the brackets of their starts stop too, the program could end
-before that thread had waited, and an end that is not a signal would
-stop nothing. A node that never ends holds the stops outside it, until
-`kill -9`, which stops the nodes started with the death signal; the
-next start takes the node of the whole index again.
+**One node, and the order of the stop.** The indexer runs one node at
+most, in both modes (`Haskoin.Indexer.Managed.Nodes`). The node has an
+RPC of its own, on its port and with the cookie of its folder
+(`withLinkedNode`). It stops at the end of the scope of its start. One
+signal so stops everything from the inside out, in the order of the
+code: the server, with its five seconds; the follower, which closes the
+index; the node of the index, with its wait. The end of a scope runs
+whatever its inside threw, so a stop that throws does not skip the
+stops outside it. A list of stops that the signal runs was rejected:
+its thread would stop the node that the bracket of its start stops too,
+the program could end before that thread had waited, and an end that is
+not a signal would stop nothing. A node that never ends holds the
+program until `kill -9`, which stops a node started with the death
+signal; the next start takes the node of the whole index again. A
+second node, for a new first sync beside the index that answers, is not
+built: "A new first sync in place" says why.
 
 **A node that outlived the indexer.** An indexer of the whole index that
 is killed leaves its node running, which is the safe outcome for the
@@ -5668,8 +5666,8 @@ accounts, by their type and their origin, says that an account with
 transactions added later costs a new read of the whole chain, and, on a
 node of the user's with `prune=1`, that the indexer deletes the blocks
 that the node keeps (`Haskoin.Indexer.Wallet.Mode.Question`). A new
-first sync beside the index that answers links the files that it shares
-with it, so the first start also tests that the filesystem of the folder
+first sync links the seen set of the index into its new folder, rather
+than copy it, so the first start also tests that the filesystem of the folder
 makes hard links, and is refused when it does not.
 
 ### Descriptors
@@ -5753,21 +5751,20 @@ second one beside haskoin-core's, which could differ from it.
 The file `wallet` of the folder of a wallet index says that the folder
 is one, and holds every state of the index that a start must know: its
 network, the width of its fingerprints, the generation that answers,
-and, during a new first sync beside it, the generation that the sync
-builds, the node that it reads, and the flags that the indexer set on
-its nodes. A start reads them in one place, before it starts a node. The
-code is `Haskoin.Indexer.Wallet.Mode.File`, whose header lists each field,
-its values and what its absence means. An example, during a new first
-sync:
+whether the node that the indexer runs still needs `-reindex` for a new
+first sync, and whether the indexer turned the node's network off. A
+start reads them in one place, before it starts a node. The code is
+`Haskoin.Indexer.Wallet.Mode.File`, whose header lists each field, its
+values and what its absence means. An example, during a new first sync
+on the node that the indexer runs, whose network the indexer turned off:
 
 ```
 haskoin-indexer-wallet 1
 network btc
 width 64
-live wallet-7
-new wallet-8
-reads second
-hold on
+live wallet-8
+reindex started
+offline first
 end
 ```
 
@@ -5775,7 +5772,7 @@ end
   its version, one field on each line, a name and a value with one space
   between them, and a last line `end`. Without the last line, a file cut
   at the end of a line would read as a file with fewer fields, which may
-  drop a sync that runs or a node that the indexer turned off.
+  drop the `-reindex` of a sync or a network that the indexer turned off.
 - **Refused, never taken for no file.** A file that this version cannot
   read whole is refused, with its reason: a field that it does not know,
   a value outside the set of its field, a field twice, a line of another
@@ -5783,17 +5780,12 @@ end
   a start build a whole index in the folder, or a new wallet index over
   the old one. A version that adds a field gives its absence the meaning
   of the state before it: a newer program reads an older file as it is.
-- **Only the fields that it acts on.** A start acts on the fields of one
-  list, `actedOn`: `network`, `width`, `live`, `reindex` and `offline`
-  in this version (`offline` by the calls of "Driving the node",
-  `reindex` by "A new first sync in place"). A file
-  that holds another field that the parser knows, which a later version
-  writes, is refused as made by a newer version: a program that read
-  `hold` and did not act on it would prune the node behind a sync. A
-  later step adds the field that it acts on to the list, in the change
-  that acts on it.
-- **One write at a time.** Two threads may change the file: the one of
-  the index that answers, and the one of a new first sync. Each change
+- **Each field is acted on.** A start acts on every field that it reads:
+  `offline` by the calls of "Driving the node", `reindex` by "A new first
+  sync in place". The value of `offline` is `first`, the node of the
+  index: the indexer runs no other node.
+- **One write at a time.** The start and the follower change the file,
+  each its own fields. Each change
   takes the fields as the last change left them, under a lock in memory,
   runs again the check that it depends on, changes its own fields, and
   writes the whole file under another name, synced, then renamed
@@ -5826,10 +5818,7 @@ node of the whole index with three changes (`walletArguments`):
   a machine of less than 4 GiB. Wallet mode puts memory and the drive
   before speed.
 
-The second node of a new first sync takes `-blocksonly=1` too, and
-publishes no notification (`secondNodeArguments`); nothing starts it
-yet, and its stop with the first is described in "Several nodes at
-once" above. The budget and the ceiling below are facts of each network
+The budget and the ceiling below are facts of each network
 (`walletNode` of `Haskoin.Indexer.Networks`): 2 GB and 8 GB on every
 network.
 
@@ -6314,12 +6303,13 @@ a file of the set that the manifest does not name. A file is never written
 twice, so a reader that holds a file open reads it whole while merges go
 on: a snapshot of the set is its files, open.
 
-**A new first sync.** A new first sync in the background links the files
-of the live set into its own folder: it starts with every key of the live
-set, and no copy. A new first sync in place links them the same way. From then on, neither writer merges the linked runs, as
-a merge would only cost the drive while the links keep the old files. The
-new files of the two folders have names that differ by a number that the
-link raises, so the linked files are those that both manifests name.
+**A new first sync.** A new first sync links the files of the set of the
+generation before into its own folder: it starts with every key of that
+set, and no copy. The link raises a number of the names (the lineage),
+so the new files of the new generation never take the name of a file
+that both folders hold. The start deletes the folder before once the new
+generation is live, and the new writer then merges the linked runs as
+any other.
 
 **The manifest** of the set is text, one fact a line. This one holds a
 base in two halves, run 1, a fresh run of tier 0, run 2,
@@ -7115,7 +7105,10 @@ of the indexer's own, `wallet`, holds them for programs:
 watched address of a refused key, or, during
 a first sync, `{"height": H, "node-height": N}` in its place. `hw`
 judges the checks and the state of Redis only, so it goes on syncing,
-and stops at the refusal of an address that it asks.
+and stops at the refusal of an address that it asks. The log says the
+warning of the addresses that a deleted block paid too, once the index
+has the node's chain at each start and each time that their count
+grows, for a user who reads the log of a service and not `/health`.
 
 **One state a question.** A question reads one value from its first
 read to the last byte of its answer: the value that the follower gave
@@ -7598,11 +7591,9 @@ index can undo, which stops the follower; a node of the user's that
 deleted blocks that the index had not read, which stops it too; and an
 address that a block paid before it entered the window, which the index
 refuses for good, since it does not read a folded block again. An
-account with transactions, added to an index, needs the same read. A
-new first sync in the background, beside the index that answers, needs
-a second node and the room of two chains; in place, the index stops
-answering for the time of the sync, and needs neither. In place is
-written first.
+account with transactions, added to an index, needs the same read. The
+sync runs in the folder of the index, with its one node: the index stops
+answering for the time of the sync ("Rejected" below says why).
 
 **The switch.** `--new-sync-in-place`, at a later start, asks its
 question (`Wallet.Mode.Question.inPlaceQuestion`: the accounts, what the
@@ -7682,12 +7673,22 @@ says why when the reason changes, and `/health` warns.
 **Rejected.** A new index of every account in another folder, the way
 out before this one: the user moves the index, the node of the indexer
 downloads the chain into a new folder anyway, and the new index has
-neither the seen set nor the ids that `hw` holds. A switch while the old
-generation serves: that is the sync in the background, which needs a
-second node. A check of the room before the switch: the new generation
-starts with links and empty files, and the old one is deleted before the
-node starts, so the drive holds at most the old index and a few small
-files.
+neither the seen set nor the ids that `hw` holds. A new first sync in
+the background, beside the index that answers, with a switch to the new
+generation at its end: it would keep the answers of every account for
+the time of the sync, hours to days on mainnet, but the sync is rare (a
+fork deeper than the journal, blocks that a node of the user's deleted,
+an account with a past). Its cost is lasting: a second node that the
+indexer pilots beside the first (its start, its watch, its pruning, its
+stop, its ports and its folder; a node of the user's with `prune=1`
+serves one index only), two indexes on the drive at once, and a switch
+that a crash may stop at each point, each with its recovery. A user who
+needs answers during the sync runs a second indexer by hand, in another
+folder, and points `hw` at it once it has synced (README, "Answers
+during a new first sync"). A check of the room before the switch: the
+new generation starts with links and empty files, and the old one is
+deleted before the node starts, so the drive holds at most the old index
+and a few small files.
 
 **Tried.** On regtest, with the node that the indexer runs and a chain of
 3,110 blocks (2 GB) that a second node gave it. A kill of the program
@@ -7841,8 +7842,10 @@ nothing then, also for the accounts that it follows.
    programs with `hw`, and on testnet4. A new first sync in place ("A new
    first sync in place"), tried on regtest. Adding an account ("Adding an
    account"), tried on regtest of both programs with `hw`, and on
-   testnet4. Not written yet: removing an account, a new first sync in
-   the background, and a run on mainnet.
+   testnet4. Not written yet: removing an account, and a run on mainnet.
+   Not to be written: a new first sync in the background, beside the
+   index that answers, with a second node ("A new first sync in place",
+   "Rejected").
 
 ## Why these choices
 
@@ -8460,3 +8463,12 @@ seconds in less than two hours.
     - No option to turn the confinement off. The alternative: an option
       for a user whose `bitcoin.conf` needs a file or a Unix socket
       outside the folder, who can also run the node and give `--node`.
+11. **A new first sync beside the index. Made on 2026-12-10: not
+    built.** A new first sync of wallet mode runs in the folder of the
+    index, with its one node, and the index does not answer until it
+    ends. The indexer never runs a second node. A sync in the background
+    would keep the answers of every account during a rare sync, at the
+    lasting cost of a second node to pilot, two indexes on the drive,
+    and a switch with a recovery at each point ("A new first sync in
+    place", "Rejected"). A user who needs answers during the sync runs a
+    second indexer by hand (README, "Answers during a new first sync").

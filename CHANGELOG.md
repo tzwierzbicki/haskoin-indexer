@@ -363,7 +363,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reorganisation deeper than the index can undo, of a node that deleted
   blocks that the index had not read, and of an address refused because
   the index read a block that paid it before it watched it. A stop at
-  any moment leaves the old index or the new one, whole.
+  any moment leaves the old index or the new one, whole. The index does
+  not answer until the sync ends; the README tells how a second indexer
+  in another folder keeps the answers meanwhile.
 - Accounts added to a wallet index at a later start, with
   `--descriptors`, after a question: an account never used is answered
   whole at once. One that blocks already read paid is answered too, but
