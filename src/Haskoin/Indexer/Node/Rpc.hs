@@ -436,12 +436,16 @@ sentOf = \case
     | otherwise -> Right (Declined why)
   Left failure -> Left failure
 
--- | What @\/health@ says of the node.
+-- | What @\/health@ says of the node, and the log of wallet mode while
+-- the node downloads the chain.
 data NodeFacts = NodeFacts
   { -- | its peers
     connections :: !Word32,
     -- | the height of its best header
-    headers :: !BlockHeight
+    headers :: !BlockHeight,
+    -- | whether it says that its first download goes on
+    -- (@initialblockdownload@)
+    initial :: !Bool
   }
   deriving (Eq, Show)
 
@@ -451,7 +455,7 @@ nodeFacts :: Rpc -> IO (Either RpcFailure (NodeFacts, Maybe Word64))
 nodeFacts rpc =
   callMany rpc [("getconnectioncount", []), ("getblockchaininfo", [])] >>= \case
     Left failure -> pure (Left failure)
-    Right [count, info] -> pure ((,) <$> (NodeFacts <$> resultOf parseJSON count <*> resultOf (withObject "info" (.: "headers")) info) <*> (expiryOf <$> info))
+    Right [count, info] -> pure ((,) <$> (NodeFacts <$> resultOf parseJSON count <*> resultOf (withObject "info" (.: "headers")) info <*> resultOf (withObject "info" (.: "initialblockdownload")) info) <*> (expiryOf <$> info))
     Right _ -> pure (Left (Unreadable "two calls gave another count of results"))
 
 -- | The second, since 1970, at which a release of Bitcoin Cash Node

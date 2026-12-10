@@ -60,6 +60,18 @@
 -- layer do not count: a start reads them again, with the added chains. Without a terminal and
 -- without @--yes@, the accounts are not added, and the start goes on.
 --
+-- While a new first sync runs, an added account with a past starts that
+-- sync again from its first block, with every account
+-- ('addSyncRunning'): the seen set that the sync linked from the index
+-- before it cannot tell whether a block that paid the account is behind
+-- the sync, which has read it without the account, or ahead, so only a
+-- read of every block with the account gives its whole past. That is the
+-- cost of a new first sync, and the question says it; only the user at
+-- the terminal answers it ('TerminalOnly'), as @--yes@ alone never
+-- starts a new first sync: @--yes@ with the option of a new first sync
+-- does. An added account without a past is added in place: no block that
+-- the index read paid it, and the sync reads the others with it.
+--
 -- A node folder that holds the blocks of another, such as the node of a
 -- whole index given with @--node-data@, is a node of the user's: the
 -- question names what the folder holds, and that the indexer will delete
@@ -89,10 +101,12 @@ module Haskoin.Indexer.Wallet.Mode.Question
     cannotAskNewSync,
     agreedNewSync,
     AddFacts (..),
+    addSyncRunning,
     addQuestion,
     addText,
     noAdd,
     cannotAskAdd,
+    cannotAskAddRunning,
     agreedAdd,
     leftOutText,
     keptMinutes,
@@ -240,14 +254,24 @@ data AddFacts = AddFacts
     added :: ![(String, Bool)],
     -- | the node and the chain, for what the new first sync that such an
     -- account needs costs ('newSyncCost'); 'Nothing' when none has a past
-    sync :: !(Maybe QuestionFacts)
+    sync :: !(Maybe QuestionFacts),
+    -- | whether a new first sync runs
+    running :: !Bool
   }
   deriving (Eq, Show)
+
+-- | Whether an add starts the new first sync that runs again, from its
+-- first block, with every account: when one runs and an added account
+-- has a past (the head of the module).
+addSyncRunning :: AddFacts -> Bool
+addSyncRunning facts = facts.running && any snd facts.added
 
 -- | The question of added accounts: the text, then the line that waits
 -- for the answer.
 addQuestion :: AddFacts -> String
-addQuestion facts = addText facts <> "Add " <> these (map fst facts.added) <> "? [y/N] "
+addQuestion facts = addText facts <> "Add " <> these (map fst facts.added) <> again <> "? [y/N] "
+  where
+    again = if addSyncRunning facts then ", and start the new first sync again" else ""
 
 -- | The text of 'addQuestion', without the line that waits: what the log
 -- keeps when the option said yes, or when it cannot ask.
@@ -258,10 +282,18 @@ addText facts =
       <> map ("  " <>) facts.followed
       <> ["--descriptors adds " <> these (map fst facts.added) <> ":"]
       <> map added facts.added
-      <> concat [["Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.", way] | any snd facts.added]
+      <> ends
   where
-    added (label, False) = "  " <> label <> ": the index lacks none of its history, and answers it whole at once."
-    added (label, True) = "  " <> label <> ": the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync."
+    ends
+      | addSyncRunning facts = ["To read their whole past, the new first sync starts again from its first block, with every account. " <> maybe "" newSyncCost facts.sync, "Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync."]
+      | any snd facts.added = ["Until a new first sync, hw cannot sync a portfolio that holds an account whose addresses are refused: it says that its network is not synced. The accounts that the index follows already are answered as before.", way]
+      | otherwise = []
+    added (label, False)
+      | facts.running = "  " <> label <> ": the new first sync that runs reads its whole history."
+      | otherwise = "  " <> label <> ": the index lacks none of its history, and answers it whole at once."
+    added (label, True)
+      | facts.running = "  " <> label <> ": blocks that the index read paid this account, and the new first sync that runs cannot tell whether it has read them already."
+      | otherwise = "  " <> label <> ": the index read blocks that paid this account before it followed it, and refuses the addresses that they paid until a new first sync."
     -- The command, and its cost on this node when the start knows it
     way = "A new first sync makes them exact: " <> maybe (newSyncAdvice Nothing <> ".") (\sync -> "start the indexer again with " <> newSyncOption <> ". " <> newSyncCost sync) facts.sync
 
@@ -279,6 +311,12 @@ cannotAskAdd = "The indexer cannot ask whether to add these accounts: its standa
 -- said yes in advance.
 agreedAdd :: String
 agreedAdd = "The option --yes says yes: the accounts are added."
+
+-- | What the indexer says when it should ask 'addQuestion' of an add that
+-- starts the new first sync again ('addSyncRunning'), which only the user
+-- at the terminal answers: it goes on without the accounts.
+cannotAskAddRunning :: String
+cannotAskAddRunning = "The indexer cannot ask whether to add these accounts and start the new first sync again: its standard input is not a terminal. It goes on with the accounts that it follows. Start it once in a terminal to answer, or give --yes with " <> newSyncOption <> " to say yes in advance."
 
 -- | What a later start says of the accounts that the index follows and
 -- that @--descriptors@ leaves out, given them: the index goes on

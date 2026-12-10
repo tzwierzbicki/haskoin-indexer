@@ -79,6 +79,10 @@ follower of wallet mode".
 - A reorganisation made on regtest with `invalidateblock`, then mined
   blocks, shows the follower the node below the index first: the line
   `N blocks left the index's chain` names that lower best block.
+- The log of the node's download (`Course.nodeDownloads`) on regtest: a
+  fast peer keeps the first read chasing the node (stage `Syncing`). A
+  peer behind a proxy of 20 kB/s, given by `addnode=` under `[regtest]`
+  in `DIR/node/bitcoin.conf` before the first start, shows that log.
 
 ## Traps
 

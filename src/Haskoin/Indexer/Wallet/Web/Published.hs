@@ -83,7 +83,7 @@ import Data.Text qualified as T
 import Haskoin.Address (addrToText, scriptToAddressBS)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
-import Haskoin.Indexer.Layers.Mempool (Mempool, newestTime)
+import Haskoin.Indexer.Layers.Mempool (Mempool, mempoolNetwork, newestTime)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight, walletStore, walletTip, walletUnknown, walletWindow)
 import Haskoin.Indexer.Wallet.Node.Kind (newSyncAdvice)
@@ -95,7 +95,7 @@ import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.Window (ownersOf, scriptOfOwner)
 import Haskoin.Indexer.Web.Answers (HealthReport (..), NodeAnswers (..))
 import Haskoin.Indexer.Web.Health (Tips (..))
-import Haskoin.Network.Data (Network)
+import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Data (HealthCheck (..))
 import Haskoin.Store.Data qualified as Store
 import Haskoin.Transaction.Common (TxHash)
@@ -152,14 +152,17 @@ walletHealth node published = do
         fields = [("wallet", walletField published)]
       }
 
--- | The tips that the checks read: the newest block of the wallet, at
--- height 0 and the time 0 for a wallet that has none yet, and the newest
--- transaction of the mempool.
+-- | The tips that the checks read: the newest block of the wallet, and
+-- the newest transaction of the mempool. A wallet that has no block yet,
+-- at a first sync or a new one, stands at the first block of the chain,
+-- as haskoin-store does before it reads a block: height 0 and the time
+-- of that block. The time 0 would make the report say that the last
+-- block is some 20,000 days old.
 tipsOf :: Published -> Tips
 tipsOf published =
   Tips
     { height = fromIntegral (max 0 (newestHeight published.wallet)),
-      blockTime = maybe 0 (\entry -> entry.header.timestamp) newest,
+      blockTime = maybe (mempoolNetwork published.mempool).genesisHeader.timestamp (\entry -> entry.header.timestamp) newest,
       txTime = newestTime published.mempool
     }
   where

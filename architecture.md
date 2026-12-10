@@ -7205,6 +7205,23 @@ block, since it asks the RPC for the node's chain. The lines of the
 troubles of the node say so in the words of each mode
 (`Follow.Node.BlocksFrom`).
 
+**The node's download.** At a first start on the node of the indexer,
+the node has no block: the index is at its best block at once, and
+follows each block that the node gets, for as long as the node's first
+download takes, days on mainnet. The index has the node's chain only
+once the node no longer downloads it (`Course.nodeDownloads`): the node
+says that its first download is over (`initialblockdownload`, which
+`/health` asks every 10 seconds with the peers), and it has no header
+more than 3 blocks above the index, the most that `/health` allows. On
+regtest the first download counts only with a peer: a node of a new
+chain, with no peer, says that it downloads until a block is mined, and
+has nothing to get. Until then the log says why, then how far the index
+has read every 30 seconds, by the rule of a new first sync that waits
+(`Course.syncWaitLine`), and the line that the index has the node's
+chain comes once the download is over. Unlike a first build, the index
+does not wait for the download to read: the follower reads each block
+as it comes, and the log only tells.
+
 **A restart of the node.** A node of the user's may restart under a
 running program with other settings, such as a prune target, or another
 node may answer on its port. The follower asks the node's `uptime` with
@@ -7616,6 +7633,18 @@ ends), then, before the node starts:
    one generation, whole: the old one before the commit, the new one
    after.
 
+Before its first write, step 1 asks the drive for the room that it
+writes (`NewSync.startBytes`): the frozen lines, which are the largest
+part (the lines of `blocks.dat`), the keys of each chain from index 0 to
+the end of its window, the ids, and 1 MiB for the small files. A drive
+with less refuses the start, with nothing written. Once the old
+generation is deleted, the new store grows back to the size of the old
+one, so the sync needs no more room at its peak than the start wrote,
+besides the blocks that the chain gains meanwhile. A write that fails
+all the same, as when another program fills the drive, ends the program
+with a sentence that names the folder (`NewSync.startFailed`), before
+the commit: the old generation stays live.
+
 The switch runs at the start only, where the tip layer and the mempool
 are empty, so the start of each chain comes from the seen set alone: an
 address whose only use was in a block that the old generation had not
@@ -7668,7 +7697,11 @@ named gone as after any start, the mode file loses its field `reindex`,
 and the log says that the sync has ended. A stop between the first
 write and the last leaves a sync that the next start ends. A node whose
 chain stays shorter than the old height keeps the sync waiting: the log
-says why when the reason changes, and `/health` warns.
+says why when the reason changes, and `/health` warns. While it waits,
+the log says how far the index has read every 30 seconds, the pace of
+the first sync (`Course.syncWaitLine`): on the node of the indexer, which
+downloads the chain again, every block wakes the follower, and a line
+for each would make some 900,000 lines on mainnet.
 
 **Rejected.** A new index of every account in another folder, the way
 out before this one: the user moves the index, the node of the indexer
@@ -7746,6 +7779,35 @@ heap is made for a key, but for the few that the seen set holds
 the new chains, then the window. A stop before the window leaves the
 files of the old one, and the next open adds the chains again, to the
 same files (`Wallet.AddedSpec`).
+
+**During a new first sync.** The seen set of a new first sync is the one
+of the generation before, linked ("A new first sync"), with the keys of
+the blocks that the sync read since. A key of an added account that it
+holds may come from a block that the sync has read without the account,
+whose past is lost for this sync, or from a block that only the
+generation before had read, which the sync will read again: the seen
+set keeps no height, and cannot tell. Added in place, the account would
+be refused at the open, and no read of the sync lifts a refusal: the
+user would wait for the whole sync, then need another. So an added
+account with a past starts the sync again from its first block, with
+every account: the question says so, with what a new first sync costs
+on this node (`Question.addSyncRunning`), and a yes writes the next
+generation from the live one, as `--new-sync` does. Only the user at the
+terminal answers it: `--yes` alone never starts a new first sync, and
+`--yes` with `--new-sync` does. An added account without a past is added
+in place, since no block that the index read paid it, and the sync
+reads the others with it (`Wallet.NewSyncSpec`). A start again costs
+the blocks that the sync had read: on a node of the user's that keeps
+its blocks, a read of them again; on the node that the indexer runs,
+which deletes them, `reindex wanted` again, and the node downloads the
+chain again from its first block; on a node of the user's with
+`prune=1`, the index waits for the user's `-reindex` once the node lacks
+the first block. Rejected: the height of the add kept, with the blocks
+below it read again for the account alone. It needs the height at which
+each key was paid, which the seen set does not keep, or a second seen
+set of the sync's own reads, and the blocks below that height, which the
+node that the indexer runs has deleted: more state, and the same
+download on that node.
 
 **Rejected.** A refusal of every account that the index does not
 follow, the way before: a new index of every account in another folder,

@@ -13,6 +13,7 @@ import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Managed.Sync (ChainState (..))
+import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
 import Haskoin.Indexer.Wallet.Follow (Ended (..), closeFollower, describeEnded)
 import Haskoin.Indexer.Wallet.Follow.Course
 import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, follows, followerIn, madeSource, noLookups)
@@ -182,26 +183,71 @@ spec = do
         level height = ChainState {blocks = height, headers = height, progress = 1, initial = False}
     it "waits while the index is below the height that the index before it had read, even at the node's best block" $
       newSyncEnd btc 1000 carried True True (level 1000)
-        `shouldBe` SyncWaits "The new first sync has read the node's chain to height 1000, below the height 1040 that the index before it had read: the transactions of the index before it that no block read since holds are refused until the node's chain reaches that height."
+        `shouldBe` SyncWaits SyncWait {why = BelowBefore 1040, newest = 1000, bestHeader = 1000}
     it "ends at the node's best block at the height that the index before it had read" $
       newSyncEnd btc 1040 carried True True (level 1040) `shouldBe` SyncEnds
     it "waits while the node lacks blocks of its headers" $
-      newSyncEnd btc 1041 carried True True (level 1041) {headers = 1300}
-        `shouldBe` SyncWaits "The new first sync has read the node's chain to height 1041, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download."
+      newSyncEnd btc 1041 carried True True ChainState {blocks = 1041, headers = 1300, progress = 1, initial = False}
+        `shouldBe` SyncWaits SyncWait {why = NodeNotWhole, newest = 1041, bestHeader = 1300}
     it "waits while the index is below the node's best block" $
       newSyncEnd btc 1041 carried True True (level 1050)
-        `shouldBe` SyncWaits "The new first sync has read the node's chain to height 1041, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download."
+        `shouldBe` SyncWaits SyncWait {why = NodeNotWhole, newest = 1041, bestHeader = 1050}
     it "waits while the node says that its first download goes on" $
-      newSyncEnd btc 1041 carried True True (level 1041) {initial = True}
-        `shouldBe` SyncWaits "The new first sync has read the node's chain to height 1041, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download."
+      newSyncEnd btc 1041 carried True True ChainState {blocks = 1041, headers = 1041, progress = 1, initial = True}
+        `shouldBe` SyncWaits SyncWait {why = NodeNotWhole, newest = 1041, bestHeader = 1041}
     it "ends on regtest at the node's best block, where a node never leaves its first download with no peer" $
-      newSyncEnd btcRegTest 1041 carried False True (level 1041) {initial = True} `shouldBe` SyncEnds
+      newSyncEnd btcRegTest 1041 carried False True ChainState {blocks = 1041, headers = 1041, progress = 1, initial = True} `shouldBe` SyncEnds
     it "ends, with no carried id more, when the mode file still marks it: a stop came between the end and the clearing of the mark" $
       newSyncEnd btc 1041 Nothing True True (level 1041) `shouldBe` SyncEnds
     it "waits, with nothing to tell, until the indexer has read the node's whole mempool, where a carried id may be" $
       newSyncEnd btc 1041 carried True False (level 1041) `shouldBe` SyncWaitsForMempool
     it "is none with no carried id and no mark: it does not end twice" $
       newSyncEnd btc 1041 Nothing False True (level 1041) `shouldBe` NoNewSync
+  describe "the node's download, at the node's best block" $ do
+    it "goes on while a node of mainnet says that its first download goes on, also before it has a peer" $
+      nodeDownloads btc NodeFacts {connections = 0, headers = 0, initial = True} 0 `shouldBe` True
+    it "is over for a node past its first download with no header above the index" $
+      nodeDownloads btc NodeFacts {connections = 8, headers = 1000, initial = False} 1000 `shouldBe` False
+    it "goes on while the node has headers more than 3 blocks above the index" $
+      -- 1004 - 1000 = 4 blocks
+      nodeDownloads btc NodeFacts {connections = 8, headers = 1004, initial = False} 1000 `shouldBe` True
+    it "is over with headers 3 blocks above the index, as many as /health allows" $
+      nodeDownloads btc NodeFacts {connections = 8, headers = 1003, initial = False} 1000 `shouldBe` False
+    it "is none on regtest for a node with no peer, which stays in its first download until a block is mined" $
+      nodeDownloads btcRegTest NodeFacts {connections = 0, headers = 0, initial = True} 0 `shouldBe` False
+    it "goes on on regtest while a node with a peer says that its first download goes on" $
+      nodeDownloads btcRegTest NodeFacts {connections = 1, headers = 0, initial = True} 0 `shouldBe` True
+  describe "the reason of a wait" $ do
+    it "says that the node downloads the chain, and that the index has it once the download ends" $
+      describeSyncWait SyncWait {why = NodeDownloads, newest = 0, bestHeader = 0}
+        `shouldBe` "The node downloads the chain: the wallet index reads each block that the node gets, and has the node's chain once the download ends."
+    it "says how far the index has read, every 30 seconds, while the node downloads" $
+      -- 160 - 130 = 30 seconds
+      syncWaitLine (Just (NodeDownloads, 130)) 160 SyncWait {why = NodeDownloads, newest = 52000, bestHeader = 900000}
+        `shouldBe` (Just (NodeDownloads, 160), Just "The wallet index has read blocks 0 to 52000 of 0 to 900000.")
+    it "says that the transactions of the index before wait until the chain reaches its height" $
+      describeSyncWait SyncWait {why = BelowBefore 1040, newest = 1000, bestHeader = 1000}
+        `shouldBe` "The new first sync has read the node's chain to height 1000, below the height 1040 that the index before it had read: the transactions of the index before it that no block read since holds are refused until the node's chain reaches that height."
+    it "says that the sync ends once it has read the best block of a node that has every block" $
+      describeSyncWait SyncWait {why = NodeNotWhole, newest = 1041, bestHeader = 1300}
+        `shouldBe` "The new first sync has read the node's chain to height 1041, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download."
+  describe "the log of a new first sync that waits" $ do
+    -- Seconds of a monotonic clock
+    let below at = SyncWait {why = BelowBefore 1040, newest = at, bestHeader = 1300}
+    it "says the reason the first time" $
+      syncWaitLine Nothing 100 (below 1000)
+        `shouldBe` (Just (BelowBefore 1040, 100), Just "The new first sync has read the node's chain to height 1000, below the height 1040 that the index before it had read: the transactions of the index before it that no block read since holds are refused until the node's chain reaches that height.")
+    it "says nothing more within 30 seconds of its last line, while the index reads further for the same reason" $
+      -- 129 - 100 = 29 seconds
+      syncWaitLine (Just (BelowBefore 1040, 100)) 129 (below 1010)
+        `shouldBe` (Just (BelowBefore 1040, 100), Nothing)
+    it "says how far the index has read, as the first sync does, 30 seconds after its last line" $
+      -- 130 - 100 = 30 seconds
+      syncWaitLine (Just (BelowBefore 1040, 100)) 130 (below 1010)
+        `shouldBe` (Just (BelowBefore 1040, 130), Just "The wallet index has read blocks 0 to 1010 of 0 to 1300.")
+    it "says a new reason at once" $
+      syncWaitLine (Just (BelowBefore 1040, 100)) 105 SyncWait {why = NodeNotWhole, newest = 1041, bestHeader = 1300}
+        `shouldBe` (Just (NodeNotWhole, 105), Just "The new first sync has read the node's chain to height 1041, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download.")
   describe "the lines of a sync" $ do
     it "say how far the index has read, and the node's height" $
       readingLine 1200 5000 `shouldBe` "The wallet index has read blocks 0 to 1200 of 0 to 5000."

@@ -342,7 +342,7 @@ healthSpec = describe "health" $ do
   it "takes the best block as the best header when the node did not answer" $ \_ ->
     (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Nothing} tips).blocks `shouldBe` BlockHealth {headers = 240, blocks = 240, max = 3}
   it "takes the best block as the best header when the node gave a lower header before that block came" $ \_ ->
-    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Just NodeFacts {connections = 8, headers = 238}} tips).blocks
+    (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Just NodeFacts {connections = 8, headers = 238, initial = False}} tips).blocks
       `shouldBe` BlockHealth {headers = 240, blocks = 240, max = 3}
   it "warns when the node did not answer the last time that it was asked for its peers" $ \_ ->
     (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 following {facts = Nothing} tips).warnings
@@ -351,9 +351,9 @@ healthSpec = describe "health" $ do
     -- 600 seconds since block 240, above a bound of 599
     isOK (healthOf FromBlockFiles defaultHealthLimits {blockTimeout = 599} btcRegTest "0.1.0" 1750150000 following tips) `shouldBe` False
   it "counts the transactions held, which spend outputs found nowhere" $ \_ ->
-    ((.held) <$> (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241}, held = 2} tips).mempool) `shouldBe` Just 2
+    ((.held) <$> (healthOf FromBlockFiles defaultHealthLimits btcRegTest "0.1.0" 1750150000 NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241, initial = False}, held = 2} tips).mempool) `shouldBe` Just 2
   where
-    following = NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241}, held = 0}
+    following = NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers = 241, initial = False}, held = 0}
     tips = Tips {height = 240, blockTime = 1750149400, txTime = Just 1750149900}
     -- The report of wallet mode, with a state of the node
     walletReport :: NodeState -> HealthCheck

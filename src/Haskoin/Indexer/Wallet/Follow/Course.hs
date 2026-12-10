@@ -92,9 +92,13 @@
 -- has read the node's whole mempool: no
 -- block that it knows is left to read, and a carried id that its mempool
 -- holds is not taken for gone. Then the carried ids that nothing holds
--- are named gone, as the recent ids are. Until then, each new reason
--- goes to the log once, but the wait for the mempool, which each start
--- has for a moment.
+-- are named gone, as the recent ids are. Until then, the log says why
+-- the sync waits when the reason changes, and how far the index has read
+-- every 30 seconds, as during the first sync ('syncWaitLine'): on the
+-- node that the indexer runs, which downloads the chain again, every
+-- block wakes the follower, and a line at each would make some 900,000
+-- on mainnet. The wait for the mempool, which each start has for a
+-- moment, goes to no line.
 --
 -- A node whose chain does not come back to that height, after a
 -- reorganisation, or because it stays behind, keeps the sync waiting:
@@ -138,7 +142,13 @@ module Haskoin.Indexer.Wallet.Follow.Course
 
     -- * The end of a new first sync
     SyncEnd (..),
+    SyncWait (..),
+    WaitReason (..),
     newSyncEnd,
+    nodeDownloads,
+    describeSyncWait,
+    syncWaitLine,
+    progressSeconds,
     syncEndedLine,
   )
 where
@@ -152,6 +162,8 @@ import Data.Bifunctor (first)
 import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Follow.Node (RunBy (..))
 import Haskoin.Indexer.Managed.Sync (ChainState (..), downloaded)
+import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf)
+import Haskoin.Indexer.Node.Rpc (NodeFacts (..))
 import Haskoin.Indexer.Wallet.Index (Wallet, newestHeight)
 import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks, NodeKind (..), blocksOf, describeKindRefusal, kindOf, newSyncAdvice, SyncNode)
 import Haskoin.Indexer.Wallet.Node.Network (NodeChain, chainRefusal)
@@ -399,8 +411,8 @@ data SyncEnd
     NoNewSync
   | -- | it ends now
     SyncEnds
-  | -- | it waits, for this reason, for the log
-    SyncWaits !String
+  | -- | it waits, for this reason
+    SyncWaits !SyncWait
   | -- | it waits for the whole mempool of the node, which every start
     -- reads a moment after its first blocks: nothing to tell
     SyncWaitsForMempool
@@ -417,13 +429,77 @@ newSyncEnd :: Network -> Int -> Maybe Carried -> Bool -> Bool -> ChainState -> S
 newSyncEnd network newest carried marked whole node = case carried of
   Nothing | not marked -> NoNewSync
   Just c
-    | newest < c.reach ->
-        SyncWaits ("The new first sync has read the node's chain to height " <> show newest <> ", below the height " <> show c.reach <> " that the index before it had read: the transactions of the index before it that no block read since holds are refused until the node's chain reaches that height.")
+    | newest < c.reach -> SyncWaits (waiting (BelowBefore c.reach))
   _
-    | node.blocks /= newest || node.headers /= node.blocks || not (downloaded network node) ->
-        SyncWaits ("The new first sync has read the node's chain to height " <> show newest <> ", and ends once it has read the node's best block, from a node that has every block of its headers, past its first download.")
+    | node.blocks /= newest || node.headers /= node.blocks || not (downloaded network node) -> SyncWaits (waiting NodeNotWhole)
     | not whole -> SyncWaitsForMempool
     | otherwise -> SyncEnds
+  where
+    waiting why = SyncWait {why, newest, bestHeader = node.headers}
+
+-- | Why a new first sync has not ended, and how far it stands.
+data SyncWait = SyncWait
+  { why :: !WaitReason,
+    -- | the height of the newest block of the index
+    newest :: !Int,
+    -- | the height of the node's best header
+    bestHeader :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | Why a new first sync waits: what changes the line of the log.
+data WaitReason
+  = -- | the index has not read the chain to this height, which the index
+    -- before it had read: the ids that it carries wait
+    BelowBefore !Int
+  | -- | the index is below the node's best block, or the node lacks
+    -- blocks of its headers, or is in its first download
+    NodeNotWhole
+  | -- | the node downloads the chain ('nodeDownloads'), at any start
+    NodeDownloads
+  deriving (Eq, Show)
+
+-- | Whether the node downloads the chain, so that the index, at the
+-- node's best block, does not have the chain yet, given what the node
+-- says of itself and the height of the newest block of the index: the
+-- node is in its first download, or has headers more than 3 blocks above
+-- the index, the most that @\/health@ allows. On regtest the first
+-- download counts with a peer only: a node of a new chain, with no peer,
+-- stays in it until a block is mined, and has no chain to get. Until it
+-- is false, the log of a start says why it waits instead of that the
+-- index has the node's chain: on the node of the indexer, at a first
+-- start, for as long as the first download takes.
+nodeDownloads :: Network -> NodeFacts -> Int -> Bool
+nodeDownloads network facts newest =
+  (facts.initial && (not (factsOf network).regtest || facts.connections > 0)) || fromIntegral facts.headers > newest + 3
+
+-- | The sentence of the reason of a wait. A proposal.
+describeSyncWait :: SyncWait -> String
+describeSyncWait wait = case wait.why of
+  BelowBefore reach -> "The new first sync has read the node's chain to height " <> show wait.newest <> ", below the height " <> show reach <> " that the index before it had read: the transactions of the index before it that no block read since holds are refused until the node's chain reaches that height."
+  NodeNotWhole -> "The new first sync has read the node's chain to height " <> show wait.newest <> ", and ends once it has read the node's best block, from a node that has every block of its headers, past its first download."
+  NodeDownloads -> "The node downloads the chain: the wallet index reads each block that the node gets, and has the node's chain once the download ends."
+
+-- | The seconds between two lines that say how far a sync has read: the
+-- first sync of wallet mode, a new first sync that waits, and the node's
+-- download ('NodeDownloads').
+progressSeconds :: Double
+progressSeconds = 30
+
+-- | What the log says of a new first sync that waits, given the reason
+-- that it told last with the second when it told a line (of a monotonic
+-- clock), and the second now: the sentence of the reason when it differs
+-- from the last ('describeSyncWait'); else, 'progressSeconds' after the
+-- last line, how far the index has read, in the line of the first sync
+-- ('readingLine'); else nothing. With what to remember for the next.
+syncWaitLine :: Maybe (WaitReason, Double) -> Double -> SyncWait -> (Maybe (WaitReason, Double), Maybe String)
+syncWaitLine told now wait = case told of
+  Just (why, at)
+    | why == wait.why ->
+        if now - at >= progressSeconds
+          then (Just (why, now), Just (readingLine wait.newest wait.bestHeader))
+          else (told, Nothing)
+  _ -> (Just (wait.why, now), Just (describeSyncWait wait))
 
 -- | Why the follower ends when the node's chain parts from the index's
 -- below what it can undo ('undoable'), given the node, when the follower

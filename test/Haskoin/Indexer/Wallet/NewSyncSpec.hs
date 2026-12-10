@@ -30,6 +30,7 @@ import Haskoin.Indexer.Layers.Mempool (emptyMempool)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, madeSource)
+import Haskoin.Indexer.Wallet.Added (addedPast)
 import Haskoin.Indexer.Wallet.Index (ChainSetting (..), Wallet, WalletSettings, closeWallet, quietHooks, walletSeen, walletStore)
 import Haskoin.Indexer.Wallet.MadeChain (Made (..), addressOfName, coinbaseOf, keyOfName)
 import Haskoin.Indexer.Wallet.NewSync
@@ -44,7 +45,8 @@ import Haskoin.Indexer.Wallet.Web.Refusals (Standing (..), standingsOf)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Transaction.Common (TxHash, hexToTxHash, txHash)
 import System.Directory (createDirectory, doesFileExist)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
+import System.IO.Error (doesNotExistErrorType, fullErrorType, mkIOError)
 import System.Posix.Files (fileMode, getFileStatus)
 import Test.Hspec
 
@@ -55,6 +57,8 @@ spec = do
   filesSpec
   answersSpec
   frozenSpec
+  addedDuringSpec
+  roomSpec
 
 fixedPointSpec :: Spec
 fixedPointSpec = describe "where a chain starts" $ do
@@ -159,6 +163,44 @@ frozenSpec = describe "a fold of the new first sync" $ do
         (beforeFold,) <$> doesFileExist (next </> "frozen.dat")
       there `shouldBe` (True, False)
 
+-- | An account that a later start adds while the new first sync runs.
+-- 'paidV': block 1 pays v1, which the generation before folded, so the
+-- seen set that the sync linked holds v1. 'lateV': block 7 pays v1, which
+-- only the tip layer of the generation before held, so no seen set holds
+-- it.
+addedDuringSpec :: Spec
+addedDuringSpec = describe "an account added at a start during the new first sync" $ do
+  it "has a past when the seen set that the sync linked holds a key of it" $
+    withBeforeOf paidV $ \(old, next) -> do
+      _ <- newGeneration settings defaultWidth old next [chain]
+      addedPast settings defaultWidth next [[accountV]] `shouldReturn` Right [True]
+  it "has no past when only the tip layer of the generation before held a key of it" $
+    withBeforeOf lateV $ \(old, next) -> do
+      _ <- newGeneration settings defaultWidth old next [chain]
+      addedPast settings defaultWidth next [[accountV]] `shouldReturn` Right [False]
+  it "with a past, is answered with its past once the sync, started again from its first block with every account, has read the chain again" $
+    -- The new first sync starts with w; a later start adds v, and the
+    -- sync starts again, from the generation of the sync, with w and v
+    withBeforeOf paidV $ \(old, next) -> do
+      _ <- newGeneration settings defaultWidth old next [chain]
+      let again = takeDirectory next </> "wallet-3"
+      _ <- newGeneration settings defaultWidth next again [chain, accountV]
+      standings <- bracket (openedWallet settings again [chain, accountV] quietHooks) closeWallet $ \wallet -> do
+        followed <- stepsOf quietHooks (madeSource paidV) wallet (connects paidV)
+        standingsOf followed (emptyMempool btcRegTest) (map address ["v1", "v0"])
+      standings `shouldBe` Right [Watched, Watched]
+  it "with no past, added in place, is answered whole once the sync has read the chain" $
+    withBeforeOf lateV $ \(old, next) -> do
+      _ <- newGeneration settings defaultWidth old next [chain]
+      standings <- bracket (openedWallet settings next [chain, accountV] quietHooks) closeWallet $ \wallet -> do
+        followed <- stepsOf quietHooks (madeSource lateV) wallet (connects lateV)
+        standingsOf followed (emptyMempool btcRegTest) (map address ["v1", "v0"])
+      standings `shouldBe` Right [Watched, Watched]
+  where
+    paidV = chainPaying ["w0", "v1", "w1", "x3", "x4", "x5", "w2", "w3"]
+    lateV = chainPaying ["w0", "w1", "w2", "x3", "x4", "x5", "w3", "v1"]
+    accountV = namedChain kinds "v"
+
 -- | The kinds of address of regtest.
 kinds :: AddressKinds
 kinds = addressKinds btcRegTest
@@ -227,3 +269,24 @@ linesOf :: BS.ByteString -> [BS.ByteString]
 linesOf bytes
   | BS.null bytes = []
   | otherwise = BS.take entrySize bytes : linesOf (BS.drop entrySize bytes)
+
+roomSpec :: Spec
+roomSpec = describe "the room of the start of a new first sync" $ do
+  it "is the frozen lines, the keys of each chain from index 0 to its end, the ids, and 1 MiB for the small files" $
+    -- 4000 + (9 + 11) keys × 12 = 240 + 3 ids × 32 = 96 + 8 for the
+    -- height + 1048576 = 1052920
+    startBytes 4000 [8, 10] 3 `shouldBe` 1052920
+  it "refuses a drive with less room free than the start writes, in megabytes, and says that nothing was changed" $
+    startShort 40000000 2500000
+      `shouldBe` Just "its drive has 2 MB free, and the start of the sync writes 40 MB there. Nothing was changed: free some room, then start the indexer again"
+  it "counts the room free down and the room needed up, so that a drive short of one byte does not show the two equal" $
+    startShort 2000001 2000000
+      `shouldBe` Just "its drive has 2 MB free, and the start of the sync writes 3 MB there. Nothing was changed: free some room, then start the indexer again"
+  it "lets a drive with the room that the start writes start" $
+    startShort 2000000 2000000 `shouldBe` Nothing
+  it "says, after a write that fails on a full drive, that nothing was changed and that the next start deletes what was written" $
+    startFailed (mkIOError fullErrorType "writing" Nothing (Just "index/wallet-2/frozen.dat"))
+      `shouldBe` "the drive is full. Nothing was changed, and the next start deletes what was written: free some room, then start the indexer again"
+  it "gives the reason of the system after another failed write" $
+    startFailed (mkIOError doesNotExistErrorType "writing" Nothing (Just "index/wallet-2/frozen.dat"))
+      `shouldBe` "a write failed (index/wallet-2/frozen.dat: writing: does not exist). Nothing was changed, and the next start deletes what was written"

@@ -172,6 +172,14 @@ healthSpec = describe "/health" $ do
                    ]
                  )
 
+  it "gives the last block of a wallet that has none yet the time of the first block of the chain, as haskoin-store, not the time 0" $ \_ ->
+    withForced [] [] $ \empty -> do
+      -- The first block of regtest is of 1,296,688,602: 1,700,000,000 -
+      -- 1,296,688,602 = 403,311,398 seconds
+      app <- servedWithNode empty Nothing (following btcRegTest 1700000000 0)
+      reply <- get app "/health"
+      [age | Object check <- fieldsOf ["last-block"] reply.body, Just age <- [KeyMap.lookup "age" check]] `shouldBe` [Number 403311398]
+
 refusedLineSpec :: Spec
 refusedLineSpec = do
   it "names the one address refused since the last look, says why and the way out" $
@@ -403,7 +411,7 @@ mempoolSpending height owner name =
 following :: Network -> Word64 -> BlockHeight -> NodeAnswers
 following network now headers =
   NodeAnswers
-    { report = \tips -> pure (healthOf FromRest defaultHealthLimits network "0.1.0" now NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers}, held = 0} tips),
+    { report = \tips -> pure (healthOf FromRest defaultHealthLimits network "0.1.0" now NodeState {stage = Following, facts = Just NodeFacts {connections = 8, headers, initial = False}, held = 0} tips),
       send = \_ -> pure (NoNode "the test has no node")
     }
 

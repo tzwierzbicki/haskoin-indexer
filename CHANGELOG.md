@@ -370,4 +370,6 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `--descriptors`, after a question: an account never used is answered
   whole at once. One that blocks already read paid is answered too, but
   the addresses that they paid are refused until a new first sync, and
-  the question says so before the account is added.
+  the question says so before the account is added. While a new first
+  sync runs, such an account starts it again with every account, after
+  a yes at the terminal.

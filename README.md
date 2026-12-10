@@ -1313,7 +1313,13 @@ terminal: without it, such a program stops after the question, with a
 line that names the option. `--yes` does not answer the question of a
 node folder that holds the blocks of another ("The node of wallet
 mode"). While the first sync runs, the indexer
-writes how far it is every 30 seconds, and `/health` says it too.
+writes how far it is every 30 seconds, and `/health` says it too. On
+mainnet the node of the indexer has no block at a first start: it
+downloads the chain, and the index reads each block as it comes. The
+indexer says so (`The node downloads the chain: …`), then how far the
+index has read every 30 seconds, and that the index has the node's
+chain once the download is over. On regtest, a node of a new chain has
+no chain to download, and the index has its chain at once, as above.
 haskoin-wallet does not sync with the indexer meanwhile: `hw sync` says
 `The store at URL says it is not healthy: its index is N blocks behind
 the chain it knows, …`. At each start, once it has the node's chain,
@@ -1415,6 +1421,23 @@ with the refusal, and ends with an error. A wallet of the accounts that
 the index followed before syncs as before. A new first sync, at once or
 later, reads the whole chain again with every account, and answers each
 address ("A new first sync").
+
+While a new first sync runs, an account with a past is not added in
+place: the index cannot tell whether the sync has read the blocks that
+paid it. The question offers to start the sync again from its first
+block, with every account, and says what that costs on the node:
+
+```
+  pkh [0d434833/44h/1h/0h]: blocks that the index read paid this account, and the new first sync that runs cannot tell whether it has read them already.
+To read their whole past, the new first sync starts again from its first block, with every account. The indexer reads the whole chain again from your node: less than 1 MB, a minute or less.
+Until it ends, hw cannot sync this wallet: the indexer answers as during its first sync.
+Add this account, and start the new first sync again? [y/N]
+```
+
+Only a yes at the terminal starts the sync again: `--yes` alone does
+not, and `--yes` with `--new-sync` does. Without a terminal, the start
+goes on with the accounts that the index follows. An account never used
+is added in place during the sync, which reads its whole history.
 
 An account cannot be removed from a wallet index. An account that stays
 costs little: 6 to 9 MB of memory, and a few MB on the drive. The node
@@ -2022,17 +2045,21 @@ those of its node:
 | `The folder DIR holds …. The node in DIR keeps SIZE of blocks. …`, with `Run the node of wallet mode in this folder? [y/N]` | A later start, on a folder of a node that holds the blocks of another, such as the node of a whole index. At the first start, the same two lines are part of the first question. Only an answer at the terminal says yes to either, not `--yes` |
 | `--descriptors leaves out this account, which the index follows: …`, or `these N accounts` | A later start whose `--descriptors` leaves out accounts that the index follows: it goes on following them ("Adding an account") |
 | `The index follows this account: …`, `--descriptors adds this account: …`, with `Add this account? [y/N]`, or `these N accounts` | A later start names accounts that the index does not follow: "Adding an account" |
+| `The indexer cannot ask whether to add these accounts and start the new first sync again: its standard input is not a terminal. It goes on with the accounts that it follows. …` | While a new first sync runs, a start that adds an account with a past, with no terminal and without `--new-sync` |
 | `The indexer cannot ask whether to add these accounts: its standard input is not a terminal. It goes on with the accounts that it follows. …` | After that question, with no terminal and no `--yes` |
 | `The option --yes says yes: the first sync starts.`, `The option --yes says yes: the new first sync starts.`, `The option --yes says yes: the accounts are added.` | `--yes` answered a question |
 | `A new first sync reads the whole chain again, from its first block, for …`, with `Start a new first sync of this account? [y/N]`, or `these N accounts` | `--new-sync`: the accounts, and what the sync costs on the node |
 | `Starting a new first sync of the wallet index in DIR.` | After a yes to that question |
+| `Cannot start a new first sync in DIR: its drive has N MB free, and the start of the sync writes N MB there. Nothing was changed: free some room, then start the indexer again.` | The drive of the index lacks the room that the start of the sync writes: its frozen lines, keys and ids. It is checked before the first write |
+| `Cannot start a new first sync in DIR: the drive is full. Nothing was changed, and the next start deletes what was written: …` | A write of the start failed all the same, as when another program filled the drive. The index before stays live |
 | `The node of the indexer starts with -reindex: it deletes its blocks, and downloads the whole chain again.` | A new first sync, on the node that the indexer runs, until the node answers |
 | `Deleted DIR, a folder of the wallet index that it no longer uses.` | A start after a stop in the middle of the start of a new first sync |
 | `Opening the wallet index of N accounts in DIR.` | Each start, once the node answers |
 | `Serving the wallet index on ADDRESS:PORT with N cores.` | The server listens |
 | `It follows the node through its RPC at URL, its REST interface and its ZeroMQ notifications.` | The server listens |
-| `The wallet index reads the node's chain: blocks 0 to HEIGHT.`, `The wallet index has read blocks 0 to HEIGHT of 0 to HEIGHT.` | The first sync, or a later start that the node passed: when the node's height is known, then every 30 seconds at most |
-| `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block |
+| `The wallet index reads the node's chain: blocks 0 to HEIGHT.`, `The wallet index has read blocks 0 to HEIGHT of 0 to HEIGHT.` | The first sync, or a later start that the node passed: when the node's height is known, then every 30 seconds at most. Also while the node downloads the chain, every 30 seconds at most |
+| `The node downloads the chain: the wallet index reads each block that the node gets, and has the node's chain once the download ends.` | The index is at the node's best block, but the node is in its first download, or has headers more than 3 blocks above the index, as at a first start on the node of the indexer: until the download ends |
+| `The wallet index has the node's chain: blocks 0 to HEIGHT. It follows the node.` | The index has read the node's best block, and the node does not download the chain |
 | `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | Before the index has the node's chain: the node's chain has less work than the index's up to its last fold, as after a reindex (the same line below). The second height is that of the newest block of the index |
 | `The node has deleted its blocks below height HEIGHT, and the new first sync reads every block: start the node again with -reindex, which downloads them again. The index waits for it.` | A new first sync, on a node of `--node` with `prune=1` |
 | `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |
@@ -2090,3 +2117,4 @@ block`. It writes these lines too:
 | `The new first sync has read the node's whole chain, to height HEIGHT: it has ended.` | A new first sync has ended |
 | `The new first sync has read the node's chain to height HEIGHT, below the height HEIGHT that the index before it had read: …` | A new first sync waits for the node's chain to reach the height of the index before it |
 | `The new first sync has read the node's chain to height HEIGHT, and ends once it has read the node's best block, from a node that has every block of its headers, past its first download.` | A new first sync waits for the node's download |
+| `The wallet index has read blocks 0 to HEIGHT of 0 to HEIGHT.` | A new first sync still waits for the reason that one of the two lines above said: every 30 seconds after it, as during the first sync, with the height of the node's best header |

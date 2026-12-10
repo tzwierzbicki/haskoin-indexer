@@ -68,6 +68,15 @@
 --   left ids.
 -- * __Deleted__ with the generation before: its wallet store, its
 --   journal and its unknown addresses.
+-- * __The room__ that the start writes is asked of the drive before the
+--   first write ('startBytes', 'startShort'): the frozen lines, the
+--   keys and the ids, which are known once each chain has its start. The
+--   generation before is deleted once the new one is live, and the new
+--   store then grows back to the size of the old one: at its peak, the
+--   sync needs no more room than the start wrote, besides the blocks
+--   that the chain gains meanwhile. A write that fails all the same, as
+--   when another program fills the drive, leaves a folder that the mode
+--   file does not name, which the next start deletes ('startFailed').
 --
 -- The accounts are the caller's: it writes their file into the new
 -- folder before the mode file names it.
@@ -80,18 +89,23 @@ module Haskoin.Indexer.Wallet.NewSync
 
     -- * The new generation
     newGeneration,
+
+    -- * The room of its start
+    startBytes,
+    startShort,
+    startFailed,
   )
 where
 
 import Control.Exception (bracket)
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM, forM_, unless)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Set (Set)
 import Data.Set qualified as Set
-import Haskoin.Indexer.Build.Drive (writeDurably)
+import Haskoin.Indexer.Build.Drive (freeBytes, writeDurably)
 import Haskoin.Indexer.Files.Blocks qualified as Blocks
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKeySize)
 import Haskoin.Indexer.Wallet.Index (ChainSetting (..), WalletSettings (..))
@@ -104,7 +118,8 @@ import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..))
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Window (KeySource, WindowSettings (..), deriveKeys)
 import System.Directory (createDirectory, doesFileExist)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
+import System.IO.Error (isFullError)
 import System.Posix.Files (setFileMode)
 
 -- | Which keys among these a block paid, as far as the source tells: in
@@ -152,11 +167,21 @@ newGeneration settings width before after chains =
         let keys = keysWith old chain.source
         u <- ExceptT (fixedPoint window.gap keys held used)
         pure (chain, old, u)
+      left <- ExceptT (readIds before "left-ids")
+      recent <- ExceptT (readIds before "recent-ids")
+      still <- ExceptT (readCarried before)
+      stored <- lift (storeTxids store)
+      frozen <- lift (frozenOf before (storeManifest store).blocks)
+      let ids = Set.unions [Set.fromList stored, recent, maybe Set.empty (\c -> c.ids) still]
+          reach = max (storeHeight store) (maybe (-1) (\c -> c.reach) still)
+          need = startBytes (BS.length frozen) [u + window.lookahead | (_, _, u) <- lines'] (Set.size left + Set.size ids)
+      free <- lift (freeBytes (takeDirectory after))
+      maybe (pure ()) throwE (startShort need (toInteger free))
       -- Its owner's only, as every folder of wallet mode
       lift (createDirectory after >> setFileMode after 0o700)
       linked <- ExceptT (linkInto (storeSeen store) after)
       _ <- lift (createStore after linked)
-      lift (writeFrozen before after (storeManifest store).blocks)
+      unless (BS.null frozen) (lift (writeDurably (after </> frozenName) frozen))
       forM_ (zip [0 ..] lines') $ \(n, (chain, old, u)) -> lift $ do
         let end = u + window.lookahead
             kept = BS.take ((end + 1) * addressKeySize) old
@@ -164,12 +189,6 @@ newGeneration settings width before after chains =
         derived <- deriveKeys settings.cores chain.source count (end + 1 - count)
         appendKeys after n 0 (kept <> derived)
       lift (writeWindow after [ChainLine {label = chain.label, used = u, end = u + window.lookahead} | (chain, _, u) <- lines'])
-      left <- ExceptT (readIds before "left-ids")
-      recent <- ExceptT (readIds before "recent-ids")
-      still <- ExceptT (readCarried before)
-      stored <- lift (storeTxids store)
-      let ids = Set.unions [Set.fromList stored, recent, maybe Set.empty (\c -> c.ids) still]
-          reach = max (storeHeight store) (maybe (-1) (\c -> c.reach) still)
       lift (writeIds after "left-ids" left)
       -- Also with no id: the file marks the sync, whose end the follower
       -- then looks for and tells, also on a node of the user's, which no
@@ -184,14 +203,47 @@ keysWith old source from count =
   let have = [(i, wordsKey (bytesWords old (i * addressKeySize))) | i <- [from .. min (from + count) (BS.length old `div` addressKeySize) - 1]]
    in have <> source (from + length have) (count - length have)
 
--- | Writes the frozen lines of a new generation: the lines of
--- @blocks.dat@ that the store of the generation before counts, then its
--- own frozen lines past them, if it was a new first sync that had not
--- read so far: the linked seen set holds the keys of those blocks too.
-writeFrozen :: FilePath -> FilePath -> Int -> IO ()
-writeFrozen before after blocks = do
+-- | The frozen lines of a new generation: the lines of @blocks.dat@ that
+-- the store of the generation before counts, then its own frozen lines
+-- past them, if it was a new first sync that had not read so far: the
+-- linked seen set holds the keys of those blocks too.
+frozenOf :: FilePath -> Int -> IO ByteString
+frozenOf before blocks = do
   lines' <- BS.take (blocks * Blocks.entrySize) <$> BS.readFile (before </> "blocks.dat")
   older <- doesFileExist (before </> frozenName)
   past <- if older then BS.drop (blocks * Blocks.entrySize) <$> BS.readFile (before </> frozenName) else pure BS.empty
-  let frozen = lines' <> past
-  when (not (BS.null frozen)) (writeDurably (after </> frozenName) frozen)
+  pure (lines' <> past)
+
+-- | The bytes that the start of a new first sync writes, given the bytes
+-- of its frozen lines, the last index of the window of each chain, and
+-- the count of the ids that it writes, left and carried: the keys of each
+-- chain from its index 0, 12 bytes each; 32 bytes for each id and 8 for
+-- the height of the carried ids; and 1 MiB for the small files, the
+-- window, the files of an empty store, the accounts and the mode file,
+-- with the blocks of the drive that each file fills up.
+startBytes :: Int -> [Int] -> Int -> Integer
+startBytes frozen ends ids =
+  toInteger frozen + sum [toInteger ((end + 1) * addressKeySize) | end <- ends] + 32 * toInteger ids + 8 + smallFiles
+  where
+    smallFiles = 1024 * 1024
+
+-- | The refusal of a start of a new first sync that its drive has no
+-- room for, given the bytes that it writes and the bytes free; with the
+-- folder of the index, the caller names the sync. A proposal.
+startShort :: Integer -> Integer -> Maybe String
+startShort need free
+  | free < need = Just ("its drive has " <> megabytes (free `div` million) <> " free, and the start of the sync writes " <> megabytes ((need + million - 1) `div` million) <> " there. Nothing was changed: free some room, then start the indexer again")
+  | otherwise = Nothing
+  where
+    -- Down for the room free, up for the room needed: the two never look
+    -- equal when one is short
+    million = 1000000
+    megabytes count = show count <> " MB"
+
+-- | Why a start of a new first sync failed in a write, after its check of
+-- the room: the drive is full, or the reason of the system. The folder
+-- that it wrote is not live, and the next start deletes it. A proposal.
+startFailed :: IOError -> String
+startFailed failure
+  | isFullError failure = "the drive is full. Nothing was changed, and the next start deletes what was written: free some room, then start the indexer again"
+  | otherwise = "a write failed (" <> show failure <> "). Nothing was changed, and the next start deletes what was written"

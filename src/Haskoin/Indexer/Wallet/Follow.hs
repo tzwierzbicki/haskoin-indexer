@@ -60,8 +60,9 @@
 --   those that nothing holds left ids, once the index has read past their
 --   height a chain that the node has whole: its best block is its best
 --   header, and it is not in its first download. Then the field
---   @reindex@ of the mode file is cleared. Until then, the log says once
---   that the end waits, and why.
+--   @reindex@ of the mode file is cleared. Until then, the log says why
+--   the end waits when the reason changes, and how far the index has
+--   read every 30 seconds.
 --
 -- When the node restarted, or another node took its place
 -- ('Haskoin.Indexer.Wallet.Follow.Course.restarted'), it runs steps 1
@@ -114,7 +115,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently, race, withAsync)
 import Control.Concurrent.STM (STM, atomically)
-import Control.Monad (forM_, join, replicateM, unless, void, when)
+import Control.Monad (forM_, join, replicateM, void, when)
 import Data.ByteString (ByteString)
 import Data.Either (isRight)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
@@ -123,6 +124,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Word (Word64)
+import GHC.Clock (getMonotonicTime)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Follow.Loop (Timing (..))
 import Haskoin.Indexer.Exceptions (finallyEach)
@@ -135,7 +137,7 @@ import Haskoin.Indexer.Node.Rest.Client (Connection, closeConnection, defaultSet
 import Haskoin.Indexer.Node.Rpc (Rpc, describeRpcAddress, describeRpcFailure, mempoolEntries, rpcAddress)
 import Haskoin.Indexer.Node.Sequence (Change (..))
 import Haskoin.Indexer.Wallet.Follow.Chain
-import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), SyncEnd (..), Uptime, blocksGoneAt, describeStage, newSyncEnd, nodeAtStart, pruneNotice, restartLine, syncEndedLine)
+import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), SyncEnd (..), Uptime, WaitReason, blocksGoneAt, describeStage, newSyncEnd, nodeAtStart, pruneNotice, restartLine, syncEndedLine, syncWaitLine)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Follow.TipTxids (holdsTxid)
@@ -250,30 +252,32 @@ run :: FollowSettings -> NodeAccess -> Readers Follower -> (String -> IO ()) -> 
 run settings access readers logLine asker connections = do
   let context = Context {readers, point = settings.point, source = restSource asker settings.kinds, lookups = nodeLookups (nodeRpc access.node) connections, logLine}
       again = checkedAgain settings access asker
+      firstRead =
+        checkNode settings access context asker >>= \case
+          Left why -> pure (Left why)
+          Right checked -> do
+            when (isJust checked.since) $ logLine "The indexer turned the node's network on again: it had turned it off before it stopped."
+            mapM_ logLine (pruneNotice (nodeRunBy access.node) checked.kind)
+            start <- currentState context
+            give context start {stage = Syncing}
+            stageOf <- newIORef Syncing
+            link <- newIORef (newNodeLink (On checked.since) checked.uptime)
+            syncFirst settings again Env {context, indexNetwork = nodeNetwork access.node, connections, kinds = settings.kinds, rpc = nodeRpc access.node, nodeKind = checked.kind, pruneRight = checked.right, budget = settings.budget, ceiling = settings.ceiling, modeWriter = access.modeWriter, stageOf, link}
   why <-
-    checkNode settings access context asker >>= \case
+    -- The node's peers and best header for @\/health@ until the follower
+    -- follows the node's messages, also while the look at the start
+    -- waits for the node's blocks ('Haskoin.Indexer.Web.Health.beforeFollowing')
+    withAsync (watchPeers access.node) (const firstRead) >>= \case
       Left why -> pure why
-      Right checked -> do
-        when (isJust checked.since) $ logLine "The indexer turned the node's network on again: it had turned it off before it stopped."
-        mapM_ logLine (pruneNotice (nodeRunBy access.node) checked.kind)
-        start <- currentState context
-        give context start {stage = Syncing}
-        stageOf <- newIORef Syncing
-        link <- newIORef (newNodeLink (On checked.since) checked.uptime)
-        let env = Env {context, indexNetwork = nodeNetwork access.node, connections, kinds = settings.kinds, rpc = nodeRpc access.node, nodeKind = checked.kind, pruneRight = checked.right, budget = settings.budget, ceiling = settings.ceiling, modeWriter = access.modeWriter, stageOf, link}
-        -- The node's peers and best header for @\/health@ meanwhile
-        -- ('Haskoin.Indexer.Web.Health.beforeFollowing')
-        withAsync (watchPeers access.node) (\_ -> syncFirst settings again env) >>= \case
-          Left why -> pure why
-          Right synced -> do
-            writeIORef stageOf Following
-            -- Given at once: @\/health@ no longer names a first sync
-            follower <- currentState context
-            give context follower {stage = Following}
-            told <- newIORef Nothing
-            let ending whole = endNewSync synced told whole
-                afterWake = Node.readNodeState access.node >>= \state -> ending (state.stage == Node.Following)
-            either id id <$> withNodeTiming logLine access.node (keeperOf synced (ending True)) (followLoop settings again afterWake synced False)
+      Right synced -> do
+        writeIORef synced.stageOf Following
+        -- Given at once: @\/health@ no longer names a first sync
+        follower <- currentState context
+        give context follower {stage = Following}
+        told <- newIORef Nothing
+        let ending whole = endNewSync synced told whole
+            afterWake = Node.readNodeState access.node >>= \state -> ending (state.stage == Node.Following)
+        either id id <$> withNodeTiming logLine access.node (keeperOf synced (ending True)) (followLoop settings again afterWake synced False)
   logLine (describeEnded (EndedFor why))
   follower <- currentState context
   give context follower {stage = Ended why}
@@ -452,12 +456,13 @@ afterCatchUp settings again ending env timing = \case
 
 -- | Looks for the end of a new first sync ('newSyncEnd'), after a wake
 -- and after each read of the node's whole mempool, given the last reason
--- to wait that the log told, and whether the indexer has the node's
--- whole mempool: see the head of the module. The
+-- to wait that the log told with the second of its last line
+-- ('Haskoin.Indexer.Wallet.Follow.Course.syncWaitLine'), and whether the
+-- indexer has the node's whole mempool: see the head of the module. The
 -- ids go to the recent ids before the mark of the mode file is cleared,
 -- so that a stop between the two leaves a sync that the next start
 -- ends. A node that does not answer is asked again at the next wake.
-endNewSync :: Env -> IORef (Maybe String) -> Bool -> IO ()
+endNewSync :: Env -> IORef (Maybe (WaitReason, Double)) -> Bool -> IO ()
 endNewSync env told whole = do
   follower <- currentState env.context
   mode <- currentMode env.modeWriter
@@ -474,9 +479,11 @@ endNewSync env told whole = do
           _ <- carryStep env.context follower
           _ <- changeMode env.modeWriter (\_ -> pure True) (\m -> m {reindex = Nothing})
           env.context.logLine (syncEndedLine newest)
-        SyncWaits why -> do
-          said <- readIORef told
-          unless (said == Just why) (writeIORef told (Just why) >> env.context.logLine why)
+        SyncWaits wait -> do
+          now <- getMonotonicTime
+          (next, line) <- (\said -> syncWaitLine said now wait) <$> readIORef told
+          writeIORef told next
+          mapM_ env.context.logLine line
 
 -- | 'catchUp', with an exception that is not a stop taken as a failure
 -- that may mend.
