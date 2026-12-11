@@ -165,7 +165,15 @@ import Haskoin.Transaction.Common (OutPoint, TxHash)
 -- | The settings of the follower.
 data FollowSettings = FollowSettings
   { -- | the connections to the node's REST that read blocks at once, and
-    -- look up the outputs that the mempool spends: 4
+    -- look up the outputs that the mempool spends: 6. Between two folds of
+    -- a first sync the readers are the limit: with 4 connections the thread
+    -- that applies the blocks waited for a block 28 % of the time, with 6,
+    -- 10 %. Each connection may hold one block more ahead of that thread,
+    -- so 2 more blocks wait in memory (peak of 389 MB to 445 MB on mainnet,
+    -- blocks 856,000 to 897,000). Not 8: with the 4 cores of the default
+    -- the processor is the limit first. A node serves 16 requests at once
+    -- by default (@-rpcthreads@), and the RPC calls of the follower are
+    -- made one at a time, so 6 stay below it.
     connections :: !Int,
     -- | the kinds of address of the network
     kinds :: !AddressKinds,
@@ -193,7 +201,7 @@ data FollowSettings = FollowSettings
 -- and the ceiling of a network.
 followSettings :: AddressKinds -> Word64 -> Word64 -> FollowSettings
 followSettings kinds budget top =
-  FollowSettings {connections = 4, kinds, budget, ceiling = top, retrySeconds = 60, behindSeconds = 1, lookSeconds = 5, beforeWake = pure (), point = \_ -> pure ()}
+  FollowSettings {connections = 6, kinds, budget, ceiling = top, retrySeconds = 60, behindSeconds = 1, lookSeconds = 5, beforeWake = pure (), point = \_ -> pure ()}
 
 -- | How the follower reaches its node.
 data NodeAccess = NodeAccess

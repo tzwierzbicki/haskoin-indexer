@@ -6233,10 +6233,21 @@ with each block comes on top: the sorts of its ids and key sets in the
 readers, the rest in the thread of the action.
 
 That thread is the limit of a first sync. On Bitcoin mainnet, a whole
-first sync with the 4 connections of the program took 4,513 s: 199 MB of
-the node's files a second. The program took 1.26 cores on average and
-the node almost none; the readers would read the chain in 12 to 16
+first sync with the 4 connections that the program then had took 4,513 s:
+199 MB of the node's files a second. The program took 1.26 cores on average
+and the node almost none; the readers would read the chain in 12 to 16
 minutes ("Checked on mainnet").
+
+The program now reads with 6 connections. Since the sorts of each block
+moved into the readers, they are the limit between two folds: on blocks
+856,000 to 897,000 the thread of the action waited for a block 28 % of the
+time with 4 connections and 10 % with 6, and a block took 4.2 to 4.3 ms
+with 4 and 3.9 ms with 6 (4 cores, release build). Two more blocks then
+wait in memory, and the peak of the memory that the program wrote rose from
+389 MB to 445 MB in that stretch. With 8 connections the processor, with
+the 4 cores that `--cores` gives by default, is the limit first. 6 is well
+below the 16 requests that a node serves at once, and the follower makes
+its RPC calls one at a time, so they find a free thread.
 
 ### The seen set
 
