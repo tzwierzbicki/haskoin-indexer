@@ -51,9 +51,10 @@
 -- process ends, however it ends, @kill -9@ included: nothing that a dead
 -- process left can keep a folder locked, and the file stays, empty, for
 -- the next start. That is why the indexer never writes a file of its
--- process number instead, and never deletes a lock file: a start that
--- deleted one that another process holds would lock a new file beside
--- it. The descriptor is an t'Fd', which no collection of the heap closes,
+-- process number instead. It never deletes the lock file of a folder,
+-- and deletes a file of the home folder only as 'sweepLocks' does: a
+-- start that deleted a file that another process holds would lock a new
+-- file beside it. The descriptor is an t'Fd', which no collection of the heap closes,
 -- and is closed when the process runs another program (@O_CLOEXEC@);
 -- "Haskoin.Indexer.Managed.Node" also starts the node with every other
 -- descriptor closed. So a node that outlives a killed indexer holds no
@@ -100,12 +101,30 @@
 -- the folder, in hex, once the folder is made, then the name of the file
 -- of the folder: every path to the folder, through a link, @..@ or a bind
 -- mount, gives the same name. The file holds the path of the folder, for
--- a person who looks. A folder mounted twice as two filesystems, such as
--- a network filesystem mounted with @nosharecache@, has two names. The
--- file of a folder that was deleted stays in the home folder, empty but
--- for its path. The temporary folder and the folder of an index share
+-- a person who looks, and for 'sweepLocks'. A folder mounted twice as two
+-- filesystems, such as a network filesystem mounted with @nosharecache@,
+-- has two names. The temporary folder and the folder of an index share
 -- the name @lock@: a @--temp@ that is the folder of a running index is
 -- refused, and so is an index in the @--temp@ of a running build.
+--
+-- __The files of folders that are gone.__ Each new folder gets a new
+-- number of file, so each index, node or temporary folder that is
+-- deleted, or deleted and made again, left one file in the home folder:
+-- 115 of 182 there, after a few days of trials. So each lock of a folder
+-- first deletes the stale files of the home folder ('sweepLocks'): a file
+-- whose path names no folder now, or a folder of another identity than
+-- its name ('staleLock'). It deletes a file only while it holds its lock,
+-- and only after it checked that the path still names the file that it
+-- locked, so never a file that another process holds. A start that
+-- opened a file just before a sweep deleted it would lock a file that no
+-- path names, and another start would lock a new file beside it: so
+-- 'lockFile' checks, once it holds a lock, that its path still names the
+-- file, and locks the new one if not. One case stays: a start that meets
+-- the file while a sweep holds it is refused as if another indexer held
+-- the folder. Its file must then be stale, so its folder must have the
+-- number of file of a folder that was deleted, under another path, and
+-- both starts must come within the same few microseconds. A file that
+-- holds no path yet, or whose name is not that of a lock, stays.
 --
 -- __One machine.__ The locks keep a second indexer of this machine off a
 -- folder. A network folder used from two machines is not protected:
@@ -142,26 +161,31 @@ module Haskoin.Indexer.FolderLock
     lockExisting,
     releaseLock,
 
+    -- * The files of folders that are gone
+    sweepLocks,
+
     -- * Pure parts
     homeLockName,
+    staleLock,
     identityName,
     readIdentityName,
   )
 where
 
-import Control.Exception (IOException, try)
-import Control.Monad (void)
+import Control.Exception (IOException, finally, try)
+import Control.Monad (forM_, unless, void, when)
 import Data.Bits ((.|.))
+import Data.ByteString qualified as BS
 import Data.Either (rights)
 import Data.Text qualified as T
-import Data.Text.Encoding (encodeUtf8)
+import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Foreign.C.Error (Errno, eAGAIN, eBADF, eINTR, eNOLCK, eNOSYS, eOPNOTSUPP, eWOULDBLOCK, errnoToIOError, getErrno)
 import Foreign.C.Types (CInt (..))
 import GHC.IO.Exception (IOException (..))
 import Numeric (readHex, showHex)
-import System.Directory (canonicalizePath, createDirectoryIfMissing)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, listDirectory, removeFile)
 import System.FilePath (takeDirectory, (</>))
-import System.Posix.Files (deviceID, fileID, getFileStatus, ownerReadMode, ownerWriteMode, setFdSize, unionFileModes)
+import System.Posix.Files (FileStatus, deviceID, fileID, getFdStatus, getFileStatus, ownerReadMode, ownerWriteMode, setFdSize, unionFileModes)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (..), closeFd, defaultFileFlags, openFd)
 import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Types (DeviceID, Fd (..), FileID)
@@ -242,7 +266,8 @@ lockFolder = lockFolderWith lockFile
 -- test of a filesystem that cannot lock needs no such filesystem. The
 -- file of the home folder is locked by 'lockFile'.
 lockFolderWith :: (FilePath -> IO (Either LockFailure FileLock)) -> FilePath -> Guarded -> FilePath -> IO (Either LockRefusal Locked)
-lockFolderWith lockInFolder locks guarded folder =
+lockFolderWith lockInFolder locks guarded folder = do
+  sweepLocks locks
   -- Made first, so that two first starts read one identity
   try @IOException (folderIdentity folder) >>= \case
     Left e -> pure (Left (Unusable folder e.ioe_description))
@@ -302,10 +327,58 @@ data FolderIdentity = FolderIdentity
 
 -- | The identity of a folder, which is made first when it is not there.
 folderIdentity :: FilePath -> IO FolderIdentity
-folderIdentity folder = do
-  createDirectoryIfMissing True folder
-  status <- getFileStatus folder
-  pure FolderIdentity {device = deviceID status, number = fileID status}
+folderIdentity folder = createDirectoryIfMissing True folder >> identityOf <$> getFileStatus folder
+
+-- | The identity of what a status describes.
+identityOf :: FileStatus -> FolderIdentity
+identityOf status = FolderIdentity {device = deviceID status, number = fileID status}
+
+-- | Deletes the stale files of the folder of the locks in the home
+-- folder: see "The files of folders that are gone" in the head of the
+-- module. A file that cannot be read, locked or deleted stays, and so
+-- does every file when the folder cannot be listed: a sweep never stops
+-- a start.
+sweepLocks :: FilePath -> IO ()
+sweepLocks locks = void . try @IOException $ do
+  names <- listDirectory locks
+  forM_ names $ \name -> void . try @IOException $ do
+    let file = locks </> name
+    recorded <- either (const "") (takeWhile (/= '\n') . T.unpack) . decodeUtf8' <$> BS.readFile file
+    unless (null recorded) $ do
+      now <- either (const Nothing) (Just . identityOf) <$> try @IOException (getFileStatus recorded)
+      when (staleLock name now) (deleteUnheld file)
+
+-- | Whether a file of the folder of the locks is stale, given its name
+-- and the identity of the folder of the path that it holds, if there is
+-- such a folder: its name is the name of a lock, and the identity in it
+-- is not that of the folder.
+staleLock :: FilePath -> Maybe FolderIdentity -> Bool
+staleLock name now = case lockNameIdentity name of
+  Just named -> now /= Just named
+  Nothing -> False
+
+-- | The identity in the name of a file of the folder of the locks
+-- ('homeLockName'), or 'Nothing' for a name of another form.
+lockNameIdentity :: FilePath -> Maybe FolderIdentity
+lockNameIdentity name = case break (== '-') name of
+  (device, '-' : rest) -> case break (== '-') rest of
+    (number, '-' : kind) | kind `elem` map lockFileName [IndexFolder, NodeFolder, ClaimedNode] -> readIdentityName (device <> "-" <> number)
+    _ -> Nothing
+  _ -> Nothing
+
+-- | Deletes a file whose lock no process holds: under its lock, and only
+-- while its path still names the file that was locked.
+deleteUnheld :: FilePath -> IO ()
+deleteUnheld file =
+  lockOpened file (openFd file ReadWrite defaultFileFlags {cloexec = True}) >>= \case
+    Left _ -> pure ()
+    Right lock -> (namesLocked file lock >>= (`when` removeFile file)) `finally` releaseLock lock
+
+-- | Whether a path still names the file of a lock.
+namesLocked :: FilePath -> FileLock -> IO Bool
+namesLocked path (FileLock fd) = do
+  locked <- identityOf <$> getFdStatus fd
+  either (const False) ((== locked) . identityOf) <$> try @IOException (getFileStatus path)
 
 -- | The identity of a folder in a word: both numbers in hex, joined by
 -- @-@. The name of a lock file of the home folder starts with it, and the
@@ -371,7 +444,22 @@ data LockFailure
 -- the module. The file is made with mode 0600, and its folder when
 -- missing.
 lockFile :: FilePath -> IO (Either LockFailure FileLock)
-lockFile path = lockOpened path (createDirectoryIfMissing True (takeDirectory path) >> openFd path ReadWrite defaultFileFlags {creat = Just (unionFileModes ownerReadMode ownerWriteMode), cloexec = True})
+lockFile path = attempt (3 :: Int)
+  where
+    open = createDirectoryIfMissing True (takeDirectory path) >> openFd path ReadWrite defaultFileFlags {creat = Just (unionFileModes ownerReadMode ownerWriteMode), cloexec = True}
+    -- A sweep may delete the file between its open and its lock: the lock
+    -- then holds a file that no path names, and is taken again on the new
+    -- file. Each time needs another sweep that finds the file stale, so a
+    -- third deletion in a row is a failure.
+    attempt tries =
+      lockOpened path open >>= \case
+        Right lock ->
+          namesLocked path lock >>= \case
+            True -> pure (Right lock)
+            False
+              | tries > 1 -> releaseLock lock >> attempt (tries - 1)
+              | otherwise -> Left (Failed "the file was deleted while it was locked") <$ releaseLock lock
+        failure -> pure failure
 
 -- | 'lockFile' of a file or a folder that must be there, opened to read
 -- only, and never made: the data folder of a claimed node ('lockedIn').

@@ -2322,9 +2322,9 @@ a step before it writes it again.
 - **The lock of the system.** `flock(LOCK_EX | LOCK_NB)` on a file of mode
   0600. The system releases it when the process ends, however it ends:
   after a `kill -9`, the next start takes it. So no file of a process
-  number, which a dead process leaves behind, and no lock file is ever
-  deleted: a start that deleted a file that another process holds would
-  lock a new file beside it. The descriptor is closed when the process
+  number, which a dead process leaves behind, and the lock file of a
+  folder is never deleted: a start that deleted a file that another
+  process holds would lock a new file beside it. The descriptor is closed when the process
   runs another program, and the node is started with every other
   descriptor closed: a node that outlives a killed indexer holds no lock.
 - **Two places, both at every start.** Some filesystems cannot lock, such
@@ -2348,6 +2348,20 @@ a step before it writes it again.
   the folder, in hex, and the name of the lock file of the folder: every
   path to the folder, through a link or a bind mount, gives one name. The
   file holds the path of the folder, for a person who looks.
+- **The files of folders that are gone.** A new folder has a new number,
+  so each folder that is deleted, or deleted and made again, leaves a
+  file in the home folder: 115 of 182 files there after a few days of
+  trials (2026-12-11). Each lock of a folder first deletes the files
+  whose path names no folder now, or a folder of another identity than
+  the name. It deletes a file only while it holds its lock, and while
+  the path still names the file that it locked; and a start checks, once
+  it holds a lock, that the path still names its file, and locks the new
+  one if not. So no file that a process holds is deleted, and no two
+  starts hold two files of one name. One case gives a false refusal: a
+  start that meets its file while a sweep holds it, which needs a folder
+  with the number of a deleted folder, under another path, and two
+  starts within microseconds. Rejected: a deletion of its own file at
+  each stop, which a `kill -9` skips, so the sweep is needed anyway.
 - **One machine.** The locks keep off a second indexer of this machine. A
   folder of a network filesystem that two machines use is not protected.
 

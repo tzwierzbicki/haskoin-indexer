@@ -17,7 +17,7 @@ import Haskoin.Indexer.OpenedFiles (closeOpenIn)
 import Haskoin.Indexer.Programs (Started (..), eventually, fakeNode, readUntil, runsNode, startIndexer, stopNodeIn, stopStarted, withProgram)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btcRegTest)
-import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory, removeDirectoryRecursive)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, nullFileMode, ownerExecuteMode, ownerReadMode, setFileMode, unionFileModes)
@@ -32,6 +32,7 @@ spec = do
   namesSpec
   sentencesSpec
   lockSpec
+  sweepSpec
   placesSpec
   programSpec
 
@@ -51,6 +52,16 @@ namesSpec = describe "the names of the lock files" $ do
   it "read the word of a folder back" $
     -- 0x801 = 2,049, 0x20001 = 131,073
     readIdentityName "801-20001" `shouldBe` Just FolderIdentity {device = 2049, number = 131073}
+  it "call a file stale when its folder is gone" $
+    -- 0x31 = 49, 0x460f64 = 4,591,460
+    staleLock "31-460f64-lock" Nothing `shouldBe` True
+  it "call a file stale when its path now names another folder" $
+    staleLock "31-460f64-lock" (Just FolderIdentity {device = 49, number = 4591461}) `shouldBe` True
+  it "do not call a file stale while its path names its folder" $
+    map (\name -> staleLock name (Just FolderIdentity {device = 49, number = 4591460})) ["31-460f64-lock", "31-460f64-indexer-lock", "31-460f64-indexer-wallet"]
+      `shouldBe` [False, False, False]
+  it "never call stale a file whose name is not that of a lock" $
+    map (`staleLock` Nothing) ["notes.txt", "31-460f64", "31-460f64-other", "31-46zz64-lock"] `shouldBe` [False, False, False, False]
   it "read no word that is not two numbers in hex" $
     map readIdentityName ["801", "801-", "-20001", "801-2000g", "801-20001-lock"] `shouldBe` [Nothing, Nothing, Nothing, Nothing, Nothing]
 
@@ -159,6 +170,38 @@ lockSpec = describe "the lock of a folder" $ do
       writeFile (index </> "lock") ""
       setFileMode (index </> "lock") nullFileMode
       void <$> lockFolder locks IndexFolder index `shouldReturn` Left (Unusable (index </> "lock") "Permission denied")
+
+sweepSpec :: Spec
+sweepSpec = describe "a start, in the folder of the locks of the home folder" $ do
+  it "deletes the file of a folder that was deleted" $
+    withPlaces $ \locks index -> do
+      Right first <- lockFolder locks IndexFolder index
+      releaseFolder first
+      removeDirectoryRecursive index
+      Right _ <- lockFolder locks IndexFolder (index <> "-2")
+      kept <- mapM (readFile' . (locks </>)) =<< listDirectory locks
+      path <- canonicalizePath (index <> "-2")
+      kept `shouldBe` [path <> "\n"]
+  it "keeps the file of a folder that is still there" $
+    withPlaces $ \locks index -> do
+      Right first <- lockFolder locks IndexFolder index
+      releaseFolder first
+      Right _ <- lockFolder locks IndexFolder (index <> "-2")
+      length <$> listDirectory locks `shouldReturn` 2
+  it "keeps the file of a folder that was deleted while another start holds its lock" $
+    withPlaces $ \locks index -> do
+      Right _ <- lockFolder locks IndexFolder index
+      [held] <- listDirectory locks
+      removeDirectoryRecursive index
+      Right _ <- lockFolder locks IndexFolder (index <> "-2")
+      doesFileExist (locks </> held) `shouldReturn` True
+  it "keeps a file that holds no path" $
+    withPlaces $ \locks index -> do
+      createDirectory locks
+      -- The name of a lock, with no path in it
+      writeFile (locks </> "31-460f64-lock") ""
+      Right _ <- lockFolder locks IndexFolder index
+      doesFileExist (locks </> "31-460f64-lock") `shouldReturn` True
 
 placesSpec :: Spec
 placesSpec = describe "the lock of a folder whose filesystem cannot lock" $ do
