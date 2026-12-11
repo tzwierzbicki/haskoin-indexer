@@ -6234,13 +6234,21 @@ minutes with 8 connections, 25 to 30 with one. What wallet mode does
 with each block comes on top: the sorts of its ids and key sets in the
 readers, the rest in the thread of the action.
 
-That thread is the limit of a first sync. On Bitcoin mainnet, a whole
-first sync with the 4 connections that the program then had took 4,513 s:
-199 MB of the node's files a second. The program took 1.26 cores on average
-and the node almost none; the readers would read the chain in 12 to 16
-minutes ("Checked on mainnet").
+That thread was the limit of a first sync. On Bitcoin mainnet, a whole
+first sync of 7608faf, which read with 4 connections and did all the
+work of a block in that thread, took 4,513 s: 199 MB of the node's files
+a second. The program took 1.26 cores on average and the node almost
+none; the readers alone would read the chain in 12 to 16 minutes. Three
+changes then took work out of that thread: the readers sort the ids and
+the key sets of each block, a fold takes 432 blocks while the index is
+far behind the node, and a worker writes the merges of the seen set
+beside it. With them and 6 connections, the same sync took 2,511 s:
+358 MB of the node's files a second, with 2.02 cores on average
+("Checked on mainnet"). What that thread still does for each block is
+mostly the match of the block's keys against the window: about 1.5 ms
+of the 3.4 ms of a block on blocks 856,000 to 897,000.
 
-The program now reads with 6 connections. Since the sorts of each block
+The program reads with 6 connections. Since the sorts of each block
 moved into the readers, they are the limit between two folds: on blocks
 856,000 to 897,000 the thread of the action waited for a block 28 % of the
 time with 4 connections and 10 % with 6, and a block took 4.2 to 4.3 ms
@@ -7768,30 +7776,40 @@ the next started again from the folder: 33 minutes in all, under the
 load of other programs, so no timing.
 The last run held 178 MB at most, and the folder holds 127 MB.
 
-**Checked on mainnet.** On 2026-12-11, the release build of 7608faf ran
+**Checked on mainnet.** On 2026-12-11, the release build of b742bea ran
 wallet mode with `--node` on a Bitcoin Core node of mainnet that keeps
 its blocks, on a quiet machine of 24 cores, with the three accounts of
 the test wallet of BIP 39 and `--yes`:
 
 | What | Measured |
 |---|---|
-| First sync, blocks 0 to 979,619 | 4,513 s (75 minutes) |
-| Processor during the sync | 5,676 s, 1.26 cores on average |
-| Largest resident memory | 552 MB during the sync, 745 MB after it |
-| Largest memory written by the program (`Private_Dirty`) | 313 MB during the sync, 385 MB after it |
-| The folder at the end | 7.42 GB, of which 7.11 GB of the seen set (1.58 billion fingerprints, 64 bits) |
-| `/health`, then a balance | 503 and 400 in each of 75 samples of the sync, 200 and 200 after it |
+| First sync, blocks 0 to 979,722 | 2,511 s (42 minutes) |
+| Processor during the sync | 5,077 s, 2.02 cores on average |
+| Largest resident memory | 942 MB (890 MB in the samples of the sync, one a minute, and 817 MB in those after it) |
+| Largest memory written by the program (`Private_Dirty`) | 563 MB during the sync, 463 MB after it |
+| The folder at the end | 7.47 GB, its largest size, of which 7.17 GB of the seen set (1.58 billion addresses paid, 64 bits) |
+| `/health`, then a balance | 503 and 400 in each of 41 samples of the sync, 200 and 200 after it |
 
-Then it followed the node for 30 minutes, and stopped on SIGTERM with
+The night before, the same run of 7608faf, which did all the work of a
+block in one thread, folded 144 blocks at a time, ran the merges of the
+seen set in that thread and read with 4 connections, took 4,513 s with
+1.26 cores on average. It held less memory: 745 MB resident at most,
+and 313 MB written during the sync, 385 MB after it. The speed costs
+memory: more blocks wait for the thread of the action, with their sorted
+arrays; the tip layer is larger before a fold of 432 blocks; and the
+worker writes a step while the blocks go on.
+
+Then it followed the node for 15 minutes, and stopped on SIGTERM with
 the exit code 0. The node kept its blocks and its network in each of
-106 samples. Under the node's folder, the program opened only the
-cookie, 5,311 times, to read it: no call that can write, and no lock
+57 samples. Under the node's folder, the program opened only the
+cookie, 4,020 times, to read it: no call that can write, and no lock
 (`strace`). In the folder, only the node's own files changed (its log,
 its fee estimates, its peers). The answers at height 978,084, the
 height of a whole index of the same node, were those of the whole index
-for the 89 addresses of the window that have transactions and for 50
-that have none: 496 transactions, 60,043 fields, no difference; 2
-transactions above that height were left out. The whole index, opened
+for the 90 addresses of the window that have transactions (one of them
+only above that height) and for 50 that have none: 496 transactions,
+60,043 fields, no difference; 4 transactions above that height were
+left out. The whole index, opened
 read-only by the benchmark `answers`, was unchanged after the check: the
 same files, with the same sizes and times of change. Not tried: the node that the indexer runs, on mainnet.
 
