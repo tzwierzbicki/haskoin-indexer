@@ -6200,6 +6200,12 @@ outputs and 1.03 billion inputs, about 1,000 s of the processor: 5 to 7
 minutes with 8 connections, 25 to 30 with one. What wallet mode does
 with each block comes on top, in the thread of the action.
 
+That thread is the limit of a first sync. On Bitcoin mainnet, a whole
+first sync with the 4 connections of the program took 4,513 s: 199 MB of
+the node's files a second. The program took 1.26 cores on average and
+the node almost none; the readers would read the chain in 12 to 16
+minutes ("Checked on mainnet").
+
 ### The seen set
 
 **The problem.** In wallet mode the index keeps the history of the
@@ -6922,7 +6928,11 @@ build, at a load of 1.5 to 2.2, A B B A:
   (`Private_Dirty`): the live heap, 25 MB, 24 MB of it the window, and
   the runtime's areas of allocation, 4 MB for each thread of the runtime
   that runs (14 MB less with `+RTS -A1m`, which the program does not
-  set: the whole index allocates more). The binary is 24 to 27 MB more
+  set: the whole index allocates more). A first sync of testnet4 with
+  `+RTS -A1m` took 158 and 162 s against 161 and 170 s, and ended with
+  92 and 106 MB written against 202 and 215 MB; the derivation of a
+  window of 100,000 keys took 0.85 s against 0.73 to 0.74 s (2026-12-11,
+  A B B A). The binary is 24 to 27 MB more
   of pages that the system shares with its cache of files.
 - **The add.** On 2026-12-09, on testnet4 with `--node`, a start that
   adds an account of 2 chains, which blocks paid long before, to an
@@ -6952,7 +6962,10 @@ build, at a load of 1.5 to 2.2, A B B A:
 - **A lookup.** In the outputs of a block as the scan writes them: 12 to
   13 ns, a hit or a miss, in a window of one chain; 16 ns a hit and 24
   ns a miss in a window of 20 chains, whose 58 MB do not fit the cache.
-  No byte allocated.
+  No byte allocated. Since a hit checks the whole script ("The whole
+  script"), a hit costs 635 to 696 ns and allocates 11,896 bytes, and a
+  miss 16.8 to 17.1 ns with no byte allocated, in a window of 6 chains
+  (2026-12-11, release build of 7608faf, A B B A).
 - **A block.** 3,001 transactions, 6,001 outputs and 6,000 spent
   outputs, to a wallet of two chains: 1.3 ms and 2.1 MB allocated when
   no output pays a watched key; with 10 outputs that pay one, 5 wallet
@@ -7559,6 +7572,33 @@ the next started again from the folder: 33 minutes in all, under the
 load of other programs, so no timing.
 The last run held 178 MB at most, and the folder holds 127 MB.
 
+**Checked on mainnet.** On 2026-12-11, the release build of 7608faf ran
+wallet mode with `--node` on a Bitcoin Core node of mainnet that keeps
+its blocks, on a quiet machine of 24 cores, with the three accounts of
+the test wallet of BIP 39 and `--yes`:
+
+| What | Measured |
+|---|---|
+| First sync, blocks 0 to 979,619 | 4,513 s (75 minutes) |
+| Processor during the sync | 5,676 s, 1.26 cores on average |
+| Largest resident memory | 552 MB during the sync, 745 MB after it |
+| Largest memory written by the program (`Private_Dirty`) | 313 MB during the sync, 385 MB after it |
+| The folder at the end | 7.42 GB, of which 7.11 GB of the seen set (1.58 billion fingerprints, 64 bits) |
+| `/health`, then a balance | 503 and 400 in each of 75 samples of the sync, 200 and 200 after it |
+
+Then it followed the node for 30 minutes, and stopped on SIGTERM with
+the exit code 0. The node kept its blocks and its network in each of
+106 samples. Under the node's folder, the program opened only the
+cookie, 5,311 times, to read it: no call that can write, and no lock
+(`strace`). In the folder, only the node's own files changed (its log,
+its fee estimates, its peers). The answers at height 978,084, the
+height of a whole index of the same node, were those of the whole index
+for the 89 addresses of the window that have transactions and for 50
+that have none: 496 transactions, 60,043 fields, no difference; 2
+transactions above that height were left out. The whole index, opened
+read-only by the benchmark `answers`, was unchanged after the check: the
+same files, with the same sizes and times of change. Not tried: the node that the indexer runs, on mainnet.
+
 ### The program in wallet mode
 
 The program `haskoin-indexer` runs both modes, with one path for what
@@ -7973,10 +8013,11 @@ nothing then, also for the accounts that it follows.
    programs with `hw`, and on testnet4. A new first sync ("A new
    first sync"), tried on regtest. Adding an account ("Adding an
    account"), tried on regtest of both programs with `hw`, and on
-   testnet4. Not written yet: removing an account, and a run on mainnet.
-   Not to be written: a new first sync in the background, beside the
-   index that answers, with a second node ("A new first sync",
-   "Rejected").
+   testnet4. Tried on Bitcoin mainnet with `--node` ("Checked on
+   mainnet"); not tried on mainnet: the node that the indexer runs. Not
+   to be written: removing an account, and a new first sync in the
+   background, beside the index that answers, with a second node ("A new
+   first sync", "Rejected").
 
 ## Why these choices
 

@@ -1321,7 +1321,11 @@ mainnet the node of the indexer has no block at a first start: it
 downloads the chain, and the index reads each block as it comes. The
 indexer says so (`The node downloads the chain: …`), then how far the
 index has read every 30 seconds, and that the index has the node's
-chain once the download is over. On regtest, a node of a new chain has
+chain once the download is over. With `--node`, on a node of Bitcoin
+mainnet that keeps its blocks, the first sync of three accounts read
+980,000 blocks in 75 minutes, and the program held 745 MB of memory at
+most (on 2026-12-11, on a machine of 24 cores; the index uses about one
+of them for this work). On regtest, a node of a new chain has
 no chain to download, and the index has its chain at once, as above.
 haskoin-wallet does not sync with the indexer meanwhile: `hw sync` says
 `The store at URL says it is not healthy: its index is N blocks behind
@@ -1488,9 +1492,11 @@ The folder and its files are its owner's only (mode 700 and 600), as
 `~/.hw`: they give every address of the wallet. On testnet4, at the end
 of its first sync, the wallet index of two accounts with five
 transactions took 71 MB, and one of 400 addresses with 103,451
-transactions 127 MB. Most of it is the set of fingerprints of the
-addresses that the chain has paid: a fingerprint takes about 35 bits on
-mainnet of Bitcoin, where the chain has paid 1.57 billion addresses.
+transactions 127 MB. On Bitcoin mainnet, the wallet index of three
+accounts took 7.42 GB at the end of its first sync. Most of it is the
+set of fingerprints of the addresses that the chain has paid: 7.11 GB
+on Bitcoin mainnet, where the chain has paid 1.58 billion addresses, so
+about 36 bits for each fingerprint of the default width, 64 bits.
 
 A copy of the folder, such as a backup that is restored or a move to
 another drive, is the same index: its node, in the folder `node` or in
