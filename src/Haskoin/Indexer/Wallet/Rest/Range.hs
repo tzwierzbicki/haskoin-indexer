@@ -203,8 +203,15 @@ readBlock connection kinds hash = runExceptT $ do
 -- made of it in the thread that read it, evaluated whole: see "The work
 -- of the threads" in the head of the module.
 --
--- The action runs in the thread of the caller. An exception of it, or of
--- the caller, stops the reading and the requests that run.
+-- The action runs in a thread that the reading starts for it, a new one
+-- each time that it reads again from a position, and never beside the
+-- caller, which waits. On every way out (the end, an exception of the
+-- action, an exception of the caller such as a stop), the reading stops
+-- that thread and the requests that run, and waits until each has ended
+-- before it returns or throws (@race@ of the @async@ library). An
+-- exception of the action is thrown again in the caller. So the action
+-- and the caller never run at once, and what they share needs no lock:
+-- that wait orders their reads and writes.
 readRange :: (NFData made) => [Connection] -> AddressKinds -> Position -> BlockHeight -> (CheckedBlock -> made) -> (BlockHeight -> CheckedBlock -> made -> IO ()) -> IO (Position, End)
 readRange [] _ start _ _ _ = pure (start, Stopped (Failed (Unreachable "no connection to read with")))
 readRange connections@(asker : _) kinds start top make deliver = go start Nothing

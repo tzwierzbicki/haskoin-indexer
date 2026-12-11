@@ -40,17 +40,36 @@
 --    gives the next step that is due to the worker;
 -- 2. before a fold, it waits for the step in flight and commits it;
 --    after the fold, it gives the next step and does not wait;
--- 3. while the pile of the seen set ('Haskoin.Indexer.Wallet.Index.walletPile')
---    is over its bound, it runs the steps that are due in line: the
---    merges then fall behind the folds, and each run that a check of a
---    key reads costs it a read of 4 kB;
+-- 3. after a block, while the pile of the seen set
+--    ('Haskoin.Indexer.Wallet.Index.walletPile') is over its bound, it
+--    runs the steps that are due in line: the merges then fall behind
+--    the folds, and each run that a check of a key reads costs it a read
+--    of 4 kB;
 -- 4. for the last block of a range, it gives no step to the worker:
 --    near the tip each block is a range of its own, and its merges run
 --    in line after it, as before the worker;
 -- 5. at the end of the range, it waits for the step in flight and
 --    commits it; level with the node's best block, it runs every step
 --    that is still due in line, so that no merge is due at rest. On
---    another end, the steps left wait for the next range.
+--    another end, the steps left wait for the next range, also when the
+--    pile is over its bound: the read may have ended for a failure, which
+--    they would hold back, and the first block of the next range runs
+--    them.
+--
+-- The thread of the steps is two threads in turn. 'afterBlock' runs in
+-- the thread that 'Haskoin.Indexer.Wallet.Rest.Range.readRange' starts
+-- for its action, a new one each time that it reads again from a
+-- position, and 'rangeEnds' in the thread of the follower, which waits
+-- for the reading meanwhile. They never run at once: the reading ends the
+-- thread of its action, and waits for it, before it returns or throws,
+-- also on a stop. So the worker and its variables are used by one thread
+-- at a time, and that wait orders their reads and writes. A stop of the
+-- program comes to the thread of the follower as an asynchronous
+-- exception: the reading cancels the thread of the action, and waits for
+-- it, then 'withWorker' cancels the worker, and waits for it; neither
+-- cancel is ever read as a failed write. Nothing here may depend on which
+-- thread runs it: no @myThreadId@, no exception thrown to the thread of
+-- the steps, no @link@ of the worker, no bound thread.
 --
 -- The commit is the one of a step run in line, on the wallet that the
 -- follower holds when it commits, never on the one that the step was
@@ -158,9 +177,14 @@ decide moment facts
   | facts.inFlight = if facts.ended || facts.foldIsDue || atEnd then TakeStep else Rest
   | facts.foldIsDue = Fold
   | not facts.mergeIsDue || facts.refused = Rest
-  | facts.overBound = StepInLine
   | otherwise = case moment of
-      AfterBlock lastOfRange -> if lastOfRange then Rest else GiveStep
+      AfterBlock lastOfRange
+        | facts.overBound -> StepInLine
+        | lastOfRange -> Rest
+        | otherwise -> GiveStep
+      -- The bound does not count at an end below the best block: the read
+      -- may have ended for a failure, which the steps would hold back,
+      -- and the first block of the next range runs them
       RangeEnds level -> if level then StepInLine else Rest
   where
     atEnd = case moment of

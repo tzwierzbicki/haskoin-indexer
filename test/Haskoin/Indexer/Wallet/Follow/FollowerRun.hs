@@ -141,6 +141,12 @@ data Schedule
     -- for it, at a fold or at the end of a range: every block between
     -- two folds is connected with a step in flight
     Late
+  | -- | the worker writes a step as soon as it is given, and the thread
+    -- of the steps goes on once the file is whole; the worker puts its
+    -- result only once the thread of the steps waits for it: every block
+    -- between two folds is connected with the whole file of a step that
+    -- no state names
+    Held
   deriving (Eq, Show)
 
 -- | The gate of a schedule, for one follower.
@@ -154,6 +160,14 @@ scheduled = \case
     pure $ \case
       StepAwaited -> void (tryPutMVar waits ())
       BeforeWrite -> within "the thread of the steps to wait for the step in flight" (takeMVar waits)
+      _ -> pure ()
+  Held -> do
+    written <- newEmptyMVar
+    waits <- newEmptyMVar
+    pure $ \case
+      StepGiven _ -> within "the worker to write the file of the step that it was given" (takeMVar written)
+      AfterWrite -> void (tryPutMVar written ()) >> within "the thread of the steps to wait for the step in flight" (takeMVar waits)
+      StepAwaited -> void (tryPutMVar waits ())
       _ -> pure ()
 
 -- | The small settings, with a policy of the seen set that makes every

@@ -13,7 +13,7 @@
 module Haskoin.Indexer.Wallet.Follow.SeenMergesSpec (spec) where
 
 import Control.Concurrent (ThreadId, myThreadId, threadDelay, throwTo)
-import Control.Exception (Exception (..), asyncExceptionFromException, asyncExceptionToException, try)
+import Control.Exception (Exception (..), asyncExceptionFromException, asyncExceptionToException, throwIO, try)
 import Control.Monad (forM_, forever, unless, when)
 import Data.ByteString qualified as BS
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -59,9 +59,11 @@ spec = do
         decide (AfterBlock False) none {inFlight = True, foldIsDue = True} `shouldBe` TakeStep
       it "folds once no step is in flight, before any merge that is due" $
         decide (AfterBlock False) none {foldIsDue = True, mergeIsDue = True} `shouldBe` Fold
-    describe "when the pile is over its bound" $
+    describe "when the pile is over its bound" $ do
       it "runs the next step in line, after any block" $
         map (\lastOfRange -> decide (AfterBlock lastOfRange) none {mergeIsDue = True, overBound = True}) [False, True] `shouldBe` [StepInLine, StepInLine]
+      it "runs no step after a step was refused, until the next fold" $
+        decide (AfterBlock False) none {mergeIsDue = True, refused = True, overBound = True} `shouldBe` Rest
     describe "after the last block of a range" $
       it "gives no step to the worker" $
         decide (AfterBlock True) none {mergeIsDue = True} `shouldBe` Rest
@@ -72,6 +74,12 @@ spec = do
         decide (RangeEnds True) none {mergeIsDue = True} `shouldBe` StepInLine
       it "leaves them to the next range, below the node's best block" $
         decide (RangeEnds False) none {mergeIsDue = True} `shouldBe` Rest
+      it "leaves them to the next range, below the node's best block, also when the pile is over its bound" $
+        decide (RangeEnds False) none {mergeIsDue = True, overBound = True} `shouldBe` Rest
+      it "runs no step level with the node's best block after a step was refused, until the next fold" $
+        decide (RangeEnds True) none {mergeIsDue = True, refused = True} `shouldBe` Rest
+      it "runs no step level with the node's best block after a step was refused, also when the pile is over its bound" $
+        decide (RangeEnds True) none {mergeIsDue = True, refused = True, overBound = True} `shouldBe` Rest
 
   describe "a follower that reads 27 blocks in three ranges, with merges of the seen set beside its steps" $ do
     beforeAll (withFolderOf [] (mergingRun (\_ -> pure ()))) $ describe "in the order that the threads take, as in the program" $ do
@@ -79,7 +87,7 @@ spec = do
         run.numbers `shouldBe` [1 .. length run.numbers]
       it "ends with the answers of the fixture, the key of every folded block seen, no merge due, and one base run" $ \run ->
         run.end `shouldBe` fixtureEnd
-    forM_ [Early, Late] $ \schedule -> beforeAll (withFolderOf [] (\folder -> scheduled schedule >>= (`mergingRun` folder))) $ describe (scheduleWords schedule) $ do
+    forM_ [Early, Late, Held] $ \schedule -> beforeAll (withFolderOf [] (\folder -> scheduled schedule >>= (`mergingRun` folder))) $ describe (scheduleWords schedule) $ do
       it "commits merges of one step, a merge of several steps of tier 1, and flushes of the base in several steps" $ \run ->
         Set.fromList (catMaybes run.commits) `shouldBe` Set.fromList [OneStep, SeveralSteps (Fresh 1), SeveralSteps Base]
       it "numbers its 16 commits 1 to 16: no fold starts from a wallet older than the commit of a step beside it" $ \run ->
@@ -100,7 +108,7 @@ spec = do
         it "ends, once it read the rest of the blocks, as a follower that never stopped" $ \run ->
           run.end `shouldBe` fixtureEnd
 
-  describe "a step that the worker finds refused" $ beforeAll (withFolderOf [] refusedRun) $ do
+  describe "a step that the worker finds refused" $ beforeAll (withFolderOf [] (refusedRun BeforeTheWorker 32)) $ do
     it "is logged once, with the sentence of a merge that runs again at the next fold" $ \run ->
       run.logs `shouldBe` ["A merge of the seen set failed, and runs again at the next fold: a file of the seen set ends before its blocks"]
     -- The refused step is the first of a flush of the runs of the folds
@@ -111,6 +119,16 @@ spec = do
     it "does not stop the follower, which ends as a follower whose steps were never refused" $ \run ->
       run.end `shouldBe` fixtureEnd
 
+  -- With a bound of 0, the pile is over it from the second fold on: the
+  -- first merge, due after that fold, runs in line and is refused; the
+  -- blocks after it, and the end of the range level with the node, then
+  -- find a step refused while the pile is over its bound
+  describe "a step refused in line while the pile is over its bound" $ beforeAll (withFolderOf [] (refusedRun AtTheSecondFold 0)) $ do
+    it "is logged once, and not run again before the next fold" $ \run ->
+      run.logs `shouldBe` ["A merge of the seen set failed, and runs again at the next fold: a file of the seen set ends before its blocks"]
+    it "does not stop the follower, which ends as a follower whose steps were never refused" $ \run ->
+      run.end `shouldBe` fixtureEnd
+
   describe "a step whose write throws" $
     it "stops the index with a halt that lasts, which says that a write of the wallet index failed" $ withFolderOf [] $ \folder -> do
       halt <- throwingRun folder
@@ -118,12 +136,18 @@ spec = do
         Left (Lasting sentence) -> "A write of the wallet index failed: " `isPrefixOf` sentence && " The index stops; its next start goes on from its files." `isSuffixOf` sentence
         _ -> False
 
+  describe "a worker that ends before it puts the result of its step" $
+    it "stops the index with a halt that lasts, which says that the writer of the merges of the seen set ended" $ withFolderOf [] $ \folder ->
+      endedRun folder `shouldReturn` Left (Lasting "A write of the wallet index failed: user error (The writer of the merges of the seen set ended: user error (A gate of the spec ends the worker.)) The index stops; its next start goes on from its files.")
+
   describe "the bound on the pile of the seen set, under the late schedule" $ do
-    it "of 2 leaves 2 runs in the pile or fewer at each step that the follower gives to the worker" $ withFolderOf [] $ \folder -> do
-      piles <- pilesAtGives folder 2
-      (null piles, filter (> 2) piles) `shouldBe` (False, [])
+    describe "of 2" $ beforeAll (withFolderOf [] (boundedRun 2)) $ do
+      it "leaves 2 runs in the pile or fewer at each step that the follower gives to the worker" $ \run ->
+        (null run.piles, filter (> 2) run.piles) `shouldBe` (False, [])
+      it "ends with the answers of the fixture, the key of every folded block seen, no merge due, and one base run" $ \run ->
+        run.end `shouldBe` fixtureEnd
     it "of 32 lets the follower give steps to the worker with more than 2 runs in the pile" $ withFolderOf [] $ \folder ->
-      any (> 2) <$> pilesAtGives folder 32 `shouldReturn` True
+      any (> 2) . (.piles) <$> boundedRun 32 folder `shouldReturn` True
 
 -- | Facts that are all false.
 none :: Facts
@@ -134,6 +158,7 @@ scheduleWords :: Schedule -> String
 scheduleWords = \case
   Early -> "taking each step as soon as it gives it"
   Late -> "letting the worker write a step only when it waits for it"
+  Held -> "letting the worker write each step at once, and put it only when it waits for it"
 
 -- * What a read of the fixture shows
 
@@ -217,9 +242,13 @@ noteCommits folder current noted = \case
 -- 'mergingChain', with a gate and a point, given the context once it
 -- exists, and an action that logs a line.
 mergingFollower :: FilePath -> (Gate -> IO ()) -> (String -> IO ()) -> (IORef (Maybe Context) -> Point -> IO ()) -> IO Context
-mergingFollower folder gate logLine point = do
+mergingFollower = boundedFollower mergingSettings.pileBound
+
+-- | 'mergingFollower' with a bound on the pile of the seen set.
+boundedFollower :: Int -> FilePath -> (Gate -> IO ()) -> (String -> IO ()) -> (IORef (Maybe Context) -> Point -> IO ()) -> IO Context
+boundedFollower bound folder gate logLine point = do
   current <- newIORef Nothing
-  followed <- followerWith mergingSettings gate logLine folder noLookups (point current) (madeSource mergingChain)
+  followed <- followerWith mergingSettings {pileBound = bound} gate logLine folder noLookups (point current) (madeSource mergingChain)
   writeIORef current (Just followed)
   pure followed
 
@@ -319,6 +348,16 @@ emptySeenFiles folder = do
   forM_ kept (\(path, _) -> BS.writeFile path BS.empty)
   pure kept
 
+-- | Where a read of the fixture empties the files of the seen set, once,
+-- so that the next step of a merge reads none of its inputs whole.
+data Emptied
+  = -- | before the worker writes its first step
+    BeforeTheWorker
+  | -- | at the commit of the second fold, of blocks 3 to 5, after which
+    -- the first merge is due: for a step that runs in line
+    AtTheSecondFold
+  deriving (Eq)
+
 -- | What a read of the fixture with a step refused shows.
 data RefusedRun = RefusedRun
   { logs :: [String],
@@ -327,21 +366,24 @@ data RefusedRun = RefusedRun
     end :: End
   }
 
--- | The fixture read under the early schedule. Before the worker writes
--- its first step, the files of the seen set are emptied: the step reads
--- none of its inputs whole, and is refused. They get their bytes back at
--- the next point of a write of the store, the first of the next fold.
-refusedRun :: FilePath -> IO RefusedRun
-refusedRun folder = do
+-- | The fixture read under the early schedule, with a bound on the pile
+-- of the seen set. Where the files of the seen set are emptied, the next
+-- step reads none of its inputs whole, and is refused. They get their
+-- bytes back at the next point of a write of the store after the
+-- refusal, the first of the next fold.
+refusedRun :: Emptied -> Int -> FilePath -> IO RefusedRun
+refusedRun at bound folder = do
   holds <- scheduled Early
   emptied <- newIORef Nothing
   refusedAt <- newIORef Nothing
   noted <- newIORef []
   logs <- newIORef []
-  let gate = \case
-        BeforeWrite -> readIORef emptied >>= \case
+  let empty =
+        readIORef emptied >>= \case
           Nothing -> emptySeenFiles folder >>= writeIORef emptied . Just
           Just _ -> pure ()
+      gate = \case
+        BeforeWrite | at == BeforeTheWorker -> empty
         other -> holds other
       giveBack =
         readIORef emptied >>= \case
@@ -352,39 +394,61 @@ refusedRun folder = do
           refused' <- readIORef refusedAt
           when (refused' /= Nothing) giveBack
           noteCommits folder current noted (StoreAt storePoint)
+          commits <- length <$> readIORef noted
+          when (at == AtTheSecondFold && storePoint == Committed && commits == 2) empty
         _ -> pure ()
       logLine line = modifyIORef' logs (line :) >> (length <$> readIORef noted) >>= writeIORef refusedAt . Just
-  followed <- mergingFollower folder gate logLine point
-  readsFixture followed
+  followed <- boundedFollower bound folder gate logLine point
+  -- A follower that runs a refused step again, and logs it again, never
+  -- ends its read
+  within "the follower to read the fixture with a step refused" (readsFixture followed)
   end <- endOf followed
   closeFollower followed.readers
   done <- reverse . map snd <$> readIORef noted
-  at <- readIORef refusedAt
-  RefusedRun <$> (reverse <$> readIORef logs) <*> pure (maybe [] (`drop` done) at) <*> pure end
+  refusal <- readIORef refusedAt
+  RefusedRun <$> (reverse <$> readIORef logs) <*> pure (maybe [] (`drop` done) refusal) <*> pure end
 
--- | The fixture read under the early schedule, as the follower of the
--- program runs a range: before the worker writes its first step, the
--- files of the seen set are deleted, and its write throws. The halt.
+-- | Before the worker writes its first step, the files of the seen set
+-- are deleted, and its write throws. The halt.
 throwingRun :: FilePath -> IO (Either Halt ())
 throwingRun folder = do
-  holds <- scheduled Early
   deleted <- newIORef False
+  haltOf folder $ do
+    already <- atomicModifyIORef' deleted (True,)
+    unless already (seenPaths folder >>= mapM_ removeFile)
+
+-- | The worker ends at its first step, before it writes it, by an
+-- exception of the gate: neither a stop nor a result. The halt.
+endedRun :: FilePath -> IO (Either Halt ())
+endedRun folder = haltOf folder (throwIO (userError "A gate of the spec ends the worker."))
+
+-- | The halt of the fixture read under the early schedule, as the
+-- follower of the program runs a range, given what the worker does
+-- before it writes each step.
+haltOf :: FilePath -> IO () -> IO (Either Halt ())
+haltOf folder beforeWrite = do
+  holds <- scheduled Early
   let gate = \case
-        BeforeWrite -> do
-          already <- atomicModifyIORef' deleted (True,)
-          unless already (seenPaths folder >>= mapM_ removeFile)
+        BeforeWrite -> beforeWrite
         other -> holds other
   followed <- mergingFollower folder gate (\_ -> pure ()) (\_ _ -> pure ())
-  halt <- try (committing (Right <$> readsFixture followed))
+  halt <- within "the follower to stop with a halt" (try (committing (Right <$> readsFixture followed)))
   closeFollower followed.readers
   pure halt
 
 -- * The bound
 
--- | The pile of the seen set at each step that the follower gives to the
--- worker, as it reads the fixture under the late schedule with a bound.
-pilesAtGives :: FilePath -> Int -> IO [Int]
-pilesAtGives folder bound = do
+-- | What a read of the fixture with a bound on the pile shows.
+data BoundedRun = BoundedRun
+  { -- | the pile of the seen set at each step that the follower gives to
+    -- the worker
+    piles :: [Int],
+    end :: End
+  }
+
+-- | The fixture read under the late schedule with a bound on the pile.
+boundedRun :: Int -> FilePath -> IO BoundedRun
+boundedRun bound folder = do
   holds <- scheduled Late
   current <- newIORef Nothing
   piles <- newIORef []
@@ -393,8 +457,9 @@ pilesAtGives folder bound = do
           readIORef current >>= mapM_ (\followed -> currentState followed >>= \follower -> modifyIORef' piles (walletPile follower.wallet :))
           holds (StepGiven ended)
         other -> holds other
-  followed <- followerWith mergingSettings {pileBound = bound} gate (\_ -> pure ()) folder noLookups (\_ -> pure ()) (madeSource mergingChain)
+  followed <- boundedFollower bound folder gate (\_ -> pure ()) (\_ _ -> pure ())
   writeIORef current (Just followed)
   readsFixture followed
+  end <- endOf followed
   closeFollower followed.readers
-  reverse <$> readIORef piles
+  BoundedRun <$> (reverse <$> readIORef piles) <*> pure end

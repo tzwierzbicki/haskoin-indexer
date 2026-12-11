@@ -54,7 +54,7 @@ import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, txHash)
 import Test.Hspec
 
 spec :: Spec
-spec = forM_ [spendLeaves, spendLeavesFar, keyEntersLate, mergesRead Early, mergesRead Late] $ \scenario -> describe scenario.name $ do
+spec = forM_ [spendLeaves, spendLeavesFar, keyEntersLate, mergesRead Early, mergesRead Late, mergesRead Held] $ \scenario -> describe scenario.name $ do
   describe "a follower that never stops" $
     it "keeps every transaction that an answer showed in the answers, or among the left ids" $ do
       lost <- withFolderOf [] $ \folder -> do
@@ -465,3 +465,4 @@ mergesRead schedule =
     scheduleName = case schedule of
       Early -> "taken as soon as they are given"
       Late -> "written only when the follower waits for them"
+      Held -> "written as soon as they are given, and taken only when the follower waits for them"

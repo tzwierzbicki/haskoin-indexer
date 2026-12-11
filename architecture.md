@@ -6135,7 +6135,9 @@ the indexer must close them first (`closeConnection`).
 
 **A range.** `readRange` reads the blocks from a height with one thread
 for each connection, each taking the next height, and gives them to an
-action in the order of the heights. A thread takes a height only within
+action in the order of the heights. The action runs in a thread of its
+own while the caller waits, and the reading ends and joins it, with the
+readers, on every way out. A thread takes a height only within
 a window as wide as the count of connections above the block that the
 action takes next: with K connections, at most K blocks wait in memory
 besides the one that the action has, whatever the speed of the action.
@@ -7608,16 +7610,24 @@ flight, and decides by a pure function (`decide`):
 2. before a fold, it waits for the step in flight and commits it, so
    that the rule of one change at a time holds ("The seen set"); after
    the fold it gives the next step, and does not wait;
-3. while the pile, the runs outside the merge of several steps that
-   runs, holds more than 32 runs, it runs the steps that are due in
-   line: a check of a key reads one block of 4 kB in each run;
+3. after a block, while the pile, the runs outside the merge of several
+   steps that runs, holds more than 32 runs, it runs the steps that are
+   due in line: a check of a key reads one block of 4 kB in each run;
 4. for the last block of a range it gives no step: near the tip each
    block is a range of its own, and its merges run in line after it, as
    before;
 5. at the end of a range, it commits the step in flight, and level with
    the node's best block, it runs every step that is still due in line:
    at rest no merge is due. On another end the steps wait for the next
-   range.
+   range, also over the bound: the read may have ended for a failure,
+   which they would hold back.
+
+The thread of the steps is two threads in turn: `afterBlock` runs in
+the thread that `readRange` starts for its action, and `rangeEnds` in
+the thread of the follower, which waits for the reading meanwhile.
+`race` of the `async` library ends the thread of the action, and waits
+for it, before it returns or throws, also on a stop. So the two never
+run at once, and the worker's variables need no lock.
 
 It commits a step as one that it ran in line, on the wallet of the
 moment. A fold may then wait for one step: 0.3 to 0.8 s on Bitcoin,
@@ -7729,9 +7739,11 @@ follower that never stopped, and every transaction that an answer
 showed is answered again or named among the left ids. It does so too
 for blocks read in ranges, with a small policy of the seen set that
 makes merges of one step, flushes of the base and a merge of a tier in
-several steps beside the steps, in two fixed orders of the two threads:
-the worker writes a step as soon as it is given, or only when the
-thread of the steps waits for it. There the files of the seen set may
+several steps beside the steps, in three fixed orders of the two
+threads: the worker writes a step as soon as it is given, or only when
+the thread of the steps waits for it, or at once but puts its result only when
+the thread of the steps waits for it, so that a stop at a write between
+two folds finds the whole file of a step that no state names. There the files of the seen set may
 differ from those of a follower that never stopped, as a stop moves
 where a range of the start ends, and so when the merges run; the
 answers, the keys of the seen set and the rest of the checks are the
@@ -7740,8 +7752,9 @@ Another makes a merge of the seen set fail after a fold committed: the
 follower reads every block after it and folds again, and a start then
 finds in the seen set the key of every block that the folds took. The
 spec of the merges beside the steps also stops the worker before it
-writes and once its file is whole, refuses a step, makes a write throw,
-and bounds the pile at 2 runs. A third asks the
+writes and once its file is whole, refuses a step in the worker and one
+in line over the bound, makes a write throw, ends the worker before it
+gives its result, and bounds the pile at 2 runs. A third asks the
 routes through the readers of the follower after each of 12 blocks and
 12 transactions of the mempool: each answer is the answer of the routes
 on the wallet and the mempool of that moment.

@@ -29,11 +29,12 @@ follower of wallet mode".
   through `Steps.unheard`: moments (AfterStep 3, 1) and (10, 1) need it.
 - Merges in a spec: `follows` is a range of one block, whose merges run in
   line; `readsTo`/`readsUpTo` give steps to the worker, in a fixed order
-  with `scheduled Early|Late`. Only `mergingSettings` on `mergingChain` in
-  `mergingRanges` reaches merges of several steps (`SeenMergesSpec` checks).
-- A step refused: empty the files that the seen set names, at `BeforeWrite`
-  or at the `Committed` of a merge (no `Wrote` since the last), and give
-  their bytes back after (`SeenMergesSpec.refusedRun`, `MergeSpec`).
+  (`scheduled`; `Held` keeps a whole file uncommitted while blocks connect).
+  Only `mergingSettings` on `mergingChain` reaches merges of several steps.
+- A step refused: empty the files that the seen set names at `BeforeWrite`,
+  or, in line, at the `Committed` before it, and give their bytes back
+  after (`refusedRun`, `MergeSpec`). `pileBound = 0` still gives steps to
+  the worker: the pile leaves out the inputs of a flush, and is then 0.
 - The routes over a follower: `Follow/WebSpec.hs` serves
   `followerSource` and, at each step, `fixedWalletSource` on the same
   state (`WebCalls.serveSource`). Dropping the mempool in the join must

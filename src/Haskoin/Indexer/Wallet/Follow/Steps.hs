@@ -28,9 +28,11 @@
 --
 -- == The design
 --
--- One thread runs the steps, on a t'Follower' that holds the wallet
--- index and the mempool ("Haskoin.Indexer.Wallet.Follow.Pool"). Each
--- step:
+-- One thread at a time runs the steps, on a t'Follower' that holds the
+-- wallet index and the mempool ("Haskoin.Indexer.Wallet.Follow.Pool"):
+-- the blocks of a range in the thread that the reading starts for them,
+-- the other steps in the thread of the follower, which waits for the
+-- reading ("Haskoin.Indexer.Wallet.Follow.SeenMerges"). Each step:
 --
 -- 1. changes the mempool first, when a block comes: its transactions
 --    leave the layer before the block's passes, so that a spender of a
@@ -77,11 +79,11 @@ module Haskoin.Indexer.Wallet.Follow.Steps
     connectStepWith,
     foldStep,
     disconnectStep,
+    lineHash,
 
     -- * The merges of the seen set
     mergeStep,
     commitStep,
-    lineHash,
 
     -- * The mempool
     takeEntries,
@@ -131,8 +133,9 @@ import Haskoin.Indexer.Wallet.Tip.KeySets (KeySets, sortedKeySets)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint, Tx, TxHash, decodeTx)
 
--- | The state of the follower, which only its thread changes, and which
--- it gives the readers: what the answers read at one moment.
+-- | The state of the follower, which only the thread of its steps
+-- changes, and which it gives the readers: what the answers read at one
+-- moment.
 data Follower = Follower
   { wallet :: !Wallet,
     pool :: !Pool,
