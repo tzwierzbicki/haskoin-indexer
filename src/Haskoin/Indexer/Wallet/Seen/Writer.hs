@@ -75,6 +75,7 @@ module Haskoin.Indexer.Wallet.Seen.Writer
     Pieces,
     piecesOf,
     writeFold,
+    stepDue,
     writeStep,
     applyChange,
     addedBytes,
@@ -106,6 +107,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Haskoin.Indexer.Build.Drive (readDecoded, removeIfThere, syncFile, syncFolder, writeDurably)
 import Haskoin.Indexer.Files.Manifest (FileName, fileNameText)
@@ -312,8 +314,16 @@ noneHeld = Held {count = 0, keys = []}
 holding :: ByteString -> Held -> Held
 holding piece Held {count, keys} = Held {count = count + BS.length piece `div` addressKeySize, keys = piece : keys}
 
+-- | Whether a step of a merge is due ('plan'): whether 'writeStep' would
+-- write one.
+stepDue :: Writer -> Bool
+stepDue writer = isJust (plan writer.policy writer.state)
+
 -- | Writes the next step of a merge that is due, if any ('plan'): the
--- change, or 'Nothing' when no merge is due.
+-- change, or 'Nothing' when no merge is due. It reads only the files of
+-- the state of the writer and writes one new file, under a name that no
+-- state names yet: another thread may run it, while nothing commits a
+-- change of the same set.
 writeStep :: Writer -> (SeenPoint -> IO ()) -> IO (Either String (Maybe Change))
 writeStep writer tell = case plan writer.policy writer.state of
   Nothing -> pure (Right Nothing)

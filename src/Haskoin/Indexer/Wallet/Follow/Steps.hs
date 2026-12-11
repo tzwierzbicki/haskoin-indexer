@@ -10,8 +10,10 @@
 -- Portability : POSIX
 --
 -- The steps of the follower of wallet mode: a block that comes, the
--- folds that it makes due, a block that leaves, and the changes of the
--- mempool; each writes what it must, in the order of
+-- folds that it makes due, the commits of the merges of the seen set
+-- ("Haskoin.Indexer.Wallet.Follow.SeenMerges" decides when), a block that
+-- leaves, and the changes of the mempool; each writes what it must, in
+-- the order of
 -- "Haskoin.Indexer.Wallet.Index", and gives its state to the answers
 -- before the next, by the contract of the readers there.
 --
@@ -66,14 +68,19 @@ module Haskoin.Indexer.Wallet.Follow.Steps
     -- * What the steps need
     Context (..),
     Lookups (..),
+    Gate (..),
 
     -- * Blocks
     BlockSorts (..),
     blockSorts,
     connectStep,
     connectStepWith,
-    foldSteps,
+    foldStep,
     disconnectStep,
+
+    -- * The merges of the seen set
+    mergeStep,
+    commitStep,
     lineHash,
 
     -- * The mempool
@@ -96,7 +103,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -118,7 +125,7 @@ import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.KeyTable (bytesWords, firstRank)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..), txBytes, txIds)
-import Haskoin.Indexer.Wallet.Store (entryAt, lookupFundings, storeHeight, storeLastEntry, storeWalletIds)
+import Haskoin.Indexer.Wallet.Store (WrittenStep, entryAt, lookupFundings, storeHeight, storeLastEntry, storeWalletIds)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.Tip.KeySets (KeySets, sortedKeySets)
 import Haskoin.Network.Data (Network)
@@ -188,8 +195,35 @@ data Context = Context
     -- | the blocks of the tip layer read again, from the node
     source :: BlockSource,
     lookups :: !Lookups,
-    logLine :: String -> IO ()
+    logLine :: String -> IO (),
+    -- | the action at each t'Gate' of the merges of the seen set beside
+    -- the steps, which a test holds them at; nothing in the program
+    gate :: Gate -> IO (),
+    -- | whether a step of a merge of the seen set was refused since the
+    -- last fold: no step starts again before the next fold, and the
+    -- refusal is logged once ("Haskoin.Indexer.Wallet.Follow.SeenMerges")
+    mergeRefused :: !(IORef Bool)
   }
+
+-- | The places where a test may hold the merges of the seen set that run
+-- beside the steps ("Haskoin.Indexer.Wallet.Follow.SeenMerges"), so that
+-- a spec runs them in a fixed order: the order of the threads is not
+-- fixed otherwise. The program holds none.
+data Gate
+  = -- | The thread of the steps gave a step to the worker. The action
+    -- waits until the worker has put its result: a test that runs it
+    -- makes the thread of the steps take every step at once.
+    StepGiven (IO ())
+  | -- | the thread of the steps is about to wait for the result of the
+    -- step in flight
+    StepAwaited
+  | -- | the worker is about to write the file of a step: a stop there
+    -- leaves no file
+    BeforeWrite
+  | -- | the worker ended the write of a step, and has not put its result
+    -- yet: after a write that succeeded, the file is whole, and a stop
+    -- there leaves it
+    AfterWrite
 
 -- | The state of the follower: what it gave the readers last. See the
 -- head of the module.
@@ -288,7 +322,7 @@ blockSorts block = BlockSorts {txids = blockTxids block.scan.txs, keySets = sort
 -- | A block that follows the newest one: its transactions leave the
 -- mempool, it joins the tip layer, the records that it makes in the
 -- mempool are noted, and the state is given. The folds that it makes
--- due are the caller's ('foldSteps'). It sorts the ids and the key sets
+-- due are the caller's ('foldStep'). It sorts the ids and the key sets
 -- of the block itself: 'connectStepWith' takes them sorted.
 connectStep :: Context -> Follower -> CheckedBlock -> IO (Either String Follower)
 connectStep context follower block = connectStepWith context follower block (blockSorts block)
@@ -310,36 +344,42 @@ connectStepWith context follower block sorts = runExceptT $ do
 blockTxs :: CheckedBlock -> [(TxHash, Tx)]
 blockTxs block = [(txid, tx) | (at, txid) <- zip [0 ..] (txIds block), Right tx <- [decodeTx (txBytes block at)]]
 
--- | The folds that are due, given the height of the node's best block for
--- the read that runs, which makes them larger while the index is far
--- behind it ('Haskoin.Indexer.Wallet.Index.foldDue'). Each is given
--- before its ids leave the recent ids, then the merges of the seen set
--- that it made due, given once they end: the readers get the wallet of
--- each step before the next step that commits. Whether a fold ran. A
--- fold that is refused committed nothing: the state given before it
--- stays the follower's. A merge that fails is logged, and the folds go
--- on from the wallet of the last merge that committed: the next fold
--- runs that merge again.
-foldSteps :: Context -> Int -> Follower -> IO (Either String (Follower, Bool))
-foldSteps context best = go False
+-- | The fold that is due, given the height of the node's best block for
+-- the read that runs, which makes it larger while the index is far
+-- behind it ('Haskoin.Indexer.Wallet.Index.foldDue'): given before its
+-- ids leave the recent ids, and again after. The caller says when a fold
+-- is due, and runs the merges of the seen set that it makes due
+-- ("Haskoin.Indexer.Wallet.Follow.SeenMerges"). A fold that is refused
+-- committed nothing: the state given before it stays the follower's.
+foldStep :: Context -> Int -> Follower -> IO (Either String Follower)
+foldStep context best follower = runExceptT $ do
+  (folded, ids) <- ExceptT (foldTip hooks best follower.wallet)
+  let after = follower {wallet = folded, tipTxids = keepBlocks (tipHashes folded) follower.tipTxids}
+  lift (give context after)
+  forgotten <- lift (forgetFolded hooks ids after.wallet)
+  let done = after {wallet = forgotten}
+  lift (give context done)
+  pure done
   where
     hooks = quiet context
-    go ran follower
-      | not (foldDue best follower.wallet) = pure (Right (follower, ran))
-      | otherwise = runExceptT $ do
-          (folded, ids) <- ExceptT (foldTip hooks best follower.wallet)
-          let after = follower {wallet = folded, tipTxids = keepBlocks (tipHashes folded) follower.tipTxids}
-          lift (give context after)
-          forgotten <- lift (forgetFolded hooks ids after.wallet)
-          (merged, failed) <- lift (mergeSeenSteps hooks forgotten)
-          let done = after {wallet = merged}
-          lift (give context done)
-          lift (mapM_ (context.logLine . mergeLater) failed)
-          ExceptT (go True done)
 
--- | The sentence of a merge of the seen set that failed. A proposal.
-mergeLater :: String -> String
-mergeLater why = "A merge of the seen set failed, and runs again at the next fold: " <> why
+-- | The next step of a merge of the seen set that is due, written and
+-- committed in the thread of the steps, and its state given: why it was
+-- refused, if it was, and then it committed nothing.
+mergeStep :: Context -> Follower -> IO (Maybe String)
+mergeStep context follower =
+  mergeSeenStep (quiet context) follower.wallet >>= \case
+    Left why -> pure (Just why)
+    Right Nothing -> pure Nothing
+    Right (Just wallet) -> Nothing <$ give context follower {wallet}
+
+-- | A step of a merge of the seen set that the worker wrote beside the
+-- steps, committed on the wallet of the follower, never on the one that
+-- it was written from, and its state given. Throws, and commits nothing,
+-- when a commit came since the step was planned, or its file is not
+-- whole: a defect ('Haskoin.Indexer.Wallet.Index.commitWrittenStep').
+commitStep :: Context -> Follower -> WrittenStep -> IO ()
+commitStep context follower written = commitWrittenStep (quiet context) follower.wallet written >>= \wallet -> give context follower {wallet}
 
 -- | The hashes of the blocks of the tip layer.
 tipHashes :: Wallet -> Set BlockHash

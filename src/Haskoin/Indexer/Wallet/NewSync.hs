@@ -152,7 +152,7 @@ highestHeld keys found = case [index | (index, key) <- keys, Set.member key foun
 -- into the folder, and makes it live with the mode file.
 newGeneration :: WalletSettings -> Width -> FilePath -> FilePath -> [ChainSetting] -> IO (Either String ())
 newGeneration settings width before after chains =
-  bracket (openStore width before) (either (const (pure ())) closeStore) $ \case
+  bracket (openStore settings.seenPolicy width before) (either (const (pure ())) closeStore) $ \case
     Left why -> pure (Left why)
     Right store -> runExceptT $ do
       saved <- maybe [] id <$> ExceptT (readWindow before)

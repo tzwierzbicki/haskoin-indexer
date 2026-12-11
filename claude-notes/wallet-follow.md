@@ -2,9 +2,9 @@
 
 What to know before work on the follower of wallet mode
 (`Haskoin.Indexer.Wallet.Follow` and its modules `.Chain`, `.Steps`,
-`.Course`, `.Pool`, `.TipTxids`, `.Web`), its specs, or a trial of it
-against a node. The wallet index under it: `wallet-store.md`. The
-routes over it: `wallet-web.md`. The node, REST and pruning:
+`.SeenMerges`, `.Course`, `.Pool`, `.TipTxids`, `.Web`), its specs, or a
+trial of it against a node. The wallet index under it: `wallet-store.md`.
+The routes over it: `wallet-web.md`. The node, REST and pruning:
 `wallet.md`, `wallet-rest.md`. The design: architecture.md, "The
 follower of wallet mode".
 
@@ -23,16 +23,17 @@ follower of wallet mode".
   `Layers.Mempool`: import `MadeChain hiding (Coin)`.
 - `withReader` works inside a `Point` hook: the hook runs between the
   writes of a step, never inside a give.
-- The follower of the node gives a mempool in two ways: a whole list
-  (`replaceMempool`, Bitcoin Core) or a comparison (`mendMempool`,
-  Bitcoin Cash Node, also at each connection). A rule of a start holds
-  in both `Steps.replaceStep` and `Steps.mendStep`: StopsSpec plays both.
-  The ids of tip blocks that left the chain during a stop reach the left
-  ids there, through `Steps.unheard`: StopsSpec's moments (AfterStep 3, 1)
-  and (AfterStep 10, 1) fail without it.
-- To make a merge fail in a spec: empty the seen set's run files at the
-  `Committed` point of a merge (no `Wrote` since the last `Committed`),
-  then give their bytes back (`Follow/MergeSpec.hs`).
+- A rule of a start holds for a whole list (`Steps.replaceStep`, Bitcoin
+  Core) and a comparison (`Steps.mendStep`, Bitcoin Cash Node): StopsSpec
+  plays both. Tip ids that left the chain during a stop reach the left ids
+  through `Steps.unheard`: moments (AfterStep 3, 1) and (10, 1) need it.
+- Merges in a spec: `follows` is a range of one block, whose merges run in
+  line; `readsTo`/`readsUpTo` give steps to the worker, in a fixed order
+  with `scheduled Early|Late`. Only `mergingSettings` on `mergingChain` in
+  `mergingRanges` reaches merges of several steps (`SeenMergesSpec` checks).
+- A step refused: empty the files that the seen set names, at `BeforeWrite`
+  or at the `Committed` of a merge (no `Wrote` since the last), and give
+  their bytes back after (`SeenMergesSpec.refusedRun`, `MergeSpec`).
 - The routes over a follower: `Follow/WebSpec.hs` serves
   `followerSource` and, at each step, `fixedWalletSource` on the same
   state (`WebCalls.serveSource`). Dropping the mempool in the join must
@@ -52,9 +53,10 @@ follower of wallet mode".
   a block in two passes, its outputs then its spends: Bitcoin Cash Node
   orders a block's transactions by id, so a spend may come before its
   parent in one block. A ledger in one pass shows a false mismatch.
-- Under `-debug=rpc`, Bitcoin Core logs `ThreadRPCServer method=NAME
-  user=…` and Bitcoin Cash Node `ThreadRPCServer method=NAME` at the end
-  of the line: a count of calls matches the name up to a space or the end.
+- Count calls in the node's `debug.log` (a loop of wakes shows only there):
+  `-debug=rpc` logs `ThreadRPCServer method=NAME user=…` (Bitcoin Cash
+  Node: no ` user=`), so match up to a space or the end; REST, under
+  `-debug=http`, `request for /rest/` (the trial's `rpcCalls`).
 - A start names the left ids with its first mempool step, after the
   chain. To check left ids after a restart, wait for the line "The
   indexer has the node's mempool": with an empty mempool, "at the best
@@ -65,9 +67,6 @@ follower of wallet mode".
   its block messages (1 s each), Bitcoin Cash Node is compared only at
   the index's best block, and a start reads no mempool: the layer misses
   new transactions, which `Chain.listHeld` lists (`Steps.heldIds`).
-- A loop of wakes shows only in the node's `debug.log`: count the
-  `method=` lines (the trial's `rpcCalls`), and for REST, under
-  `-debug=http`, `request for /rest/`.
 - After a failure that may mend, such as a stopped node, the follower
   pauses 60 s (`retrySeconds`): a trial that stops and starts the node
   sees the next block up to a minute later (48 to 53 s on regtest).
@@ -78,12 +77,10 @@ follower of wallet mode".
 - A reorganisation made on regtest with `invalidateblock`, then mined
   blocks, shows the follower the node below the index first: the line
   `N blocks left the index's chain` names that lower best block.
-- The log of the node's download (`Course.nodeDownloads`) on regtest: a
-  peer behind a proxy of 20 kB/s, given by `addnode=` under `[regtest]`
-  in `DIR/node/bitcoin.conf` before the first start, shows that log.
-- A first sync held half way on regtest: a node of `--node` that has
-  every header and half the blocks before the start (a proxy that stops
-  passing bytes). A peer found after the first look ends it at once.
+- On regtest, a peer behind a proxy (`addnode=` under `[regtest]` in
+  `DIR/node/bitcoin.conf`, before the first start) shows the log of the
+  node's download at 20 kB/s, or holds a first sync half way when it stops
+  passing bytes. A peer found after the first look ends that at once.
 
 ## Traps
 
@@ -103,9 +100,11 @@ follower of wallet mode".
   a wait in `followLoop` (`behindSeconds`) holds it back; a loop of the
   follower that waits on a wake needs one too.
 - A fold or an undo that the wallet index refuses committed nothing:
-  `Chain.committing` retries it. Its exception ends the follower: the
-  files did not read back. A failed merge is no halt: `foldSteps` keeps
-  the wallet that `mergeSeenSteps` gives back, never the one before.
+  `Chain.committing` retries it; its exception ends the follower. A
+  refused step of a merge is no halt (`SeenMerges.refuse`). Commit a step
+  on `currentState`, never on the wallet it was written from.
+- A stop that a spec throws from the worker must be asynchronous
+  (`GateStop`): `committing` takes a synchronous one for a failed write.
 - A check of the node at a start goes in `Follow.checkNode`, which also
   runs after a restart of the node (`Chain.Restarted`, `checkedAgain`)
   in place: leaving `withNodeTiming` for it left `/health` with 0 peers.

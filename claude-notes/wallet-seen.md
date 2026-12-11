@@ -13,6 +13,10 @@ says why.
   `applyChange` deletes. Never delete before the commit.
 - After each fold, call `writeStep` until it gives `Nothing`, or a few
   times only: a merge of several steps goes on at the next call.
+- A step written in another thread: `Store.writeSeenStep`, then
+  `commitSeenStep` on the current store, which refuses a step planned at
+  another commit (`StoreSpec.withWrittenStep`). The worker of the follower
+  does so (`Follow.SeenMerges`); a fold between takes the step's file name.
 - A snapshot shares the tables of its writer and holds its files open:
   close it, or its deleted files stay on the drive.
 - The record update of a field that `Step`, `RunFile` and `Merging` share
@@ -37,6 +41,9 @@ says why.
   drop rule of `afterStep` (`partLow < end`), its keep of `state.merging`
   after a merge of one step, the block of `placeOf` (`below - 2`), a
   deletion of the dropped files inside `writeStep`.
+- A fixture that reaches merges of every kind: model `plan` and the folds
+  in a script, and search policies and ranges (how `mergingSettings` and
+  `mergingRanges` of `FollowerRun` were found: fanIn 3, part 3 blocks).
 - The `writeStep` spec of `WriterSpec` (a flush with merges of one step
   between its steps) counts on folds of 50 keys being one block at 56
   bits, and on the order of `plan`: a change to either moves its steps.

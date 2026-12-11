@@ -258,7 +258,8 @@ closeFollower readers = peekReaders readers >>= \follower -> closeWallet followe
 -- node and every connection: see the head of the module.
 run :: FollowSettings -> NodeAccess -> Readers Follower -> (String -> IO ()) -> Connection -> [Connection] -> IO Ended
 run settings access readers logLine asker connections = do
-  let context = Context {readers, point = settings.point, source = restSource asker settings.kinds, lookups = nodeLookups (nodeRpc access.node) connections, logLine}
+  mergeRefused <- newIORef False
+  let context = Context {readers, point = settings.point, source = restSource asker settings.kinds, lookups = nodeLookups (nodeRpc access.node) connections, logLine, gate = \_ -> pure (), mergeRefused}
       again = checkedAgain settings access asker
       firstRead =
         checkNode settings access context asker >>= \case

@@ -53,7 +53,9 @@
 --
 -- Each block read is a step of "Haskoin.Indexer.Wallet.Follow.Steps",
 -- given to the readers before the next; the folds that it makes due
--- follow it, and
+-- follow it, with the merges of the seen set, which a worker writes
+-- beside the steps while a range is read
+-- ("Haskoin.Indexer.Wallet.Follow.SeenMerges"); and
 -- after a fold, on a node that the indexer prunes, the prune behind it
 -- ("Haskoin.Indexer.Wallet.Node.Prune"), whose answer sets the bottom of
 -- the journal. While it reads, at most once a second, the ceiling of the
@@ -80,12 +82,13 @@
 -- index (a fold, the undo of a folded block) and is refused: the wallet
 -- index refuses it only before its commit, so the state that the
 -- follower holds still matches the files, and the step runs again from
--- it. A merge of the seen set that fails is no halt: the follower goes
--- on from the wallet of the last merge that committed
--- ("Haskoin.Indexer.Wallet.Follow.Steps"). An exception of such a step
--- lasts (@committing@): after a commit, it says that the files do not
--- read back, and no wallet in memory matches them. The next start opens
--- what was committed.
+-- it. A step of a merge of the seen set that is refused is no halt: the
+-- follower goes on from the wallet of the last commit
+-- ("Haskoin.Indexer.Wallet.Follow.SeenMerges"). An exception of such a
+-- step lasts ('committing'), in the worker too: after a commit, it says
+-- that the files do not read back, and no wallet in memory matches them;
+-- before, a write to the drive failed. The next start opens what was
+-- committed.
 module Haskoin.Indexer.Wallet.Follow.Chain
   ( -- * The chain of the node
     Env (..),
@@ -101,6 +104,7 @@ module Haskoin.Indexer.Wallet.Follow.Chain
     restSource,
 
     -- * Failures
+    committing,
     guarded,
   )
 where
@@ -123,6 +127,7 @@ import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.Rest.Client (Connection)
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcFailure (..), call, callMany, describeRpcFailure, mempoolIds, rpcAddress)
 import Haskoin.Indexer.Wallet.Follow.Course
+import Haskoin.Indexer.Wallet.Follow.SeenMerges (Worker, afterBlock, rangeEnds, withWorker)
 import Haskoin.Indexer.Wallet.Follow.Statement (Disagreement (..), Response (..), disagreementLine, forkIn, forkWindow, namedOf, namedWindow, respond)
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index (BlockSource, newestHash, newestHeight, setPrunedBelow, walletStore)
@@ -450,7 +455,13 @@ followChain env facts = do
     Right Nothing -> throwIO (Retry ("The index has no block at height " <> show fork <> "."))
     Left why -> throwIO (Retry why)
   named <- newIORef IntMap.empty
-  (at, end) <- readRange env.connections env.kinds start facts.blocks.height blockSorts (deliver env facts named)
+  -- A worker writes steps of merges of the seen set while the range is
+  -- read: nothing may open a store of this folder meanwhile, as an open
+  -- deletes the file of the step in flight, which no state names yet
+  (at, end) <- withWorker env.context $ \worker -> do
+    (at, end) <- readRange env.connections env.kinds start facts.blocks.height blockSorts (deliver env facts named worker)
+    committing (Right <$> rangeEnds env.context worker (end == AtBest))
+    pure (at, end)
   case end of
     AtBest -> pure Stepped
     -- REST's chain ends or turns below the best block of the RPC
@@ -525,24 +536,25 @@ undoTo env fork = do
     committing (disconnectStep env.context follower) >> undoTo env fork
 
 -- | A block read, with its ids and key sets that the reader thread
--- sorted: its step, the folds that it made due, the prune after
--- them, and a look at the ceiling at most once a second. The folds are
+-- sorted: its step, the folds that it made due and the merges of the
+-- seen set ("Haskoin.Indexer.Wallet.Follow.SeenMerges"), the prune after
+-- the folds, and a look at the ceiling at most once a second. The folds are
 -- larger while the index is far below the best block that the RPC named
 -- for the read, the top of the read: never the node's headers
 -- ("Haskoin.Indexer.Wallet.Index", "Larger folds far behind the node").
 -- A block that the RPC does not name at its height is not connected
 -- ('OtherBlock'). A block 0 that is not the first block of the network is
 -- refused, whatever the node said of its chain before. Throws a halt.
-deliver :: Env -> ChainFacts -> IORef (IntMap BlockHash) -> BlockHeight -> CheckedBlock -> BlockSorts -> IO ()
-deliver env facts named height block sorts = do
+deliver :: Env -> ChainFacts -> IORef (IntMap BlockHash) -> Worker -> BlockHeight -> CheckedBlock -> BlockSorts -> IO ()
+deliver env facts named worker height block sorts = do
   stated <- namedHash env facts named (indexHeight height)
   when (block.hash /= stated) $ throwIO (OffChain (OtherBlock (indexHeight height) block.hash stated))
   when (height == 0) $ mapM_ (throwIO . Lasting) (firstBlockRefusal env.indexNetwork block.hash)
   follower <- currentState env.context
-  connected <- connectStepWith env.context follower block sorts >>= either (throwIO . Retry) pure
+  () <$ (connectStepWith env.context follower block sorts >>= either (throwIO . Retry) pure)
   when (env.nodeKind == PrunesByHand) $
     modifyIORef' env.link (\nodeLink -> nodeLink {sizes = IntMap.insert (indexHeight height) (fromIntegral (BS.length block.bytes + BS.length block.spentBytes)) nodeLink.sizes})
-  (_, ran) <- committing (foldSteps env.context (indexHeight facts.blocks.height) connected)
+  ran <- committing (afterBlock env.context worker (indexHeight facts.blocks.height) (height == facts.blocks.height))
   when ran (pruneAfterFold env)
   now <- getMonotonicTime
   nodeLink <- readIORef env.link

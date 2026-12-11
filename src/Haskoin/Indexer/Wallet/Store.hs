@@ -159,7 +159,14 @@ module Haskoin.Indexer.Wallet.Store
     FoldBlock (..),
     foldBlocks,
     undoLastBlock,
+
+    -- * Merges of the seen set
     mergeSeen,
+    WrittenStep,
+    writeSeenStep,
+    commitSeenStep,
+    seenMergeDue,
+    seenPile,
   )
 where
 
@@ -175,7 +182,7 @@ import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.List (sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, listToMaybe)
 import Data.Serialize (decode, encode, putWord32be, runPut)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -191,6 +198,7 @@ import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Start 
 import Haskoin.Indexer.Files.Address.Record qualified as Address
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), decodeEntry, encodeEntry)
 import Haskoin.Indexer.Files.Blocks qualified as Blocks
+import Haskoin.Indexer.Files.Manifest (fileNameText)
 import Haskoin.Indexer.Files.Sorted (Edit (..), FirstKeys, Seam (..), Span (..), blockOf, editPart, fileStart, fixedKeys, loadKeys, mergeFixed, partKeys, recordsBelow)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
@@ -201,8 +209,8 @@ import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), numberBytes)
 import Haskoin.Indexer.Wallet.Record qualified as Record
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot)
-import Haskoin.Indexer.Wallet.Seen.State (SeenState, defaultPolicy)
-import Haskoin.Indexer.Wallet.Seen.Writer (Change (..), SeenPoint, Writer, applyChange, openWriter, piecesOf, writeFold, writeStep)
+import Haskoin.Indexer.Wallet.Seen.State (Policy, Run (..), RunFile (..), SeenState (..), fileBytes, pileOf)
+import Haskoin.Indexer.Wallet.Seen.Writer (Change (..), SeenPoint (..), Writer, applyChange, openWriter, piecesOf, stepDue, writeFold, writeStep, writerState)
 import Haskoin.Indexer.Wallet.Store.Manifest
 import Haskoin.Indexer.Wallet.Tip (Funding (..), Spending (..))
 import Haskoin.Transaction.Common (TxHash)
@@ -308,7 +316,8 @@ txidSize = 41
 spendingSize = 16
 
 -- | Opens the store of a folder, or makes an empty one there with a
--- seen set of a width. First puts the folder in the state that its
+-- seen set of a width, whose merges follow a policy. First puts the
+-- folder in the state that its
 -- manifest names: cuts @blocks.dat@ and the file of records to their
 -- counts, and deletes every file of a store or of a seen set that the
 -- manifest does not name, what a fold or an undo that stopped left.
@@ -317,14 +326,14 @@ spendingSize = 16
 -- that is missing. A file of the store that is missing throws.
 -- Refused or thrown, it leaves no file open: each opening closes those
 -- before it.
-openStore :: Width -> FilePath -> IO (Either String Store)
-openStore width folder = do
+openStore :: Policy -> Width -> FilePath -> IO (Either String Store)
+openStore policy width folder = do
   there <- doesFileExist (storeManifestPath folder)
   manifest <-
     if there
       then decodeStoreManifest <$> BS.readFile (storeManifestPath folder)
       else Right <$> createStore folder (emptyManifest width).seen
-  either (pure . Left) (openManifest folder) manifest
+  either (pure . Left) (openManifest policy folder) manifest
 
 -- | Makes an empty store in a folder, that has folded no block, with the
 -- files of a seen set in the folder: an empty set, or the set of the
@@ -342,9 +351,10 @@ createStore folder seen = do
 frozenName :: FilePath
 frozenName = "frozen.dat"
 
--- | Opens the store that a manifest names.
-openManifest :: FilePath -> StoreManifest -> IO (Either String Store)
-openManifest folder m = do
+-- | Opens the store that a manifest names, with the policy of the merges
+-- of its seen set.
+openManifest :: Policy -> FilePath -> StoreManifest -> IO (Either String Store)
+openManifest policy folder m = do
   cutTo (folder </> "blocks.dat") (m.blocks * Blocks.entrySize)
   cutTo (folder </> "records.dat") m.recordsEnd
   cutTo (folder </> "records-keys.dat") m.keysEnd
@@ -352,7 +362,7 @@ openManifest folder m = do
   let named = Set.fromList (storeFiles m)
       ours name = name `elem` ["blocks.dat", "records.dat", "records-keys.dat"] || any (\kind -> (kind <> "-") `isPrefix` name) ["txids", "spenders", "addresses", "journal"] || ".new" `isSuffix` name
   forM_ [name | name <- names, ours name, Set.notMember name named] (removeIfThere . (folder </>))
-  seenOpened <- openWriter defaultPolicy folder m.seen
+  seenOpened <- openWriter policy folder m.seen
   case seenOpened of
     Left why -> pure (Left why)
     Right seen -> do
@@ -975,16 +985,85 @@ undoLastBlock store hook = case (reverse store.journal, store.lastEntry) of
 -- | Runs the next step of a merge of the seen set of a store that is
 -- due, and commits it: 'Nothing' when none is due. The store after it is
 -- a new generation, whose snapshot holds the merged runs: the runs that
--- the merge deletes stay open for the readers of the store before.
+-- the merge deletes stay open for the readers of the store before. The
+-- step written ('writeSeenStep') and its commit ('commitSeenStep') in
+-- one call, in the thread of the caller.
 mergeSeen :: Store -> (StorePoint -> IO ()) -> IO (Either String (Maybe Store))
 mergeSeen store hook =
-  writeStep store.seen (hook . SeenAt) >>= \case
+  writeSeenStep store >>= \case
     Left why -> pure (Left why)
     Right Nothing -> pure (Right Nothing)
-    Right (Just change) -> do
-      let m' = (store.manifest {commit = store.manifest.commit + 1, seen = change.state} :: StoreManifest)
-      writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
-      hook Committed
-      seen <- applyChange store.seen change (hook . SeenAt)
-      -- A new generation, whose snapshot holds the merged runs
-      Right . Just <$> reopened store m' seen store.firstTxs store.lastEntry store.generation.undos
+    Right (Just written) -> Right . Just <$> commitSeenStep store written hook
+
+-- | A step of a merge of the seen set, written and not committed: its
+-- change, and the folder and the number of the commit of the store that
+-- it was planned on, which 'commitSeenStep' checks.
+data WrittenStep = WrittenStep
+  { folder :: !FilePath,
+    commit :: !Int,
+    change :: !Change
+  }
+
+-- | Writes the next step of a merge of the seen set of a store that is
+-- due, and does not commit it: 'Nothing' when none is due. Refused (its
+-- inputs do not read as the state says) or thrown (a full drive, a read
+-- that fails), it leaves no file. Safe in any thread: it reads only files
+-- that the store's state names, and writes one file under a name that no
+-- state names, as long as no change of the seen set is committed until
+-- it returns. So it tells no point: the commit tells the point of its
+-- file.
+writeSeenStep :: Store -> IO (Either String (Maybe WrittenStep))
+writeSeenStep store = fmap (fmap (WrittenStep store.folder store.manifest.commit)) <$> writeStep store.seen (\_ -> pure ())
+
+-- | Commits a written step on the current store, which must be the store
+-- that it was planned on, or one that holds the same commit: the file of
+-- the step and its point, the manifest of the generation by one rename,
+-- the deletion of the files that the new state dropped, then the new
+-- store. The manifest is that of the current store with the state of the
+-- step, never that of a store from before.
+--
+-- Before it commits, it checks that no commit came since the plan (the
+-- same folder and the same number of commit), and that each file of the
+-- step is on the drive with its size. A check that fails is a defect of
+-- the caller: it throws, commits nothing, and deletes nothing. The file
+-- of the step may then hold the run of a later fold under the same name,
+-- which a deletion would lose; a file that no state names goes at the
+-- next start ("Haskoin.Indexer.Wallet.Seen.Writer").
+commitSeenStep :: Store -> WrittenStep -> (StorePoint -> IO ()) -> IO Store
+commitSeenStep store written hook = do
+  stepRefusal store written >>= mapM_ (\why -> ioError (userError ("a step of a merge of the seen set cannot be committed: " <> why)))
+  mapM_ (hook . SeenAt . FileWritten . fst) written.change.added
+  let m' = (store.manifest {commit = store.manifest.commit + 1, seen = written.change.state} :: StoreManifest)
+  writeDurably (storeManifestPath store.folder) (encodeStoreManifest m')
+  hook Committed
+  seen <- applyChange store.seen written.change (hook . SeenAt)
+  -- A new generation, whose snapshot holds the merged runs
+  reopened store m' seen store.firstTxs store.lastEntry store.generation.undos
+
+-- | Why a written step cannot be committed on a store, if it cannot: the
+-- checks of 'commitSeenStep'.
+stepRefusal :: Store -> WrittenStep -> IO (Maybe String)
+stepRefusal store written
+  | written.folder /= store.folder = pure (Just ("it was written in " <> written.folder <> ", and the store is in " <> store.folder))
+  | written.commit /= store.manifest.commit = pure (Just ("it was planned at commit " <> show written.commit <> ", and the store is at commit " <> show store.manifest.commit))
+  | otherwise = listToMaybe . catMaybes <$> mapM wrongSize files
+  where
+    state = written.change.state
+    files = [file | run <- state.runs, file <- run.files, file.name `elem` map fst written.change.added]
+    wrongSize file = do
+      let path = store.folder </> fileNameText file.name
+      there <- doesFileExist path
+      size <- if there then Just . fromIntegral . fileSize <$> getFileStatus path else pure Nothing
+      pure $
+        if size == Just (fileBytes state.width file)
+          then Nothing
+          else Just (path <> " is not on the drive with its " <> show (fileBytes state.width file) <> " bytes")
+
+-- | Whether a step of a merge of the seen set of a store is due.
+seenMergeDue :: Store -> Bool
+seenMergeDue store = stepDue store.seen
+
+-- | The pile of the seen set of a store
+-- ('Haskoin.Indexer.Wallet.Seen.State.pileOf').
+seenPile :: Store -> Int
+seenPile store = pileOf (writerState store.seen)

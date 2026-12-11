@@ -133,6 +133,7 @@ module Haskoin.Indexer.Wallet.Seen.State
     Step (..),
     plan,
     afterStep,
+    pileOf,
   )
 where
 
@@ -472,8 +473,7 @@ plan :: Policy -> SeenState -> Maybe Step
 plan policy state = small <|> continued <|> started
   where
     width = state.width
-    busy = maybe [] (\merging -> merging.output : merging.inputs) state.merging
-    available run = run.number `notElem` busy
+    available run = run.number `notElem` busyRuns state
     bytesOf' = sum . map (runBytes width)
     tiers = sort (nub [t | Run {tier = Fresh t} <- state.runs])
     freshOf t = [run | run <- state.runs, run.tier == Fresh t, available run]
@@ -519,6 +519,25 @@ plan policy state = small <|> continued <|> started
           starts = True,
           ends = bits == 0
         }
+
+-- | The runs that the merge of several steps that runs reads or writes:
+-- none when no such merge runs.
+busyRuns :: SeenState -> [Int]
+busyRuns state = maybe [] (\merging -> merging.output : merging.inputs) state.merging
+
+-- | The pile: the count of runs that the merge of several steps that
+-- runs neither reads nor writes, every run when none runs. A check of a
+-- key that the set does not hold reads one block of each run, so the
+-- pile is what a check costs beside a long merge. Folds make it grow,
+-- and the end of a merge of several steps by one, its output; a merge
+-- of one step, or the start of a merge of several steps, makes it
+-- smaller. The follower of wallet mode bounds it, when the merges fall
+-- behind the folds ("Haskoin.Indexer.Wallet.Follow.SeenMerges"). Not the count of every
+-- run: at the first step of a flush every fresh run is an input, and
+-- stays one to the last step, so that count would pass any bound for
+-- the whole flush.
+pileOf :: SeenState -> Int
+pileOf state = length [run | run <- state.runs, run.number `notElem` busyRuns state]
 
 -- | The state after a step that wrote this file, or none when its part
 -- holds no fingerprint, and the names of the files that it drops: every

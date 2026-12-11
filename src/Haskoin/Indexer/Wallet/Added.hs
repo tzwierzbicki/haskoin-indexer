@@ -60,7 +60,7 @@ import Haskoin.Indexer.Wallet.Window (WindowSettings (..), deriveKeys)
 -- read.
 addedPast :: WalletSettings -> Width -> FilePath -> [[ChainSetting]] -> IO (Either String [Bool])
 addedPast settings width folder accounts =
-  bracket (openStore width folder) (either (const (pure ())) closeStore) $ \case
+  bracket (openStore settings.seenPolicy width folder) (either (const (pure ())) closeStore) $ \case
     Left why -> pure (Left why)
     Right store -> runExceptT . forM accounts $ \chains -> do
       keys <- lift (BS.concat <$> mapM (\chain -> deriveKeys settings.cores chain.source 0 settings.window.lookahead) chains)

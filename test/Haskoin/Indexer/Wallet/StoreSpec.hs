@@ -2,12 +2,13 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The files of a generation of wallet mode: what each holds, and that
--- each reads back as it was written.
+-- | The files of a generation of wallet mode: what each holds, that
+-- each reads back as it was written, and the check of a step of a merge
+-- of the seen set written apart before its commit.
 module Haskoin.Indexer.Wallet.StoreSpec (spec) where
 
 import Control.Concurrent.Async (forConcurrently)
-import Control.Exception (bracket)
+import Control.Exception (IOException, bracket, try)
 import Control.Monad (foldM, forM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
@@ -18,7 +19,7 @@ import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Data.Word (Word32)
-import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeInput (..), NodeTx (..), bitcoinRegtest, withFolderOf)
+import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeInput (..), NodeTx (..), bitcoinRegtest, cutFile, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
 import Haskoin.Indexer.RestNode (RestChain (..), loadRestChain)
 import Haskoin.Indexer.Wallet.Index
@@ -28,16 +29,20 @@ import Haskoin.Indexer.Wallet.MadeChain (keyOfName)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), decodeRecord, encodeRecord)
 import Haskoin.Indexer.Wallet.Rest.Block (checkBlock)
 import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
-import Haskoin.Indexer.Wallet.Store (allRecords, entryAt, storeFolder, storeHeight)
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying)
+import Haskoin.Indexer.Wallet.MadeChain (Made (..))
+import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
+import Haskoin.Indexer.Wallet.Store (WrittenStep, allRecords, entryAt, storeFolder, storeHeight, writeSeenStep)
 import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
 import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), nodeAddresses, scriptAs)
-import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..), decodeStoreManifest, emptyManifest, encodeStoreManifest)
+import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..), decodeStoreManifest, emptyManifest, encodeStoreManifest, storeManifestPath)
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Block.Common (headerHash)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Transaction.Common (TxHash, hexToTxHash)
+import Data.List (sort)
 import Data.Maybe (fromJust)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -128,8 +133,61 @@ spec = do
     it "are refused when the file ends inside an id" $ withFolderOf [] $ \folder -> do
       BS.writeFile (folder </> "carried-ids") (BS.replicate (8 + 31) 0)
       readCarried folder `shouldReturn` Left "carried-ids of the wallet is not whole"
+
+  -- The step is written after blocks 0 to 14 ('withWrittenStep'). Blocks
+  -- 15 to 17 then make a fold at block 17, commit 5, whose run takes the
+  -- next name of a file of the seen set: seen-0-4, the name of the step's
+  -- file
+  describe "a step of a merge of the seen set, written apart and committed after" $ do
+    it "is refused after a fold that committed since it was written, and the manifest stays the fold's" $ withWrittenStep $ \folder wallet written -> do
+      folded <- foldM (stepUnmerged quietHooks noSource) wallet (map (.checked) (drop 15 madeBlocks))
+      refused <- try (commitWrittenStep quietHooks folded written)
+      manifest <- decodeStoreManifest <$> BS.readFile (storeManifestPath folder)
+      closeWallet folded
+      (either (\e -> show (e :: IOException)) (const "committed") refused, (.commit) <$> manifest)
+        `shouldBe` ("user error (a step of a merge of the seen set cannot be committed: it was planned at commit 4, and the store is at commit 5)", Right 5)
+    it "leaves the run of that fold, in the file of the step's name: a start sees the keys of the 15 folded blocks" $ withWrittenStep $ \folder wallet written -> do
+      folded <- foldM (stepUnmerged quietHooks noSource) wallet (map (.checked) (drop 15 madeBlocks))
+      _ <- try @IOException (commitWrittenStep quietHooks folded written)
+      closeWallet folded
+      reopened <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+      -- Blocks 0 to 14 are folded, each paying x0 to x14
+      let keys = [keyOfName kinds ("x" <> show h) | h <- [0 .. 14 :: Int]]
+      seen <- seenAmong (walletSeen reopened) keys
+      closeWallet reopened
+      fmap sort seen `shouldBe` Right (sort keys)
+    it "is refused when its file is not on the drive with its bytes, and the manifest stays at the commit before" $ withWrittenStep $ \folder wallet written -> do
+      cutFile (folder </> "seen-0-4") 0
+      refused <- try (commitWrittenStep quietHooks wallet written)
+      manifest <- decodeStoreManifest <$> BS.readFile (storeManifestPath folder)
+      closeWallet wallet
+      -- The 12 keys of the four runs fit one block: 4,096 bytes, and its
+      -- first fingerprint of 8 bytes, 4,104
+      (either (\e -> show (e :: IOException)) (const "committed") refused, (.commit) <$> manifest)
+        `shouldBe` ("user error (a step of a merge of the seen set cannot be committed: " <> (folder </> "seen-0-4") <> " is not on the drive with its 4104 bytes)", Right 4)
   where
     kinds = addressKinds btcRegTest
+
+-- | Blocks 0 to 17, which pay x0 to x17.
+madeBlocks :: [Made]
+madeBlocks = chainPaying ["x" <> show h | h <- [0 .. 17 :: Int]]
+
+-- | A block that no test reads again.
+noSource :: BlockSource
+noSource _ = pure (Left "no read again")
+
+-- | A wallet of the small settings in a new folder that read blocks 0 to
+-- 14 with no merge: folds at blocks 5, 8, 11 and 14, commits 1 to 4, made
+-- four runs of tier 0 of the seen set, whose merge of one step the
+-- default policy makes due. Then that step written apart, in seen-0-4,
+-- and not committed.
+withWrittenStep :: (FilePath -> Wallet -> WrittenStep -> IO ()) -> IO ()
+withWrittenStep action = withFolderOf [] $ \folder -> do
+  let kinds = addressKinds btcRegTest
+  opened <- openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks
+  wallet <- foldM (stepUnmerged quietHooks noSource) opened (map (.checked) (take 15 madeBlocks))
+  written <- writeSeenStep (walletStore wallet) >>= orFail >>= maybe (fail "no step of a merge is due after four folds") pure
+  action folder wallet written
 
 -- | Two ids of transactions: the coinbase of block 0 of Bitcoin, and of
 -- block 1.

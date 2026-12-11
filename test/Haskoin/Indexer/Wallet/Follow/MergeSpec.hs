@@ -20,7 +20,7 @@ import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Follow (closeFollower)
-import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, follows, followerIn, madeSource, noLookups)
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, followerWith, follows, madeSource, noLookups)
 import Haskoin.Indexer.Wallet.Follow.Steps (Context (..), Follower (..), currentState)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain (Made (..), keyOfName)
@@ -91,8 +91,7 @@ failedMerge folder = do
       logLine line = do
         modifyIORef' logs (line :)
         when (mergeLine `isPrefixOf` line) (writeIORef failed True >> giveBack cut)
-  opened <- followerIn folder noLookups point (madeSource made)
-  let followed = Context {readers = opened.readers, point = opened.point, source = opened.source, lookups = opened.lookups, logLine}
+  followed <- followerWith (smallSettings kinds) (\_ -> pure ()) logLine folder noLookups point (madeSource made)
   forM_ made (\one -> follows followed one.checked)
   final <- currentState followed
   let folded = storeHeight (walletStore final.wallet)

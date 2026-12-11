@@ -17,16 +17,20 @@
 -- it. It forgets one only when the left ids name it, so a transaction
 -- that leaves the answers must be among the left ids before.
 --
--- Each scenario says what it plays in its name.
+-- Each scenario says what it plays in its name. One reads blocks in
+-- ranges, with merges of the seen set beside the steps, under each
+-- schedule of "Haskoin.Indexer.Wallet.Follow.FollowerRun".
 module Haskoin.Indexer.Wallet.Follow.StopsSpec (spec) where
 
 import Control.Exception (Exception, throwIO, try)
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Vector.Storable qualified as VS
+import Haskoin.Indexer.Files.Manifest (fileNameText)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
 import Haskoin.Indexer.Layers.Mempool (AddressPool (..), addressPool)
 import Haskoin.Indexer.RegtestData (withFolderOf)
@@ -36,16 +40,21 @@ import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain hiding (Coin)
-import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
+import Haskoin.Indexer.Wallet.Rest.Block (BlockOutput (..), CheckedBlock (..))
+import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
+import Haskoin.Indexer.Wallet.Seen.State (isFileName, stateNames)
+import Haskoin.Indexer.Wallet.Seen.Writer (writerState)
+import Haskoin.Indexer.Wallet.Store (storeFolder, storeHeight, storeSeen)
 import Haskoin.Indexer.Wallet.View (addressTxRefs)
-import Haskoin.Indexer.Wallet.WalletRun (storeContents)
+import Haskoin.Indexer.Wallet.WalletRun (smallSettings, storeContents)
+import System.Directory (listDirectory)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Data (TxRef (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, txHash)
 import Test.Hspec
 
 spec :: Spec
-spec = forM_ [spendLeaves, spendLeavesFar, keyEntersLate] $ \scenario -> describe scenario.name $ do
+spec = forM_ [spendLeaves, spendLeavesFar, keyEntersLate, mergesRead Early, mergesRead Late] $ \scenario -> describe scenario.name $ do
   describe "a follower that never stops" $
     it "keeps every transaction that an answer showed in the answers, or among the left ids" $ do
       lost <- withFolderOf [] $ \folder -> do
@@ -59,11 +68,16 @@ spec = forM_ [spendLeaves, spendLeavesFar, keyEntersLate] $ \scenario -> describ
         closeFollower played.run.readers
         readIORef lostRef
       Set.toList lost `shouldBe` []
-  forM_ [WholeList, Comparison] $ \start -> beforeAll (replays scenario start) $ describe ("a follower stopped at any write of its index, then started again " <> startName start) $ do
+  forM_ scenario.starts $ \start -> beforeAll (replays scenario start) $ describe ("a follower stopped at any write of its index, then started again " <> startName start) $ do
     it ("is stopped at each of the writes of the scenario, which are more than " <> show scenario.writes) $ \(_, stops) ->
       length [() | stop <- stops, AtWrite _ <- [stop.moment], stop.lag == 0] `shouldSatisfy` (> scenario.writes)
-    it "ends with the store of a follower that never stopped" $ \(clean, stops) ->
-      [(stop.moment, stop.lag) | stop <- stops, stop.store /= clean] `shouldBe` []
+    when scenario.sameStore $
+      it "ends with the store of a follower that never stopped" $ \(clean, stops) ->
+        [(stop.moment, stop.lag) | stop <- stops, stop.store /= clean.store] `shouldBe` []
+    it "ends with the answers of a follower that never stopped" $ \(clean, stops) ->
+      [(stop.moment, stop.lag) | stop <- stops, stop.answers /= clean.answers] `shouldBe` []
+    it "ends with the key of every folded block in the seen set, and no file of the seen set that its state does not name" $ \(_, stops) ->
+      [(stop.moment, stop.lag, stop.unseen, stop.unnamed) | stop <- stops, stop.unseen /= Right 0 || not (null stop.unnamed)] `shouldBe` []
     it "shows again, or names as left, every transaction that an answer showed before the stop" $ \(_, stops) ->
       [(stop.moment, stop.lag, Set.toList (Set.difference stop.shown stop.known)) | stop <- stops, not (Set.isSubsetOf stop.shown stop.known)] `shouldBe` []
 
@@ -95,8 +109,41 @@ data Scenario = Scenario
     -- | how the follower reads a block, at a step and at a start: as the
     -- node's best block ('follows'), or in a read up to a best block
     -- above it ('followsTo')
-    follow :: Context -> CheckedBlock -> IO ()
+    follow :: Context -> CheckedBlock -> IO (),
+    -- | how a start reads the node's blocks above the index, given the
+    -- height of the node's best block
+    catchUp :: Context -> Int -> [CheckedBlock] -> IO (),
+    settings :: WalletSettings,
+    -- | a gate of the merges of the seen set beside the steps, for each
+    -- follower
+    gateOf :: IO (Gate -> IO ()),
+    -- | Whether a stop leaves the store of a follower that never
+    -- stopped. Not when the merges of the seen set run beside the steps:
+    -- where a stop falls moves the end of a range of the start, and so
+    -- when the merges run. The files of the seen set then differ, but
+    -- not the keys that it holds, nor the answers.
+    sameStore :: Bool,
+    -- | how a start takes the node's mempool
+    starts :: [Start]
   }
+
+-- | The fields of a scenario whose follower reads each block alone, with
+-- the small settings, and whose merges run in line.
+alone :: String -> [Step] -> [Made] -> [Tx] -> Int -> (Context -> CheckedBlock -> IO ()) -> Scenario
+alone name steps blocks txs writes follow =
+  Scenario
+    { name,
+      steps,
+      blocks,
+      txs,
+      writes,
+      follow,
+      catchUp = \run _ -> mapM_ (follow run),
+      settings = smallSettings kinds,
+      gateOf = pure (\_ -> pure ()),
+      sameStore = True,
+      starts = [WholeList, Comparison]
+    }
 
 -- | What the node does at a step, and its chain and mempool after it.
 data Step = Step
@@ -129,21 +176,35 @@ data Stopped = Stopped
     -- | the ids that the answers showed before the stop
     shown :: !(Set TxHash),
     -- | the ids that the answers show after the start, and the left ids
-    known :: !(Set TxHash)
+    known :: !(Set TxHash),
+    -- | the ids that the answers show at the end of the scenario
+    answers :: !(Set TxHash),
+    -- | the count of the keys of the outputs of the folded blocks that
+    -- the seen set lacks at the end of the scenario
+    unseen :: !(Either String Int),
+    -- | the files of the seen set that its state does not name then
+    unnamed :: ![String]
+  }
+
+-- | The end of a run that never stops.
+data Clean = Clean
+  { store :: ![(String, ByteString)],
+    answers :: !(Set TxHash)
   }
 
 -- | The store of a run that never stops, and runs stopped at each point
 -- of a write of that run and after each step, with the node still and a
 -- step on.
-replays :: Scenario -> Start -> IO ([(String, ByteString)], [Stopped])
+replays :: Scenario -> Start -> IO (Clean, [Stopped])
 replays scenario start = do
   (clean, total) <- withFolderOf [] $ \folder -> do
     count <- newIORef (0 :: Int)
     played <- playedIn scenario folder (\_ -> modifyIORef' count (+ 1))
     forM_ scenario.steps (play played)
-    final <- currentState played.run >>= storeContents . (\follower -> follower.wallet)
+    final <- currentState played.run
+    clean <- Clean <$> storeContents final.wallet <*> answered final
     closeFollower played.run.readers
-    (final,) <$> readIORef count
+    (clean,) <$> readIORef count
   let moments = map AtWrite [1 .. total] <> map AfterStep [1 .. length scenario.steps]
   (clean,) <$> sequence [stoppedAt scenario start moment lag | moment <- moments, lag <- [0, 1]]
 
@@ -179,10 +240,30 @@ stoppedAt scenario start moment lag = withFolderOf [] $ \folder -> do
   rejoin scenario again.run start node
   known <- withReader again.run.readers (\follower -> Set.union (walletLeft follower.wallet) <$> answered follower)
   forM_ (drop (at + 1) scenario.steps) (play again)
-  store <- currentState again.run >>= storeContents . (\follower -> follower.wallet)
+  final <- currentState again.run
+  store <- storeContents final.wallet
+  answers <- answered final
+  unseen <- unseenKeys final (last scenario.steps).chain
+  unnamed <- unnamedFiles final
   closeFollower again.run.readers
   shownBefore <- readIORef shown
-  pure Stopped {moment, lag, store, shown = shownBefore, known}
+  pure Stopped {moment, lag, store, shown = shownBefore, known, answers, unseen, unnamed}
+
+-- | The count of the keys of the outputs of the folded blocks of a chain
+-- that the seen set of a follower lacks.
+unseenKeys :: Follower -> [Made] -> IO (Either String Int)
+unseenKeys follower chain = do
+  let folded = [key | one <- take (storeHeight (walletStore follower.wallet) + 1) chain, output <- VS.toList one.checked.outputs, Just key <- [output.key]]
+      unique = Set.toList (Set.fromList folded)
+  fmap (\found -> length unique - length found) <$> seenAmong (walletSeen follower.wallet) unique
+
+-- | The files of the seen set in the folder of a follower that the state
+-- of its seen set does not name.
+unnamedFiles :: Follower -> IO [String]
+unnamedFiles follower = do
+  let store = walletStore follower.wallet
+      named = Set.fromList (map fileNameText (stateNames (writerState (storeSeen store))))
+  filter (\name -> isFileName name && Set.notMember name named) <$> listDirectory (storeFolder store)
 
 -- | A follower and the mempool of the node that the test plays.
 data Played = Played
@@ -197,13 +278,14 @@ data Played = Played
 playedIn :: Scenario -> FilePath -> (Point -> IO ()) -> IO Played
 playedIn scenario folder point = do
   nodePool <- newIORef []
+  gate <- scenario.gateOf
   let coins = coinsOf scenario.txs
       lookups =
         Lookups
           { coins = \outpoints -> pure (Right (Map.restrictKeys coins (Set.fromList outpoints))),
             stillHeld = \txids -> (\pool -> Right (Map.restrictKeys (entriesOf pool) (Set.fromList txids))) <$> readIORef nodePool
           }
-  run <- followerIn folder lookups point (madeSource scenario.blocks)
+  run <- followerWith scenario.settings gate (\_ -> pure ()) folder lookups point (madeSource scenario.blocks)
   pure Played {run, nodePool}
 
 -- | A step played: the node's mempool set, then the follower's step.
@@ -241,7 +323,7 @@ rejoin scenario run start node = do
   if top >= 0 && (top >= length node.chain || newestHash wallet /= Just (node.chain !! top).hash)
     then undoes run >> rejoin scenario run start node
     else do
-      forM_ (drop (newestHeight wallet + 1) node.chain) (scenario.follow run . (.checked))
+      scenario.catchUp run (length node.chain - 1) (map (.checked) (drop (newestHeight wallet + 1) node.chain))
       now <- currentState run
       () <$ case start of
         WholeList -> replaceStep run now (entriesOf node.mempool)
@@ -295,10 +377,9 @@ spendLeavesFar = spendLeavesBy "a spend that leaves the mempool, comes back in a
 -- writes, as a follower reads its blocks.
 spendLeavesBy :: String -> Int -> (Context -> CheckedBlock -> IO ()) -> Scenario
 spendLeavesBy name writes follow =
-  Scenario
-    { name,
-      steps =
-        [blockStep follow (take (h + 1) chainA) [] | h <- [0 .. 6]]
+  alone
+    name
+    ( [blockStep follow (take (h + 1) chainA) [] | h <- [0 .. 6]]
           <> [ cameStep (take 7 chainA) [payW1] [payW1],
                blockStep follow (take 8 chainA) [],
                cameStep (take 8 chainA) [spendW1] [spendW1],
@@ -306,12 +387,12 @@ spendLeavesBy name writes follow =
              ]
           <> [blockStep follow (take (h + 1) chainA) [] | h <- [8 .. 12]]
           <> [undoStep (take h chainA) [] | h <- [12, 11 .. 8]]
-          <> [blockStep follow (take 8 chainA <> take n rival) [] | n <- [1 .. 6]],
-      blocks = chainA <> rival,
-      txs = concat (txsA <> txsRival),
-      writes,
-      follow
-    }
+          <> [blockStep follow (take 8 chainA <> take n rival) [] | n <- [1 .. 6]]
+    )
+    (chainA <> rival)
+    (concat (txsA <> txsRival))
+    writes
+    follow
   where
     chainA = madeChain kinds mempty genesisPrev 0 0 txsA
     txsA =
@@ -335,21 +416,20 @@ spendLeavesBy name writes follow =
 -- to w2.
 keyEntersLate :: Scenario
 keyEntersLate =
-  Scenario
-    { name = "a key that a mempool transaction makes enter the window, paid by a block of the tip layer that then leaves the chain",
-      steps =
-        [ blockStep follows (take 1 chainB) [],
-          blockStep follows chainB [],
-          cameStep chainB [payW2] [payW2],
-          undoStep (take 1 chainB) [payW2],
-          blockStep follows (take 1 chainB <> take 1 rival) [payW2]
-        ]
-          <> [blockStep follows (take 1 chainB <> take n rival) [] | n <- [2, 3]],
-      blocks = chainB <> rival,
-      txs = concat (txsB <> txsRival),
-      writes = 3,
-      follow = follows
-    }
+  alone
+    "a key that a mempool transaction makes enter the window, paid by a block of the tip layer that then leaves the chain"
+    ( [ blockStep follows (take 1 chainB) [],
+        blockStep follows chainB [],
+        cameStep chainB [payW2] [payW2],
+        undoStep (take 1 chainB) [payW2],
+        blockStep follows (take 1 chainB <> take 1 rival) [payW2]
+      ]
+        <> [blockStep follows (take 1 chainB <> take n rival) [] | n <- [2, 3]]
+    )
+    (chainB <> rival)
+    (concat (txsB <> txsRival))
+    3
+    follows
   where
     chainB = madeChain kinds mempty genesisPrev 0 0 txsB
     txsB = [[coinbaseOf 0 0 "x0" 5000000000], [coinbaseOf 1 0 "w4" 5000000000]]
@@ -357,3 +437,31 @@ keyEntersLate =
     txsRival = [[coinbaseOf 1 9 "x1" 5000000000], [coinbaseOf 2 9 "x2" 5000000000, payW2], [coinbaseOf 3 9 "x3" 5000000000]]
     -- the stranger's coin of block 0 to w2, less a fee of 10,000
     payW2 = spending [OutPoint {hash = txHash (coinbaseOf 0 0 "x0" 5000000000), index = 0}] [("w2", 4999990000)]
+
+-- * Ranges with merges of the seen set
+
+-- | The blocks of 'mergingChain' read in the ranges of 'mergingRanges',
+-- each a step, as the node's best block moves, with 'mergingSettings':
+-- merges of one step, flushes of the base and a merge of a tier in
+-- several steps run beside the steps, under a schedule. A start reads the
+-- node's blocks above the index in one range. The node's mempool stays
+-- empty: a start takes it one way only.
+mergesRead :: Schedule -> Scenario
+mergesRead schedule =
+  Scenario
+    { name = "blocks read in ranges, with merges of the seen set beside the steps " <> scheduleName,
+      steps = [Step {act = \run -> readsUpTo run mergingChain best, chain = take (best + 1) mergingChain, mempool = []} | best <- mergingRanges],
+      blocks = mergingChain,
+      txs = [],
+      writes = 120,
+      follow = follows,
+      catchUp = \run best blocks -> unless (null blocks) (readsTo run best blocks),
+      settings = mergingSettings,
+      gateOf = scheduled schedule,
+      sameStore = False,
+      starts = [WholeList]
+    }
+  where
+    scheduleName = case schedule of
+      Early -> "taken as soon as they are given"
+      Late -> "written only when the follower waits for them"

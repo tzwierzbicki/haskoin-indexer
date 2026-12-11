@@ -3,8 +3,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The state of the seen set: its manifest written out as text, the
--- manifests that are refused, when runs merge, and what a step of a
--- merge keeps and drops.
+-- manifests that are refused, when runs merge, what a step of a merge
+-- keeps and drops, and the pile of runs beside a merge.
 module Haskoin.Indexer.Wallet.Seen.StateSpec (spec) where
 
 import Data.ByteString (ByteString)
@@ -147,6 +147,14 @@ spec = do
         `shouldBe` fourFresh {nextRun = 6, nextFile = 6, runs = take 3 fourFresh.runs <> [freshRun 4 [file "seen-0-4" wholeRange 10 1], freshRun 5 [file "seen-0-5" wholeRange 3 1]]}
     it "changes nothing after a fold of no key" $
       afterFold [] fourFresh `shouldBe` fourFresh
+
+  describe "pileOf" $ do
+    it "counts every run when no merge of several steps runs" $
+      pileOf fourFresh `shouldBe` 4
+    it "counts the runs that a flush neither reads nor writes: the four runs of the folds beside it" $
+      -- Runs 0 to 3 are the inputs of the flush, run 4 its output, and
+      -- runs 5 to 8 the folds
+      pileOf (foldedBeside (afterFirst flushDue)) `shouldBe` 4
 
 -- | Fingerprints of 56 bits.
 width56 :: Width

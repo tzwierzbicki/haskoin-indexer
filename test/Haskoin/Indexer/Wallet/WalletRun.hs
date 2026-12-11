@@ -22,6 +22,7 @@ module Haskoin.Indexer.Wallet.WalletRun
     stepWalletTo,
     stepsOf,
     foldWhileDue,
+    stepUnmerged,
     sourceOf,
     orFail,
     Stop (..),
@@ -133,10 +134,25 @@ foldWhileDue :: Hooks -> Int -> Wallet -> IO Wallet
 foldWhileDue hooks best wallet
   | not (foldDue best wallet) = pure wallet
   | otherwise = do
-      (folded, ids) <- foldTip hooks best wallet >>= orFail
-      forgotten <- forgetFolded hooks ids folded
-      (merged, failed) <- mergeSeenSteps hooks forgotten
+      (merged, failed) <- foldOnce hooks best wallet >>= mergeSeenSteps hooks
       orFail (maybe (Right merged) Left failed) >>= foldWhileDue hooks best
+
+-- | The fold that is due, given the height of the node's best block,
+-- followed by the drop of its ids from the recent ids: no merge.
+foldOnce :: Hooks -> Int -> Wallet -> IO Wallet
+foldOnce hooks best wallet = do
+  (folded, ids) <- foldTip hooks best wallet >>= orFail
+  forgetFolded hooks ids folded
+
+-- | A block that connects, then the folds that are due with that block as
+-- the node's best block, and no merge of the seen set: the merges that
+-- the folds make due wait, for a test of a step written apart.
+stepUnmerged :: Hooks -> BlockSource -> Wallet -> CheckedBlock -> IO Wallet
+stepUnmerged hooks source wallet block = do
+  connected <- connectBlock hooks source wallet block >>= orFail
+  let best = newestHeight connected
+      folds w = if foldDue best w then foldOnce hooks best w >>= folds else pure w
+  folds connected
 
 -- | Every record of a wallet: of its store by number, then of its tip
 -- layer, oldest block first.

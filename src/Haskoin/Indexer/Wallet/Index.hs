@@ -77,8 +77,14 @@
 --    its fold on; 'enterKeys' checks the keys that enter against the seen
 --    set of the store that the caller gives, which is the committed one.
 --
--- 'mergeSeenSteps' runs the merges of the seen set that a fold made due;
--- each commits alone, and may run between two blocks.
+-- The merges of the seen set that a fold made due commit each step alone,
+-- and may run between two blocks: 'mergeSeenStep' writes and commits one
+-- in the thread of the caller, and 'mergeSeenSteps' all that are due. A
+-- step may also be written in another thread while the caller goes on
+-- ('Haskoin.Indexer.Wallet.Store.writeSeenStep', on the store of the
+-- wallet), and committed after by 'commitWrittenStep', which checks that
+-- no commit came between: the follower of wallet mode does so while it
+-- reads a range of blocks ("Haskoin.Indexer.Wallet.Follow.SeenMerges").
 --
 -- == Larger folds far behind the node
 --
@@ -120,8 +126,8 @@
 --
 -- == A step that is refused
 --
--- A step that commits the store ('foldTip', 'disconnectBlock', each merge
--- of 'mergeSeenSteps') is refused only before its commit (the refusals
+-- A step that commits the store ('foldTip', 'disconnectBlock', each step
+-- of a merge) is refused only before its commit (the refusals
 -- of "Haskoin.Indexer.Wallet.Store"): the wallet that the caller holds
 -- stays the current one, and it may run the step again. A store that does
 -- not read back what it committed throws. 'mergeSeenSteps' gives the
@@ -200,9 +206,13 @@
 --   (@\/health@).
 -- * __The follower__ alone runs the steps, one at a time, and gives the
 --   readers the value of each step's wallet with 'giveReaders' before the
---   next step that commits the store: 'foldTip', 'disconnectBlock' and
---   'mergeSeenSteps'. Other steps commit nothing, and their wallets may
---   be given or not. 'giveReaders' after an undo returns once no reader
+--   next step that commits the store: 'foldTip', 'disconnectBlock',
+--   'mergeSeenStep', 'mergeSeenSteps' and 'commitWrittenStep'. Other
+--   steps commit nothing, and their wallets may
+--   be given or not. Only the write of a step of a merge of the seen set
+--   may run in another thread meanwhile
+--   ('Haskoin.Indexer.Wallet.Store.writeSeenStep'): it commits nothing,
+--   and writes a file that no state names. 'giveReaders' after an undo returns once no reader
 --   holds a value from before it: the next fold writes over the lines
 --   that those read.
 -- * __When a wallet stops being readable.__ Once a newer one was given,
@@ -256,9 +266,15 @@ module Haskoin.Indexer.Wallet.Index
     foldTip,
     forgetFolded,
     disconnectBlock,
-    mergeSeenSteps,
     setPrunedBelow,
     setJournalKeep,
+
+    -- * The merges of the seen set
+    mergeSeenStep,
+    mergeSeenSteps,
+    commitWrittenStep,
+    walletMergeDue,
+    walletPile,
 
     -- * The steps of the mempool
     useKeys,
@@ -295,6 +311,7 @@ import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot, seenAmong, seenAmongBytes)
+import Haskoin.Indexer.Wallet.Seen.State (Policy, defaultPolicy)
 import Haskoin.Indexer.Wallet.Store
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Tip
@@ -332,12 +349,22 @@ data WalletSettings = WalletSettings
     -- | the kinds of address of the network, for the keys of outputs
     kinds :: !AddressKinds,
     -- | the cores that derive the first window of a chain
-    cores :: !Int
+    cores :: !Int,
+    -- | when the runs of the seen set merge, and how large a part is:
+    -- 'defaultPolicy'; the specs set it small, to reach merges of several
+    -- steps and flushes with a few blocks
+    seenPolicy :: !Policy,
+    -- | The most runs of the seen set in the pile ('walletPile') with
+    -- which the follower of wallet mode goes on while a step of a merge
+    -- is written beside it: 32. Over it, the follower runs the steps that
+    -- are due in line ("Haskoin.Indexer.Wallet.Follow.SeenMerges"). A
+    -- check of a key reads at most one block of 4 kB in each run.
+    pileBound :: !Int
   }
 
 -- | The settings of wallet mode, for the kinds of address of a network.
 walletSettings :: AddressKinds -> WalletSettings
-walletSettings kinds = WalletSettings {window = windowSettings, keep = 100, foldSize = 144, farFoldSize = 432, farBehind = 4032, journalKeep = ToPruneHeight, kinds, cores = 4}
+walletSettings kinds = WalletSettings {window = windowSettings, keep = 100, foldSize = 144, farFoldSize = 432, farBehind = 4032, journalKeep = ToPruneHeight, kinds, cores = 4, seenPolicy = defaultPolicy, pileBound = 32}
 
 -- | A chain that the caller follows: its label, which names it in the
 -- file @window@ (no space, no line break), its keys, and the script of
@@ -460,7 +487,7 @@ quietHooks = Hooks {point = \_ -> pure (), mempoolUses = \_ _ _ -> pure []}
 
 -- | Opens the wallet index of the folder of a generation, or makes a new
 -- one there, for chains given in their order, with a seen set of a
--- width. The window of each chain is read from its files, or derived on
+-- width, whose merges follow the policy of the settings. The window of each chain is read from its files, or derived on
 -- several cores for a new index; the uses that the address records of
 -- the store hold move each @u@ as far as they reach, and the keys that
 -- enter go through 'enterKeys': the new ones are checked against the
@@ -482,7 +509,7 @@ quietHooks = Hooks {point = \_ -> pure (), mempoolUses = \_ _ _ -> pure []}
 -- that is refused, or whose opening throws, holds no file open.
 openWallet :: WalletSettings -> Width -> FilePath -> [ChainSetting] -> Hooks -> IO (Either String Wallet)
 openWallet settings width folder chains hooks =
-  openStore width folder >>= \case
+  openStore settings.seenPolicy width folder >>= \case
     Left why -> pure (Left why)
     Right store -> do
       opened <- runExceptT (startWallet settings folder chains hooks store) `onException` closeStore store
@@ -913,19 +940,45 @@ forgetFolded hooks ids wallet = do
   when (left /= wallet.left) $ writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids")
   pure wallet {recent, left}
 
--- | Runs the merges of the seen set that are due, each committed alone:
--- the wallet of the last commit, and why the next merge failed, if one
--- did. That wallet reads a new snapshot of the seen set, and those
--- before stay readable for the readers that hold them. A merge that
--- fails commits nothing, but those before it in the call did: the
--- caller goes on with the wallet given back, whatever the reason, and
--- the next call runs that merge again.
+-- | Runs the next step of a merge of the seen set that is due, and
+-- commits it, in the thread of the caller: the wallet of the commit,
+-- 'Nothing' when no step is due, or why the step failed, before its
+-- commit. That wallet reads a new snapshot of the seen set, and those
+-- before stay readable for the readers that hold them.
+mergeSeenStep :: Hooks -> Wallet -> IO (Either String (Maybe Wallet))
+mergeSeenStep hooks wallet = fmap (fmap (\store -> wallet {store})) <$> mergeSeen wallet.store (hooks.point . StoreAt)
+
+-- | Runs the merges of the seen set that are due, each step committed
+-- alone ('mergeSeenStep'): the wallet of the last commit, and why the
+-- next step failed, if one did. A step that fails commits nothing, but
+-- those before it in the call did: the caller goes on with the wallet
+-- given back, whatever the reason, and the next call runs that step
+-- again.
 mergeSeenSteps :: Hooks -> Wallet -> IO (Wallet, Maybe String)
 mergeSeenSteps hooks wallet =
-  mergeSeen wallet.store (hooks.point . StoreAt) >>= \case
+  mergeSeenStep hooks wallet >>= \case
     Left why -> pure (wallet, Just why)
     Right Nothing -> pure (wallet, Nothing)
-    Right (Just store) -> mergeSeenSteps hooks wallet {store}
+    Right (Just merged) -> mergeSeenSteps hooks merged
+
+-- | Commits a step of a merge of the seen set that was written from the
+-- store of a wallet of the same commit as this one, in another thread
+-- maybe ('Haskoin.Indexer.Wallet.Store.writeSeenStep'): the wallet of
+-- the commit, built on this wallet, never on the one that the step was
+-- written from. Throws, and commits nothing, when a commit came since the
+-- step was planned, or its file is not whole
+-- ('Haskoin.Indexer.Wallet.Store.commitSeenStep').
+commitWrittenStep :: Hooks -> Wallet -> WrittenStep -> IO Wallet
+commitWrittenStep hooks wallet written = (\store -> wallet {store}) <$> commitSeenStep wallet.store written (hooks.point . StoreAt)
+
+-- | Whether a step of a merge of the seen set of a wallet is due.
+walletMergeDue :: Wallet -> Bool
+walletMergeDue wallet = seenMergeDue wallet.store
+
+-- | The pile of the seen set of a wallet: its runs outside the merge of
+-- several steps that runs ('Haskoin.Indexer.Wallet.Seen.State.pileOf').
+walletPile :: Wallet -> Int
+walletPile wallet = seenPile wallet.store
 
 -- | Step E: the newest block leaves the chain: its ids go to the left
 -- ids, then it leaves the tip layer, or, when the layer is empty, the
