@@ -6582,14 +6582,22 @@ same account in another form"). The window does not rely on it.
 
 The keys of all chains are in one table of 12-byte keys
 (`Haskoin.Indexer.Wallet.KeyTable`): the three words of each key by its
-rank (12 bytes), and a table of slots of 8 bytes, a power of two of
-them and at least twice the keys, each the second word of a key and its
-rank (open addressing). A lookup reads the slot of the first word of
-the key and the slots after it until an empty one; it is made on the
-bytes of the outputs of a block where the scan wrote them, and makes no
-value of the heap. Rejected: a map of keys (80 bytes a key on the heap,
-and a value made by each lookup), slots of 16 bytes that hold the whole
-key, and a sorted array (17 reads a lookup for 100,001 keys).
+rank (12 bytes), and a table of slots of 8 bytes, exactly twice as
+many as the keys, each the second word of a key and its rank (open
+addressing). A lookup reads the slot that the first and the third words
+of the key give, by a multiplication, and the slots after it until an
+empty one; it is made on the bytes of the outputs of a block where the
+scan wrote them, and makes no value of the heap. Rejected: a map of
+keys (80 bytes a key on the heap, and a value made by each lookup),
+slots of 16 bytes that hold the whole key, a sorted array (17 reads a
+lookup for 100,001 keys), and a power of two of slots, at least twice
+the keys, which up to doubles the slots for a mask in place of a
+multiplication: on 2026-12-11, A B B A, a window of 3 accounts took
+24.0 MB with it and 16.8 MB without, and a miss 17 ns against 21 ns,
+about 30 s more of one core over a first sync of Bitcoin (7.6 billion
+lookups). Each growth of the window then places every key again, since
+the count of slots changes: 57 to 60 ms for 1,000 keys a chain in a
+window of 6 chains, as with the power of two.
 
 The keys of a chain are also on the drive, so that a start does not
 derive them again: `window-N.dat`, 12 bytes a key by rising index, and
@@ -6907,13 +6915,17 @@ build, at a load of 1.5 to 2.2, A B B A:
 - **The window.** 100,001 keys a chain: 3.3 MB of memory for one chain
   (1.2 MB of keys and 2.1 MB of slots), 13.2 MB for 4 and 57.6 MB for
   20, 2.9 MB a chain, as 2 million keys fill more of their slots, a
-  power of two; the live heap held the same, within 34 kB. On the
+  power of two; the live heap held the same, within 34 kB. Since the
+  slots are exactly twice the keys, 2.8 MB a chain (1.2 MB of keys and
+  1.6 MB of slots), whatever the count of chains. On the
   drive, 12 bytes a key: 1.2 MB a chain, 24.0 MB for 20.
 - **The start.** On 2026-12-09, on regtest, an index of 3 accounts (6
   chains of 100,000 keys and more, 600,006 keys): the window takes 24.0
   MB, 40 bytes a watched address (12 of key, and 2^21 slots of 8 bytes,
   the power of two at least twice the keys), so each account of 200,000
-  addresses adds 5.6 to 8.8 MB, by the power of two. The opening of the
+  addresses adds 5.6 to 8.8 MB, by the power of two. Since the slots are
+  exactly twice the keys: 16.8 MB, 28 bytes a watched address, and 5.6
+  MB an account. The opening of the
   wallet alone, with 4 threads of the runtime, in a build with `-O1` as
   the release: before the keys stayed bytes, 557.5 MB allocated, a
   largest live heap of 58.9 MB and 191 MiB that the runtime held; after,

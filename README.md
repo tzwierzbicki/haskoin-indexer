@@ -1450,7 +1450,7 @@ goes on with the accounts that the index follows. An account never used
 is added in place during the sync, which reads its whole history.
 
 An account cannot be removed from a wallet index. An account that stays
-costs little: 6 to 9 MB of memory, and a few MB on the drive. The node
+costs little: about 6 MB of memory, and a few MB on the drive. The node
 learns nothing of the accounts, since the index reads whole blocks, and
 the index answers an account only to a client that asks about its
 addresses. For an account added by mistake, or an extended public key
