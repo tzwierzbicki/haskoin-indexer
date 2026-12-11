@@ -1,4 +1,6 @@
 {-# LANGUAGE CApiFFI #-}
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 
 -- |
@@ -40,9 +42,18 @@
 -- @tip-keys….new@, which a start of the store deletes, as every file
 -- whose name ends with @.new@ ("Haskoin.Indexer.Wallet.Store").
 --
+-- The sort and the write are two steps. 'sortedKeySets' is pure: the
+-- follower runs it in the reader thread that read the block
+-- ("Haskoin.Indexer.Wallet.Follow.Steps", t'Haskoin.Indexer.Wallet.Follow.Steps.BlockSorts'),
+-- so that the thread of the steps, the limit of a first sync, does not
+-- sort. 'mappedKeySets' writes the sets, in the thread of the steps, by
+-- the rule of the failures below. The sorted sets stay in memory only
+-- until that write: a few blocks at most, those that the readers hold
+-- ahead.
+--
 -- == Failures
 --
--- 'keySetsOf' runs before any write of the step that connects a block
+-- 'mappedKeySets' runs before any write of the step that connects a block
 -- ("Haskoin.Indexer.Wallet.Index"): a full drive or a mapping that fails
 -- throws, and leaves the wallet and its files as they were, so the
 -- caller may run the step again (the follower of wallet mode does, after
@@ -58,7 +69,9 @@
 -- blocks); and no sets, with every block of the layer read again from the
 -- node whenever keys enter, up to 7.8 GB on Bitcoin Cash.
 module Haskoin.Indexer.Wallet.Tip.KeySets
-  ( keySetsOf,
+  ( KeySets (..),
+    sortedKeySets,
+    mappedKeySets,
     uniqueKeys,
     mappedBytes,
   )
@@ -77,7 +90,8 @@ import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Concurrent qualified as Concurrent
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
-import Haskoin.Indexer.Kernel.Sort (Layout (..), sortRecords)
+import Foreign.Storable (Storable (..))
+import Haskoin.Indexer.Kernel.Sort (sortedFields)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
 import System.Directory (removeFile)
@@ -85,44 +99,67 @@ import System.IO (hClose, openBinaryTempFile)
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (COff (..), Fd (..))
 
--- | The key sets of a block, each sorted and each key once, kept on the
--- drive in a file of a folder ('mappedBytes'): the keys of its outputs,
--- and those of the outputs that it spends.
-keySetsOf :: FilePath -> CheckedBlock -> IO (ByteString, ByteString)
-keySetsOf folder block = do
-  let outputs = sortedKeys 32 (VS.unsafeCast block.outputs)
-      spent = sortedKeys 40 (VS.unsafeCast block.inputs)
-  both <- mappedBytes folder [outputs, spent]
-  pure (BS.take (BS.length outputs) both, BS.drop (BS.length outputs) both)
+-- | The key sets of a block in memory, each sorted and each key once:
+-- the keys of its outputs, and those of the outputs that it spends. Built
+-- apart from their write to the drive ('mappedKeySets') so that a reader
+-- thread of the first sync can sort them while the thread of the steps,
+-- the limit of a first sync, only writes them
+-- ("Haskoin.Indexer.Wallet.Follow.Steps").
+data KeySets = KeySets
+  { outputs :: !ByteString,
+    spent :: !ByteString
+  }
+  deriving (Eq, Show)
 
--- | The keys of the records of a size of a scan, sorted and each once:
--- the key of a record is at 16, and its byte 28 is 0 when it has none
+-- | The key sets of a block, sorted, in memory: pure, and the same bytes
+-- in any thread.
+sortedKeySets :: CheckedBlock -> KeySets
+sortedKeySets block =
+  KeySets
+    { outputs = sortedKeys block.outputs,
+      spent = sortedKeys block.inputs
+    }
+
+-- | The key sets of a block kept on the drive, in a file of a folder
+-- ('mappedBytes'): the keys of its outputs, and those of the outputs that
+-- it spends. It throws when the file cannot be written or mapped.
+mappedKeySets :: FilePath -> KeySets -> IO (ByteString, ByteString)
+mappedKeySets folder sets = do
+  both <- mappedBytes folder [sets.outputs, sets.spent]
+  pure (BS.take (BS.length sets.outputs) both, BS.drop (BS.length sets.outputs) both)
+
+-- | The keys of the records of a scan, sorted and each once: the records
+-- are outputs or inputs of a t'CheckedBlock', whose first 32 bytes are an
+-- output; its key is at 16, and its byte 28 is 0 when it has none
 -- ("Haskoin.Indexer.Wallet.Rest.Block").
-sortedKeys :: Int -> VS.Vector Word8 -> ByteString
-sortedKeys size bytes =
-  let count = VS.length bytes `div` size
-      keyed = [at | at <- [0 .. count - 1], VS.unsafeIndex bytes (size * at + 28) /= 0]
-      packed = BI.unsafeCreate (addressKeySize * length keyed) $ \out ->
-        VS.unsafeWith bytes $ \from ->
-          mapM_ (\(n, at) -> copyBytes (out `plusPtr` (addressKeySize * n)) (from `plusPtr` (size * at + 16)) addressKeySize) (zip [0 ..] keyed)
-   in either (error . ("the sort of the keys of a block: " <>) . show) uniqueKeys (sortRecords Layout {recordSize = addressKeySize, keyOffset = 0, keySize = addressKeySize} packed)
+sortedKeys :: forall record. (Storable record) => VS.Vector record -> ByteString
+sortedKeys records = uniqueKeys (sortedFields size 16 addressKeySize hasKey bytes)
+  where
+    bytes = VS.unsafeCast records :: VS.Vector Word8
+    size = sizeOf (undefined :: record)
+    hasKey at = VS.unsafeIndex bytes (size * at + 28) /= 0
 
 -- | Sorted keys of 12 bytes, each once: a key that repeats the one
--- before it is left out.
+-- before it is left out. Each run of keys with no repeat is copied at
+-- once.
 uniqueKeys :: ByteString -> ByteString
 uniqueKeys sorted =
   BI.unsafeCreateUptoN (BS.length sorted) $ \out ->
     BU.unsafeUseAsCString sorted $ \chars -> do
-      let from = castPtr chars :: Ptr Word8
-          keyAt pointer n = pointer `plusPtr` (addressKeySize * n)
-          go n kept
-            | n >= count = pure (addressKeySize * kept)
+      let keyAt n = castPtr chars `plusPtr` (addressKeySize * n) :: Ptr Word8
+          -- Copies the keys of a run, from a start up to an end, after
+          -- the bytes written: the bytes written then
+          copyRun start end written = do
+            copyBytes (out `plusPtr` written) (keyAt start) (addressKeySize * (end - start))
+            pure (written + addressKeySize * (end - start))
+          go n start written
+            | n >= count = copyRun start count written
             | otherwise = do
-                repeated <- if kept == 0 then pure False else (== 0) <$> BI.memcmp (keyAt out (kept - 1)) (keyAt from n) addressKeySize
+                repeated <- (== 0) <$> BI.memcmp (keyAt (n - 1)) (keyAt n) addressKeySize
                 if repeated
-                  then go (n + 1) kept
-                  else copyBytes (keyAt out kept) (keyAt from n) addressKeySize >> go (n + 1) (kept + 1)
-      go 0 (0 :: Int)
+                  then copyRun start n written >>= go (n + 1) (n + 1)
+                  else go (n + 1) start written
+      go 1 0 0
   where
     count = BS.length sorted `div` addressKeySize
 

@@ -211,6 +211,7 @@ module Haskoin.Indexer.Wallet.Index
     Hooks (..),
     quietHooks,
     connectBlock,
+    connectBlockWith,
     enterKeys,
     foldDue,
     foldTip,
@@ -258,7 +259,7 @@ import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapsh
 import Haskoin.Indexer.Wallet.Store
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Tip
-import Haskoin.Indexer.Wallet.Tip.KeySets (keySetsOf)
+import Haskoin.Indexer.Wallet.Tip.KeySets (KeySets, mappedKeySets, sortedKeySets)
 import Haskoin.Indexer.Wallet.Window
 import Haskoin.Transaction.Common (TxHash)
 import Data.Serialize (encode)
@@ -776,12 +777,21 @@ withEffects wallet block = runExceptT $ do
 -- the drive. Refused: a block that does not follow the newest, and a
 -- read, a lookup or a write that fails. Throws before any write when the
 -- key sets of the block cannot be written or mapped
--- ("Haskoin.Indexer.Wallet.Tip.KeySets").
+-- ("Haskoin.Indexer.Wallet.Tip.KeySets"). It sorts the key sets of the
+-- block itself: 'connectBlockWith' takes them sorted.
 connectBlock :: Hooks -> BlockSource -> Wallet -> CheckedBlock -> IO (Either String Wallet)
-connectBlock hooks source wallet block = runExceptT $ do
+connectBlock hooks source wallet block = connectBlockWith hooks source wallet block (sortedKeySets block)
+
+-- | 'connectBlock' with the key sets of the block, sorted
+-- ('sortedKeySets'): a reader thread of the follower sorts them, so that
+-- the thread that runs the steps, the limit of a first sync, only writes
+-- them. Key sets of another block would make the tip layer search the
+-- wrong keys.
+connectBlockWith :: Hooks -> BlockSource -> Wallet -> CheckedBlock -> KeySets -> IO (Either String Wallet)
+connectBlockWith hooks source wallet block sorted = runExceptT $ do
   unless (Just block.header.prev == newestHash wallet || (newestHash wallet == Nothing && newestHeight wallet == -1)) $
     throwE "the block does not follow the newest block of the wallet"
-  (outputKeys, spentKeys) <- lift (keySetsOf (storeFolder wallet.store) block)
+  (outputKeys, spentKeys) <- lift (mappedKeySets (storeFolder wallet.store) sorted)
   let height = newestHeight wallet + 1
       entry = blockEntryOf (newestEntry wallet) block
       empty = TipBlock {hash = block.hash, height, entry, outputKeys, spentKeys, kinds = IntMap.empty, records = [], effects = noEffects}

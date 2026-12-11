@@ -450,7 +450,7 @@ followChain env facts = do
     Right Nothing -> throwIO (Retry ("The index has no block at height " <> show fork <> "."))
     Left why -> throwIO (Retry why)
   named <- newIORef IntMap.empty
-  (at, end) <- readRange env.connections env.kinds start facts.blocks.height (deliver env facts named)
+  (at, end) <- readRange env.connections env.kinds start facts.blocks.height blockSorts (deliver env facts named)
   case end of
     AtBest -> pure Stepped
     -- REST's chain ends or turns below the best block of the RPC
@@ -524,18 +524,19 @@ undoTo env fork = do
   when (newestHeight follower.wallet > fork) $
     committing (disconnectStep env.context follower) >> undoTo env fork
 
--- | A block read: its step, the folds that it made due, the prune after
+-- | A block read, with its ids and key sets that the reader thread
+-- sorted: its step, the folds that it made due, the prune after
 -- them, and a look at the ceiling at most once a second. A block that the
 -- RPC does not name at its height is not connected ('OtherBlock'). A block 0
 -- that is not the first block of the network is refused, whatever the
 -- node said of its chain before. Throws a halt.
-deliver :: Env -> ChainFacts -> IORef (IntMap BlockHash) -> BlockHeight -> CheckedBlock -> IO ()
-deliver env facts named height block = do
+deliver :: Env -> ChainFacts -> IORef (IntMap BlockHash) -> BlockHeight -> CheckedBlock -> BlockSorts -> IO ()
+deliver env facts named height block sorts = do
   stated <- namedHash env facts named (indexHeight height)
   when (block.hash /= stated) $ throwIO (OffChain (OtherBlock (indexHeight height) block.hash stated))
   when (height == 0) $ mapM_ (throwIO . Lasting) (firstBlockRefusal env.indexNetwork block.hash)
   follower <- currentState env.context
-  connected <- connectStep env.context follower block >>= either (throwIO . Retry) pure
+  connected <- connectStepWith env.context follower block sorts >>= either (throwIO . Retry) pure
   when (env.nodeKind == PrunesByHand) $
     modifyIORef' env.link (\nodeLink -> nodeLink {sizes = IntMap.insert (indexHeight height) (fromIntegral (BS.length block.bytes + BS.length block.spentBytes)) nodeLink.sizes})
   (_, ran) <- committing (foldSteps env.context connected)

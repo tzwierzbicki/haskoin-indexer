@@ -68,7 +68,10 @@ module Haskoin.Indexer.Wallet.Follow.Steps
     Lookups (..),
 
     -- * Blocks
+    BlockSorts (..),
+    blockSorts,
     connectStep,
+    connectStepWith,
     foldSteps,
     disconnectStep,
     lineHash,
@@ -88,6 +91,7 @@ module Haskoin.Indexer.Wallet.Follow.Steps
   )
 where
 
+import Control.DeepSeq (NFData (..), rwhnf)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.ByteString (ByteString)
@@ -105,16 +109,18 @@ import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Layers.Mempool (Coin, Mempool, hasTx, memberIds, mempoolNetwork, mempoolSize)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
+import Haskoin.Indexer.Scan.Record (BlockScan (..))
 import Haskoin.Indexer.Wallet.Follow.Pool hiding (Joined (..))
 import Haskoin.Indexer.Wallet.Follow.Pool qualified as Pool (Joined (..))
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..))
-import Haskoin.Indexer.Wallet.Follow.TipTxids (TipTxids, emptyTipTxids, holdsTxid, keepBlocks, withBlockTxids)
+import Haskoin.Indexer.Wallet.Follow.TipTxids (BlockTxids, TipTxids, blockTxids, emptyTipTxids, holdsTxid, keepBlocks, withBlockTxids)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.KeyTable (bytesWords, firstRank)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..), txBytes, txIds)
 import Haskoin.Indexer.Wallet.Store (entryAt, lookupFundings, storeHeight, storeLastEntry, storeWalletIds)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
+import Haskoin.Indexer.Wallet.Tip.KeySets (KeySets, sortedKeySets)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint, Tx, TxHash, decodeTx)
 
@@ -255,17 +261,47 @@ noteExits context exits follower
 quiet :: Context -> Hooks
 quiet context = Hooks {point = context.point, mempoolUses = \_ _ _ -> pure []}
 
+-- | What the step of a block needs that depends on the block alone, and
+-- on nothing that the steps change: the sorted ids of its transactions,
+-- and its sorted key sets. During a first sync the thread of the steps
+-- is the limit, and the threads that read the blocks have time to spare:
+-- the follower makes these in the reader thread of the block
+-- ('Haskoin.Indexer.Wallet.Rest.Range.readRange'), and the step only
+-- inserts them. The step uses the same bytes as when it sorts them
+-- itself ('connectStep'). The key sets are written to the drive by the
+-- step, which keeps the rule of its failures
+-- ("Haskoin.Indexer.Wallet.Tip.KeySets").
+data BlockSorts = BlockSorts
+  { txids :: !BlockTxids,
+    keySets :: !KeySets
+  }
+
+-- | Every field is strict and of strict bytes: a value in weak head
+-- normal form is whole, so that the reader thread does all the work.
+instance NFData BlockSorts where
+  rnf = rwhnf
+
+-- | The sorted ids and key sets of a block: pure, for any thread.
+blockSorts :: CheckedBlock -> BlockSorts
+blockSorts block = BlockSorts {txids = blockTxids block.scan.txs, keySets = sortedKeySets block}
+
 -- | A block that follows the newest one: its transactions leave the
 -- mempool, it joins the tip layer, the records that it makes in the
 -- mempool are noted, and the state is given. The folds that it makes
--- due are the caller's ('foldSteps').
+-- due are the caller's ('foldSteps'). It sorts the ids and the key sets
+-- of the block itself: 'connectStepWith' takes them sorted.
 connectStep :: Context -> Follower -> CheckedBlock -> IO (Either String Follower)
-connectStep context follower block = runExceptT $ do
+connectStep context follower block = connectStepWith context follower block (blockSorts block)
+
+-- | 'connectStep' with the sorted ids and key sets of the block, made
+-- in another thread: see t'BlockSorts'.
+connectStepWith :: Context -> Follower -> CheckedBlock -> BlockSorts -> IO (Either String Follower)
+connectStepWith context follower block sorts = runExceptT $ do
   let (pool, exits)
         | mempoolSize follower.pool.layer == 0 && Map.null follower.pool.pending = (follower.pool, [])
         | otherwise = afterConfirm (blockTxs block) follower.pool
-  (wallet, entered) <- ExceptT (withEntered context follower.wallet pool.layer (\hooks -> connectBlock hooks context.source follower.wallet block))
-  let moved = follower {wallet, pool, tipTxids = withBlockTxids block.hash (txIds block) follower.tipTxids, nodeHeight = max (Just (newestHeight wallet)) follower.nodeHeight}
+  (wallet, entered) <- ExceptT (withEntered context follower.wallet pool.layer (\hooks -> connectBlockWith hooks context.source follower.wallet block sorts.keySets))
+  let moved = follower {wallet, pool, tipTxids = withBlockTxids block.hash sorts.txids follower.tipTxids, nodeHeight = max (Just (newestHeight wallet)) follower.nodeHeight}
   noted <- lift (noteRecords context entered (tipWalletIds follower.wallet) [] moved >>= noteExits context exits)
   lift (give context noted)
   pure noted

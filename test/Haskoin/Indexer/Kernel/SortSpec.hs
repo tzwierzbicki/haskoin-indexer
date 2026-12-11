@@ -142,6 +142,15 @@ spec = do
       bytes <- VS.freeze vector
       (sorted, VS.toList bytes) `shouldBe` (Left PartialRecord, [3, 0, 1, 0, 2])
 
+  describe "sortedFields" $ do
+    it "gives the field of each record that the test takes, sorted, one after the other" $
+      -- Records of 3 bytes, the field is their last 2 bytes; the record
+      -- at position 1, field 0504, is left out
+      sortedFields 3 1 2 (/= 1) (VS.fromList [0x01, 0x09, 0x08, 0x02, 0x05, 0x04, 0x03, 0x07, 0x06])
+        `shouldBe` hex "07060908"
+    it "gives no bytes for no record" $
+      sortedFields 3 1 2 (const True) VS.empty `shouldBe` ""
+
 -- | The records of these bytes, one after the other.
 split :: Layout -> ByteString -> [ByteString]
 split layout bytes

@@ -15,6 +15,7 @@
 -- those of @chain.json@ and @stale.json@ of @test\/data\/regtest@.
 module Haskoin.Indexer.Wallet.Rest.RangeSpec (spec) where
 
+import Control.DeepSeq (NFData)
 import Control.Exception (bracket)
 import Control.Monad (replicateM, when)
 import Data.ByteString qualified as BS
@@ -31,7 +32,7 @@ import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.Rest.Client (Failure (..), closeConnection, defaultSettings, newConnection)
-import Haskoin.Indexer.RegtestData (Fixture (..), bitcoinRegtest, cashRegtest)
+import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), bitcoinRegtest, cashRegtest)
 import Haskoin.Indexer.RestNode
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), FundingRecord (..), IdPrefix (..), SpendRecord (..), WholeId (..))
 import Haskoin.Indexer.Scan.RecordCases (Asked (..), loadAskedFrom, recordGroupSize)
@@ -49,6 +50,14 @@ spec = do
       sameAsTheWholeIndex bitcoinRegtest 4
     it "gives every block of the Bitcoin Cash Node regtest chain, with one connection, with the facts that the whole index scans from the block and undo files" $
       sameAsTheWholeIndex cashRegtest 1
+
+  describe "readRange with a function of each block" $
+    it "gives the action, with the block of each height, what the function made of that block" $ do
+      rest <- loadRestChain bitcoinRegtest
+      -- Four connections, so that the readers read ahead of the action
+      (given, _) <- readKept (.hash) (\_ made -> made) (\path -> pure (nodeAnswer rest (mainView rest) path)) rest 4 firstPosition maxBound
+      -- The hash of each block of the main chain, as chain.json gives it
+      given `shouldBe` [(fromIntegral block.height, blockHash block.hash) | block <- rest.chain]
 
   describe "readRange at the end of the chain" $ do
     it "gives the blocks up to the best block, then stops at the height after it, with the hash of the best block" $ do
@@ -198,11 +207,16 @@ readHeightsAnswering rest view change count start =
 -- so many connections to a server, and keeps the facts of each block that
 -- it gives.
 readWith :: (BS.ByteString -> IO Answer) -> RestChain -> Int -> Position -> BlockHeight -> IO ([(BlockHeight, Facts)], (Position, End))
-readWith answers rest count start top =
+readWith = readKept (const ()) (\block () -> restFacts block)
+
+-- | 'readWith' with a function that the readers apply to each block, and
+-- what to keep of each block and of what the function made of it.
+readKept :: (NFData made) => (CheckedBlock -> made) -> (CheckedBlock -> made -> kept) -> (BS.ByteString -> IO Answer) -> RestChain -> Int -> Position -> BlockHeight -> IO ([(BlockHeight, kept)], (Position, End))
+readKept make keep answers rest count start top =
   withServer answers $ \server ->
     bracket (replicateM count (newConnection defaultSettings "127.0.0.1" server.port)) (mapM_ closeConnection) $ \connections -> do
       given <- newIORef []
-      end <- readRange connections (addressKinds rest.fixture.network) start top (\height block -> modifyIORef' given ((height, restFacts block) :))
+      end <- readRange connections (addressKinds rest.fixture.network) start top make (\height block made -> modifyIORef' given ((height, keep block made) :))
       (,end) . reverse <$> readIORef given
 
 -- | Reads the whole chain of a fixture with so many connections, and

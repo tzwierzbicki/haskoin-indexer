@@ -35,9 +35,19 @@
 -- each block that comes or leaves would then copy it all. A table of
 -- shorter prefixes would take less, but would need the whole id from
 -- elsewhere to be exact, and the layer keeps no bytes of the blocks.
+--
+-- The ids of a block are sorted apart from the insertion
+-- ('blockTxids', then 'withBlockTxids'), with the sort kernel in C: the
+-- follower sorts them in the reader thread that read the block
+-- ("Haskoin.Indexer.Wallet.Follow.Steps"), so that the thread of the
+-- steps, the limit of a first sync, does not. The kernel sorts the ids
+-- where they are, with no value on the heap for an id; a sort of a list
+-- of 'ByteString' would allocate several for each.
 module Haskoin.Indexer.Wallet.Follow.TipTxids
   ( TipTxids,
     emptyTipTxids,
+    BlockTxids (..),
+    blockTxids,
     withBlockTxids,
     keepBlocks,
     holdsTxid,
@@ -49,10 +59,13 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.List (sort)
 import Data.Serialize (encode)
 import Data.Set (Set)
+import Data.Vector.Storable qualified as VS
+import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (BlockHash)
+import Haskoin.Indexer.Kernel.Sort (sortedFields)
+import Haskoin.Indexer.Scan.Record (TxRecord)
 import Haskoin.Transaction.Common (TxHash)
 
 -- | The ids of the transactions of each block of the tip layer, by the
@@ -63,9 +76,21 @@ newtype TipTxids = TipTxids (Map BlockHash ByteString)
 emptyTipTxids :: TipTxids
 emptyTipTxids = TipTxids Map.empty
 
+-- | The ids of the transactions of a block, 32 bytes each in the order
+-- of 'encode', sorted, joined: what the ids keep of a block.
+newtype BlockTxids = BlockTxids ByteString
+  deriving (Eq, Show)
+
+-- | The ids of the transactions of a block from the records of its scan,
+-- whose first 32 bytes are the id in the order of 'encode'
+-- ("Haskoin.Indexer.Scan.Record"). An id that a block holds twice is
+-- kept twice.
+blockTxids :: VS.Vector TxRecord -> BlockTxids
+blockTxids records = BlockTxids (sortedFields (sizeOf (undefined :: TxRecord)) 0 32 (const True) (VS.unsafeCast records))
+
 -- | With the ids of the transactions of one more block.
-withBlockTxids :: BlockHash -> [TxHash] -> TipTxids -> TipTxids
-withBlockTxids hash txids (TipTxids blocks) = TipTxids (Map.insert hash (BS.concat (sort (map encode txids))) blocks)
+withBlockTxids :: BlockHash -> BlockTxids -> TipTxids -> TipTxids
+withBlockTxids hash (BlockTxids txids) (TipTxids blocks) = TipTxids (Map.insert hash txids blocks)
 
 -- | Only the blocks of these hashes: those of the tip layer after a
 -- fold or a block that left.

@@ -61,6 +61,7 @@ module Haskoin.Indexer.Kernel.Sort
 
     -- * Sorting
     sortRecords,
+    sortedFields,
     sortVector,
     sortBuffer,
   )
@@ -69,12 +70,13 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.ForeignPtr (withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import System.IO.Unsafe (unsafeDupablePerformIO)
 
 -- | How an array of records is laid out, in bytes: the size of a record,
@@ -122,6 +124,33 @@ sortRecords layout records =
         copyBytes target (castPtr bytes) size
         sortBuffer layout target size
       pure (BI.BS copy size <$ sorted)
+
+-- | A field of some of the records of an array, copied one after the
+-- other and sorted: the records have a size, and the field has so many
+-- bytes at a place in each; a record is taken when the test holds for
+-- its position. Wallet mode sorts with it the ids of the transactions of
+-- a block (the first 32 bytes of each record of the scan) and the
+-- address keys of its outputs (12 bytes at a place of each output that
+-- has one).
+--
+-- One pass copies the fields into new pinned memory, which the kernel
+-- then sorts where it is: no value on the heap for a record, and no
+-- copy of the records whole, as 'sortRecords' would make.
+sortedFields :: Int -> Int -> Int -> (Int -> Bool) -> VS.Vector Word8 -> ByteString
+sortedFields recordSize offset size takes records =
+  BI.unsafeCreateUptoN (size * count) $ \out -> do
+    taken <- VS.unsafeWith records (\from -> copyFields from out 0 0)
+    sorted <- sortBuffer Layout {recordSize = size, keyOffset = 0, keySize = size} out (size * taken)
+    either (error . ("the sort of the fields of records: " <>) . show) (\() -> pure (size * taken)) sorted
+  where
+    count = VS.length records `div` recordSize
+    -- The count of fields copied, from the record at a position on
+    copyFields from out at taken
+      | at == count = pure taken
+      | takes at = do
+          copyBytes (out `plusPtr` (size * taken)) (from `plusPtr` (recordSize * at + offset)) size
+          copyFields from out (at + 1) (taken + 1)
+      | otherwise = copyFields from out (at + 1) taken
 
 -- | Sorts the records of a storable vector of bytes in place. The memory
 -- of a storable vector is pinned.

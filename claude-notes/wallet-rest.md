@@ -52,7 +52,9 @@ through REST"; the answers and the words of the nodes are in
 - `checkBytes` and `checkSpent` give an `Either` whose `Right` is built
   lazily: `readBlock` evaluates each, or the giver of `readRange` would
   check every block in one thread (and `Map.Strict.insert` would run the
-  checks inside `atomically`).
+  checks inside `atomically`). The caller's function of `readRange` is
+  `force`d in the reader the same way: its `NFData` must reach every byte
+  (`Steps.BlockSorts`: `rwhnf` on strict fields of strict bytes).
 - The work for each output and input (`walkBlock`, `spentOutputs`) must
   not allocate: with cereal and lists, testnet4 with 4 connections took
   66 s and 117 s of processor (46 s in the collector); loops into arrays,

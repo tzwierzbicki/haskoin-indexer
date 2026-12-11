@@ -6131,7 +6131,16 @@ action in the order of the heights. A thread takes a height only within
 a window as wide as the count of connections above the block that the
 action takes next: with K connections, at most K blocks wait in memory
 besides the one that the action has, whatever the speed of the action.
-The threads also check the blocks, on as many cores. The reading stops
+The threads also check the blocks, on as many cores, and apply a
+function of the caller to each block, whose result they evaluate whole
+before the action gets it beside the block. The follower of wallet mode
+makes there what depends on the block alone: the sorted ids of its
+transactions and its sorted key sets ("The tip layer"), with the sort
+kernel of the first build. Its thread of the steps, the limit of a
+first sync (below), then only inserts the ids and writes the key sets.
+The function is not part of the checks of a block, which also serve
+the reads of one block of the tip layer again: those sort nothing that
+they would drop. The reading stops
 at the first height that it cannot give, with the position to go on
 from and why:
 
@@ -6212,7 +6221,8 @@ to 16 minutes with 8 connections, 1.2 to 1.4 hours with one. Bitcoin
 Cash has 218 GB of blocks, about 35 GB of spent outputs, 1.16 billion
 outputs and 1.03 billion inputs, about 1,000 s of the processor: 5 to 7
 minutes with 8 connections, 25 to 30 with one. What wallet mode does
-with each block comes on top, in the thread of the action.
+with each block comes on top: the sorts of its ids and key sets in the
+readers, the rest in the thread of the action.
 
 That thread is the limit of a first sync. On Bitcoin mainnet, a whole
 first sync with the 4 connections of the program took 4,513 s: 199 MB of
@@ -6726,6 +6736,15 @@ on many systems); a filter in memory that may answer yes for a key that
 the block does not hold (still 243 MB at 1 byte a key); and no sets,
 with the whole layer read again from the node whenever keys enter, up
 to 7.8 GB on Bitcoin Cash.
+
+The sort of the sets and their write are two steps
+(`sortedKeySets`, `mappedKeySets`). The follower sorts them in the
+reader thread of the block ("Reading through REST", "A range"), and
+writes and maps them in its thread of the steps, before any other write
+of the step: a full drive still throws before the step writes anything.
+The sorted sets wait in memory only until then, with the few blocks
+that the readers hold ahead: on Bitcoin Cash, about 11 MB for each
+block of 32 MB.
 
 #### The wallet store
 

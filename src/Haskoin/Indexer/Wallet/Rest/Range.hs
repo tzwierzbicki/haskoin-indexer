@@ -77,7 +77,14 @@
 --
 -- The threads of the connections also check each block and build its
 -- arrays ('readBlock'), so that the checks run on as many cores as there
--- are connections, and the action gets blocks ready to use.
+-- are connections, and the action gets blocks ready to use. They also
+-- apply a function of the caller to each block, and evaluate its result
+-- whole before they hand it to the action beside the block: work that
+-- depends on the block alone then runs on those cores too, not in the
+-- thread of the action. The follower of wallet mode sorts there the ids
+-- and the key sets of each block, as its thread of the steps is the
+-- limit of a first sync. The function is not part of 'readBlock', which
+-- also serves single reads whose callers do not want that work.
 module Haskoin.Indexer.Wallet.Rest.Range
   ( -- * Reading a range
     Position (..),
@@ -96,6 +103,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently_, race)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, retry, writeTVar)
+import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
 import Control.Monad (forever)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
@@ -191,16 +199,18 @@ readBlock connection kinds hash = runExceptT $ do
 -- | Reads the blocks of the node's chain from a position on, in order,
 -- with these connections at once, and gives each to an action with its
 -- height, up to a top height, or until a height that it cannot read: that
--- position and why.
+-- position and why. The action gets each block with what a function
+-- made of it in the thread that read it, evaluated whole: see "The work
+-- of the threads" in the head of the module.
 --
 -- The action runs in the thread of the caller. An exception of it, or of
 -- the caller, stops the reading and the requests that run.
-readRange :: [Connection] -> AddressKinds -> Position -> BlockHeight -> (BlockHeight -> CheckedBlock -> IO ()) -> IO (Position, End)
-readRange [] _ start _ _ = pure (start, Stopped (Failed (Unreachable "no connection to read with")))
-readRange connections@(asker : _) kinds start top deliver = go start Nothing
+readRange :: (NFData made) => [Connection] -> AddressKinds -> Position -> BlockHeight -> (CheckedBlock -> made) -> (BlockHeight -> CheckedBlock -> made -> IO ()) -> IO (Position, End)
+readRange [] _ start _ _ _ = pure (start, Stopped (Failed (Unreachable "no connection to read with")))
+readRange connections@(asker : _) kinds start top make deliver = go start Nothing
   where
     go position again = do
-      (at, stop) <- inOrder connections kinds position top deliver
+      (at, stop) <- inOrder connections kinds position top make deliver
       case stop of
         -- The node may have moved between two requests: once more
         Unlinked named
@@ -250,8 +260,8 @@ data Stop
 
 -- | One pass of 'readRange': the blocks in order from a position, read by a
 -- thread for each connection within the window, until one cannot be given.
-inOrder :: [Connection] -> AddressKinds -> Position -> BlockHeight -> (BlockHeight -> CheckedBlock -> IO ()) -> IO (Position, Stop)
-inOrder connections kinds start top deliver = do
+inOrder :: (NFData made) => [Connection] -> AddressKinds -> Position -> BlockHeight -> (CheckedBlock -> made) -> (BlockHeight -> CheckedBlock -> made -> IO ()) -> IO (Position, Stop)
+inOrder connections kinds start top make deliver = do
   next <- newTVarIO start.height
   given <- newTVarIO start.height
   -- No thread takes a height at or above one whose reading failed
@@ -269,7 +279,9 @@ inOrder connections kinds start top deliver = do
         case taken of
           Nothing -> pure ()
           Just height -> do
-            result <- fetch connection kinds height
+            -- Evaluated here, before the store: in this thread, and not
+            -- inside the transaction
+            result <- fetch connection kinds height >>= traverse (\block -> (block,) <$> evaluate (force (make block)))
             atomically $ do
               modifyTVar' done (Map.insert height result)
               either (const (modifyTVar' limit (min height))) (const (pure ())) result
@@ -283,12 +295,12 @@ inOrder connections kinds start top deliver = do
           maybe retry (\one -> one <$ modifyTVar' done (Map.delete position.height)) found
         case result of
           Left stop -> pure (position, stop)
-          Right block
+          Right (block, made)
             | block.header.prev /= position.previous -> pure (position, Unlinked block.header.prev)
             | otherwise -> do
                 -- The readers go on while the action has the block
                 atomically (writeTVar given (position.height + 1))
-                deliver position.height block
+                deliver position.height block made
                 giver Position {height = position.height + 1, previous = block.hash}
   -- The readers end when they reach the limit; the giver ends the pass,
   -- which stops the readers that still run
