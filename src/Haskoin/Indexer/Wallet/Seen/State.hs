@@ -43,7 +43,10 @@
 -- so the old base leaves the drive as the new one grows: the peak on the
 -- drive is the set, the fresh runs, and one part. A merge into one file
 -- is done in one step. At most one merge of several steps runs at a
--- time; merges of one step go on beside it.
+-- time; merges of one step go on beside it, first ('plan'), and leave
+-- it as it was, at the same part and with the same inputs
+-- ('afterStep'): folds and their merges can come between two steps of a
+-- long merge, and it still ends after its own steps.
 --
 -- The rules that keep every key:
 --
@@ -523,9 +526,12 @@ plan policy state = small <|> continued <|> started
 -- whose range ends at or below the end of its part.
 --
 -- A merge also ends when its inputs have no file left above the parts
--- written: the parts after would be empty. A run with no file is kept
--- only as the output of a merge that goes on, whose first parts were
--- empty.
+-- written: the parts after would be empty. A merge of one step leaves
+-- the merge of several steps that runs beside it, if any, as it was: at
+-- the same part, with the same inputs. A run with no file is kept only
+-- as the output of the merge of several steps that the new state names,
+-- whose first parts were empty: without it, that merge could never go
+-- on, and 'decodeState' would refuse the manifest.
 afterStep :: Step -> Maybe RunFile -> SeenState -> (SeenState, [FileName])
 afterStep step written state = (state {nextRun, nextFile = state.nextFile + 1, runs, merging}, dropped)
   where
@@ -541,10 +547,13 @@ afterStep step written state = (state {nextRun, nextFile = state.nextFile + 1, r
     newRun = [Run {number = step.output, tier = step.tier, files = maybeToList written} | step.starts]
     everyRun = map changed state.runs <> newRun
     inputsLeft = [run.number | run <- everyRun, run.number `elem` inputNumbers, not (null run.files)]
-    continues = not step.ends && not (null inputsLeft)
+    -- The merge of several steps that runs after the step, if any
     merging
-      | not continues = Nothing
+      -- A merge of one step: the merge beside it, if any, goes on
+      | step.starts && step.ends = state.merging
+      | step.ends || null inputsLeft = Nothing
       | step.starts = Just Merging {output = step.output, bits = step.part.bits, next = 1, inputs = inputsLeft}
       | otherwise = (\m -> m {next = m.next + 1, inputs = inputsLeft}) <$> state.merging
-    runs = filter (\run -> not (null run.files) || (continues && run.number == step.output)) everyRun
+    writes run = Just run.number == fmap (.output) merging
+    runs = filter (\run -> not (null run.files) || writes run) everyRun
     nextRun = if step.starts then state.nextRun + 1 else state.nextRun

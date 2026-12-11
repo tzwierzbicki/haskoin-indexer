@@ -4,10 +4,12 @@
 
 -- | The seen set on the drive, at every width: every key that a fold adds
 -- is seen after each fold, each step of a merge, a restart and a crash at
--- each point; a snapshot reads its state while merges delete its files;
--- linked files survive the merges and the deletions of the other folder;
--- a check reads one block of each file at most; and the false alarms are
--- the keys that share a fingerprint with one that the set holds.
+-- each point; a flush ends after its own steps when folds and merges of
+-- one step come between them; a snapshot reads its state while merges
+-- delete its files; linked files survive the merges and the deletions of
+-- the other folder; a check reads one block of each file at most; and
+-- the false alarms are the keys that share a fingerprint with one that
+-- the set holds.
 module Haskoin.Indexer.Wallet.Seen.WriterSpec (spec) where
 
 import Control.Exception (Exception, bracket, throwIO, try)
@@ -17,6 +19,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
+import Data.List.NonEmpty qualified as NE
 import Data.Maybe (fromJust, isJust)
 import Data.Set qualified as Set
 import Haskoin.Indexer.CountedFile (countedReads)
@@ -26,7 +29,7 @@ import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Wallet.Seen.Coder (Width, defaultWidth, widthBits, widthOfBits, widths)
 import Haskoin.Indexer.Wallet.Seen.Snapshot
-import Haskoin.Indexer.Wallet.Seen.State (Policy (..), Run (..), RunFile (..), SeenState (..), Tier (..), stateNames)
+import Haskoin.Indexer.Wallet.Seen.State (Merging (..), Policy (..), Run (..), RunFile (..), SeenState (..), Tier (..), stateNames)
 import Haskoin.Indexer.Wallet.Seen.Writer
 import System.Directory (listDirectory, removeFile)
 import System.FilePath ((</>))
@@ -116,6 +119,28 @@ spec = do
       eager <- openUnder testPolicy {flushShare = 1000} width56 folder >>= \w -> foldAll w [[]] ignore
       [run.tier | run <- (writerState eager).runs] `shouldBe` [Base]
       seenAll eager (concatMap (concatMap keysOf) folds) `shouldReturn` True
+
+  describe "writeStep" $
+    it "ends a flush of 4 parts after its 4 steps when a fold and merges of one step come between them" $ withFolderOf [] $ \folder -> do
+      -- Folds of 50 keys: each run of tier 0 is one block of 4,103 bytes,
+      -- and so is each run of a merge of one step, two blocks into one.
+      -- The 7 early folds, with every step, make a base of 2 blocks. Then
+      -- 14 folds, each followed by one step: after the 7th of them, runs of
+      -- tiers 0, 1 and 2 hold 3 blocks, 12,309 bytes, above a part of
+      -- 8,216, and the step starts a flush of the base and them: 5 blocks,
+      -- 20,515 bytes, above 2 parts (16,432), within 4 (32,864). Its other
+      -- 3 steps come after the 8th, 10th and 14th; the steps after the
+      -- 9th and 11th to 13th merge runs of tier 0 or 1 in one step.
+      let (early, beside) = splitAt 7 (fixedFolds 21 50)
+      writer <- openNew width56 folder >>= \w -> foldAll w early ignore
+      nexts <- newIORef []
+      let record w = modifyIORef' nexts (fmap (.next) (writerState w).merging :)
+      finished <- foldAllWith 1 writer beside ignore (const (pure ())) record
+      -- The part that a merge of several steps writes next, after each
+      -- change that moves it
+      map NE.head . NE.group . reverse <$> readIORef nexts `shouldReturn` [Nothing, Just 1, Just 2, Just 3, Nothing]
+      [length run.files | run <- (writerState finished).runs, run.tier == Base] `shouldBe` [4]
+      seenAll finished (concatMap (concatMap keysOf) (early <> beside)) `shouldReturn` True
 
   describe "a snapshot" $
     it "finds every key of its state after the merges delete its files" $ withFolderOf [] $ \folder -> do

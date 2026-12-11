@@ -34,8 +34,13 @@ says why.
   one run a fold there (`foldKeys = 300`): with two, the merges of one
   step take every step.
 - Mutations that the specs catch, worth trying again after a change: the
-  drop rule of `afterStep` (`partLow < end`), the block of `placeOf`
-  (`below - 2`), a deletion of the dropped files inside `writeStep`.
+  drop rule of `afterStep` (`partLow < end`), its keep of `state.merging`
+  after a merge of one step, the block of `placeOf` (`below - 2`), a
+  deletion of the dropped files inside `writeStep`.
+- The `writeStep` spec of `WriterSpec` (a flush with merges of one step
+  between its steps) counts on folds of 50 keys being one block at 56
+  bits, and on the order of `plan`: a change to either moves its steps.
+  Its comment gives the arithmetic to redo.
 - The literals of `CoderSpec` are computed by hand in their comments. A
   block exactly full: 32,745 fingerprints of gap 0 (k = 0), or 4,094 of
   gap 99 (k = 7, codes of 8 bits).

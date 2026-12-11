@@ -58,6 +58,8 @@ spec = do
     it "refuses a run with no file that no merge writes" $
       decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1" "run 0 fresh 1" twoRunsLines))
         `shouldBe` Left "the manifest of the seen set has a run with no file that no merge writes"
+    it "reads a flush whose first part was empty beside the run of a merge of one step" $
+      decodeState (encodeState emptyFirstMerged) `shouldBe` Right emptyFirstMerged
     it "refuses a merge that reads a run that it does not name" $
       decodeState (BC.unlines (replaced "merge 3 1 1 1 2" "merge 3 1 1 1 7" mergingLines))
         `shouldBe` Left "the merge of the manifest of the seen set reads or writes a run that it does not name"
@@ -92,6 +94,12 @@ spec = do
       plan policy (afterFirst flushDue)
         `shouldBe` Just Step {output = 4, tier = Base, name = named "seen-0-6", inputs = flushDue.runs, part = Part 4 1, starts = False, ends = False}
 
+    it "merges four runs of tier 0 in one step before the next part of a flush" $
+      plan policy (foldedBeside (afterFirst flushDue)) `shouldBe` Just oneStepBeside
+    it "goes on with a flush whose first part was empty once no merge of one step is due" $
+      plan policy emptyFirstMerged
+        `shouldBe` Just Step {output = 4, tier = Base, name = named "seen-0-11", inputs = take 4 flushDue.runs, part = Part 4 1, starts = False, ends = False}
+
   describe "afterStep" $ do
     it "keeps every input file after the first part of a flush, and names the merge" $
       afterStep (fromJust (plan policy flushDue)) (Just firstPart) flushDue
@@ -117,6 +125,20 @@ spec = do
       let lowOnly = SeenState {width = width56, lineage = 0, nextRun = 2, nextFile = 3, runs = [baseRun 0 [file "seen-0-0" (Part 1 0) 4000 40], baseRun 1 [file "seen-0-1" (Part 4 0) 500 5]], merging = Just Merging {output = 1, bits = 4, next = 7, inputs = [0]}}
        in afterStep Step {output = 1, tier = Base, name = named "seen-0-2", inputs = take 1 lowOnly.runs, part = Part 4 7, starts = False, ends = False} Nothing lowOnly
             `shouldBe` (lowOnly {nextFile = 4, runs = drop 1 lowOnly.runs, merging = Nothing}, [named "seen-0-0"])
+    it "leaves a flush at the same part, with the same inputs, after a merge of one step beside it" $
+      afterStep oneStepBeside (Just mergedFolds) (foldedBeside (afterFirst flushDue))
+        `shouldBe`
+          ( (afterFirst flushDue)
+              { nextRun = 10,
+                nextFile = 11,
+                runs = (afterFirst flushDue).runs <> [Run {number = 9, tier = Fresh 1, files = [mergedFolds]}],
+                merging = Just Merging {output = 4, bits = 4, next = 1, inputs = [0, 1, 2, 3]}
+              },
+            map named ["seen-0-6", "seen-0-7", "seen-0-8", "seen-0-9"]
+          )
+    it "keeps the run of a flush whose first part was empty after a merge of one step beside it" $
+      afterStep oneStepBeside (Just mergedFolds) (foldedBeside emptyFirst)
+        `shouldBe` (emptyFirstMerged, map named ["seen-0-6", "seen-0-7", "seen-0-8", "seen-0-9"])
     it "adds the run of a fold as a run of tier 0" $
       afterFold [file "seen-0-4" wholeRange 10 1] fourFresh {runs = take 3 fourFresh.runs}
         `shouldBe` fourFresh {nextRun = 5, nextFile = 5, runs = take 3 fourFresh.runs <> [freshRun 4 [file "seen-0-4" wholeRange 10 1]]}
@@ -258,6 +280,41 @@ atPart next =
 -- whether it is the last.
 flushStep :: Integer -> Bool -> Step
 flushStep index ends = Step {output = 4, tier = Base, name = named "seen-0-12", inputs = take 4 flushDue.runs, part = Part 4 index, starts = False, ends}
+
+-- | A state of runs 0 to 4 and files 0 to 5, with four runs of tier 0
+-- more from four folds: runs 5 to 8, of one block each, in files 6 to 9.
+foldedBeside :: SeenState -> SeenState
+foldedBeside state = state {nextRun = 9, nextFile = 10, runs = state.runs <> fourFolds}
+
+-- | The runs of the four folds of 'foldedBeside'.
+fourFolds :: [Run]
+fourFolds = [freshRun n [file ("seen-0-" <> show (n + 1)) wholeRange 100 1] | n <- [5 .. 8]]
+
+-- | The merge of the four runs of 'foldedBeside' into run 9 of tier 1:
+-- 4 blocks of 4,103 bytes, 16,412, fit in one part of 41,030.
+oneStepBeside :: Step
+oneStepBeside = Step {output = 9, tier = Fresh 1, name = named "seen-0-10", inputs = fourFolds, part = Part 0 0, starts = True, ends = True}
+
+-- | The file of 'oneStepBeside': the 4 × 100 fingerprints of the four
+-- runs, in 4 blocks.
+mergedFolds :: RunFile
+mergedFolds = file "seen-0-10" wholeRange 400 4
+
+-- | The flush after a first part that held no fingerprint: its run has no
+-- file yet.
+emptyFirst :: SeenState
+emptyFirst = (afterFirst flushDue) {runs = flushDue.runs <> [baseRun 4 []]}
+
+-- | 'emptyFirst' after the four folds and their merge of one step: the
+-- flush is still at part 1, and its run still has no file.
+emptyFirstMerged :: SeenState
+emptyFirstMerged =
+  emptyFirst
+    { nextRun = 10,
+      nextFile = 11,
+      runs = flushDue.runs <> [baseRun 4 [], Run {number = 9, tier = Fresh 1, files = [mergedFolds]}],
+      merging = Just Merging {output = 4, bits = 4, next = 1, inputs = [0, 1, 2, 3]}
+    }
 
 -- | Lines with one line in the place of another.
 replaced :: ByteString -> ByteString -> [ByteString] -> [ByteString]

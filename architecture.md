@@ -6336,6 +6336,13 @@ decoder in Haskell took 16.0 ns a fingerprint and wrote nothing, the C
   part, whatever the size of the set: the drive holds at most the base,
   the fresh runs and one part. The fresh runs hold mostly keys that the
   base does not, so the peak is little above the set.
+- At most one merge of several steps runs at a time. A merge into one
+  file, such as that of four small runs of tier 0, is done in one step,
+  and goes first: it can come between two steps of the merge that runs,
+  and it leaves that merge as it is, at the same part and with the same
+  inputs. Today a fold comes between two steps of a merge only after a
+  stop or a failed step; the merge then still ends after its own steps,
+  whatever folds and merges of one step come between them.
 
 A check reads, in each file whose part holds the fingerprint, the one
 block that the table names: no read when the fingerprint is the first of
