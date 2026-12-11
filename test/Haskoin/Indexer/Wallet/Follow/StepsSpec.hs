@@ -23,12 +23,14 @@ import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Follow (closeFollower)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..))
-import Haskoin.Indexer.Wallet.Follow.FollowerRun (coinsOf, entriesOf, followerIn, madeSource, noLookups)
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, coinsOf, entriesOf, followerIn, followsTo, madeSource, noLookups)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..), pendingIds)
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
+import Haskoin.Indexer.Wallet.Store (storeHeight)
 import Haskoin.Indexer.Wallet.Store.Small (Carried (..), readCarried, writeCarried, writeFirstSync, writeIds)
+import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Transaction.Common (OutPoint (..), Tx, TxHash, txHash)
@@ -86,6 +88,16 @@ spec = do
       run.connect (block1 "w2" [])
       state <- peekReaders run.readers
       Set.member (txHash spendX5) (walletRecent state.wallet) `shouldBe` True
+  describe "a read up to the node's best block at height 30" $
+    it "folds the 6 oldest of 9 blocks at block 8, 22 below it, and none at block 11: blocks 0 to 5 are folded, 6 to 11 are in the tip layer" $ withFolderOf [] $ \folder -> do
+      -- The small settings: far behind, more than 10 blocks below the
+      -- node's best block, a fold is due at 3 + 6 = 9 blocks, not 3 + 3
+      let made = chainPaying ["x" <> show h | h <- [0 .. 11 :: Int]]
+      steps <- followerIn folder noLookups (\_ -> pure ()) (madeSource made)
+      mapM_ (\one -> followsTo steps 30 one.checked) made
+      state <- currentState steps
+      closeFollower steps.readers
+      (storeHeight (walletStore state.wallet), [block.height | block <- walletTip state.wallet]) `shouldBe` (5, [6, 7, 8, 9, 10, 11])
   describe "the ids that a new first sync carries" $ do
     -- The sync carries the id of the coinbase of block 1, which pays w1,
     -- and payW0, which no block holds, to height 5

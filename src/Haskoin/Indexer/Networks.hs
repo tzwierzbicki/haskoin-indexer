@@ -359,25 +359,38 @@ fromBitcoin = Split {height = 478559, block = "000000000000000000651ef99cb9fcbe0
 -- The room of wallet mode, at the peak of its first sync, rounded up to
 -- a whole GB (estimates from measured parts, December 2026). The wallet
 -- index counts the key sets of its tip layer, which live in a file of
--- its folder ("Haskoin.Indexer.Wallet.Tip.KeySets"), at their widest:
--- about 1.1 GB with blocks of 32 MB of Bitcoin Cash, and 0.33 GB at
--- most with blocks of 4 million units of weight of Bitcoin (243 blocks
--- of some 111,000 outputs of 12 bytes a key).
+-- its folder ("Haskoin.Indexer.Wallet.Tip.KeySets"), at their widest: a
+-- first sync far behind its node keeps up to 531 blocks in the layer
+-- ("Haskoin.Indexer.Wallet.Index", "Larger folds far behind the node"),
+-- so about 2.4 GB with blocks of 32 MB of Bitcoin Cash (1.1 GB for 243
+-- blocks), and 0.72 GB at most with blocks of 4 million units of weight
+-- of Bitcoin (0.33 GB for 243 blocks of some 111,000 outputs of 12 bytes
+-- a key). The seen set counts its peak at 64 bits, the default width.
+--
+-- The node's blocks at the peak are the floor that it keeps whatever the
+-- indexer does: its 288 newest blocks and its window of 1024 blocks of
+-- download, the largest 1312 blocks in a row of the chain with their
+-- undo data, and two files partly filled. The tip layer is among its 288
+-- newest blocks while the index keeps up with the node, as its folds
+-- then take 144 blocks: only a node more than 4,032 blocks ahead of the
+-- index keeps the larger layer, beside that many blocks unread, which the
+-- ceiling bounds and this figure does not count.
 --
 -- * Bitcoin: the node 22 GB (its set of unspent outputs 16 to 18 GB at
 --   the peak, its block index 0.19 GB, 3.4 GB of blocks kept at the
---   peak, 0.3 GB of other files), the wallet index 8 GB (its seen set
---   6.6 GB at the peak, @blocks.dat@ 0.18 GB, up to 0.75 GB for the
---   rest, 0.33 GB of key sets).
+--   peak, 0.3 GB of other files), the wallet index 9 GB (its seen set
+--   7.33 GB at the peak, @blocks.dat@ 0.18 GB, up to 0.75 GB for the
+--   rest, 0.72 GB of key sets: 8.98 GB). The folder of a first sync of
+--   three accounts ended at 7.42 GB, 7.11 GB of it the seen set.
 -- * Bitcoin Cash: the node 10 GB (6.7 + 0.18 + 2.6 + 0.3), the wallet
---   index 4 GB (1.7 + 0.18 + 0.75 + 1.1).
+--   index 6 GB (1.9 + 0.18 + 0.75 + 2.4 = 5.23).
 -- * testnet4 of Bitcoin: the node 2 GB (1.6 to 1.9 GB measured at the
 --   peak of three pruned syncs), the wallet index 1 GB (less than 0.1 GB
---   but for its store, and 0.33 GB of key sets).
+--   but for its store, and 0.72 GB of key sets).
 -- * testnet4 of Bitcoin Cash: not measured. A pruned node holds less than
 --   an unpruned node: the room of the node of the whole index, 1 GB; the
---   wallet index less than 0.1 GB, as on testnet4 of Bitcoin, and 1.1 GB
---   of key sets: 2 GB.
+--   wallet index less than 0.1 GB, as on testnet4 of Bitcoin, and 2.4 GB
+--   of key sets: 3 GB.
 --
 -- The ports and the folders of Bitcoin Cash Node are those of its
 -- @chainparamsbase.cpp@: on mainnet and regtest, they are those of
@@ -394,7 +407,7 @@ allFacts =
         client = bitcoinCore,
         regtest = False,
         ownNode = OwnNode {arguments = ["-chain=main"], room = Need {node = 910, build = 338}},
-        walletNode = pruneLimits Need {node = 22, build = 8} 788931813183,
+        walletNode = pruneLimits Need {node = 22, build = 9} 788931813183,
         proofs = [Lacks fromBitcoin]
       },
     NetworkFacts
@@ -430,7 +443,7 @@ allFacts =
         client = bitcoinCashNode,
         regtest = False,
         ownNode = OwnNode {arguments = cashChain "main" <> ["-nowallet"], room = Need {node = 254, build = 113}},
-        walletNode = pruneLimits Need {node = 10, build = 4} 218205011274,
+        walletNode = pruneLimits Need {node = 10, build = 6} 218205011274,
         proofs = map Holds bitcoinCashSplits
       },
     NetworkFacts
@@ -442,7 +455,7 @@ allFacts =
         client = bitcoinCashNode,
         regtest = False,
         ownNode = OwnNode {arguments = cashChain "testnet4" <> ["-nowallet"], room = Need {node = 1, build = 1}},
-        walletNode = pruneLimits Need {node = 1, build = 2} 283635094,
+        walletNode = pruneLimits Need {node = 1, build = 3} 283635094,
         proofs = []
       },
     NetworkFacts

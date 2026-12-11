@@ -17,12 +17,13 @@
 --
 -- == The problem
 --
--- The tip layer holds up to 243 blocks, and a key set costs 12 bytes a
--- key. A block of Bitcoin Cash of 32 MB pays up to a million keys: 243
--- of them held 1.2 to 2.6 GB of key sets in memory (measured), where
--- the rest of the wallet index holds tens of megabytes. Yet the sets are
--- read only when keys enter the window, a search of a few pages in each
--- block, and by a fold, once, in order.
+-- The tip layer holds up to 243 blocks, and up to 531 while the index is
+-- far behind its node (the larger folds of "Haskoin.Indexer.Wallet.Index"),
+-- and a key set costs 12 bytes a key. A block of Bitcoin Cash of 32 MB
+-- pays up to a million keys: 243 of them held 1.2 to 2.6 GB of key sets
+-- in memory (measured), where the rest of the wallet index holds tens of
+-- megabytes. Yet the sets are read only when keys enter the window, a
+-- search of a few pages in each block, and by a fold, once, in order.
 --
 -- == The design
 --
@@ -63,9 +64,9 @@
 -- of the tip layer again from the node.
 --
 -- Rejected: the sets in memory (above); a file kept open for each block,
--- read at a place (up to 244 descriptors, against a limit of 1,024 on
+-- read at a place (up to 532 descriptors, against a limit of 1,024 on
 -- many systems); a filter in memory that may answer yes for a key that
--- the block does not hold (at 1 byte a key, still 243 MB for the largest
+-- the block does not hold (at 1 byte a key, still 531 MB for the largest
 -- blocks); and no sets, with every block of the layer read again from the
 -- node whenever keys enter, up to 7.8 GB on Bitcoin Cash.
 module Haskoin.Indexer.Wallet.Tip.KeySets

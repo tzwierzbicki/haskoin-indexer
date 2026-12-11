@@ -5895,7 +5895,15 @@ indexer asks `pruneblockchain` to the lowest of three heights
 durable, the node's height, which both programs refuse to pass, and the
 height that a new first sync holds. A call that deletes a file makes the
 node write its cache of coins, so the indexer does not prune at each
-fold. While the node is behind the index (after `-reindex`, or with an
+fold. The node keeps the blocks of the tip layer, above the folded
+height: 100 to 243 blocks, and up to 531 while the index is more than
+4,032 blocks behind the node's best block ("The tip layer"). The ceiling
+below does not count them, since the index has read them, nor does the
+room of the node before a first sync (`walletNode` of
+`Haskoin.Indexer.Networks`), which counts the node's own floor, its 288
+newest blocks and its 1,024 of download: the larger layer comes only on
+a node more than 4,032 blocks ahead, which that room does not count
+either. While the node is behind the index (after `-reindex`, or with an
 older copy of its folder), the index folds nothing, and the target is
 `J - 1`, below the node's lowest block at the last prune, `J`: the
 journal may need block `J` to undo the fold of it, and without a prune
@@ -6309,11 +6317,13 @@ decoder in Haskell took 16.0 ns a fingerprint and wrote nothing, the C
 - Each fold writes runs of tier 0, of the fingerprints of the outputs of
   its blocks: one for each 2^20 keys that they pay, most often one, so
   that the memory of a fold does not grow with the size of its blocks.
-  The largest fold of Bitcoin pays 1.7 million keys, and of Bitcoin Cash
-  3.7 million. The runs of a fold are committed together. A fold of a
-  block that later leaves the chain is never taken out: its keys stay
-  "seen", which can refuse an address for nothing, where a key taken out
-  that another block paid would be a wrong answer.
+  The largest fold of 144 blocks of Bitcoin pays 1.7 million keys, and
+  of Bitcoin Cash 3.7 million; a fold of 432 blocks, far behind the node
+  ("The tip layer"), up to three times as many. The runs of a fold are
+  committed together. A fold of a block that later leaves the chain is
+  never taken out: its keys stay "seen", which can refuse an address for
+  nothing, where a key taken out that another block paid would be a
+  wrong answer.
 - Four runs of one tier merge into one of the next tier.
 - The base is one large run, cut in parts by the first bits of the
   fingerprint, each a file of 64 MiB at most. When the fresh runs, those
@@ -6712,30 +6722,58 @@ it.
 The tip layer folds when it holds 244 blocks: the oldest 144 go to the
 store, and 100 stay, as in the whole index.
 
-**The key sets on the drive** (`Haskoin.Indexer.Wallet.Tip.KeySets`).
-A block of 32 MB of Bitcoin Cash pays up to a million keys: the key sets
+**Larger folds far behind the node.** A fold costs about 15 syncs to the
+drive whatever its size, and a first sync of Bitcoin makes about 6,800
+folds of 144 blocks: about 100,000 syncs. So while the index is far
+behind its node, more than 4,032 blocks below the best block that the
+RPC names for the read, the layer folds when it holds 532 blocks, and
+432 go to the store: 3 times fewer folds, with the same writes in the
+same order and one commit each. The best block of the read, not the
+node's headers: a node that downloads the chain has its headers days
+ahead of its blocks, the download is then the limit, and larger folds
+would only keep more blocks on a pruned node. Below the threshold, a
+catch-up makes 28 folds of 144 blocks at most (4,032 / 144): every
+ordinary start folds as before. The price is the size of the layer, up
+to 531 blocks in place of 243: their key sets on the drive (below), 0.72
+GB on Bitcoin and 2.4 GB with full blocks of Bitcoin Cash; the ids that
+the follower keeps of their transactions, about 79 MB on Bitcoin ("The
+follower of wallet mode"); and the blocks that a pruned node keeps above
+the folded height ("Driving the node"). Both numbers are settings of
+`Wallet.Index`, which the specs lower.
+
+A fold takes every block of the layer but the newest 100. The follower
+folds after each block, so a fold finds 100 + 144 or 100 + 432 blocks
+and takes 144 or 432, but at the first block within the threshold: the
+layer may then hold up to 531 blocks, and the fold takes up to 431 of
+them, which leaves 100, as every fold does. Rejected: folds of 1,008
+blocks, about 1,300 folds fewer again for a layer twice as large again;
+and folds of 144 at the switch, one after the other while one is due,
+which commit twice and leave up to 243 blocks.
+
+**The key sets on the drive** (`Haskoin.Indexer.Wallet.Tip.KeySets`). A
+block of 32 MB of Bitcoin Cash pays up to a million keys: the key sets
 of 243 such blocks held 1.2 to 2.6 GB of memory ("Measured"), against
-some tens of megabytes for the rest of the index. They are read only
-when keys enter the window, a search of a few pages in each block, and
-by a fold, once, in order. So the sets of a block are written to a file
-of the folder, which is mapped into memory, read only, and whose name is
-deleted at once: they read as any bytes, the system keeps their pages
-in memory or drops them as it does for any file, and the room of the
-file on the drive goes when the collector unmaps the sets of a block
-that left the layer. The cost: a search reads back from the drive the
-pages that the system dropped: 338 ms instead of 94 in one measure of
-1,000 keys in 100 blocks of 32 MB ("Measured"). A full drive or a
-mapping that fails throws before the step that connects the block
-writes anything; an error of the drive on a mapped page ends the
-program (`SIGBUS`), and a start reads the tip layer again from the
-node. A stop leaves no file; a stop between the write and
-the deletion of the name leaves a file whose name ends with `.new`,
-which a start of the store deletes. Rejected: a file kept open for each
-block, read at a place (up to 244 descriptors, against a limit of 1,024
-on many systems); a filter in memory that may answer yes for a key that
-the block does not hold (still 243 MB at 1 byte a key); and no sets,
-with the whole layer read again from the node whenever keys enter, up
-to 7.8 GB on Bitcoin Cash.
+some tens of megabytes for the rest of the index, and the layer holds up
+to 531 blocks far behind the node. They are read only when keys enter
+the window, a search of a few pages in each block, and by a fold, once,
+in order. So the sets of a block are written to a file of the folder,
+which is mapped into memory, read only, and whose name is deleted at
+once: they read as any bytes, the system keeps their pages in memory or
+drops them as it does for any file, and the room of the file on the
+drive goes when the collector unmaps the sets of a block that left the
+layer. The cost: a search reads back from the drive the pages that the
+system dropped: 338 ms instead of 94 in one measure of 1,000 keys in 100
+blocks of 32 MB ("Measured"). A full drive or a mapping that fails
+throws before the step that connects the block writes anything; an error
+of the drive on a mapped page ends the program (`SIGBUS`), and a start
+reads the tip layer again from the node. A stop leaves no file; a stop
+between the write and the deletion of the name leaves a file whose name
+ends with `.new`, which a start of the store deletes. Rejected: a file
+kept open for each block, read at a place (up to 532 descriptors,
+against a limit of 1,024 on many systems); a filter in memory that may
+answer yes for a key that the block does not hold (still 531 MB at 1
+byte a key); and no sets, with the whole layer read again from the node
+whenever keys enter, up to 7.8 GB on Bitcoin Cash.
 
 The sort of the sets and their write are two steps
 (`sortedKeySets`, `mappedKeySets`). The follower sorts them in the
@@ -6844,15 +6882,16 @@ the routes.
 
 #### The fold and the journal
 
-A fold takes the 144 oldest blocks of the tip layer. It appends their
-lines to `blocks.dat` and their records to `records.dat` and its table,
-writes new files of ids, spenders, addresses and journal, adds the keys
-of all their outputs to the seen set, then writes the manifest that
-names all of it: its rename commits the fold. The files of the commit
-before are deleted after. The changes of an unknown key lose the spends
-of outputs that its record does not hold, so that the journal undoes
-exactly what the fold did; an unknown key with no record whose spends
-are all such outputs gets no record.
+A fold takes every block of the tip layer but the newest 100: the 144
+oldest, or 432 while the index is far behind its node ("The tip layer").
+It appends their lines to `blocks.dat` and their records to
+`records.dat` and its table, writes new files of ids, spenders,
+addresses and journal, adds the keys of all their outputs to the seen
+set, then writes the manifest that names all of it: its rename commits
+the fold. The files of the commit before are deleted after. The changes
+of an unknown key lose the spends of outputs that its record does not
+hold, so that the journal undoes exactly what the fold did; an unknown
+key with no record whose spends are all such outputs gets no record.
 
 The journal holds, for each folded block that may still be undone, its
 height, where `records.dat` and its table ended before its records,
@@ -6915,7 +6954,10 @@ The head of `Haskoin.Indexer.Wallet.Index` gives this order for the
 follower. The spec of the cases stops a run at each of its writes, on a
 chain with folds, an unknown key, a spender and a reorganisation below
 the fold: each start finds the store as before the step or after it,
-and goes on to the same files as a run that did not stop.
+and goes on to the same files as a run that did not stop. It does so
+again with larger folds far behind the node and a fold at the switch,
+as do the spec of the follower's stops and the crash spec of the seen
+set, with a few larger folds before smaller ones.
 
 #### What the wallet index gives that the whole index does not
 
@@ -7304,7 +7346,9 @@ feature, with the pure rules apart:
   ids tell exactly whether a block of the tip layer holds a transaction
   that the node names, which the tip layer alone cannot. They take 32
   bytes a transaction: 36 MB on Bitcoin for the 243 newest blocks of
-  December 2026 (1,126,694 transactions), measured.
+  December 2026 (1,126,694 transactions), measured, and about 79 MB at
+  that rate for the 531 blocks of a layer far behind the node ("The tip
+  layer").
 - `Follow.Web`: the routes of wallet mode ("The answers of wallet
   mode") over the readers of the follower, and what a question reads in
   its state.
@@ -7794,10 +7838,12 @@ the end of its window, the ids, and 1 MiB for the small files. A drive
 with less refuses the start, with nothing written. Once the old
 generation is deleted, the new store grows back to the size of the old
 one, so the sync needs no more room at its peak than the start wrote,
-besides the blocks that the chain gains meanwhile. A write that fails
-all the same, as when another program fills the drive, ends the program
-with a sentence that names the folder (`NewSync.startFailed`), before
-the commit: the old generation stays live.
+besides the blocks that the chain gains meanwhile and the key sets of
+its tip layer, up to 531 blocks while it is far behind its node ("The
+key sets on the drive"). A write that fails all the same, as when
+another program fills the drive, ends the program with a sentence that
+names the folder (`NewSync.startFailed`), before the commit: the old
+generation stays live.
 
 The switch runs at the start only, where the tip layer and the mempool
 are empty, so the start of each chain comes from the seen set alone: an

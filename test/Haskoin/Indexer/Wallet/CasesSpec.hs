@@ -34,6 +34,7 @@ import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Seen.Writer (SeenPoint (..))
 import Haskoin.Indexer.Wallet.Store (StorePoint (..), storeHeight)
 import Haskoin.Indexer.Wallet.Store.Small (Unknown (..))
+import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.View
 import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Indexer.Wallet.Window (WindowSettings (..), chainUsed)
@@ -120,7 +121,7 @@ spec = do
         held <- connectBlock quietHooks source upTo7 (made !! 8).checked >>= orFail
         readers <- newReaders id held
         (refs, folded) <- withReader readers $ \reader -> do
-          (folded, _) <- foldTip quietHooks held >>= orFail
+          (folded, _) <- foldTip quietHooks (newestHeight held) held >>= orFail
           giveReaders readers folded
           (,folded) <$> addressTxRefs reader (named "w0")
         closeWallet folded
@@ -185,7 +186,16 @@ spec = do
         [(coin.block.height, coin.value) | coin <- coins] `shouldBe` [(6, 2000000000)]
       it "keeps every id of the branch that left in the left ids" $ \ran ->
         all (`elem` walletLeft ran.wallet) [txHash t4, txHash (coinbaseOf 7 0 "w2" 5000000000)] `shouldBe` True
-    it "starts after a stop at any write as before or after the step, and ends with the same files" stopsAtEachWrite
+    it "starts after a stop at any write as before or after the step, and ends with the same files" (stopsAtEachWrite everySettings stepWallet)
+  describe "the chain of every write, read up to the node's best block at height 9, with folds of 4 blocks while the newest block is more than 2 below it" $ do
+    it "folds blocks 0 to 3 at block 4, blocks 4 to 6 at block 7, the first within 2 of height 9, and 2 blocks after: the folded height after each step" $
+      withFolderOf [] $ \folder -> do
+        wallet <- openedWallet everyFarSettings folder [namedChain (addressKinds btcRegTest) "w"] quietHooks
+        heights <- foldHeights wallet [step | (step, _) <- everySteps]
+        closeWallet wallet
+        -- 10 blocks, then 4 undone, then 4 blocks of the rival branch
+        heights `shouldBe` [-1, -1, -1, -1, 3, 3, 3, 6, 6, 8, 8, 7, 6, 5, 5, 5, 7, 7]
+    it "starts after a stop at any write as before or after the step, and ends with the same files" (stopsAtEachWrite everyFarSettings (stepWalletTo 9))
 
   describe "a wallet that a reader holds" $ do
     -- w1 is paid at heights 1 and 3; the reader holds the wallet whose
@@ -427,12 +437,45 @@ spec = do
           case contents of
             first : rest -> rest `shouldBe` map (const first) rest
             [] -> expectationFailure "no run"
+
+  -- The small settings: a fold is due at 3 + 3 = 6 blocks, or at 3 + 6 = 9
+  -- while the newest block is more than 10 blocks below the node's best
+  -- block, and leaves 3
+  describe "folds while the index is far behind the node" $ do
+    it "fold nothing before the tip layer holds 9 blocks: after blocks 0 to 7, read up to height 50, the store holds no block" $
+      withFolderOf [] $ \folder ->
+        readUpTo folder 50 8 `shouldReturn` (-1, [0, 1, 2, 3, 4, 5, 6, 7])
+    it "take the 6 oldest blocks of 9 and leave 3: after blocks 0 to 8, read up to height 50, the store holds blocks 0 to 5" $
+      withFolderOf [] $ \folder ->
+        readUpTo folder 50 9 `shouldReturn` (5, [6, 7, 8])
+    it "end when the newest block is 10 blocks below the node's best block: block 5, read up to height 15, folds blocks 0 to 2 at 3 + 3 blocks" $
+      withFolderOf [] $ \folder ->
+        readUpTo folder 15 6 `shouldReturn` (2, [3, 4, 5])
+    it "go on while the newest block is 11 blocks below the node's best block: block 5, read up to height 16, folds nothing" $
+      withFolderOf [] $ \folder ->
+        readUpTo folder 16 6 `shouldReturn` (-1, [0, 1, 2, 3, 4, 5])
+    it "give way, at the first block within 10 of the node's best block, to a fold of every block but the newest 3: block 13, read up to height 23, folds blocks 6 to 10" $
+      -- Blocks 0 to 5 fold at block 8, 15 below; blocks 6 to 13 are 8 in
+      -- the layer at block 13, 10 below
+      withFolderOf [] $ \folder ->
+        readUpTo folder 23 14 `shouldReturn` (10, [11, 12, 13])
   where
     kinds = addressKinds btcRegTest
     named = addressOfName btcRegTest
     namedAs = addressOfName
     -- Every name of the chain is in the window from the start
     foldSettings = (walletSettings kinds) {window = WindowSettings {lookahead = 20, gap = 20, growth = 5}, keep = 1, foldSize = 2, journalKeep = Newest 1000, cores = 1}
+
+-- | The folded height and the heights of the tip layer of a wallet of the
+-- small settings in a folder, after so many blocks from height 0 that pay
+-- strangers, read up to the node's best block at a height.
+readUpTo :: FilePath -> Int -> Int -> IO (Int, [Int])
+readUpTo folder best count = do
+  let kinds = addressKinds btcRegTest
+      made = madeChain kinds Map.empty genesisPrev 0 0 (settled [0 .. count - 1])
+  bracket (openedWallet (smallSettings kinds) folder [namedChain kinds "w"] quietHooks) closeWallet $ \wallet -> do
+    done <- foldM (stepWalletTo best quietHooks (sourceOfMade made)) wallet [Connect one.checked | one <- made]
+    pure (storeHeight (walletStore done), [block.height | block <- walletTip done])
 
 -- | A wallet that followed a case.
 newtype Ran = Ran {wallet :: Wallet}
@@ -739,9 +782,9 @@ mergeFailedMidway folder = do
       -- The keys of the blocks that a wallet's store holds
       foldedKeys wallet = [keyOfName kinds ("x" <> show height) | height <- [0 .. storeHeight (walletStore wallet)]]
       folds wallet
-        | not (foldDue wallet) = pure wallet
+        | not (foldDue (newestHeight wallet) wallet) = pure wallet
         | otherwise = do
-            (folded, ids) <- foldTip hooks wallet >>= orFail
+            (folded, ids) <- foldTip hooks (newestHeight wallet) wallet >>= orFail
             forgotten <- forgetFolded hooks ids folded
             failedBefore <- readIORef failure
             when (isJust failedBefore) $ modifyIORef' foldsAfter (+ 1)
@@ -897,6 +940,22 @@ everyRivals =
 everySettings :: WalletSettings
 everySettings = (smallSettings (addressKinds btcRegTest)) {keep = 1, foldSize = 2, journalKeep = Newest 1000}
 
+-- | 'everySettings' with folds of 4 blocks while the newest block is more
+-- than 2 blocks below the node's best block: read up to height 9, the
+-- chain of every write folds 4 blocks, then every block but the newest at
+-- the first block within 2 of it, which the reorganisation undoes.
+everyFarSettings :: WalletSettings
+everyFarSettings = everySettings {farFoldSize = 4, farBehind = 2}
+
+-- | The folded height after each step, read up to the node's best block
+-- at height 9.
+foldHeights :: Wallet -> [Step] -> IO [Int]
+foldHeights wallet = \case
+  [] -> pure []
+  step : rest -> do
+    next <- stepWalletTo 9 quietHooks everySource wallet step
+    (storeHeight (walletStore next) :) <$> foldHeights next rest
+
 -- | The steps of the chain of every write, with the chain of the node
 -- after each.
 everySteps :: [(Step, [Made])]
@@ -918,17 +977,17 @@ everyWrite folder = do
   wallet <- openedWallet everySettings folder [namedChain (addressKinds btcRegTest) "w"] quietHooks
   Ran <$> stepsOf quietHooks everySource wallet (map fst everySteps)
 
--- | For each point of a write of the chain of every write: a run that
--- stops there, a start, which must find the store as it was before the
--- step or after it, then the blocks of the node's chain that the store
--- does not hold and the steps after: the files must be those of a run
--- that did not stop.
-stopsAtEachWrite :: Expectation
-stopsAtEachWrite = do
+-- | For each point of a write of the chain of every write, with settings
+-- and a step of the wallet: a run that stops there, a start, which must
+-- find the store as it was before the step or after it, then the blocks
+-- of the node's chain that the store does not hold and the steps after:
+-- the files must be those of a run that did not stop.
+stopsAtEachWrite :: WalletSettings -> (Hooks -> BlockSource -> Wallet -> Step -> IO Wallet) -> Expectation
+stopsAtEachWrite settings stepOf = do
   points <- newIORef (0 :: Int)
   (clean, afterSteps) <- withFolderOf [] $ \folder -> do
     let counting = quietHooks {point = \_ -> modifyIORef' points (+ 1)}
-    wallet <- openedWallet everySettings folder chains counting
+    wallet <- openedWallet settings folder chains counting
     start <- storeContents wallet
     (done, contents) <- foldSteps counting wallet [step | (step, _) <- everySteps]
     final <- (,) <$> storeContents done <*> smallContents done
@@ -942,9 +1001,9 @@ stopsAtEachWrite = do
     let stopping = quietHooks {point = \_ -> modifyIORef' count (+ 1) >> readIORef count >>= \n -> when (n == stopAt) (throwIO Stop)}
     opened <- newIORef Nothing
     stopped <- try $ do
-      wallet <- openedWallet everySettings folder chains stopping
+      wallet <- openedWallet settings folder chains stopping
       writeIORef opened (Just wallet)
-      let go w (n, (step, _)) = stepWallet stopping everySource w step <* writeIORef stepsDone n
+      let go w (n, (step, _)) = stepOf stopping everySource w step <* writeIORef stepsDone n
       foldlM' go wallet (zip [1 ..] everySteps)
     -- The steps share the store of the wallet opened: closing it closes
     -- the files of every wallet after it. A start that stops closes its own.
@@ -953,13 +1012,13 @@ stopsAtEachWrite = do
       Left Stop -> pure ()
       Right _ -> expectationFailure ("no stop at point " <> show stopAt)
     done <- readIORef stepsDone
-    reopened <- openedWallet everySettings folder chains quietHooks
+    reopened <- openedWallet settings folder chains quietHooks
     contents <- storeContents reopened
     (stopAt, contents `elem` take 2 (drop done afterSteps)) `shouldBe` (stopAt, True)
     -- The node is at the chain after the step that stopped
     let node = if done < length everySteps then snd (everySteps !! done) else []
-    rejoined <- rejoin node reopened
-    finished <- stepsOf quietHooks everySource rejoined [step | (step, _) <- drop (done + 1) everySteps]
+    rejoined <- rejoin (stepOf quietHooks everySource) node reopened
+    finished <- foldM (stepOf quietHooks everySource) rejoined [step | (step, _) <- drop (done + 1) everySteps]
     final <- (,) <$> storeContents finished <*> smallContents finished
     (stopAt, final) `shouldBe` (stopAt, clean)
     closeWallet finished
@@ -968,7 +1027,7 @@ stopsAtEachWrite = do
     foldSteps hooks wallet = \case
       [] -> pure (wallet, [])
       step : rest -> do
-        next <- stepWallet hooks everySource wallet step
+        next <- stepOf hooks everySource wallet step
         here <- storeContents next
         (done, contents) <- foldSteps hooks next rest
         pure (done, here : contents)
@@ -978,13 +1037,13 @@ stopsAtEachWrite = do
         go acc (x : xs) = f acc x >>= \acc' -> go acc' xs
 
 -- | A wallet just opened, brought to the chain of a node as its follower
--- does at a start: the folded blocks that are not on it undone, then the
--- blocks of the node above.
-rejoin :: [Made] -> Wallet -> IO Wallet
-rejoin node wallet
+-- does at a start, with a step of the wallet: the folded blocks that are
+-- not on it undone, then the blocks of the node above.
+rejoin :: (Wallet -> Step -> IO Wallet) -> [Made] -> Wallet -> IO Wallet
+rejoin stepOf node wallet
   | storeHeight store >= 0 && (storeHeight store >= length node || newestHash wallet /= Just (node !! storeHeight store).hash) =
-      disconnectBlock quietHooks wallet >>= orFail >>= rejoin node
-  | otherwise = stepsOf quietHooks everySource wallet [Connect one.checked | one <- drop (storeHeight store + 1) node]
+      disconnectBlock quietHooks wallet >>= orFail >>= rejoin stepOf node
+  | otherwise = foldM stepOf wallet [Connect one.checked | one <- drop (storeHeight store + 1) node]
   where
     store = walletStore wallet
 

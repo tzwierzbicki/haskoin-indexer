@@ -526,10 +526,13 @@ undoTo env fork = do
 
 -- | A block read, with its ids and key sets that the reader thread
 -- sorted: its step, the folds that it made due, the prune after
--- them, and a look at the ceiling at most once a second. A block that the
--- RPC does not name at its height is not connected ('OtherBlock'). A block 0
--- that is not the first block of the network is refused, whatever the
--- node said of its chain before. Throws a halt.
+-- them, and a look at the ceiling at most once a second. The folds are
+-- larger while the index is far below the best block that the RPC named
+-- for the read, the top of the read: never the node's headers
+-- ("Haskoin.Indexer.Wallet.Index", "Larger folds far behind the node").
+-- A block that the RPC does not name at its height is not connected
+-- ('OtherBlock'). A block 0 that is not the first block of the network is
+-- refused, whatever the node said of its chain before. Throws a halt.
 deliver :: Env -> ChainFacts -> IORef (IntMap BlockHash) -> BlockHeight -> CheckedBlock -> BlockSorts -> IO ()
 deliver env facts named height block sorts = do
   stated <- namedHash env facts named (indexHeight height)
@@ -539,7 +542,7 @@ deliver env facts named height block sorts = do
   connected <- connectStepWith env.context follower block sorts >>= either (throwIO . Retry) pure
   when (env.nodeKind == PrunesByHand) $
     modifyIORef' env.link (\nodeLink -> nodeLink {sizes = IntMap.insert (indexHeight height) (fromIntegral (BS.length block.bytes + BS.length block.spentBytes)) nodeLink.sizes})
-  (_, ran) <- committing (foldSteps env.context connected)
+  (_, ran) <- committing (foldSteps env.context (indexHeight facts.blocks.height) connected)
   when ran (pruneAfterFold env)
   now <- getMonotonicTime
   nodeLink <- readIORef env.link

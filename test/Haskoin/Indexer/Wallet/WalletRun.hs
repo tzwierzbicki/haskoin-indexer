@@ -19,6 +19,7 @@ module Haskoin.Indexer.Wallet.WalletRun
     Step (..),
     openedWallet,
     stepWallet,
+    stepWalletTo,
     stepsOf,
     foldWhileDue,
     sourceOf,
@@ -93,9 +94,11 @@ listedChain label listed = ChainSetting {label, source = \from count -> [(i, key
 
 -- | Settings small enough for cases worked by hand: a lookahead of 3,
 -- a step of 3 and a growth of 1, a tip layer of 3 blocks after a fold
--- of 3, and a journal of the 7 newest blocks, which the node keeps.
+-- of 3, or of 6 while the newest block is more than 10 blocks below the
+-- node's best block, and a journal of the 7 newest blocks, which the
+-- node keeps.
 smallSettings :: AddressKinds -> WalletSettings
-smallSettings kinds = (walletSettings kinds) {window = WindowSettings {lookahead = 3, gap = 3, growth = 1}, keep = 3, foldSize = 3, journalKeep = Newest 7, cores = 1}
+smallSettings kinds = (walletSettings kinds) {window = WindowSettings {lookahead = 3, gap = 3, growth = 1}, keep = 3, foldSize = 3, farFoldSize = 6, farBehind = 10, journalKeep = Newest 7, cores = 1}
 
 -- | What the node does next.
 data Step
@@ -107,26 +110,33 @@ data Step
 openedWallet :: WalletSettings -> FilePath -> [ChainSetting] -> Hooks -> IO Wallet
 openedWallet settings folder chains hooks = openWallet settings defaultWidth folder chains hooks >>= orFail
 
--- | The wallet after a step: after a block, the folds that are due.
+-- | The wallet after a step: after a block, the folds that are due, with
+-- that block as the node's best block, so the index is never far behind.
 stepWallet :: Hooks -> BlockSource -> Wallet -> Step -> IO Wallet
-stepWallet hooks source wallet = \case
-  Connect block -> connectBlock hooks source wallet block >>= orFail >>= foldWhileDue hooks
+stepWallet hooks source wallet = stepWalletTo (newestHeight wallet + 1) hooks source wallet
+
+-- | 'stepWallet' in a read up to the node's best block at a height: the
+-- folds are those of an index far behind it, when the block is far below.
+stepWalletTo :: Int -> Hooks -> BlockSource -> Wallet -> Step -> IO Wallet
+stepWalletTo best hooks source wallet = \case
+  Connect block -> connectBlock hooks source wallet block >>= orFail >>= foldWhileDue hooks best
   Disconnect -> disconnectBlock hooks wallet >>= orFail
 
 -- | The wallet after steps, one after the other.
 stepsOf :: Hooks -> BlockSource -> Wallet -> [Step] -> IO Wallet
 stepsOf hooks source = foldM (stepWallet hooks source)
 
--- | Folds while a fold is due, each followed by the drop of its ids
--- from the recent ids and the merges of the seen set.
-foldWhileDue :: Hooks -> Wallet -> IO Wallet
-foldWhileDue hooks wallet
-  | not (foldDue wallet) = pure wallet
+-- | Folds while a fold is due, given the height of the node's best block,
+-- each followed by the drop of its ids from the recent ids and the merges
+-- of the seen set.
+foldWhileDue :: Hooks -> Int -> Wallet -> IO Wallet
+foldWhileDue hooks best wallet
+  | not (foldDue best wallet) = pure wallet
   | otherwise = do
-      (folded, ids) <- foldTip hooks wallet >>= orFail
+      (folded, ids) <- foldTip hooks best wallet >>= orFail
       forgotten <- forgetFolded hooks ids folded
       (merged, failed) <- mergeSeenSteps hooks forgotten
-      orFail (maybe (Right merged) Left failed) >>= foldWhileDue hooks
+      orFail (maybe (Right merged) Left failed) >>= foldWhileDue hooks best
 
 -- | Every record of a wallet: of its store by number, then of its tip
 -- layer, oldest block first.

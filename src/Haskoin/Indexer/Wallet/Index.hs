@@ -37,8 +37,9 @@
 --   round may have been paid in a block before the earliest of this one
 --   and spent after it, and its payment is kept only when that round
 --   reads the block.
--- * 'foldTip': when the layer holds 'keep' + 'foldSize'
---   blocks, the oldest 'foldSize' go to the store
+-- * 'foldTip': when the layer holds 'keep' + 'foldSize' blocks, or
+--   'keep' + 'farFoldSize' while the index is far behind its node (below),
+--   every block but the newest 'keep' goes to the store
 --   ("Haskoin.Indexer.Wallet.Store"), committed by one rename.
 -- * 'disconnectBlock': the newest block leaves: from the tip
 --   layer, or, when the layer is empty, from the store by its journal.
@@ -78,6 +79,44 @@
 --
 -- 'mergeSeenSteps' runs the merges of the seen set that a fold made due;
 -- each commits alone, and may run between two blocks.
+--
+-- == Larger folds far behind the node
+--
+-- A fold has a fixed cost, whatever its size: about 15 syncs to the
+-- drive. A first sync of Bitcoin with folds of 144 blocks makes about
+-- 6,800 folds, about 100,000 syncs (6,800 × 15 = 102,000).
+-- So while the index is far behind its node, a fold is due when the layer
+-- holds 'keep' + 'farFoldSize' blocks (100 + 432), not 'keep' +
+-- 'foldSize' (100 + 144): 3 times fewer folds. The writes of a fold, their
+-- order and its one commit do not depend on its size, nor does the
+-- journal ('journalKeep').
+--
+-- The index is far behind when its newest block is more than 'farBehind'
+-- blocks (4,032) below the node's best block, as the read that runs names
+-- it: the caller gives that height to 'foldDue' and 'foldTip'. Not the
+-- node's headers: a node that downloads the chain has its headers days
+-- ahead of its blocks, and larger folds would keep more blocks on a pruned
+-- node for no gain, since the download is then the limit. Below the
+-- threshold, a catch-up makes at most 28 folds of 144 blocks (4,032 \/
+-- 144): little to gain, and every ordinary start folds as before.
+--
+-- Why not larger: the layer holds up to 'keep' + 'farFoldSize' - 1
+-- blocks, 531 in place of 243. Their key sets on the drive
+-- ("Haskoin.Indexer.Wallet.Tip.KeySets") take up to 0.72 GB on Bitcoin,
+-- and 2.4 GB with full blocks of 32 MB of Bitcoin Cash; the ids that the
+-- follower keeps of their transactions, about 79 MB on Bitcoin; and a
+-- pruned node keeps them, since the index prunes it only up to its
+-- folded height. Folds of 1,008 blocks would save about 1,300 folds more
+-- (6,800 \/ 3 - 6,800 \/ 7), for a layer twice as large again.
+--
+-- A fold takes every block but the newest 'keep'. A caller that folds
+-- after each block finds the layer at 'keep' + the size that made the
+-- fold due, so a fold takes that size, but at the switch: when the index
+-- comes within the threshold, the layer may hold up to 531 blocks, and
+-- the fold that is due at once takes up to 431 of them. It leaves 'keep'
+-- blocks, as every fold does, and the next folds take 'foldSize' blocks.
+-- Rejected: folds of 'foldSize' at the switch, one after the other while
+-- one is due, which commit twice and leave up to 243 blocks.
 --
 -- == A step that is refused
 --
@@ -283,6 +322,12 @@ data WalletSettings = WalletSettings
     keep :: !Int,
     -- | the blocks of a fold: 144
     foldSize :: !Int,
+    -- | the blocks of a fold while the index is far behind its node: 432
+    -- (the head of the module, "Larger folds far behind the node")
+    farFoldSize :: !Int,
+    -- | the index is far behind its node when its newest block is more
+    -- than so many blocks below the node's best block: 4,032
+    farBehind :: !Int,
     journalKeep :: !JournalKeep,
     -- | the kinds of address of the network, for the keys of outputs
     kinds :: !AddressKinds,
@@ -292,7 +337,7 @@ data WalletSettings = WalletSettings
 
 -- | The settings of wallet mode, for the kinds of address of a network.
 walletSettings :: AddressKinds -> WalletSettings
-walletSettings kinds = WalletSettings {window = windowSettings, keep = 100, foldSize = 144, journalKeep = ToPruneHeight, kinds, cores = 4}
+walletSettings kinds = WalletSettings {window = windowSettings, keep = 100, foldSize = 144, farFoldSize = 432, farBehind = 4032, journalKeep = ToPruneHeight, kinds, cores = 4}
 
 -- | A chain that the caller follows: its label, which names it in the
 -- file @window@ (no space, no line break), its keys, and the script of
@@ -821,19 +866,30 @@ connectBlockWith hooks source wallet block sorted = runExceptT $ do
 noteTipRecords :: Hooks -> Wallet -> IO Wallet
 noteTipRecords hooks wallet = noteRecent hooks (Set.fromList [record.txid | block <- toList wallet.tip, record <- block.records]) wallet
 
--- | Whether the tip layer holds enough blocks for a fold.
-foldDue :: Wallet -> Bool
-foldDue wallet = Seq.length wallet.tip >= wallet.settings.keep + wallet.settings.foldSize
+-- | Whether the tip layer holds enough blocks for a fold, given the
+-- height of the node's best block, as the read that runs names it: see
+-- "Larger folds far behind the node" in the head of the module. A caller
+-- with no node gives the height of the newest block.
+foldDue :: Int -> Wallet -> Bool
+foldDue best wallet = Seq.length wallet.tip >= wallet.settings.keep + dueSize wallet.settings (best - newestHeight wallet)
 
--- | Step D: folds the oldest 'foldSize' blocks of the tip layer into the
--- store, when a fold is due: the wallet after the commit, and the ids of
--- the folded records, which the caller drops from the recent ids with
+-- | The blocks above 'keep' that make a fold due, given how many blocks
+-- the newest block of the index is below the node's best block.
+dueSize :: WalletSettings -> Int -> Int
+dueSize settings behind
+  | behind > settings.farBehind = settings.farFoldSize
+  | otherwise = settings.foldSize
+
+-- | Step D: folds every block of the tip layer but the newest 'keep' into
+-- the store, when a fold is due given the height of the node's best block
+-- ('foldDue'): the wallet after the commit, and the ids of the folded
+-- records, which the caller drops from the recent ids with
 -- 'forgetFolded' once it published the wallet.
-foldTip :: Hooks -> Wallet -> IO (Either String (Wallet, Set TxHash))
-foldTip hooks wallet
-  | not (foldDue wallet) = pure (Right (wallet, Set.empty))
+foldTip :: Hooks -> Int -> Wallet -> IO (Either String (Wallet, Set TxHash))
+foldTip hooks best wallet
+  | not (foldDue best wallet) = pure (Right (wallet, Set.empty))
   | otherwise = runExceptT $ do
-      let (taken, kept) = Seq.splitAt wallet.settings.foldSize wallet.tip
+      let (taken, kept) = Seq.splitAt (Seq.length wallet.tip - wallet.settings.keep) wallet.tip
           blocks = [FoldBlock {height = b.height, entry = b.entry, records = b.records, changes = b.effects.changes, spendings = b.effects.spendings, outputKeys = b.outputKeys} | b <- toList taken]
           above = case wallet.settings.journalKeep of
             Newest n -> newestHeight wallet - n

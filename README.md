@@ -1528,17 +1528,20 @@ first sync:
 
 | Network | The node | The wallet index |
 |---|---|---|
-| `btc` | 22 GB | 8 GB |
+| `btc` | 22 GB | 9 GB |
 | `btctest4` | 2 GB | 1 GB |
-| `bch` | 10 GB | 4 GB |
-| `bchtest4` | 1 GB | 2 GB |
+| `bch` | 10 GB | 6 GB |
+| `bchtest4` | 1 GB | 3 GB |
 
 With `--node`, the drive of the index needs the room of the wallet index
 only. The wallet index counts the outputs of its newest blocks, up to
 243, in a file of its folder whose name is deleted at once, so that `ls`
 does not show it: up to about 1.1 GB with blocks of 32 MB of Bitcoin
-Cash, and 0.33 GB at most on Bitcoin. A start deletes what a stop left
-of it.
+Cash, and 0.33 GB at most on Bitcoin. While the index is more than 4,032
+blocks behind the node's best block, as in a first sync from a node that
+has the chain, it keeps up to 531 of them, so that it writes its files
+less often: up to about 2.4 GB on Bitcoin Cash, and 0.72 GB on Bitcoin,
+which the table counts. A start deletes what a stop left of it.
 
 The program maps that file into its memory. An error of the drive on
 that file ends the program at once, with the signal `SIGBUS` and no
@@ -2144,7 +2147,7 @@ block`. It writes these lines too:
 
 | Line | When |
 |---|---|
-| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node's chain has less work than the index's up to its last fold. The index folds its blocks into its files 144 at a time, and keeps its newest 100 to 243 blocks apart: at the same difficulty, the node is then below the last folded block, 101 to 244 blocks or more below the newest block of the index, by the blocks that came since the last fold. This comes after a reindex, an `invalidateblock` of an older block, or a start of the node from an older copy of its folder. A node closer below is not waited for: the index undoes its blocks above the node's best block (the next line), and reads the node's blocks again as they come. While it waits, the routes answer from the index, without the mempool, and leave out a transaction of the node's mempool asked by its id, as one that they do not know. `hw sync` then shows the confirmed balance, and a pending transaction that spends an unconfirmed one as in conflict, until the node is level again. The second height is that of the newest block of the index |
+| `The node is behind the index (its height HEIGHT, the index's HEIGHT). The index waits for it.` | The node's chain has less work than the index's up to its last fold. The index folds its blocks into its files 144 at a time, and keeps its newest 100 to 243 blocks apart (432 at a time and up to 531 while it is more than 4,032 blocks behind the node's best block): at the same difficulty, the node is then below the last folded block, 101 to 244 blocks or more below the newest block of the index, by the blocks that came since the last fold. This comes after a reindex, an `invalidateblock` of an older block, or a start of the node from an older copy of its folder. A node closer below is not waited for: the index undoes its blocks above the node's best block (the next line), and reads the node's blocks again as they come. While it waits, the routes answer from the index, without the mempool, and leave out a transaction of the node's mempool asked by its id, as one that they do not know. `hw sync` then shows the confirmed balance, and a pending transaction that spends an unconfirmed one as in conflict, until the node is level again. The second height is that of the newest block of the index |
 | `N blocks left the index's chain, at heights FROM to TO: the node's best block is now HASH, at height HEIGHT.` | A step undid blocks of the index: at a reorganisation of the node, or when the node went below the newest block of the index, as after an `invalidateblock`. With one block: `1 block left the index's chain, at height TO: …`. The whole index writes `Blocks FIRST to LAST left the chain.` then |
 | `The node of --node prunes on request (prune=1): the indexer deletes the node's blocks that the index has read and folded.` | Each start with a node of `--node` that has `prune=1`, and a restart of the node under a running program, with `prune=1`, after it kept its blocks |
 | `The node holds more than 8000000000 bytes of blocks that the index has not read: the indexer turns the node's network off until it has read them.` | A node that the indexer prunes, its own or one of `--node` with `prune=1`, downloads blocks faster than the index reads them ("The node of wallet mode") |

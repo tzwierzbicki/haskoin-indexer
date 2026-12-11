@@ -36,6 +36,7 @@ import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..))
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain hiding (Coin)
+import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock)
 import Haskoin.Indexer.Wallet.View (addressTxRefs)
 import Haskoin.Indexer.Wallet.WalletRun (storeContents)
 import Haskoin.Network.Constants (btcRegTest)
@@ -44,7 +45,7 @@ import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, txHash)
 import Test.Hspec
 
 spec :: Spec
-spec = forM_ [spendLeaves, keyEntersLate] $ \scenario -> describe scenario.name $ do
+spec = forM_ [spendLeaves, spendLeavesFar, keyEntersLate] $ \scenario -> describe scenario.name $ do
   describe "a follower that never stops" $
     it "keeps every transaction that an answer showed in the answers, or among the left ids" $ do
       lost <- withFolderOf [] $ \folder -> do
@@ -90,7 +91,11 @@ data Scenario = Scenario
     -- their outputs
     txs :: [Tx],
     -- | fewer writes than the scenario makes: a check of the scenario
-    writes :: Int
+    writes :: Int,
+    -- | how the follower reads a block, at a step and at a start: as the
+    -- node's best block ('follows'), or in a read up to a best block
+    -- above it ('followsTo')
+    follow :: Context -> CheckedBlock -> IO ()
   }
 
 -- | What the node does at a step, and its chain and mempool after it.
@@ -171,7 +176,7 @@ stoppedAt scenario start moment lag = withFolderOf [] $ \folder -> do
       node = scenario.steps !! at
   again <- playedIn scenario folder (\_ -> pure ())
   writeIORef again.nodePool node.mempool
-  rejoin again.run start node
+  rejoin scenario again.run start node
   known <- withReader again.run.readers (\follower -> Set.union (walletLeft follower.wallet) <$> answered follower)
   forM_ (drop (at + 1) scenario.steps) (play again)
   store <- currentState again.run >>= storeContents . (\follower -> follower.wallet)
@@ -205,9 +210,10 @@ playedIn scenario folder point = do
 play :: Played -> Step -> IO ()
 play played step = writeIORef played.nodePool step.mempool >> step.act played.run
 
--- | The step of a block that comes, on the node's chain after it.
-blockStep :: [Made] -> [Tx] -> Step
-blockStep chain mempool = Step {act = \run -> follows run (last chain).checked, chain, mempool}
+-- | The step of a block that comes, on the node's chain after it, as the
+-- follower of a scenario reads it.
+blockStep :: (Context -> CheckedBlock -> IO ()) -> [Made] -> [Tx] -> Step
+blockStep follow chain mempool = Step {act = \run -> follow run (last chain).checked, chain, mempool}
 
 -- | The step of the newest block that leaves, on the node's chain after
 -- it.
@@ -227,15 +233,15 @@ leftStep chain txs mempool = Step {act = \run -> currentState run >>= \follower 
 -- read, then the node's mempool, as the start takes it. The mempool
 -- layer of a follower just opened is empty: a comparison finds nothing
 -- gone.
-rejoin :: Context -> Start -> Step -> IO ()
-rejoin run start node = do
+rejoin :: Scenario -> Context -> Start -> Step -> IO ()
+rejoin scenario run start node = do
   follower <- currentState run
   let wallet = follower.wallet
       top = newestHeight wallet
   if top >= 0 && (top >= length node.chain || newestHash wallet /= Just (node.chain !! top).hash)
-    then undoes run >> rejoin run start node
+    then undoes run >> rejoin scenario run start node
     else do
-      forM_ (drop (newestHeight wallet + 1) node.chain) (follows run . (.checked))
+      forM_ (drop (newestHeight wallet + 1) node.chain) (scenario.follow run . (.checked))
       now <- currentState run
       () <$ case start of
         WholeList -> replaceStep run now (entriesOf node.mempool)
@@ -274,22 +280,37 @@ kinds = addressKinds btcRegTest
 -- undone (block 8 is folded), which takes the spend out of the chain;
 -- and a rival branch of 6 blocks whose second confirms the spend again.
 spendLeaves :: Scenario
-spendLeaves =
+spendLeaves = spendLeavesBy "a spend that leaves the mempool, comes back in a block, and leaves the chain in an undo below the folds" 60 follows
+
+-- | 'spendLeaves', each block read up to the node's best block at height
+-- 23. More than 10 blocks below it, a fold is due at 3 + 6 = 9 blocks:
+-- blocks 0 to 5 fold at block 8, and the undo of blocks 12 to 8 stays in
+-- the tip layer. Block 13 of the rival branch is the first within 10 of
+-- it: its fold takes every block of the 8 of the layer but the newest 3,
+-- blocks 6 to 10.
+spendLeavesFar :: Scenario
+spendLeavesFar = spendLeavesBy "a spend that leaves the mempool, comes back in a block, and leaves the chain, read up to height 23: a fold of 6 blocks far below it, then of 5 at the first block within 10 of it" 30 (\run -> followsTo run 23)
+
+-- | The scenario of 'spendLeaves', with its name and its check of the
+-- writes, as a follower reads its blocks.
+spendLeavesBy :: String -> Int -> (Context -> CheckedBlock -> IO ()) -> Scenario
+spendLeavesBy name writes follow =
   Scenario
-    { name = "a spend that leaves the mempool, comes back in a block, and leaves the chain in an undo below the folds",
+    { name,
       steps =
-        [blockStep (take (h + 1) chainA) [] | h <- [0 .. 6]]
+        [blockStep follow (take (h + 1) chainA) [] | h <- [0 .. 6]]
           <> [ cameStep (take 7 chainA) [payW1] [payW1],
-               blockStep (take 8 chainA) [],
+               blockStep follow (take 8 chainA) [],
                cameStep (take 8 chainA) [spendW1] [spendW1],
                leftStep (take 8 chainA) [spendW1] []
              ]
-          <> [blockStep (take (h + 1) chainA) [] | h <- [8 .. 12]]
+          <> [blockStep follow (take (h + 1) chainA) [] | h <- [8 .. 12]]
           <> [undoStep (take h chainA) [] | h <- [12, 11 .. 8]]
-          <> [blockStep (take 8 chainA <> take n rival) [] | n <- [1 .. 6]],
+          <> [blockStep follow (take 8 chainA <> take n rival) [] | n <- [1 .. 6]],
       blocks = chainA <> rival,
       txs = concat (txsA <> txsRival),
-      writes = 60
+      writes,
+      follow
     }
   where
     chainA = madeChain kinds mempty genesisPrev 0 0 txsA
@@ -317,16 +338,17 @@ keyEntersLate =
   Scenario
     { name = "a key that a mempool transaction makes enter the window, paid by a block of the tip layer that then leaves the chain",
       steps =
-        [ blockStep (take 1 chainB) [],
-          blockStep chainB [],
+        [ blockStep follows (take 1 chainB) [],
+          blockStep follows chainB [],
           cameStep chainB [payW2] [payW2],
           undoStep (take 1 chainB) [payW2],
-          blockStep (take 1 chainB <> take 1 rival) [payW2]
+          blockStep follows (take 1 chainB <> take 1 rival) [payW2]
         ]
-          <> [blockStep (take 1 chainB <> take n rival) [] | n <- [2, 3]],
+          <> [blockStep follows (take 1 chainB <> take n rival) [] | n <- [2, 3]],
       blocks = chainB <> rival,
       txs = concat (txsB <> txsRival),
-      writes = 3
+      writes = 3,
+      follow = follows
     }
   where
     chainB = madeChain kinds mempty genesisPrev 0 0 txsB

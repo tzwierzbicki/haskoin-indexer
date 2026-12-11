@@ -14,6 +14,10 @@ index".
   `test/Haskoin/Indexer/Wallet/WalletRun.hs` (`openedWallet`,
   `stepWallet`, `foldWhileDue`, `storeContents`); make blocks with
   `Wallet/MadeChain.hs` (a name is a P2PKH script; `paymentBlocks`).
+- The larger folds far behind the node: `stepWalletTo best` (`WalletRun`)
+  and `followsTo context best` (`FollowerRun`) read a block up to the
+  node's best block `best`; `stepWallet` and `follows` never fold far. With
+  `smallSettings`, more than 10 below `best`, a fold is due at 3 + 6 blocks.
 - A collision of address keys cannot be made: force one with
   `forcedChain` (`WalletRun`), an index with the key of another name
   and its own script (`CasesSpec`, "a stranger's script").
@@ -73,7 +77,8 @@ index".
   manifest counts: an undo leaves lines past them for older readers.
 - The bench `wallet-index` takes `MadeChain` from `test`: both folders
   are its `source-dirs`, and `other-modules` names the two modules.
-  `haskell-dev` does not build it: use `stack` in a release tree.
+  `haskell-dev` does not build it: type-check it (`tests.md`), or use
+  `stack` in a release tree.
 - An array kept for long and built by `old VS.++ VS.fromList xs` keeps
   up to as much again of spare room: vector fuses it into one array
   grown by doubling. Build it at its size (`appendWords` in `KeyTable`).

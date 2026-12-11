@@ -64,7 +64,7 @@
 -- record of that transaction, which the caller looks up in the layer and
 -- in the store ('fundingsWanted'). The records are decoded for this, and
 -- a block of the layer keeps no other bytes: 243 blocks of 1.5 MB each
--- would hold 365 MB.
+-- would hold 365 MB, and the 531 of a layer far behind the node 797 MB.
 module Haskoin.Indexer.Wallet.Tip
   ( -- * A block of the tip layer
     TipBlock (..),

@@ -282,10 +282,10 @@ foldCost records changed folder = do
       made = madeChain kinds (Map.fromList funding) genesisPrev 0 0 (firstFold <> secondFold)
   wallet <- openWallet settings defaultWidth folder chains quietHooks >>= either die pure
   connect <- foldM (\w one -> connectBlock quietHooks (\_ -> pure (Left "no read again")) w one.checked >>= either die pure) wallet (take 144 made)
-  (first, _) <- foldTip quietHooks connect >>= either die pure
+  (first, _) <- foldTip quietHooks (newestHeight connect) connect >>= either die pure
   ready <- foldM (\w one -> connectBlock quietHooks (\_ -> pure (Left "no read again")) w one.checked >>= either die pure) first (drop 144 made)
   written <- writtenBytes
-  ((second, _), time) <- timed (foldTip quietHooks ready >>= either die pure)
+  ((second, _), time) <- timed (foldTip quietHooks (newestHeight ready) ready >>= either die pure)
   written' <- writtenBytes
   line "records before the fold" records
   line "changed blocks" changed

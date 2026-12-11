@@ -56,6 +56,11 @@ spec = do
       -- take every step, and no merge of several steps starts
       crashes testPolicy {foldKeys = 300} width 1 (fixedFolds 8 300)
 
+  -- A first sync far behind its node folds 432 blocks at a time, then 144
+  describe "folds of 900 keys, then of 300, at 64 bits" $
+    it "sees every key of the folds committed before a crash at any point, and of all folds once it goes on" $
+      crashes testPolicy defaultWidth maxBound (fixedFolds 3 900 <> drop 3 (fixedFolds 8 300))
+
   describe "writeFold" $ do
     it "adds only the keys of the blocks that it is given" $ withFolderOf [] $ \folder -> do
       writer <- openNew width56 folder

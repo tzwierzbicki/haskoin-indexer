@@ -29,9 +29,11 @@
 -- each, sorted, in one array of bytes: 32 bytes a transaction, and a
 -- search by halves in each block. On Bitcoin, the 243 newest blocks of
 -- December 2026 held 1,126,694 transactions (4,637 a block on average,
--- 11,128 at most): 36 MB, measured, and nothing more on the heap. A
--- lookup searches every block: 22 µs there, in one run of the release
--- build. One sorted array for the whole layer would search once, but
+-- 11,128 at most): 36 MB, measured, and nothing more on the heap; at that
+-- rate, about 79 MB for the 531 blocks of a layer far behind the node
+-- ("Haskoin.Indexer.Wallet.Index"). A lookup searches every block: 22 µs
+-- there, in one run of the release build. One sorted array for the whole
+-- layer would search once, but
 -- each block that comes or leaves would then copy it all. A table of
 -- shorter prefixes would take less, but would need the whole id from
 -- elsewhere to be exact, and the layer keeps no bytes of the blocks.

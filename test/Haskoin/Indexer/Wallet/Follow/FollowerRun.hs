@@ -6,13 +6,16 @@
 -- plays: for the specs of the follower, with no node. The wallet
 -- watches the names w0, w1... with the small settings of
 -- "Haskoin.Indexer.Wallet.WalletRun": a lookahead of 3, a fold of the 3
--- oldest blocks when the tip layer holds 6, a journal of the 7 newest.
+-- oldest blocks when the tip layer holds 6 (of the 6 oldest when it holds
+-- 9, while the newest block is more than 10 blocks below the node's best
+-- block), a journal of the 7 newest.
 module Haskoin.Indexer.Wallet.Follow.FollowerRun
   ( followerIn,
     noLookups,
     coinsOf,
     entriesOf,
     follows,
+    followsTo,
     undoes,
     chainPaying,
     madeSource,
@@ -60,11 +63,17 @@ entriesOf :: [Tx] -> Map TxHash (ByteString, Word64)
 entriesOf txs = Map.fromList [(txHash tx, (encode tx, 1750000000)) | tx <- txs]
 
 -- | A block, then the folds that it made due, each step given to the
--- readers: as the follower reads a block of the node.
+-- readers: as the follower reads a block of the node, which is the
+-- node's best block, so the index is never far behind.
 follows :: Context -> CheckedBlock -> IO ()
-follows context block = do
+follows context block = currentState context >>= \follower -> followsTo context (newestHeight follower.wallet + 1) block
+
+-- | 'follows' in a read up to the node's best block at a height: the
+-- folds are those of an index far behind it, when the block is far below.
+followsTo :: Context -> Int -> CheckedBlock -> IO ()
+followsTo context best block = do
   connected <- currentState context >>= \follower -> connectStep context follower block >>= orFail
-  () <$ (foldSteps context connected >>= orFail)
+  () <$ (foldSteps context best connected >>= orFail)
 
 -- | The newest block leaves, and the state after is given to the
 -- readers: as the follower undoes a block that the node left.

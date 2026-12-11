@@ -310,21 +310,24 @@ connectStepWith context follower block sorts = runExceptT $ do
 blockTxs :: CheckedBlock -> [(TxHash, Tx)]
 blockTxs block = [(txid, tx) | (at, txid) <- zip [0 ..] (txIds block), Right tx <- [decodeTx (txBytes block at)]]
 
--- | The folds that are due, each given before its ids leave the recent
--- ids, then the merges of the seen set that they made due, given once
--- they end: the readers get the wallet of each step before the next
--- step that commits. Whether a fold ran. A fold that is refused
--- committed nothing: the state given before it stays the follower's. A
--- merge that fails is logged, and the folds go on from the wallet of the
--- last merge that committed: the next fold runs that merge again.
-foldSteps :: Context -> Follower -> IO (Either String (Follower, Bool))
-foldSteps context = go False
+-- | The folds that are due, given the height of the node's best block for
+-- the read that runs, which makes them larger while the index is far
+-- behind it ('Haskoin.Indexer.Wallet.Index.foldDue'). Each is given
+-- before its ids leave the recent ids, then the merges of the seen set
+-- that it made due, given once they end: the readers get the wallet of
+-- each step before the next step that commits. Whether a fold ran. A
+-- fold that is refused committed nothing: the state given before it
+-- stays the follower's. A merge that fails is logged, and the folds go
+-- on from the wallet of the last merge that committed: the next fold
+-- runs that merge again.
+foldSteps :: Context -> Int -> Follower -> IO (Either String (Follower, Bool))
+foldSteps context best = go False
   where
     hooks = quiet context
     go ran follower
-      | not (foldDue follower.wallet) = pure (Right (follower, ran))
+      | not (foldDue best follower.wallet) = pure (Right (follower, ran))
       | otherwise = runExceptT $ do
-          (folded, ids) <- ExceptT (foldTip hooks follower.wallet)
+          (folded, ids) <- ExceptT (foldTip hooks best follower.wallet)
           let after = follower {wallet = folded, tipTxids = keepBlocks (tipHashes folded) follower.tipTxids}
           lift (give context after)
           forgotten <- lift (forgetFolded hooks ids after.wallet)
