@@ -1,5 +1,10 @@
 # haskoin-indexer
 
+[![CI](https://github.com/tzwierzbicki/haskoin-indexer/actions/workflows/ci.yml/badge.svg)](https://github.com/tzwierzbicki/haskoin-indexer/actions/workflows/ci.yml)
+[![Hackage haskoin-indexer](https://img.shields.io/hackage/v/haskoin-indexer.svg?label=haskoin-indexer)](https://hackage.haskell.org/package/haskoin-indexer)
+[![Hackage haskoin-core](https://img.shields.io/hackage/v/haskoin-core.svg?label=haskoin-core)](https://hackage.haskell.org/package/haskoin-core)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/LICENSE)
+
 An indexer of the chains of Bitcoin and Bitcoin Cash for
 [haskoin-wallet](https://github.com/jprupp/haskoin-wallet). It answers the
 questions the wallet asks its server, with the routes and the JSON of
