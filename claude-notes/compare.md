@@ -28,6 +28,10 @@ It replaced `bench/check/store_compare.py` and `hw_trial.py`, deleted on
   digest: `ghcr.io/jprupp/haskoin-pod-btcreg@sha256:0de23ceb…` and
   `-bchreg@sha256:b2c8b827…` (the full digests: haskoin-wallet's
   `regtest/images`). Valkey always comes from the flake, from its cache.
+  The images are another build than the flake's 3.0.0: on 2026-12-20
+  they gave 40 new differences on each chain (`OPTIONS` in `Allow`, a
+  height of 2^32 read as 0), and `hw` 0.10.0 refused them. A check
+  before a release uses the flake.
 - A new pin of `storeFlake`: check its 40 digits against
   `git -C ../haskoin-store rev-parse`; no build or spec reads it, and a
   wrong one stops the run at once (Nix: HTTP 422, "No commit found").
