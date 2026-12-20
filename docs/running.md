@@ -136,6 +136,16 @@ of 5,000 addresses took about a second in all, inside 4 cores and 8 GB:
 transaction took 0.06 to 0.07 ms when the system had its files in
 memory, and 1.5 to 1.7 ms when it read them from the drive.
 
+## Who can reach the server
+
+The server listens on `127.0.0.1` by default, so only the programs of
+this machine reach it; `--host` changes that ([Options](options.md)). The
+server does not limit how many finished answers wait for slow clients. A
+large answer takes much memory while it waits: a page of 200,000 unspent
+outputs takes about 57 MiB. So put a server that clients you do not
+trust can reach behind a reverse proxy that buffers the answers and
+limits the connections.
+
 ## One indexer on a folder
 
 A start locks the folder of its index, so that a second indexer of this
