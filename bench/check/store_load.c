@@ -6,7 +6,8 @@
  * answers keep their size.
  *
  *   store_load run URL FILE [--connections N] [--threads N] [--rate R]
- *       [--duration S] [--warmup S] [--timeout S] [--seed N] [--gzip]
+ *       [--duration S] [--warmup S] [--timeout S] [--seed N]
+ *       [--encoding gzip|zstd] [--gzip]
  *       [--source ADDRESS] [--once] [--max-queue N] [--samples FILE]
  *       [--histogram FILE] [--seconds FILE]
  *   store_load serve PORT [--threads N] [--size BYTES] [--chunked]
@@ -78,8 +79,9 @@
  * the most that the client can ask.
  *
  * The answers are read with a Content-Length or in chunks, and the body
- * is not kept: with --gzip, each request says Accept-Encoding: gzip, as
- * hw does, and the size counted is that of the compressed body.
+ * is not kept: with --encoding CODING, each request says
+ * Accept-Encoding: CODING (gzip, as hw does, or zstd), and the size
+ * counted is that of the compressed body; --gzip is --encoding gzip.
  *
  * --source gives the IPv4 address of this machine that the connections
  * come from. The indexer compresses no answer for a client on the
@@ -222,7 +224,7 @@ static int split_tabs(char *line, char **fields, int most)
     return n;
 }
 
-static void read_requests(const char *path, const char *host_header, int gzip)
+static void read_requests(const char *path, const char *host_header, const char *encoding)
 {
     FILE *in = fopen(path, "r");
     if (!in)
@@ -258,8 +260,9 @@ static void read_requests(const char *path, const char *host_header, int gzip)
         size_t body_length = strlen(body);
         size_t most = strlen(f[1]) + strlen(f[2]) + strlen(host_header) + body_length + 256;
         r->bytes = grow(NULL, most);
-        int w = snprintf(r->bytes, most, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: store_load\r\n%s", f[1], f[2], host_header,
-                         gzip ? "Accept-Encoding: gzip\r\n" : "");
+        int w = snprintf(r->bytes, most, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: store_load\r\n", f[1], f[2], host_header);
+        if (encoding)
+            w += snprintf(r->bytes + w, most - (size_t)w, "Accept-Encoding: %s\r\n", encoding);
         if (type || !strcmp(f[1], "POST"))
             w += snprintf(r->bytes + w, most - (size_t)w, "Content-Type: %s\r\nContent-Length: %zu\r\n",
                           type ? type : "application/octet-stream", body_length);
@@ -335,11 +338,11 @@ struct Thread {
 
 static struct {
     char host[256], port[16], host_header[300];
-    int connections, threads, gzip, once;
+    int connections, threads, once;
     double rate, duration, warmup, timeout;
     uint64_t seed;
     size_t max_queue;
-    const char *samples, *histogram, *seconds, *source;
+    const char *samples, *histogram, *seconds, *source, *encoding;
 } options = {.connections = 1, .threads = 8, .duration = 10, .warmup = 2, .timeout = 60, .seed = 1, .max_queue = 100000};
 
 static struct sockaddr_storage server;
@@ -1080,7 +1083,7 @@ static int run_main(int argc, char **argv)
     for (int i = 2; i < argc; i++) {
         const char *o = argv[i], *value = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(o, "--gzip"))
-            options.gzip = 1;
+            options.encoding = "gzip";
         else if (!strcmp(o, "--once"))
             options.once = 1;
         else if (!value)
@@ -1109,6 +1112,10 @@ static int run_main(int argc, char **argv)
             options.seconds = value, i++;
         else if (!strcmp(o, "--source"))
             options.source = value, i++;
+        else if (!strcmp(o, "--encoding") && (!strcmp(value, "gzip") || !strcmp(value, "zstd")))
+            options.encoding = value, i++;
+        else if (!strcmp(o, "--encoding"))
+            die("--encoding takes gzip or zstd, not %s", value);
         else
             die("unknown option %s", o);
     }
@@ -1120,7 +1127,7 @@ static int run_main(int argc, char **argv)
     source.sin_family = AF_INET;
     if (options.source && inet_pton(AF_INET, options.source, &source.sin_addr) != 1)
         die("--source takes an IPv4 address, not %s", options.source);
-    read_requests(file, options.host_header, options.gzip);
+    read_requests(file, options.host_header, options.encoding);
     timeout_ns = (uint64_t)(options.timeout * 1e9);
     measure_start = options.once ? 0 : (uint64_t)(options.warmup * 1e9);
     uint64_t planned_end = options.once ? UINT64_MAX : measure_start + (uint64_t)(options.duration * 1e9);
@@ -1187,9 +1194,9 @@ static int run_main(int argc, char **argv)
     cpu_set_t allowed;
     sched_getaffinity(0, sizeof allowed, &allowed);
     printf("{\"url\": \"%s\", \"file\": \"%s\", \"mode\": \"%s\", \"connections\": %d, \"threads\": %d, \"rate\": %.3f, \"warmup s\": %.3f, "
-           "\"duration s\": %.3f, \"timeout s\": %.3f, \"seed\": %llu, \"gzip\": %s, \"requests in file\": %zu, ",
+           "\"duration s\": %.3f, \"timeout s\": %.3f, \"seed\": %llu, \"encoding\": %s%s%s, \"requests in file\": %zu, ",
            url, file, options.once ? "once" : options.rate > 0 ? "open" : "closed", options.connections, options.threads, options.rate, options.warmup,
-           seconds, options.timeout, (unsigned long long)options.seed, options.gzip ? "true" : "false", request_count);
+           seconds, options.timeout, (unsigned long long)options.seed, options.encoding ? "\"" : "", options.encoding ? options.encoding : "null", options.encoding ? "\"" : "", request_count);
     print_tally(&all, seconds);
     printf(", \"queued\": %llu, \"connect errors\": %llu, \"closed while idle\": %llu, \"client cpu s\": %.3f, \"client wall s\": %.3f, "
            "\"busiest thread cpu s\": %.3f, \"client cores\": %d, \"classes\": {",

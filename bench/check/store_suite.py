@@ -71,9 +71,10 @@
 #   --tool gives one; pools: the requests of each workload, made once for
 #   OUT from the node and a server (store_load.py pools, OUT/pools);
 # - timing: every route one request at a time, warm (store_timing.py),
-#   with the processor time of a request; timing-gzip: the same with gzip
-#   asked from --source, an address of another interface of this machine
-#   (the indexer compresses nothing for a client on its own loopback);
+#   with the processor time of a request; timing-gzip and timing-zstd: the
+#   same with gzip, then zstd, asked from --source, an address of another
+#   interface of this machine (the indexer compresses nothing for a client
+#   on its own loopback);
 #   timing-cold: a few questions after the pages of every file under the
 #   --cold folders (the index, the node's blocks, haskoin-store's
 #   database) are dropped from the memory of the system;
@@ -83,7 +84,8 @@
 #   latency as the clients grow;
 # - heavytxs, heavyunspent: pages of 200,000 items, 1 to 16 clients: the
 #   time and the memory of the largest answers;
-# - gzip: the sync again, with gzip asked from --source;
+# - gzip and zstd: the sync again, with gzip, then zstd, asked from
+#   --source;
 # - open: the sync at fixed rates, 25, 50, 75 and 90 % of each server's
 #   capacity and 110 % of the largest: the latency of a load that a
 #   server can carry, counted from the time each request was due;
@@ -147,9 +149,10 @@
 # testnet4 (2026-12-06).
 #
 # Files of OUT: bin/ and pools/, then in OUT, or OUT/quick: timing/
-# (LABEL-warm, LABEL-gzip and LABEL-cold, of store_timing.py), runs/ (of
-# store_load.py: every run, told apart by its label: LABEL, "LABEL gzip",
-# "LABEL overload", "LABEL after overload", "LABEL soak"), floor/LABEL,
+# (LABEL-warm, LABEL-gzip, LABEL-zstd and LABEL-cold, of store_timing.py),
+# runs/ (of store_load.py: every run, told apart by its label: LABEL,
+# "LABEL gzip", "LABEL zstd", "LABEL overload", "LABEL after overload",
+# "LABEL soak"), floor/LABEL,
 # report/, logs/ (LABEL.log, the output of every step; the context
 # switches; the evidence of each death and the output of each restart),
 # settings.json (the text of each setting for the charts) and steps.tsv.
@@ -170,6 +173,8 @@ import load_report, store_load  # noqa: E402
 # The workloads of store_load.py pools, in the order of the steps
 LIGHT = ["health", "blocks", "tx1", "tx100", "raw100", "bal1", "bal100", "addrtx", "unspent100", "blocktxs"]
 HEAVY = ["heavytxs", "heavyunspent"]
+# The codings asked of the servers from --source, as hw asks gzip
+CODINGS = ["gzip", "zstd"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -257,8 +262,8 @@ AT_HEIGHT = 1800
 
 # The steps, in their order; those that measure nothing run whenever
 # their result is missing (tool, pools) or always (report)
-STEPS = (["tool", "pools", "timing", "timing-gzip", "timing-cold", "sync"] + LIGHT + HEAVY
-         + ["gzip", "open", "mixed", "overload"] + [f"{kind}-{w}" for w in HEAVY for kind in ("overload", "after")]
+STEPS = (["tool", "pools", "timing"] + [f"timing-{c}" for c in CODINGS] + ["timing-cold", "sync"] + LIGHT + HEAVY
+         + CODINGS + ["open", "mixed", "overload"] + [f"{kind}-{w}" for w in HEAVY for kind in ("overload", "after")]
          + ["soak", "floor", "report"])
 PREPARING = {"tool", "pools", "report"}
 
@@ -389,16 +394,16 @@ def plan(config, facts):
     # every setting asks the inputs of the first setting's timing
     warm_inputs = os.path.join(base, "timing", f"{name}-warm", "inputs.json")
     steps.append(timing("warm", [], facts.timing_inputs))
-    gzip = ["--gzip", "--source", config.source] if config.source else []
-    steps.append(skipped("timing-gzip", facts.source_problem) if facts.source_problem else
-                 timing("gzip", gzip, facts.timing_inputs or warm_inputs))
+    coded = lambda coding: ["--encoding", coding, "--source", config.source]
+    steps += [skipped(f"timing-{c}", facts.source_problem) if facts.source_problem else
+              timing(c, coded(c), facts.timing_inputs or warm_inputs) for c in CODINGS]
     steps.append(skipped("timing-cold", facts.cold_problem) if facts.cold_problem else
                  timing("cold", ["--cold"] + config.cold, facts.timing_inputs or warm_inputs))
     steps.append(series("sync", label, "sync", m.sync))
     steps += [series(w, label, w, m.light) for w in LIGHT]
     steps += [series(w, label, w, m.heavy) for w in HEAVY]
-    steps.append(skipped("gzip", facts.source_problem) if facts.source_problem else
-                 series("gzip", f"{label} gzip", "sync", m.sync + gzip))
+    steps += [skipped(c, facts.source_problem) if facts.source_problem else
+              series(c, f"{label} {c}", "sync", m.sync + coded(c)) for c in CODINGS]
     sync_problem = missing_capacity(config, facts, "sync")
     rates = open_rates(m, facts.capacities["sync"]) if not sync_problem else []
     steps.append(skipped("open", sync_problem) if sync_problem else
@@ -450,12 +455,12 @@ def report_step(config, facts, python):
     base, labels = config.base, list(facts.settings)
     names = [load_report.file_name(label) for label in labels]
     settings = [f"{label}={value['text']}" for label, value in facts.settings.items()]
-    settings += [f"{label} gzip={value['text']}, gzip asked" for label, value in facts.settings.items()]
+    settings += [f"{label} {c}={value['text']}, {c} asked" for c in CODINGS for label, value in facts.settings.items()]
     limits = [f"{label}={value['limit MiB']}" for label, value in facts.settings.items() if value.get("limit MiB")]
     logs = sorted(set(glob.glob(os.path.join(base, "logs", "ctx-*.csv"))) | {facts.ctx_log})
     return Step("report", [Command(python("load_report.py") + [os.path.join(base, "report"), "--runs", os.path.join(base, "runs"),
                                                                "--setting"] + settings + (["--limit"] + limits if limits else [])
-                                   + ["--timing"] + [f"{n}-{kind}={os.path.join(base, 'timing', f'{n}-{kind}')}" for n in names for kind in ("warm", "gzip", "cold")]
+                                   + ["--timing"] + [f"{n}-{kind}={os.path.join(base, 'timing', f'{n}-{kind}')}" for n in names for kind in ["warm"] + CODINGS + ["cold"]]
                                    + ["--soak"] + [f"{label} soak" for label in labels] + ["--ctx"] + logs
                                    + ["--floor"] + [os.path.join(base, "floor", n) for n in names])])
 
@@ -566,7 +571,7 @@ def client_cores(config, server_cpus):
 
 def read_machine(config, servers):
     """What the plan needs from the machine that does not change during a
-    call: the cores, the address of gzip, the folders of the cold timing,
+    call: the cores, the address of compression, the folders of the cold timing,
     the setting. Says what it finds, and what does not look right."""
     cores = {s.name: allowed_cores(s.pid) for s in servers}
     server_cpus = sorted({c for cs in cores.values() for c in cs})
@@ -582,9 +587,10 @@ def read_machine(config, servers):
 
 
 def source_problem(source):
-    """Why gzip cannot be measured from the address of --source, or ""."""
+    """Why compression cannot be measured from the address of --source, or
+    ""."""
     if not source:
-        return "no --source: gzip is measured from another address of this machine, which the indexer takes for another machine"
+        return "no --source: compression is measured from another address of this machine, which the indexer takes for another machine"
     if source.startswith("127."):
         return f"--source {source} is on the loopback, for which the indexer compresses nothing"
     try:
@@ -970,7 +976,7 @@ def parse(argv):
     parser.add_argument("--cookie", help="the node's cookie file, when --rpc has no user")
     parser.add_argument("--inputs-from", help="the server whose answers give the inputs (the first by default)")
     parser.add_argument("--address", nargs="+", default=[], help="the busy addresses of the heavy pages")
-    parser.add_argument("--source", help="an address of another interface of this machine, to ask for gzip from")
+    parser.add_argument("--source", help="an address of another interface of this machine, to ask for gzip and zstd from")
     parser.add_argument("--cold", nargs="+", default=[], help="the folders whose pages the cold timing drops")
     parser.add_argument("--client-cpus", help="the cores of the load client (those of no server by default)")
     parser.add_argument("--max-other", help="the cores that other programs may keep busy before a series (0.3)")
