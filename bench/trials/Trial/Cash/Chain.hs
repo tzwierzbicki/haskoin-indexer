@@ -40,9 +40,9 @@ module Trial.Cash.Chain
 where
 
 import Control.Monad (forM_, unless, when)
-import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise.Json (Value (..))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.Map.Strict (Map)

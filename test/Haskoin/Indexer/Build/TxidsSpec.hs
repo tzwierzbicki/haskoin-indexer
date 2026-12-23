@@ -36,6 +36,7 @@ import Haskoin.Indexer.Hex (blockHash, hex, txHash)
 import Haskoin.Indexer.Node.BlockFiles (File, bytesFile)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..))
+import Sediment.Checksum (Checksum (..))
 import Sediment.Run (FirstKeys, loadKeys)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
@@ -72,10 +73,10 @@ regtestSpec = describe "buildTxidsWithPlan, on the 530 transactions of the regte
       (keys, file) <- lookupsIn out
       found <- mapM (\(_, txid) -> candidates keys file (idPrefix (txHash txid))) ids
       found `shouldBe` [Right [fromIntegral number] | (number, _) <- ids]
-  it "leaves the marker of block 240, the tip, with 530 transactions, 1 bucket, a table of 28 bytes, and no two transactions with the same start of id" $ \_ ->
+  it "leaves the marker of block 240, the tip, with 530 transactions, 1 bucket, a table of 28 bytes, and no two transactions with the same start of id, and the checksums that a program in Python computes from chain.json" $ \_ ->
     afterScan $ \out -> do
       written <- built single out
-      written.marker `shouldBe` TxidsMarker {tipHeight = 240, tipHash = "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", transactions = 530, buckets = 1, keysBytes = 28, sameStarts = 0}
+      written.marker `shouldBe` TxidsMarker {tipHeight = 240, tipHash = "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", transactions = 530, buckets = 1, keysBytes = 28, sameStarts = 0, checksum = Checksum 0x68ae37483947aca9, keysChecksum = Checksum 0x60608872870ac422}
       readTxidsMarker (foldersIn out) `shouldReturn` Just written.marker
   it "leaves a file of the transactions that share the start of their id, with no transaction in it" $ \_ ->
     afterScan $ \out -> do
@@ -227,7 +228,7 @@ markerSpec = describe "the marker of buildTxidsWithPlan" $ do
   it "starts from nothing when the marker is the one of another chain" $
     afterScan $ \out -> do
       first <- built single out
-      BS.writeFile (txidsMarkerFile (foldersIn out)) (encodeTxidsMarker (TxidsMarker 239 first.marker.tipHash 530 1 28 0))
+      BS.writeFile (txidsMarkerFile (foldersIn out)) (encodeTxidsMarker (TxidsMarker 239 first.marker.tipHash 530 1 28 0 first.marker.checksum first.marker.keysChecksum))
       second <- built single out
       (isJust second.cost, second.marker) `shouldBe` (True, first.marker)
   it "keeps txids.dat of step 2, which step 3 reads too" $

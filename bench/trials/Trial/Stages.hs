@@ -30,7 +30,7 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM, forM_, unless)
-import Data.Aeson (Value (..), decodeStrict, object, (.=))
+import Data.Bytewise.Json (Value (..), decodeStrict, object, (.=))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -40,7 +40,6 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
-import Data.Vector qualified as V
 import Haskoin.Indexer.Node.Rpc (call)
 import Trial.Ask (Reply (..), Request, Source (..), ask, get)
 import Trial.Env (Env (..), rpc, say)
@@ -78,9 +77,8 @@ serverFate :: Env -> Int -> Text -> IO Fate
 serverFate env port txid = do
   reply <- ask env.asker FromLoopback port (get "fate" ("/transactions?txids=" <> T.encodeUtf8 txid))
   pure $ case (reply.status, decodeStrict reply.body) of
-    (200, Just (Array txs))
-      | Just tx <- txs V.!? 0,
-        maybeField "deleted" tx /= Just (Bool True) ->
+    (200, Just (Array (tx : _)))
+      | maybeField "deleted" tx /= Just (Bool True) ->
           if isJust (maybeField "block" tx >>= maybeField "mempool") then InMempool else AtHeight (integer (field "height" (field "block" tx)))
     _ -> Gone
 

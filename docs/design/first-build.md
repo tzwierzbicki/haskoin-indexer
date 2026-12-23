@@ -361,6 +361,7 @@ power, a stop by the user. Each start looks at the folders and continues:
 | The folders hold | A start |
 |---|---|
 | The manifest | does nothing, but deletes the temporary files that a build kept, when it is told to |
+| A manifest that does not read, as one from before the checksums | as with no manifest: the first step that runs deletes it (rule 2) |
 | Nothing | maps the chain, takes the best chain of the node's files less its last 100 blocks, writes the hash of its tip to `BUILD/tip`, and runs every step |
 | `BUILD/tip` and no marker: a stop inside step 2 | takes the chain that ends with that block, and runs every step |
 | The markers of the steps that were complete | takes the chain of the marker of step 2, and runs the steps without a marker. A step that stopped inside starts again from nothing |
@@ -379,9 +380,14 @@ Four rules make every state of the folders one of these:
    parts of the files of step 2 that are still there, and the size of each
    file. A step that cannot run leaves the folders as they are.
 2. A step that runs deletes first the manifest and the markers of the
-   steps after it, then its own marker and its files
-   (`Build.Step.startOver`). A marker is written last, under another name,
-   then renamed, and the folder is synced: it is there whole or not at all.
+   steps after it, then its own marker and its files, those that the later
+   steps wrote to the index, and the base files, the recent files and the
+   fold journal of the follower (`Build.Step.startOver`). So the scan of a
+   new build never has the old index beside it on the drive, and the first
+   open of the new index does not undo a fold of the old one. It deletes no other file of the folder of
+   the index, which can hold the node. A marker is written last, under
+   another name, then renamed, and the folder is synced: it is there whole
+   or not at all.
 3. The build deletes a part of the files of step 2 when no step that is
    left needs it: the spend records after step 3, `txids.dat` after step 5.
    It writes the deletion into the marker of step 2 first, then deletes the
@@ -398,6 +404,10 @@ steps after it. Until the first release, a change of layout keeps the
 version (edge case 21). The alternative, code that reads older markers,
 would keep every older layout alive for files that a build deletes when
 it is complete.
+
+The markers of steps 4 and 5 also hold the checksums of the file that the
+step wrote and of its table of first keys. The step reads both back once
+for them, and the build copies them into the manifest.
 
 **The reindex check.** A reindex writes the blocks again, in an order that
 the node chooses, so a block can be at another place with the same hash.

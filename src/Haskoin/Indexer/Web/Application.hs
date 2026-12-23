@@ -87,15 +87,14 @@ where
 
 import Control.Exception (SomeAsyncException, SomeException, catch, evaluate, fromException, throwIO)
 import Control.Monad ((<=<))
-import Data.Aeson (ToJSON (..))
-import Data.Aeson qualified as A
-import Data.Aeson.Encoding (encodingToLazyByteString, fromEncoding)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder.Extra (defaultChunkSize, toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise.Json (ToJSON (..), encodingToLazyByteString, fromEncoding)
+import Data.Bytewise.Json qualified as Json
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
 import Haskoin.Indexer.Answers (Limits (..))
@@ -203,7 +202,7 @@ reply network answers = \case
     -- The answers of haskoin-store with a node to hand transactions to
     published tx = \case
       InBlock -> ok (fromEncoding (toEncoding (TxId (txHash tx))))
-      Published -> pure (jsonResponse status202 [] (encodingToLazyByteString (A.pairs ("txid" A..= txHash tx <> "message" A..= ("A full node took the transaction." :: T.Text)))), Nothing)
+      Published -> pure (jsonResponse status202 [] (encodingToLazyByteString (Json.pairs ("txid" Json..= txHash tx <> "message" Json..= ("A full node took the transaction." :: T.Text)))), Nothing)
       Refused why -> pure (refusal (UserError ("A node refused the transaction: " <> T.unpack why)), Nothing)
       NoNode why -> pure (refusal ServerError, Just ("cannot publish transaction " <> T.unpack (txHashToHex (txHash tx)) <> ": " <> why))
     -- The answer is encoded whole here, in the turn of its question and

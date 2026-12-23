@@ -194,7 +194,11 @@ their records are the same bytes: the place of the record that
 of the summary tries each record that fits, and refuses the records that
 do not hold one output for each input. When it accepts two that differ,
 the follower refuses the block: the first build asks the chain in that
-case (edge case 4), and the follower does not.
+case (edge case 4), and the follower does not. When the only record there
+is the one of a rival block of the same shape, the scan accepts it, and the
+index has no transaction at the heights that it names. A damaged file of
+the index looks the same, so the follower stops with a line that blames
+neither, and names `--check-database`.
 
 **A new block.** The follower reads the block and its undo records,
 computes the summary of the block and adds it to the tip layer. Each input
@@ -217,7 +221,15 @@ the new blocks. Nothing on disk changes. This is why there is no undo log.
 
 **A fold** (`Follow.Fold`). When the tip layer holds 144 blocks more than
 the 100 it must keep, the follower folds the oldest 144: about once a day.
-In this order:
+The fold first compares the recent files that the manifest names with
+their checksums. If one differs, it writes nothing, not even the journal:
+a new recent file made of it would have a good checksum and hide the
+damage. No later try can mend the file, and each would read it again, so
+the program ends with a line that names the file and says to build the
+index again and to keep the folder of the node, and with the exit code 78
+([Messages](../messages.md)). A
+file that cannot be read is a failure that may pass, tried again as after
+any fold that failed. Then, in this order:
 
 1. It writes a journal: the block that the fold ends at, and the old
    outputs whose spender the fold writes in place.
@@ -234,7 +246,8 @@ In this order:
    other.
 4. It writes the new recent `txids` file and its table of first keys,
    then the new recent address file and its table, under the height of
-   the fold. A recent record is the record before the fold with the
+   the fold, and takes the checksum of each for the manifest. A recent
+   record is the record before the fold with the
    blocks of the fold on top (`Files.Address.Fold`). Each file is the
    one before it, read by parts of 64 MiB that start at its blocks,
    with the records of the fold put into each part
@@ -275,7 +288,12 @@ that a question holds open. In this order:
    of the base and recent files and of their tables, which bound the new
    files, and 1 GiB more. Without that room it writes nothing, logs it,
    and the index goes on with its recent files; the next fold tries again.
-   With it, it creates the two new files at their size at once, so that
+   With it, it compares the base and recent files and their tables with
+   their checksums: if one differs, the join stops there, with nothing
+   written, and the program ends as after a damaged file of a fold. It
+   compares the files by the descriptors that it reads, and the tables as
+   the follower holds them in memory: a sound file put in the place of a
+   damaged one that the follower holds open does not pass. Then it creates the two new files at their size at once, so that
    the room is taken before anything is written. Bitcoin Core stops when
    its drive has less than 50 MB, and the index is often on the drive of
    the node.
@@ -298,8 +316,8 @@ that a question holds open. In this order:
    one for each thread of the join, and take their turn to add their
    entries to the table and to learn their place in the file, as the
    buckets of step 4 do.
-4. It replaces the manifest, which names the new base files and no recent
-   file, in one rename.
+4. It takes the checksums of the new files, and replaces the manifest,
+   which names the new base files and no recent file, in one rename.
 5. The follower opens the new index, publishes it, and deletes the base
    and recent files before.
 
@@ -323,8 +341,9 @@ the join keeps them, and the files before, until it ends.
 No fold runs while a join writes: a fold writes new recent files, which
 the join reads. The join runs in the thread of the folds, after a fold,
 so a fold that falls due during a join waits for its end, and the tip
-layer holds the new blocks meanwhile. A join takes under 3 minutes on
-mainnet on the 4 cores of a server ("Measured"), less than a block. Rejected: a fold during the join, whose blocks the
+layer holds the new blocks meanwhile. A join took under 3 minutes on
+mainnet on the 4 cores of a server ("Measured"), less than a block, before
+it read its files for their checksums too. Rejected: a fold during the join, whose blocks the
 next join would take. The recent files of that fold would then hold
 blocks that the new base holds too, and each kind of record would need a
 rule for the blocks that both name.
@@ -416,9 +435,9 @@ start ended the program in 0.08 s. On mainnet:
 
 **A reorganisation deeper than the tip layer** (more than 100 blocks) has
 never happened on Bitcoin. The program then stops, and says that the
-index must be built again: the user deletes it, and the next start builds
-everything again. On a test network, where it does happen, a build takes
-seconds to minutes.
+index must be built again: the user deletes its files, not the folder
+`node` beside them, and the next start builds everything again. On a test
+network, where it does happen, a build takes seconds to minutes.
 
 ## Measured
 

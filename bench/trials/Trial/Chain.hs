@@ -14,14 +14,12 @@ module Trial.Chain
 where
 
 import Control.Monad (forM, forM_, replicateM, when)
-import Data.Aeson (Value (..), object, (.=))
-import Data.Aeson.Key qualified as Key
+import Data.Bytewise.Json (Value (..), object, (.=))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Vector qualified as V
 import Haskoin.Indexer.Node.Rpc (call)
 import Trial.Addresses (addressesOf)
 import Trial.Env (Env (..), inWallet, rpc, say, startIndexerOnce)
@@ -59,7 +57,7 @@ descriptor env body = (\info -> body <> "#" <> text (field "checksum" info)) <$>
 
 -- | An object of the RPC of addresses and amounts.
 amounts :: [(Text, Integer)] -> Value
-amounts pairs = object [Key.fromText address .= coins satoshis | (address, satoshis) <- pairs]
+amounts pairs = object [address .= coins satoshis | (address, satoshis) <- pairs]
 
 -- | A chain with every case of the routes: addresses of each type, paid
 -- and spent; coinbases to an address, to a public key, to a bare multisig
@@ -102,7 +100,7 @@ makeChain env = do
     block 1
   -- Multisig addresses: P2SH, P2SH-P2WSH and P2WSH
   forM_ ["legacy", "p2sh-segwit", "bech32" :: Text] $ \kind -> do
-    multisig <- text . field "address" <$> rpc env "createmultisig" [Number 2, Array (V.fromList (map String keys)), String kind]
+    multisig <- text . field "address" <$> rpc env "createmultisig" [Number 2, Array (map String keys), String kind]
     miner "sendtoaddress" [String multisig, coins 50000000]
   -- Spends between the users, of several inputs each
   forM_ [0 .. 39 :: Int] $ \i -> do
@@ -122,17 +120,17 @@ makeChain env = do
   -- Spends of the busy address, and a transaction of 300 inputs
   forM_ (take 30 userAddresses) $ \a -> users "sendtoaddress" [String a, coins 1000000]
   block 1
-  spendable <- take 300 . items <$> users "listunspent" [Number 1, Number 9999999, Array (V.singleton (String busy))]
-  let inputs = Array (V.fromList [object ["txid" .= field "txid" c, "vout" .= field "vout" c] | c <- spendable])
-  _ <- users "sendall" [Array (V.singleton (String (userAddresses !! 0))), Null, Null, Null, object ["inputs" .= inputs]]
+  spendable <- take 300 . items <$> users "listunspent" [Number 1, Number 9999999, Array [String busy]]
+  let inputs = Array [object ["txid" .= field "txid" c, "vout" .= field "vout" c] | c <- spendable]
+  _ <- users "sendall" [Array [String (userAddresses !! 0)], Null, Null, Null, object ["inputs" .= inputs]]
   block 1
   -- A spend in the block of its output, and OP_RETURN in a transaction
   first <- text <$> users "sendtoaddress" [String (userAddresses !! 5), coins 200000000]
   outputs <- items . field "vout" <$> rpc env "getrawtransaction" [String first, Bool True]
   vout <- firstOf "no output pays the address" [field "n" o | o <- outputs, maybeField "address" (field "scriptPubKey" o) == Just (String (userAddresses !! 5))]
-  raw <- rpc env "createrawtransaction" [Array (V.singleton (object ["txid" .= first, "vout" .= vout])), Array (V.singleton (amounts [(userAddresses !! 6, 200000000 - 10000)]))]
+  raw <- rpc env "createrawtransaction" [Array [object ["txid" .= first, "vout" .= vout]], Array [amounts [(userAddresses !! 6, 200000000 - 10000)]]]
   signedSend env raw
-  dataRaw <- rpc env "createrawtransaction" [Array V.empty, Array (V.fromList [object ["data" .= ("6f6e65" :: Text)], amounts [(userAddresses !! 7, 25000000)]])]
+  dataRaw <- rpc env "createrawtransaction" [Array [], Array [object ["data" .= ("6f6e65" :: Text)], amounts [(userAddresses !! 7, 25000000)]]]
   funded <- field "hex" <$> users "fundrawtransaction" [dataRaw]
   signedSend env funded
   block 1

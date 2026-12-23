@@ -63,7 +63,10 @@
 -- must be built again, the sentence says so, and the user decides.
 --
 -- A fold that fails is logged in the same way, and the next one is tried
--- after 'retrySeconds'; one that cannot be mended ends the loop.
+-- after 'retrySeconds'; one that cannot be mended ends the loop. So does
+-- a fold or a join that finds a damaged file of the index
+-- ("Haskoin.Indexer.Files.Damage"): each later try would read the files
+-- again, 70 GB for a join on mainnet, to find the same.
 --
 -- == Joins
 --
@@ -205,7 +208,9 @@ followLoop logLine timing follower = do
 -- * an index that cannot be opened after a fold: the new manifest may
 --   be written, and a new start opens what it names;
 -- * a block of the node's files, or a file of the index, that holds what
---   cannot be right: a later call reads the same bytes.
+--   cannot be right: a later call reads the same bytes;
+-- * a file of the index that does not have its checksum: the index must
+--   be built again.
 --
 -- The others may pass: a best block or an undo record that the node's
 -- files do not hold yet, a read that the system refused, and a fold that
@@ -221,11 +226,13 @@ lasting = \case
   IndexRefused _ -> True
   BlockRefused (IndexDefect _ _) -> True
   BlockRefused (NodeDefect _ _) -> True
+  BlockRefused (Disagreement _) -> True
   BlockRefused (Unreadable _) -> False
   -- The reads of the follower never refuse: only those of a question do
   BlockRefused (Refusal _) -> False
   FoldRefused _ -> False
   JoinRefused _ -> False
+  FileDamaged _ -> True
 
 -- | The lines of the log of a call of the follower that changed the
 -- layers, given the height of the best block after it: the blocks that

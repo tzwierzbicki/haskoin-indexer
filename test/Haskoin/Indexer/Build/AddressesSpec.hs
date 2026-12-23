@@ -42,6 +42,7 @@ import Haskoin.Indexer.RegtestAddresses
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKeySize)
 import Haskoin.Network.Constants (btcRegTest)
+import Sediment.Checksum (Checksum (..))
 import Sediment.Run (FirstKeys, loadKeys)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeFile, removePathForcibly)
 import System.FilePath ((</>))
@@ -74,7 +75,7 @@ fileSpec = describe "addressesToFiles, on the regtest chain" $ do
       -- 3,965 = 0xf7d
       BS.readFile (addressKeysFile (foldersIn out))
         `shouldReturn` BS.concat (map hex ["046351c919a81ecf8b96ffc8", "000000000000", "d348adb1a5aab5aa8c20b815", "000000000f7d"])
-  it "leaves the marker of block 240, the tip, with the sums of the 13 addresses" $
+  it "leaves the marker of block 240, the tip, with the sums of the 13 addresses, and the checksums that a program in Python computes from chain.json" $
     addressed inOrder 1 ample $ \out written -> do
       written.marker
         `shouldBe` AddressesMarker
@@ -88,7 +89,9 @@ fileSpec = describe "addressesToFiles, on the regtest chain" $ do
             unspent = 217,
             received = 989755030360,
             balance = 818748409273,
-            replaced = 0
+            replaced = 0,
+            checksum = Checksum 0x3a6a2f2789d578cd,
+            keysChecksum = Checksum 0x1bf5612aae2bc726
           }
       readAddressesMarker (foldersIn out) `shouldReturn` Just written.marker
   it "reads the 922 funding records and the 705 history records, and writes the file and its table" $
@@ -301,7 +304,7 @@ markerSpec = describe "the marker of addressesToFiles" $ do
   it "starts from nothing when the marker is the one of another chain" $
     addressed inOrder 1 ample $ \out first -> do
       let was = first.marker
-          other = AddressesMarker 239 was.tipHash was.addresses was.bytes was.keysBytes was.transactions was.unspent was.received was.balance was.replaced
+          other = AddressesMarker 239 was.tipHash was.addresses was.bytes was.keysBytes was.transactions was.unspent was.received was.balance was.replaced was.checksum was.keysChecksum
       BS.writeFile (addressesMarkerFile (foldersIn out)) (encodeAddressesMarker other)
       second <- addressesInto out 1 ample
       fmap (\written -> (isJust written.cost, written.marker)) second `shouldBe` Right (True, first.marker)

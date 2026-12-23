@@ -272,10 +272,10 @@ haskoin-indexer-wallet-store 1
 commit 12
 blocks 241
 records 18215 30 17980
-txids 12 26
-spenders 12 9
-addresses 11 2013
-journal 12 4410
+txids 12 26 5b2f0c9e7a1d4836
+spenders 12 9 e07c41d89b36f25a
+addresses 12 2013 38a6d5f01c7e9b42
+journal 12 4410 94e1b7302fd8c65d
 seen
 haskoin-indexer-seen 1
 ...
@@ -284,8 +284,32 @@ haskoin-indexer-seen 1
 `blocks` counts the lines of `blocks.dat`. `records` gives the bytes of
 `records.dat`, of its table, and where the last block of the table
 starts, which the next fold goes on from. Each of `txids`, `spenders`,
-`addresses` and `journal` gives the number of its file and its count of
-records, or of bytes for the last two.
+`addresses` and `journal` gives the number of its file, its count of
+records, or of bytes for the last two, and its checksum in 16
+hexadecimal digits.
+
+**The checksums.** The manifest holds the checksum (XXH64) of each file
+that never changes once written: the four files with a number, and the
+files of the seen set. It is computed when the file is written, before
+its sync. A fold and an undo write the four files anew from those before,
+and would give the bytes of a damaged file a good checksum. So each first
+compares the four files before any write: the three that it reads by the
+descriptors of the open store, and the journal as the store holds it in
+memory, so that a sound file put in the place of a damaged one does not
+pass; the first
+step of a merge does the same with the files that the merge reads ("The
+manifest" of [the seen set](seen-set.md)). A file that differs throws
+`DamagedFile` from the fold, the undo or the merge: nothing is committed,
+and the program ends with a line that names the file and says to copy the
+file `descriptors`, delete the index and build it again, and with the exit
+code 78. A start on an index from before the checksums ends with the same
+advice and the same code, before its node starts. Nothing repairs a file,
+and a new first sync does not help, as it
+links the files of the seen set. A start and an answer compare nothing;
+`checkStore` compares every file when asked, and says when `blocks.dat`,
+`records.dat` or its table is shorter than the manifest needs. Those three
+have no checksum: each fold appends to them, so it would have to read
+them whole each time.
 
 **The lines of `blocks.dat`.** A line is the one of the whole index
 for the block, numbers of transactions and outputs, fees, weight and

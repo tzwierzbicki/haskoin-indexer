@@ -94,16 +94,15 @@ where
 
 import Control.Exception (bracket)
 import Control.Monad (forM_)
-import Data.Aeson (FromJSON (..), Options (..), camelTo2, defaultOptions, eitherDecodeFileStrict, genericParseJSON)
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
-import GHC.Generics (Generic)
 import Haskoin.Network.Constants (bchRegTest, btcRegTest)
 import Haskoin.Network.Data (Net (..), Network, setFasterBlocksTime)
 import System.Directory (copyFile, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removePathForcibly, renameFile)
@@ -368,7 +367,7 @@ data NodeBlock = NodeBlock
     -- it left it.
     connected :: Maybe Bool
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | A transaction of a block. One of Bitcoin Cash has no witness: no
 -- @wtxid@, no @weight@.
@@ -382,7 +381,7 @@ data NodeTx = NodeTx
     inputs :: [NodeInput],
     outputs :: [NodeOutput]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | An input. The input of a coinbase has only the first field.
 data NodeInput = NodeInput
@@ -393,7 +392,7 @@ data NodeInput = NodeInput
     -- data. 'Nothing' in a block that was never connected.
     prevout :: Maybe NodePrevout
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | A spent output.
 data NodePrevout = NodePrevout
@@ -408,7 +407,7 @@ data NodePrevout = NodePrevout
     -- holds tokens.
     tokenPrefix :: Maybe Text
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | An output.
 data NodeOutput = NodeOutput
@@ -428,7 +427,7 @@ data NodeOutput = NodeOutput
     -- | of Bitcoin Cash only, as in t'NodePrevout'
     tokenPrefix :: Maybe Text
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | @files.json@.
 data NodeFiles = NodeFiles
@@ -438,7 +437,7 @@ data NodeFiles = NodeFiles
     blockFiles :: [NodeBlockFile],
     undoFiles :: [NodeUndoFile]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | A block file.
 data NodeBlockFile = NodeBlockFile
@@ -452,7 +451,7 @@ data NodeBlockFile = NodeBlockFile
     -- | in the order of the file
     blocks :: [PlacedBlock]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | The place of a block in its file.
 data PlacedBlock = PlacedBlock
@@ -460,7 +459,7 @@ data PlacedBlock = PlacedBlock
     size :: Int,
     hash :: Text
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | An undo file.
 data NodeUndoFile = NodeUndoFile
@@ -472,7 +471,7 @@ data NodeUndoFile = NodeUndoFile
     -- | in the order of the file
     records :: [PlacedUndo]
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
 -- | The place of the undo data of a block in its file.
 data PlacedUndo = PlacedUndo
@@ -483,37 +482,102 @@ data PlacedUndo = PlacedUndo
     -- | the hash of the block that the record belongs to
     block :: Text
   }
-  deriving (Eq, Show, Generic)
+  deriving (Eq, Show)
 
--- | A field of the JSON files from the name of its field here: @tx_count@
--- for @txCount@, and @type@, which Haskell does not allow, for @kind@.
-jsonField :: String -> String
-jsonField "kind" = "type"
-jsonField name = camelTo2 '_' name
+-- The JSON files name their fields as here, with an underscore before each
+-- word: @tx_count@ for @txCount@; and @type@, which Haskell does not allow,
+-- for @kind@.
 
--- | The JSON files name their fields as 'jsonField' says.
-jsonOptions :: Options
-jsonOptions = defaultOptions {fieldLabelModifier = jsonField}
+instance FromJSON NodeBlock where
+  parseJSON = withObject "NodeBlock" $ \o ->
+    NodeBlock
+      <$> o .: "height"
+      <*> o .: "hash"
+      <*> o .:? "previous"
+      <*> o .: "header"
+      <*> o .: "tx_count"
+      <*> o .: "size"
+      <*> o .:? "weight"
+      <*> o .: "transactions"
+      <*> o .:? "connected"
 
-instance FromJSON NodeBlock where parseJSON = genericParseJSON jsonOptions
+instance FromJSON NodeTx where
+  parseJSON = withObject "NodeTx" $ \o ->
+    NodeTx
+      <$> o .: "txid"
+      <*> o .:? "wtxid"
+      <*> o .: "size"
+      <*> o .:? "weight"
+      <*> o .:? "fee"
+      <*> o .: "inputs"
+      <*> o .: "outputs"
 
-instance FromJSON NodeTx where parseJSON = genericParseJSON jsonOptions
+instance FromJSON NodeInput where
+  parseJSON = withObject "NodeInput" $ \o ->
+    NodeInput
+      <$> o .: "coinbase"
+      <*> o .:? "txid"
+      <*> o .:? "vout"
+      <*> o .:? "prevout"
 
-instance FromJSON NodeInput where parseJSON = genericParseJSON jsonOptions
+instance FromJSON NodePrevout where
+  parseJSON = withObject "NodePrevout" $ \o ->
+    NodePrevout
+      <$> o .: "height"
+      <*> o .: "from_coinbase"
+      <*> o .: "amount"
+      <*> o .: "script"
+      <*> o .:? "token_prefix"
 
-instance FromJSON NodePrevout where parseJSON = genericParseJSON jsonOptions
+instance FromJSON NodeOutput where
+  parseJSON = withObject "NodeOutput" $ \o ->
+    NodeOutput
+      <$> o .: "amount"
+      <*> o .: "script"
+      <*> o .: "type"
+      <*> o .:? "address"
+      <*> o .:? "addresses"
+      <*> o .:? "token_prefix"
 
-instance FromJSON NodeOutput where parseJSON = genericParseJSON jsonOptions
+instance FromJSON NodeFiles where
+  parseJSON = withObject "NodeFiles" $ \o ->
+    NodeFiles
+      <$> o .:? "xor_key"
+      <*> o .: "block_files"
+      <*> o .: "undo_files"
 
-instance FromJSON NodeFiles where parseJSON = genericParseJSON jsonOptions
+instance FromJSON NodeBlockFile where
+  parseJSON = withObject "NodeBlockFile" $ \o ->
+    NodeBlockFile
+      <$> o .: "file"
+      <*> o .: "file_size"
+      <*> o .: "records_end"
+      <*> o .:? "zeros_cut"
+      <*> o .: "blocks"
 
-instance FromJSON NodeBlockFile where parseJSON = genericParseJSON jsonOptions
+instance FromJSON PlacedBlock where
+  parseJSON = withObject "PlacedBlock" $ \o ->
+    PlacedBlock
+      <$> o .: "offset"
+      <*> o .: "size"
+      <*> o .: "hash"
 
-instance FromJSON PlacedBlock where parseJSON = genericParseJSON jsonOptions
+instance FromJSON NodeUndoFile where
+  parseJSON = withObject "NodeUndoFile" $ \o ->
+    NodeUndoFile
+      <$> o .: "file"
+      <*> o .: "file_size"
+      <*> o .: "records_end"
+      <*> o .: "zeros_cut"
+      <*> o .: "records"
 
-instance FromJSON NodeUndoFile where parseJSON = genericParseJSON jsonOptions
-
-instance FromJSON PlacedUndo where parseJSON = genericParseJSON jsonOptions
+instance FromJSON PlacedUndo where
+  parseJSON = withObject "PlacedUndo" $ \o ->
+    PlacedUndo
+      <$> o .: "offset"
+      <*> o .: "size"
+      <*> o .: "checksum"
+      <*> o .: "block"
 
 -- | The 241 blocks of the main chain, heights 0 to 240.
 loadChain :: IO [NodeBlock]
@@ -577,4 +641,4 @@ loadFilesFrom fixture = loadJson fixture "files.json"
 -- | A JSON file of the data of a fixture. A file that does not decode
 -- stops the test.
 loadJson :: (FromJSON a) => Fixture n -> FilePath -> IO a
-loadJson fixture name = either (fail . ((name <> ": ") <>)) pure =<< eitherDecodeFileStrict (fixture.folder <> name)
+loadJson fixture name = either (fail . ((name <> ": ") <>)) pure =<< (eitherDecodeStrict <$> BS.readFile (fixture.folder <> name))

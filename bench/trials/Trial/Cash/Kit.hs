@@ -32,18 +32,16 @@ module Trial.Cash.Kit
 where
 
 import Control.Monad (replicateM, unless, when)
-import Data.Aeson (Value (..), object, (.=))
-import Data.Aeson.Key qualified as AesonKey
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise.Json (Value (..), object, toRealFloat, (.=))
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List (nub, sort)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Vector qualified as V
 import Data.Word (Word32)
 import Haskoin.Address.Base58 (encodeBase58Check)
 import Haskoin.Indexer.Node.Rpc (Rpc)
@@ -203,7 +201,7 @@ nextKey' node made compressed parity = do
   _ <- callNode node "importprivkey" [String wif, String label, Bool False]
   labelled <- callNode node "getaddressesbylabel" [String label]
   address <- case labelled of
-    Object addresses | [one] <- KeyMap.keys addresses -> pure (AesonKey.toText one)
+    Object addresses | [one] <- KeyMap.keys addresses -> pure one
     other -> quit ("the node gave no one address of a key: " <> show other)
   pubkey <- fromMaybe (error "no public key") . decodeHex . text . field "pubkey" <$> callNode node "getaddressinfo" [String address]
   when (B.length pubkey /= (if compressed then 33 else 65)) $ quit "the node gave a public key of another form"
@@ -287,7 +285,7 @@ signed kit tx spent = do
     if null keys
       then pure tx
       else do
-        result <- callNode kit.node "signrawtransactionwithkey" [String (txHex tx), Array (V.fromList (map String keys)), Array (V.fromList [spentJson c | c <- spent, not (null c.lock.keys)])]
+        result <- callNode kit.node "signrawtransactionwithkey" [String (txHex tx), Array (map String keys), Array [spentJson c | c <- spent, not (null c.lock.keys)]]
         let failures = [e | e <- maybe [] items (maybeField "errors" result), (text (field "txid" e), fromInteger (integerOf (field "vout" e))) `notElem` keyless]
         unless (null failures) $ quit ("the node could not sign: " <> show failures)
         pure (parseTx (fromMaybe (error "no hex") (decodeHex (text (field "hex" result)))))
@@ -295,7 +293,7 @@ signed kit tx spent = do
   pure Tx {version = signedTx.version, inputs = zipWith unlocked signedTx.inputs spent, outputs = signedTx.outputs, witness = [], locktime = signedTx.locktime}
   where
     integerOf = \case
-      Number n -> round n :: Integer
+      Number n -> round (toRealFloat n :: Double) :: Integer
       _ -> -1
 
 -- | What @signrawtransactionwithkey@ must know of a spent output.

@@ -16,8 +16,7 @@ module Haskoin.Indexer.Managed.WalletNodeSpec (spec) where
 
 import Control.Concurrent (readMVar, tryReadMVar)
 import Control.Exception (IOException, try)
-import Data.Aeson (Value (..))
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..), parseMaybe, (.:))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isJust)
 import Haskoin.Indexer.Audience (Audience (..))
@@ -267,7 +266,7 @@ bitcoindSpec = describe "a bitcoind that wallet mode runs" $ do
         withWalletNode (const (pure ())) cleared (pure []) settings (\ports -> readiness =<< rpcOf ports) $ \node -> do
           rpc <- rpcOf (nodePorts node)
           action folder rpc (nodePorts node)
-    networkActive rpc = fmap (\case Object fields -> KeyMap.lookup "networkactive" fields; _ -> Nothing) <$> call rpc "getnetworkinfo" []
+    networkActive rpc = fmap (\case Object fields -> parseMaybe (.: "networkactive") fields; _ -> Nothing) <$> call rpc "getnetworkinfo" []
 
 -- | Runs a case on a new folder of a node, with the id of its index, the
 -- events that the indexer tells, and a way to run an action

@@ -86,8 +86,7 @@ module Haskoin.Indexer.Wallet.Node.Kind
   )
 where
 
-import Data.Aeson (Value, withObject, (.:))
-import Data.Aeson.Types (Parser, parseEither)
+import Data.Bytewise.Json (Parser, Value, parseEither, withObject, (.:))
 import Data.Char (toUpper)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)

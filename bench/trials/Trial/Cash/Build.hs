@@ -21,7 +21,7 @@ module Trial.Cash.Build
 where
 
 import Control.Monad (filterM, forM_, when)
-import Data.Aeson (Value (..))
+import Data.Bytewise.Json (Value (..))
 import Data.IORef (readIORef)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map

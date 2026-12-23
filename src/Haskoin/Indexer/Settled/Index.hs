@@ -428,6 +428,9 @@ data Failure
   | -- | The node's files do not give, at a place that the table of blocks
     -- names, what the index says is there, with what is wrong.
     NodeDefect !Place !String
+  | -- | The index and the undo data of the node do not agree on an output
+    -- that a new block spends, with how: which one is wrong is not known.
+    Disagreement !String
   | -- | the system refused a read of a file of the index, with its error
     Unreadable !String
   | -- | An index that holds only a part of the chain refuses a question
@@ -454,6 +457,7 @@ describeFailure :: Failure -> String
 describeFailure = \case
   IndexDefect file why -> "The " <> name file <> " of the index is damaged: " <> why
   NodeDefect place why -> "The node's files do not hold what the index says, in file " <> show place.file <> " at byte " <> show place.offset <> ": " <> why
+  Disagreement why -> "The index and the undo data of the node do not agree: " <> why
   Unreadable why -> "A file of the index cannot be read: " <> why
   Refusal why -> why
   where

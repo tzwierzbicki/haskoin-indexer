@@ -31,8 +31,7 @@
 module Main (main) where
 
 import Control.Concurrent (getNumCapabilities)
-import Data.Aeson (Value, encode, object, (.=))
-import Data.ByteString.Lazy.Char8 qualified as L
+import Data.List (intercalate)
 import Data.Text qualified as T
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin.Block.Common (BlockHash, hexToBlockHash)
@@ -95,7 +94,7 @@ serveOn options network = do
       answers <- wellNode network follower
       source <- followedSource network answers follower
       tips <- withLayers follower (\layers -> pure (layerTips layers, length (tipBlocks layers.tip)))
-      let ready = L.putStrLn (encode (object ["serving" .= (fst tips).height, "tip blocks" .= snd tips]))
+      let ready = putStrLn (numbers [("serving", show (fst tips).height), ("tip blocks", show (snd tips))])
       serveBeside
         tell
         Listen {socket, host = options.address, port, ready}
@@ -131,28 +130,33 @@ wellNode network follower = do
 answerLines :: IO ()
 answerLines = do
   ended <- isEOF
-  if ended then pure () else getLine >> used >>= L.putStrLn . encode >> answerLines
+  if ended then pure () else getLine >> used >>= putStrLn . numbers >> answerLines
+
+-- | An object of JSON whose values are numbers, as 'show' writes them. With
+-- no library of JSON, this program compiles on the commits before the change
+-- of that library and after it.
+numbers :: [(String, String)] -> String
+numbers fields = "{" <> intercalate ", " [show name <> ": " <> value | (name, value) <- fields] <> "}"
 
 -- | What the process used so far: see the head of the module.
-used :: IO Value
+used :: IO [(String, String)]
 used = do
   before <- getCPUTime
   performMajorGC
   after <- getCPUTime
   stats <- getRTSStats
-  pure $
-    object
-      [ "cpu before" .= inSeconds before,
-        "cpu" .= inSeconds after,
-        "allocated bytes" .= stats.allocated_bytes,
-        "collections" .= stats.gcs,
-        "major collections" .= stats.major_gcs,
-        "collector cpu" .= (fromIntegral stats.gc_cpu_ns / 1e9 :: Double),
-        "live bytes" .= stats.gc.gcdetails_live_bytes,
-        "heap bytes" .= stats.max_mem_in_use_bytes
-      ]
+  pure
+    [ ("cpu before", inSeconds before),
+      ("cpu", inSeconds after),
+      ("allocated bytes", show stats.allocated_bytes),
+      ("collections", show stats.gcs),
+      ("major collections", show stats.major_gcs),
+      ("collector cpu", show (fromIntegral stats.gc_cpu_ns / 1e9 :: Double)),
+      ("live bytes", show stats.gc.gcdetails_live_bytes),
+      ("heap bytes", show stats.max_mem_in_use_bytes)
+    ]
   where
-    inSeconds picoseconds = fromIntegral picoseconds / 1e12 :: Double
+    inSeconds picoseconds = show (fromIntegral picoseconds / 1e12 :: Double)
 
 -- | The options of a command line.
 parseOptions :: [String] -> Maybe Options

@@ -10,6 +10,7 @@ import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..))
 import Haskoin.Indexer.Build.TxidsFiles
 import Haskoin.Indexer.Hex (blockHash, hex)
 import Haskoin.Indexer.RegtestData (withFolderOf)
+import Sediment.Checksum (Checksum (..))
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -57,15 +58,19 @@ spec = do
             hex "201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201",
             -- 530 transactions, 7 buckets, a table of 98 bytes, 4
             -- transactions that share the start of their id
-            hex "1202000000000000" <> hex "0700000000000000" <> hex "6200000000000000" <> hex "0400000000000000"
+            hex "1202000000000000" <> hex "0700000000000000" <> hex "6200000000000000" <> hex "0400000000000000",
+            -- The checksums of the file and of its table
+            hex "6a95d3b7e2f8c041" <> hex "4fd8c2a51377e09b"
           ]
 
   describe "decodeTxidsMarker" $ do
     it "gives back the marker that was encoded" $
       decodeTxidsMarker (encodeTxidsMarker marker) `shouldBe` Right marker
     it "refuses a marker that is cut" $
-      -- 24 + 4 + 32 + 4 × 8 = 92 bytes
-      decodeTxidsMarker (BS.take 91 (encodeTxidsMarker marker)) `shouldSatisfy` isLeft
+      -- 24 + 4 + 32 + 6 × 8 = 108 bytes
+      decodeTxidsMarker (BS.take 107 (encodeTxidsMarker marker)) `shouldSatisfy` isLeft
+    it "refuses a marker without the checksums, of a build of before them" $
+      decodeTxidsMarker (BS.take 92 (encodeTxidsMarker marker)) `shouldSatisfy` isLeft
     it "refuses a marker of version 1, which has no count of the transactions that share the start of their id" $
       decodeTxidsMarker ("haskoin-indexer txids 1\n" <> BS.take 60 (BS.drop 24 (encodeTxidsMarker marker))) `shouldSatisfy` isLeft
     it "refuses bytes after the marker" $
@@ -97,5 +102,7 @@ spec = do
           transactions = 530,
           buckets = 7,
           keysBytes = 98,
-          sameStarts = 4
+          sameStarts = 4,
+          checksum = Checksum 0x41c0f8e2b7d3956a,
+          keysChecksum = Checksum 0x9be07713a5c2d84f
         }

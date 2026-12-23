@@ -10,7 +10,7 @@
 -- Wallet mode has the same case in "Haskoin.Indexer.WalletModeSpec".
 module Haskoin.Indexer.LeftBlocksSpec (spec) where
 
-import Data.Aeson (Value (..))
+import Data.Bytewise.Json (Value (..))
 import Haskoin.Indexer.Managed.Nodes (LinkedNode (..))
 import Haskoin.Indexer.Node.Rpc (call)
 import Haskoin.Indexer.Programs

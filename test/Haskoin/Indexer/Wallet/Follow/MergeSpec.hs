@@ -20,14 +20,14 @@ import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Follow (closeFollower)
-import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, followerWith, follows, madeSource, noLookups)
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, followerWith, follows, madeSource, mergingSettings, noLookups)
 import Haskoin.Indexer.Wallet.Follow.Steps (Context (..), Follower (..), currentState)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain (Made (..), keyOfName)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Seen.Writer (SeenPoint (..))
 import Haskoin.Indexer.Wallet.Store (StorePoint (..), storeHeight)
-import Haskoin.Indexer.Wallet.WalletRun (namedChain, openedWallet, smallSettings)
+import Haskoin.Indexer.Wallet.WalletRun (namedChain, openedWallet)
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
@@ -36,8 +36,8 @@ import Test.Hspec
 spec :: Spec
 spec = beforeAll (withFolderOf [] failedMerge) $
   describe "a merge of the seen set that fails after a fold committed" $ do
-    it "is logged as a merge that runs again at the next fold" $ \run ->
-      filter (mergeLine `isPrefixOf`) run.logs `shouldSatisfy` (not . null)
+    it "is logged once, as a merge that runs again at the next fold" $ \run ->
+      filter (mergeLine `isPrefixOf`) run.logs `shouldBe` [mergeLine <> "a file of the seen set ends before its blocks"]
     it "does not stop the follower: it reads the 100 blocks, and folds again after the failure" $ \run ->
       (run.newest, run.foldsAfter > 0) `shouldBe` (99, True)
     it "leaves a folder where a start finds in the seen set the key of every block that the folds took" $ \run ->
@@ -61,10 +61,12 @@ data FailedMerge = FailedMerge
   }
 
 -- | A follower reads 100 blocks, whose coinbases pay x0 to x99 in turn,
--- no watched name. At the commit of the first merge of the seen set, the
--- files of the runs that the seen set holds then are emptied, so that
--- the next merge cannot read them; once the follower logs why that merge
--- failed, they get their bytes back. Then a start in the folder.
+-- no watched name. At the first commit of a merge of the seen set, the
+-- first step of a flush in 2 steps, the files of the runs that the seen
+-- set holds then are emptied, so that the next step cannot read them.
+-- That step compares no checksum, which the first one does: it fails,
+-- and does not end the follower. Once the follower logs why the merge
+-- failed, the files get their bytes back. Then a start in the folder.
 failedMerge :: FilePath -> IO FailedMerge
 failedMerge folder = do
   let made = chainPaying ["x" <> show height | height <- [0 .. 99 :: Int]]
@@ -91,12 +93,12 @@ failedMerge folder = do
       logLine line = do
         modifyIORef' logs (line :)
         when (mergeLine `isPrefixOf` line) (writeIORef failed True >> giveBack cut)
-  followed <- followerWith (smallSettings btcRegTest) (\_ -> pure ()) logLine folder noLookups point (madeSource made)
+  followed <- followerWith mergingSettings (\_ -> pure ()) logLine folder noLookups point (madeSource made)
   forM_ made (\one -> follows followed one.checked)
   final <- currentState followed
   let folded = storeHeight (walletStore final.wallet)
   closeFollower followed.readers
-  reopened <- openedWallet (smallSettings btcRegTest) folder [namedChain kinds "w"] quietHooks
+  reopened <- openedWallet mergingSettings folder [namedChain kinds "w"] quietHooks
   let asked = [keyOfName kinds ("x" <> show height) | height <- [0 .. folded]]
   seen <- seenAmong (walletSeen reopened) asked
   closeWallet reopened

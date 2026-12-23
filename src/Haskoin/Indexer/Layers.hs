@@ -74,7 +74,7 @@ import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (unless, zipWithM)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..))
+import Control.Monad.Trans.Except (ExceptT (..), throwE)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort, toShort)
@@ -369,18 +369,29 @@ foundSpends chain batch scanned = do
     txIn block rank = case txBytes block rank of
       Just (raw, outputs) -> orNodeDefect block.at.block (decodeSettledTx outputs raw)
       Nothing -> nodeDefect block.at.block (printf "the block has no transaction %d" rank)
-    -- No transaction of the chain fits what the undo data of the block
-    -- says of a spent output. The undo data comes from the node's files,
-    -- and the block it names from those files or from the index: which
-    -- one is wrong is not known, so the sentence blames neither.
+    -- No transaction of the chain fits what the block and its undo data
+    -- say of a spent output. The merkle root proves the block, but the
+    -- checksum of the undo data proves only the parent of its block: the
+    -- record can be the one of a rival block of the same shape
+    -- ("Haskoin.Indexer.Node.UndoFiles"). So when the spent output is in
+    -- a settled block, the index or the undo data is wrong, and nothing
+    -- here tells which.
     missing :: SpendRecord -> Lookup a
-    missing spend =
-      nodeDefect scanned.at.block $
-        printf
-          "an input of the block at height %d spends a transaction whose id starts with %s, which the undo data of the block places in the block at height %d, and that block holds no such transaction"
-          scanned.at.height
-          (prefixHex spend.txid)
-          spend.height
+    missing spend
+      | spend.height <= chain.index.manifest.height =
+          throwE . Disagreement $
+            printf
+              "an input of the block at height %d spends a transaction whose id starts with %s, which the undo data places in the block at height %d, where the index has no such transaction. --check-database tells whether a sorted file of the index is damaged."
+              scanned.at.height
+              (prefixHex spend.txid)
+              spend.height
+      | otherwise =
+          nodeDefect scanned.at.block $
+            printf
+              "an input of the block at height %d spends a transaction whose id starts with %s, which the undo data of the block places in the block at height %d, and that block holds no such transaction"
+              scanned.at.height
+              (prefixHex spend.txid)
+              spend.height
     prefixHex (IdPrefix bytes) = T.unpack (encodeHex (fromShort bytes))
     beyond :: SpendRecord -> Lookup ()
     beyond spend =

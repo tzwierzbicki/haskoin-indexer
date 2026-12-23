@@ -10,7 +10,7 @@
 module Haskoin.Indexer.LogSpec (spec) where
 
 import Control.Exception (finally)
-import Data.Aeson (Value (..))
+import Data.Bytewise.Json (Value (..))
 import Haskoin.Indexer.Backoff (backstopSeconds)
 import Haskoin.Indexer.Managed.Node (NodeFile (..), parseNodeFile)
 import Haskoin.Indexer.Managed.Nodes (LinkedNode (..))

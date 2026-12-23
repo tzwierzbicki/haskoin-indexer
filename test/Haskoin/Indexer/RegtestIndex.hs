@@ -23,15 +23,18 @@ module Haskoin.Indexer.RegtestIndex
     flatFiles,
     fileDigests,
     sameBytes,
+    soundSums,
   )
 where
 
-import Control.Monad (forM_)
+import Control.Monad (forM, forM_)
 import Crypto.Hash (SHA256 (..), hashWith)
+import Data.ByteString qualified as BS
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Haskoin.Indexer.Build.FirstBuild qualified as FirstBuild
 import Haskoin.Indexer.Build.Runs (builtIndexAs, writtenFiles)
 import Haskoin.Indexer.CountedFile (countedReads)
+import Haskoin.Indexer.Files.Manifest (checksums, decodeManifest, fileNameText, manifestPath, sortedFiles)
 import Haskoin.Indexer.Follow (FollowSettings (..), followSettings)
 import Haskoin.Indexer.Layers (Layers, settledLayers)
 import Haskoin.Indexer.Node.BlockFiles (Place)
@@ -40,6 +43,7 @@ import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock, bitcoinRegtest, blo
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (KnownChain, Net (..))
+import Sediment.Checksum (checksumFile)
 import System.Directory (copyFile, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec (SpecWith, it, shouldBe)
@@ -192,6 +196,15 @@ followerSettings folder = (followSettings (settingsFor folder)) {keep = 10, fold
 -- byte, with those of a first build.
 flatFiles :: [FilePath]
 flatFiles = ["blocks.dat", "txs.dat", "ids.dat", "spenders.dat", "undo-groups.dat"]
+
+-- | The files of the index in a folder that its manifest names with a
+-- checksum, in the order of the manifest, each with whether it is the
+-- checksum of the file.
+soundSums :: FilePath -> IO [(FilePath, Bool)]
+soundSums folder = do
+  manifest <- either fail pure . decodeManifest =<< BS.readFile (manifestPath folder)
+  forM (concatMap checksums (sortedFiles manifest)) $ \(name, checksum) ->
+    (fileNameText name,) . (== checksum) <$> checksumFile (folder </> fileNameText name)
 
 -- | The SHA-256 of each file under a folder, as hex, by its path from
 -- the folder. It is the SHA-256 of @crypton@, and not the kernel of the

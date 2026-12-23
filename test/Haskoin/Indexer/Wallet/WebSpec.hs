@@ -15,11 +15,11 @@ module Haskoin.Indexer.Wallet.WebSpec (spec) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM, forM_)
-import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise.Json (Value (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T

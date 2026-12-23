@@ -3,32 +3,36 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The files of a generation of wallet mode: what each holds, that
--- each reads back as it was written, and the check of a step of a merge
--- of the seen set written apart before its commit.
+-- each reads back as it was written, the check of a step of a merge
+-- of the seen set written apart before its commit, and the checksums: a
+-- fold, an undo and a merge throw for a damaged file that they read, and
+-- the check of the whole store names it.
 module Haskoin.Indexer.Wallet.StoreSpec (spec) where
 
 import Control.Concurrent.Async (forConcurrently)
 import Control.Exception (IOException, bracket, throwIO, try)
-import Control.Monad (foldM, forM, when)
+import Control.Monad (filterM, foldM, forM, forM_, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (sort)
+import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Data.Set qualified as Set
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (headerHash)
+import Haskoin.Indexer.CheckDatabase (checkFiles, reportOf)
 import Haskoin.Indexer.Files.Address.Fold (Changes (..))
 import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Files.Damage (DamagedFile (..))
 import Haskoin.Indexer.Files.Manifest (fileName, fileNameText)
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.OpenedFiles (filesOpenIn)
 import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), nodeAddresses, scriptAs)
-import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeInput (..), NodeTx (..), bitcoinRegtest, cutFile, withFolderOf)
+import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeInput (..), NodeTx (..), bitcoinRegtest, changeByte, cutFile, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withRegtestIndex)
 import Haskoin.Indexer.RestNode (RestChain (..), loadRestChain)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
@@ -37,14 +41,17 @@ import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.Journal (JournalEntry (..), decodeJournal, encodeJournal)
 import Haskoin.Indexer.Wallet.KeyTable (packKeys)
 import Haskoin.Indexer.Wallet.MadeChain (Made (..), coinbaseOf, genesisPrev, keyOfName, madeChain, spending)
+import Haskoin.Indexer.Wallet.Mode.File (firstGeneration, generationFolder, newModeFile)
+import Haskoin.Indexer.Wallet.Mode.File qualified as ModeFile (defaultWidth)
+import Haskoin.Indexer.Wallet.Mode.Folder (writeModeFile)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..), decodeRecord, encodeRecord)
 import Haskoin.Indexer.Wallet.Rest.Block (checkBlock)
 import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Seen.State (Policy (..), Run (..), RunFile (..), SeenState (..), Tier (..), defaultPolicy, wholeRange)
 import Haskoin.Indexer.Wallet.Seen.Writer (SeenPoint (..))
-import Haskoin.Indexer.Wallet.Store (FoldBlock (..), PlannedStep, StorePoint (..), WrittenStep, allRecords, discardStep, entryAt, filesToSync, foldBlocks, storeFolder, storeHeight, writeSeenStep)
-import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..), checkedManifest, decodeStoreManifest, emptyManifest, encodeStoreManifest, manifestOfSeen, storeManifestPath)
+import Haskoin.Indexer.Wallet.Store (FoldBlock (..), PlannedStep, StorePoint (..), WrittenStep, allRecords, checkStore, discardStep, entryAt, filesToSync, foldBlocks, storeFolder, storeHeight, undoLastBlock, writeSeenStep)
+import Haskoin.Indexer.Wallet.Store.Manifest (Numbered (..), StoreManifest (..), checkedManifest, decodeStoreManifest, emptyManifest, encodeStoreManifest, manifestOfSeen, numberedSums, seenSums, storeManifestPath, writtenBeforeChecksums)
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.WalletRun
@@ -52,7 +59,10 @@ import Haskoin.Indexer.Wallet.Window (WindowSettings (..))
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Net (..))
 import Haskoin.Transaction.Common (OutPoint (..), TxHash, hexToTxHash, txHash)
-import System.Directory (doesFileExist, listDirectory, removeFile)
+import Sediment.Checksum (Checksum (..), checksumBytes, checksumFile)
+import Sediment.Verify (Damaged (..), Verified (..), VerifyFailure (..))
+import System.Directory (copyFile, createDirectory, doesFileExist, listDirectory, removeFile, renameFile)
+import System.Exit (ExitCode (..))
 import System.FilePath (makeRelative, (</>))
 import System.IO.Error (ioeGetFileName, isDoesNotExistError)
 import Test.Hspec
@@ -61,13 +71,25 @@ spec :: Spec
 spec = do
   describe "the manifest" $ do
     it "of a store that folded no block names the files of commit 0, then the seen set" $
-      BC.lines (encodeStoreManifest (emptyManifest defaultWidth)) `shouldStartWith` ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0 0", "txids 0 0", "spenders 0 0", "addresses 0 0", "journal 0 0", "seen", "haskoin-indexer-seen 1"]
+      BC.lines (encodeStoreManifest (emptyManifest defaultWidth)) `shouldStartWith` ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0 0", "txids 0 0 ef46db3751d8e999", "spenders 0 0 ef46db3751d8e999", "addresses 0 0 ef46db3751d8e999", "journal 0 0 ef46db3751d8e999", "seen", "haskoin-indexer-seen 1"]
+    it "gives the files of commit 0, which hold nothing, the checksum of no bytes" $ do
+      let nothing = checksumBytes BS.empty
+      toList (emptyManifest defaultWidth).checksums `shouldBe` replicate 4 nothing
     it "reads back as it was written" $
       let m = (emptyManifest defaultWidth) {commit = 12, blocks = 241, recordsEnd = 18215, keysEnd = 30, lastBlock = 17980, txidsFile = 12, txidsCount = 26} :: StoreManifest
        in decodeStoreManifest (encodeStoreManifest m) `shouldBe` Right m
     it "refuses a manifest whose field of records has two counts" $
-      decodeStoreManifest (BC.unlines ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0", "txids 0 0", "spenders 0 0", "addresses 0 0", "journal 0 0", "seen"])
+      decodeStoreManifest (BC.unlines ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0", "txids 0 0 ef46db3751d8e999", "spenders 0 0 ef46db3751d8e999", "addresses 0 0 ef46db3751d8e999", "journal 0 0 ef46db3751d8e999", "seen"])
         `shouldBe` Left "the field records of the manifest of the wallet store is not 3 counts"
+    it "refuses a manifest whose files have no checksum, and tells it from every other as one that an indexer from before the checksums wrote" $ do
+      let old = BC.unlines ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0 0", "txids 0 0", "spenders 0 0", "addresses 0 0", "journal 0 0", "seen"]
+          oneWithout = BC.unlines ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0 0", "txids 0 0", "spenders 0 0 ef46db3751d8e999", "addresses 0 0 ef46db3751d8e999", "journal 0 0 ef46db3751d8e999", "seen"]
+      map decodeStoreManifest [old, oneWithout]
+        `shouldBe` [Left "the manifest of the wallet store has no checksums: an indexer from before them wrote it", Left (noChecksum "txids")]
+      map writtenBeforeChecksums [old, oneWithout, encodeStoreManifest (emptyManifest defaultWidth), ""] `shouldBe` [True, False, False, False]
+    it "refuses a field of a file whose checksum is not 16 hexadecimal digits" $ do
+      let withJournal digits = BC.unlines ["haskoin-indexer-wallet-store 1", "commit 0", "blocks 0", "records 0 0 0", "txids 0 0 ef46db3751d8e999", "spenders 0 0 ef46db3751d8e999", "addresses 0 0 ef46db3751d8e999", "journal 0 0 " <> digits, "seen"]
+      map (decodeStoreManifest . withJournal) ["ef46db3751d8e99", "ef46db3751d8e99g"] `shouldBe` replicate 2 (Left (noChecksum "journal"))
     it "to commit is refused when its seen set gives run 4 twice, as a start refuses it" $
       checkedManifest (manifestOfSeen (seenOf [oneFileRun 4 (Fresh 1) "seen-0-4" 12, oneFileRun 4 (Fresh 0) "seen-0-6" 3]))
         `shouldBe` Left "the wallet store would commit a seen set that a start refuses: the manifest of the seen set gives a number of a run twice, or one not below next-run"
@@ -79,10 +101,10 @@ spec = do
                 "commit 0",
                 "blocks 0",
                 "records 0 0 0",
-                "txids 0 0",
-                "spenders 0 0",
-                "addresses 0 0",
-                "journal 0 0",
+                "txids 0 0 ef46db3751d8e999",
+                "spenders 0 0 ef46db3751d8e999",
+                "addresses 0 0 ef46db3751d8e999",
+                "journal 0 0 ef46db3751d8e999",
                 "seen",
                 "haskoin-indexer-seen 1",
                 "width 64",
@@ -90,9 +112,9 @@ spec = do
                 "next-run 7",
                 "next-file 7",
                 "run 4 fresh 1",
-                "file seen-0-4 0 0 12 1",
+                "file seen-0-4 0 0 12 1 0123456789abcdef",
                 "run 6 fresh 0",
-                "file seen-0-6 0 0 3 1",
+                "file seen-0-6 0 0 3 1 0123456789abcdef",
                 "end"
               ]
           )
@@ -184,6 +206,124 @@ spec = do
     it "writes a run for each of its 22 keys: the manifest that a start reads names 22 runs" $ \many ->
       many.runs `shouldBe` Right 22
 
+  -- Blocks 0 and 1 fold as commit 1, whose four files all hold bytes, then
+  -- blocks 2 and 3 as commit 2
+  describe "the checksums of a manifest on the drive" $ do
+    it "are those of the four files of the commit and of the runs of the seen set, after a fold, after the next and after an undo" $ withFolderOf [] $ \folder -> do
+      one <- foldedOnce folder
+      afterOne <- summedFiles folder
+      two <- nextTwo one >>= foldNow
+      afterTwo <- summedFiles folder
+      undone <- disconnectBlock quietHooks two >>= orFail
+      afterUndo <- summedFiles folder
+      closeWallet undone
+      let ofCommit n runs = [kind <> "-" <> show (n :: Int) <> ".dat" | kind <- numberedKinds] <> runs
+      [afterOne, afterTwo, afterUndo]
+        `shouldBe` [(names, names) | names <- [ofCommit 1 ["seen-0-0"], ofCommit 2 ["seen-0-0", "seen-0-1"], ofCommit 3 ["seen-0-0", "seen-0-1"]]]
+    it "are those of the four files of the fold before and of the merged run, after a merge of the seen set" $ withFolderOf [] $ \folder -> do
+      merged <- fourRunsIn folder >>= mergeSeenStep quietHooks >>= orFail >>= maybe (fail "no step of a merge is due") pure
+      names <- summedFiles folder
+      closeWallet merged
+      let expected = [kind <> "-4.dat" | kind <- numberedKinds] <> ["seen-0-4"]
+      names `shouldBe` (expected, expected)
+
+  forM_ (zip numberedKinds [0, 0, 0, journalByte]) $ \(kind, at) -> describe ("a store with one bit of " <> kind <> "-1.dat changed") $ do
+    let name = kind <> "-1.dat"
+    it "refuses the next fold with DamagedFile, which names the file and its two checksums, and no file of the folder changes" $ withFolderOf [] $ \folder -> do
+      connected <- damagedWallet folder name at nextTwo
+      old <- contentsOf folder
+      damage <- damageOf (foldTip quietHooks (newestHeight connected) connected)
+      new <- contentsOf folder
+      closeWallet connected
+      expected <- expectedDamage folder name
+      (damage, new == old) `shouldBe` (Just expected, True)
+    it "refuses an undo in the same way" $ withFolderOf [] $ \folder -> do
+      folded <- damagedWallet folder name at pure
+      old <- contentsOf folder
+      damage <- damageOf (undoLastBlock (walletStore folded) (\_ -> pure ()))
+      new <- contentsOf folder
+      closeWallet folded
+      expected <- expectedDamage folder name
+      (damage, new == old) `shouldBe` (Just expected, True)
+
+  forM_ (take 3 numberedKinds) $ \kind -> describe ("a store whose open " <> kind <> "-1.dat is damaged, and whose name a sound copy took since") $
+    it "refuses the next fold: the check reads the open file, which the fold reads, and not the copy" $
+      withFolderOf [] $ \folder -> do
+        let path = folder </> kind <> "-1.dat"
+        connected <- foldedOnce folder >>= nextTwo
+        wanted <- checksumFile path
+        copyFile path (path <> ".copy")
+        changeByte path 0
+        found <- checksumFile path
+        renameFile (path <> ".copy") path
+        damage <- damageOf (foldTip quietHooks (newestHeight connected) connected)
+        closeWallet connected
+        damage `shouldBe` Just Damaged {file = path, wanted, found}
+
+  describe "a store with one bit of a file of the seen set changed" $
+    it "refuses the merge that reads it with DamagedFile, and no file of the folder changes" $
+      withFolderOf [] $ \folder -> do
+        wallet <- fourRunsIn folder
+        wanted <- checksumFile (folder </> "seen-0-2")
+        changeByte (folder </> "seen-0-2") 0
+        found <- checksumFile (folder </> "seen-0-2")
+        old <- contentsOf folder
+        damage <- damageOf (mergeSeenStep quietHooks wallet)
+        new <- contentsOf folder
+        closeWallet wallet
+        (damage, new == old) `shouldBe` (Just Damaged {file = folder </> "seen-0-2", wanted, found}, True)
+
+  describe "a start" $
+    it "compares no checksum: it opens a store whose spenders-1.dat is damaged" $
+      withFolderOf [] $ \folder -> do
+        foldedOnce folder >>= closeWallet
+        size <- BS.length <$> BS.readFile (folder </> "spenders-1.dat")
+        changeByte (folder </> "spenders-1.dat") (size - 1)
+        reopened <- openedWallet twoBlockFolds folder [namedChain kinds "w"] quietHooks
+        closeWallet reopened
+        storeHeight (walletStore reopened) `shouldBe` 1
+
+  describe "checkStore" $ do
+    it "gives the count and the bytes of the files with a checksum of a whole store: the four files of commit 1, and seen-0-0" $ withFolderOf [] $ \folder -> do
+      foldedOnce folder >>= closeWallet
+      sizes <- mapM (\name -> BS.length <$> BS.readFile (folder </> name)) ("seen-0-0" : [kind <> "-1.dat" | kind <- numberedKinds])
+      checkStore folder `shouldReturn` Right Verified {files = 5, bytes = fromIntegral (sum sizes)}
+    it "names each damaged file, of the store and of the seen set, with its two checksums" $ withFolderOf [] $ \folder -> do
+      foldedOnce folder >>= closeWallet
+      damaged <- forM ["addresses-1.dat", "seen-0-0"] $ \name -> do
+        let file = folder </> name
+        wanted <- checksumFile file
+        changeByte file 0
+        found <- checksumFile file
+        pure Damaged {file, wanted, found}
+      checkStore folder `shouldReturn` Left (DamagedFiles damaged)
+    it "cannot check a store with no journal-1.dat, and names it" $ withFolderOf [] $ \folder -> do
+      foldedOnce folder >>= closeWallet
+      removeFile (folder </> "journal-1.dat")
+      checkStore folder >>= (`shouldSatisfy` cannotVerify (folder </> "journal-1.dat"))
+    forM_ ["blocks.dat", "records.dat", "records-keys.dat"] $ \name ->
+      it ("cannot check a store whose " <> name <> " is one byte shorter than the manifest counts, and names it") $ withFolderOf [] $ \folder -> do
+        foldedOnce folder >>= closeWallet
+        size <- BS.length <$> BS.readFile (folder </> name)
+        cutFile (folder </> name) (size - 1)
+        checkStore folder >>= (`shouldSatisfy` cannotVerify (folder </> name))
+    it "is the check of --check-database on a folder of wallet mode, in the folder of its live generation, sound and then damaged" $ withFolderOf [] $ \folder -> do
+      let store = folder </> generationFolder firstGeneration
+      writeModeFile folder (newModeFile btcRegTest ModeFile.defaultWidth)
+      createDirectory store
+      foldedOnce store >>= closeWallet
+      sound <- checkFiles folder
+      wanted <- checksumFile (store </> "txids-1.dat")
+      changeByte (store </> "txids-1.dat") 0
+      found <- checksumFile (store </> "txids-1.dat")
+      damaged <- checkFiles folder
+      (fmap (const ()) sound, snd (reportOf folder sound), damaged, snd (reportOf folder damaged))
+        `shouldBe` (Right (), ExitSuccess, Left (DamagedFiles [Damaged {file = store </> "txids-1.dat", wanted, found}]), ExitFailure 1)
+    it "cannot check a store whose manifest is cut short, and names it" $ withFolderOf [] $ \folder -> do
+      foldedOnce folder >>= closeWallet
+      cutFile (storeManifestPath folder) 100
+      checkStore folder >>= (`shouldSatisfy` cannotVerify (storeManifestPath folder))
+
   describe "blocks.dat" $ aroundAll withFoldedChain $ do
     it "has the line of the whole index for each block, but the place of the block in the node's files, which is zero, and of its undo data, which is none" $ \(regtest, wallet) -> do
       whole <- BS.readFile (regtest.folder </> "index" </> "blocks.dat")
@@ -269,6 +409,8 @@ spec = do
       committed <- commitWrittenStep quietHooks folded written
       manifest <- decodeStoreManifest <$> BS.readFile (storeManifestPath folder)
       closeWallet committed
+      ofMerge <- checksumFile (folder </> "seen-0-4")
+      ofFold <- checksumFile (folder </> "seen-0-5")
       -- The step merges the 4 × 3 keys of blocks 0 to 11, and the fold
       -- holds the 3 keys of blocks 12 to 14: one block of each
       fmap (\m -> (m.commit, m.blocks, m.seen)) manifest
@@ -281,8 +423,8 @@ spec = do
                 nextRun = 6,
                 nextFile = 6,
                 runs =
-                  [ Run {number = 4, tier = Fresh 1, files = [RunFile {name = fromJust (fileName "seen-0-4"), part = wholeRange, count = 12, blocks = 1}]},
-                    Run {number = 5, tier = Fresh 0, files = [RunFile {name = fromJust (fileName "seen-0-5"), part = wholeRange, count = 3, blocks = 1}]}
+                  [ Run {number = 4, tier = Fresh 1, files = [RunFile {name = fromJust (fileName "seen-0-4"), part = wholeRange, count = 12, blocks = 1, checksum = ofMerge}]},
+                    Run {number = 5, tier = Fresh 0, files = [RunFile {name = fromJust (fileName "seen-0-5"), part = wholeRange, count = 3, blocks = 1, checksum = ofFold}]}
                   ],
                 merging = Nothing
               }
@@ -386,6 +528,101 @@ spec = do
       (kept, there) `shouldBe` (Left ("the step was planned in " <> plan.folder <> ", and the store is in " <> other.folder), True)
   where
     kinds = addressKinds btcRegTest
+    noChecksum name = "the field " <> name <> " of the manifest of the wallet store is not 2 counts and a checksum"
+
+-- | The kinds of the four files with a number, in the order of the
+-- manifest.
+numberedKinds :: [String]
+numberedKinds = ["txids", "spenders", "addresses", "journal"]
+
+-- | A wallet of 'twoBlockFolds' in a folder that read blocks 0 and 1 of
+-- 'spentThenTwo' and folded them: commit 1, and an empty tip layer.
+foldedOnce :: FilePath -> IO (Wallet 'BtcRegTest)
+foldedOnce folder = connectedTo twoBlockFolds folder spentW0 >>= foldNow
+
+-- | The wallet of 'foldedOnce' after blocks 2 and 3, with no fold: they
+-- make one due.
+nextTwo :: Wallet 'BtcRegTest -> IO (Wallet 'BtcRegTest)
+nextTwo wallet = foldM (\w one -> connectBlock quietHooks noSource w one.checked >>= orFail) wallet (drop 2 spentThenTwo)
+
+-- | A wallet after the fold that is due, and no merge of the seen set.
+foldNow :: Wallet 'BtcRegTest -> IO (Wallet 'BtcRegTest)
+foldNow wallet = do
+  (folded, ids) <- foldTip quietHooks (newestHeight wallet) wallet >>= orFail
+  forgetFolded quietHooks ids folded
+
+-- | A wallet of the small settings in a folder at commit 4, whose seen
+-- set holds the runs seen-0-0 to seen-0-3, as 'withPlannedStep' makes it:
+-- their merge is due.
+fourRunsIn :: FilePath -> IO (Wallet 'BtcRegTest)
+fourRunsIn folder = do
+  opened <- openedWallet (smallSettings btcRegTest) folder [namedChain (addressKinds btcRegTest) "w"] quietHooks
+  foldM (stepUnmerged quietHooks noSource) opened (map (.checked) (take 15 madeBlocks))
+
+-- | The files to which the manifest of a folder gives a checksum, and
+-- those of them whose bytes have it.
+summedFiles :: FilePath -> IO ([FilePath], [FilePath])
+summedFiles folder = do
+  manifest <- BS.readFile (storeManifestPath folder) >>= orFail . decodeStoreManifest
+  let sums = numberedSums folder manifest <> seenSums folder manifest
+  same <- filterM (\(path, checksum) -> (== checksum) <$> checksumFile path) sums
+  pure (names sums, names same)
+  where
+    names = map (makeRelative folder . fst)
+
+-- | A wallet of 'foldedOnce' after an action, with one bit of the byte
+-- at an offset of a file of its folder changed. The three sorted files
+-- change in place, under the open store, which reads them through their
+-- open descriptors. The journal changes before an opening, which reads
+-- it: the store then holds it in memory.
+damagedWallet :: FilePath -> FilePath -> Int -> (Wallet 'BtcRegTest -> IO (Wallet 'BtcRegTest)) -> IO (Wallet 'BtcRegTest)
+damagedWallet folder name at next
+  | name == "journal-1.dat" = do
+      foldedOnce folder >>= closeWallet
+      changeByte (folder </> name) at
+      openedWallet twoBlockFolds folder [namedChain (addressKinds btcRegTest) "w"] quietHooks >>= next
+  | otherwise = do
+      wallet <- foldedOnce folder >>= next
+      changeByte (folder </> name) at
+      pure wallet
+
+-- | The checksum that the manifest of a folder gives a file of it.
+sumOf :: FilePath -> FilePath -> IO Checksum
+sumOf folder name = do
+  manifest <- BS.readFile (storeManifestPath folder) >>= orFail . decodeStoreManifest
+  maybe (fail ("the manifest gives " <> name <> " no checksum")) pure (lookup (folder </> name) (numberedSums folder manifest <> seenSums folder manifest))
+
+-- | The damage of a file of a folder that 'damagedWallet' changed, as the
+-- manifest and its bytes now say.
+expectedDamage :: FilePath -> FilePath -> IO Damaged
+expectedDamage folder name = do
+  let file = folder </> name
+  wanted <- sumOf folder name
+  found <- checksumFile file
+  pure Damaged {file, wanted, found}
+
+-- | The damaged file that an action threw, if it threw one.
+damageOf :: IO a -> IO (Maybe Damaged)
+damageOf action = either (\(DamagedFile damaged) -> Just damaged) (const Nothing) <$> try action
+
+-- | The byte of the journal of 'foldedOnce' that 'damagedWallet' changes:
+-- the last of the end of the records in its first entry, after the size
+-- of the entry and its height. An opening reads the journal so changed.
+journalByte :: Int
+journalByte = 15
+
+-- | The bytes of each file of a folder, by its name.
+contentsOf :: FilePath -> IO (Map.Map FilePath BS.ByteString)
+contentsOf folder = do
+  names <- listDirectory folder
+  Map.fromList <$> forM names (\name -> (name,) <$> BS.readFile (folder </> name))
+
+-- | Whether a check of a store could not be made, for a reason that names
+-- this file.
+cannotVerify :: FilePath -> Either VerifyFailure Verified -> Bool
+cannotVerify path = \case
+  Left (CannotVerify why) -> path `isInfixOf` why
+  _ -> False
 
 -- | Blocks 0 to 17, which pay x0 to x17.
 madeBlocks :: [Made]
@@ -439,8 +676,9 @@ seenOf runs = SeenState {width = defaultWidth, lineage = 0, nextRun = 7, nextFil
 
 -- | A run of one file of the whole range, of one block, given its
 -- number, its tier, the name of its file and its count of fingerprints.
+-- No test reads the file: its checksum is any.
 oneFileRun :: Int -> Tier -> String -> Int -> Run
-oneFileRun number tier name count = Run {number, tier, files = [RunFile {name = fromJust (fileName name), part = wholeRange, count, blocks = 1}]}
+oneFileRun number tier name count = Run {number, tier, files = [RunFile {name = fromJust (fileName name), part = wholeRange, count, blocks = 1, checksum = Checksum 0x0123456789abcdef}]}
 
 -- | Runs 0 to 3 of tier 0, of 3 keys each, in seen-0-0 to seen-0-3.
 fourRuns :: [Run]
@@ -458,13 +696,17 @@ mergedRun = oneFileRun 4 (Fresh 1) "seen-0-4" 12
 -- | The manifest of a store at commit 5, of 15 blocks, with 900 bytes of
 -- records and 16 of their table, whose seen set holds these runs.
 atCommit5 :: [Run] -> StoreManifest
-atCommit5 runs = StoreManifest {commit = 5, blocks = 15, recordsEnd = 900, keysEnd = 16, lastBlock = 0, txidsFile = 5, txidsCount = 3, spendersFile = 5, spendersCount = 1, addressesFile = 5, addressesBytes = 120, journalFile = 5, journalBytes = 300, seen = seenOf runs}
+atCommit5 runs = StoreManifest {commit = 5, blocks = 15, recordsEnd = 900, keysEnd = 16, lastBlock = 0, txidsFile = 5, txidsCount = 3, spendersFile = 5, spendersCount = 1, addressesFile = 5, addressesBytes = 120, journalFile = 5, journalBytes = 300, checksums = checksumsOf 5, seen = seenOf runs}
 
 -- | The manifest after a fold of 3 blocks on 'atCommit5', at commit 6,
 -- with these bytes of records and of their table, whose seen set holds
 -- these runs.
 foldedAt6 :: Int -> Int -> [Run] -> StoreManifest
-foldedAt6 recordBytes tableBytes runs = StoreManifest {commit = 6, blocks = 18, recordsEnd = recordBytes, keysEnd = tableBytes, lastBlock = 0, txidsFile = 6, txidsCount = 4, spendersFile = 6, spendersCount = 2, addressesFile = 6, addressesBytes = 160, journalFile = 6, journalBytes = 400, seen = seenOf runs}
+foldedAt6 recordBytes tableBytes runs = StoreManifest {commit = 6, blocks = 18, recordsEnd = recordBytes, keysEnd = tableBytes, lastBlock = 0, txidsFile = 6, txidsCount = 4, spendersFile = 6, spendersCount = 2, addressesFile = 6, addressesBytes = 160, journalFile = 6, journalBytes = 400, checksums = checksumsOf 6, seen = seenOf runs}
+
+-- | Checksums of the four files of a commit, which no test reads.
+checksumsOf :: Word64 -> Numbered Checksum
+checksumsOf commit = Numbered {txids = Checksum commit, spenders = Checksum (commit + 1), addresses = Checksum (commit + 2), journal = Checksum (commit + 3)}
 
 -- | The small settings with folds of 2 blocks that leave no block in the
 -- tip layer.
@@ -474,7 +716,11 @@ twoBlockFolds = (smallSettings btcRegTest) {keep = 0, foldSize = 2}
 -- | Block 0, which pays w0, and block 1, which pays x1 and spends the
 -- coin of w0 to x2.
 spentW0 :: [Made]
-spentW0 = madeChain (addressKinds btcRegTest) Map.empty genesisPrev 0 0 [[coinbaseOf 0 0 "w0" 5000000000], [coinbaseOf 1 0 "x1" 5000000000, spendOfW0]]
+spentW0 = take 2 spentThenTwo
+
+-- | The blocks of 'spentW0', then blocks 2 and 3, which pay x3 and x4.
+spentThenTwo :: [Made]
+spentThenTwo = madeChain (addressKinds btcRegTest) Map.empty genesisPrev 0 0 [[coinbaseOf 0 0 "w0" 5000000000], [coinbaseOf 1 0 "x1" 5000000000, spendOfW0], [coinbaseOf 2 0 "x3" 5000000000], [coinbaseOf 3 0 "x4" 5000000000]]
   where
     spendOfW0 = spending [OutPoint (txHash (coinbaseOf 0 0 "w0" 5000000000)) 0] [("x2", 4999990000)]
 

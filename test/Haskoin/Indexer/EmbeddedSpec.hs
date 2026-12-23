@@ -314,6 +314,17 @@ runSpec = describe "runWalletIndex" $ do
   it "refuses a folder that holds no wallet index" $
     withCase $
       \c -> runWalletIndex c.settings defaultRunOptions [] `shouldReturn` Left (NoWalletIndex c.settings.folders.index)
+  it "refuses an index from before the checksums of its files, before its node starts, and says to keep the file of its accounts, which it leaves" $
+    withCase $ \c -> do
+      setUp c
+      let generation = indexOf c </> "wallet-1"
+      BS.writeFile (generation </> "manifest") "haskoin-indexer-wallet-store 1\ncommit 0\nblocks 0\nrecords 0 0 0\ntxids 0 0\nspenders 0 0\naddresses 0 0\njournal 0 0\nseen\n"
+      result <- runWalletIndex c.settings defaultRunOptions []
+      result
+        `shouldBe` Left (IndexDamaged ("The wallet index in " <> generation <> " is of an earlier version of the indexer, which kept no checksums of its files, and this version cannot use it. The index must be deleted and built again. The file " <> generation <> "/descriptors holds its accounts: keep a copy of it first."))
+      started <- doesFileExist (c.settings.folders.node </> "indexer-node")
+      kept <- readKept btcRegTest generation
+      (started, map accountLabel <$> kept) `shouldBe` (False, Right ["pkh [0d434833/44h/1h/0h]"])
   it "fails with the port when a server listens on it, before its node starts" $
     withCase $ \c -> do
       setUp c

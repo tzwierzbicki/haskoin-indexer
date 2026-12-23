@@ -78,6 +78,27 @@
 -- lines, since its own @blocks.dat@ starts empty and the start deletes
 -- the folder before once the new one is live.
 --
+-- == The checksums
+--
+-- The manifest holds the checksum of each file that never changes once
+-- written: the four files with a number, and the files of the seen set
+-- ("Haskoin.Indexer.Wallet.Store.Manifest", "The checksums"). A fold and
+-- an undo write the four files anew from those before, and would give
+-- the bytes of a damaged file a good checksum: so each compares the four
+-- files with their checksums first, before any write, and a damaged one
+-- throws 'Haskoin.Indexer.Files.Damage.DamagedFile', which ends the
+-- program. It compares what it reads: the three files that the store
+-- holds open, and not the files that have their names now, which a copy
+-- may have replaced; and the journal that the store holds in memory, as
+-- an opening read it from its file, encoded again (decoding and encoding
+-- are exact inverses). The first step of a merge compares the files of the seen set
+-- that the merge reads ("Haskoin.Indexer.Wallet.Seen.Writer").
+--
+-- An opening and an answer compare nothing, so neither waits for a read
+-- of the whole store. 'checkStore' compares every file, when the user
+-- asks. Nothing repairs a damaged file: the user builds the
+-- index again, with a copy of its accounts ("Haskoin.Indexer.Wallet.Kept").
+--
 -- == A fold on the drive
 --
 -- Every file that a manifest names is whole on the drive before the
@@ -116,11 +137,12 @@
 -- A fold, an undo and a merge of the seen set are refused (@Left@) only
 -- before their commit: the store given stays the current one, and the
 -- files written for the commit that did not come are written over by the
--- next. After the commit, the store opens the files of its new
--- generation; when they do not read back as it wrote them, which only a
--- change of the drive behind it can cause, the step throws: no store
--- value matches the drive any more, and a start opens what was
--- committed.
+-- next. A damaged file is refused so too, with its name and what the user
+-- must do, before any write. After the commit, the store opens the
+-- files of its new generation; when they do not read back as it wrote
+-- them, which only a change of the drive behind it can cause, the step
+-- throws: no store value matches the drive any more, and a start opens
+-- what was committed.
 --
 -- == A step of a merge beside the folds
 --
@@ -218,12 +240,15 @@ module Haskoin.Indexer.Wallet.Store
     discardStep,
     seenMergeDue,
     seenPile,
+
+    -- * A check of every file
+    checkStore,
   )
 where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.STM (STM, TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (bracket, bracketOnError, mask, onException)
+import Control.Exception (bracket, bracketOnError, evaluate, mask, onException)
 import Control.Monad (forM, forM_, unless, when, (<$!>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT)
@@ -232,6 +257,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Bytewise (decode, encode, putBE, runPut)
+import Data.Foldable (toList)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sort, sortOn)
@@ -251,6 +277,7 @@ import Haskoin.Indexer.Files.Address.Record (AddressData (..), Kind (..), Start 
 import Haskoin.Indexer.Files.Address.Record qualified as Address
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), decodeEntry, encodeEntry)
 import Haskoin.Indexer.Files.Blocks qualified as Blocks
+import Haskoin.Indexer.Files.Damage (refuseDamaged)
 import Haskoin.Indexer.Files.Manifest (FileName, fileNameText)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
@@ -266,8 +293,11 @@ import Haskoin.Indexer.Wallet.Seen.Writer (Change (..), Planned (..), SeenPoint 
 import Haskoin.Indexer.Wallet.Store.Manifest
 import Haskoin.Indexer.Wallet.Tip (Funding (..), Spending (..))
 import Haskoin.Transaction.Common (TxHash)
+import Sediment.Checksum (Checksum, checksumBytes, checksumOf)
 import Sediment.Drive (removeIfThere, syncFile, syncFolder, syncTogether, writeAt, writeDurably)
+import Sediment.File (Expected (..))
 import Sediment.Run (Edit (..), FirstKeys, Seam (..), Span (..), blockOf, editPart, fileStart, fixedKeys, loadKeys, mergeFixed, partKeys, recordsBelow)
+import Sediment.Verify (Named (..), Verified, VerifyFailure, verifyNamed)
 import System.Directory (doesFileExist, listDirectory, renameFile)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
@@ -356,12 +386,9 @@ storeFiles m =
   [ "manifest",
     "blocks.dat",
     "records.dat",
-    "records-keys.dat",
-    numberedName "txids" m.txidsFile,
-    numberedName "spenders" m.spendersFile,
-    numberedName "addresses" m.addressesFile,
-    numberedName "journal" m.journalFile
+    "records-keys.dat"
   ]
+    <> toList (numberedNames m)
 
 -- | Bytes of a line of the file of ids, and of the file of spenders.
 txidSize, spendingSize :: Int
@@ -785,17 +812,54 @@ data FoldBlock = FoldBlock
 -- of ids, spenders, addresses and journal; the runs of the seen set of
 -- the keys of the outputs of the blocks; the syncs of all of them
 -- together ('Synced'); the manifest, which commits all of it; then the
--- files of the commit before are deleted. The store refuses a fold before
--- any write; the seen set may refuse it after the files of the store,
--- which no manifest names then.
+-- files of the commit before are deleted. Before all of it, the files
+-- that it writes anew are compared with their checksums (checkNumbered),
+-- which throws for a damaged one. The store refuses a fold before any write; the seen set may refuse it
+-- after the files of the store, which no manifest names then.
 foldBlocks :: Store -> Set AddressKey -> Int -> [FoldBlock] -> (StorePoint -> IO ()) -> IO (Either String Store)
 foldBlocks store unknown journalAbove given hook
   | null given = pure (Right store)
   | [b.height | b <- given] /= [storeHeight store + 1 .. storeHeight store + length given] = pure (Left "a fold of blocks that do not follow the folded height")
-  | otherwise =
-      trimmedFor store unknown given >>= \case
-        Left why -> pure (Left why)
-        Right blocks -> foldTrimmed store journalAbove blocks hook
+  | otherwise = runExceptT $ do
+      lift (checkNumbered store)
+      blocks <- ExceptT (trimmedFor store unknown given)
+      ExceptT (foldTrimmed store journalAbove blocks hook)
+
+-- | Compares the four files with a number of a store with their
+-- checksums, as the store reads them: see "The checksums" in the head of
+-- the module. Throws 'Haskoin.Indexer.Files.Damage.DamagedFile' for the
+-- first that differs.
+checkNumbered :: Store -> IO ()
+checkNumbered store =
+  refuseDamaged
+    [ (path, checksum, sums)
+    | ((path, checksum), sums) <-
+        zip
+          (numberedSums store.folder store.manifest)
+          [ checksumOf store.txids.file,
+            checksumOf store.spenders.file,
+            checksumOf store.addresses.file,
+            evaluate (checksumBytes (encodeJournal store.journal))
+          ]
+    ]
+
+-- | Compares every file that never changes of the store in a folder, that
+-- of a generation, with its checksum, and the three files that grow with
+-- their least sizes. It reads the files whole, changes nothing, and may
+-- run beside a program that folds into the store
+-- ('Sediment.Verify.verifyNamed').
+checkStore :: FilePath -> IO (Either VerifyFailure Verified)
+checkStore folder = verifyNamed (storeManifestPath folder) (fmap named . decodeStoreManifest)
+  where
+    named m =
+      Named
+        { summed = numberedSums folder m <> seenSums folder m,
+          plain =
+            [ (folder </> "blocks.dat", AtLeast (m.blocks * Blocks.entrySize)),
+              (folder </> "records.dat", AtLeast m.recordsEnd),
+              (folder </> "records-keys.dat", AtLeast m.keysEnd)
+            ]
+        }
 
 -- | The blocks of a fold, with the spends of each unknown key cut to the
 -- outputs that its record holds, or that the fold pays it: an unknown key
@@ -826,7 +890,7 @@ foldTrimmed store journalAbove blocks hook =
   foldedFiles store journalAbove blocks >>= \case
     Left why -> pure (Left why)
     Right files -> do
-      writeFolded store files hook
+      checksums <- writeFolded store files hook
       fresh <- notFrozen store.folder blocks
       -- The cores that --cores gives the program
       atOnce <- runsAtOnce <$> getNumCapabilities
@@ -834,7 +898,7 @@ foldTrimmed store journalAbove blocks hook =
       writeFoldUnsynced atOnce store.seen (piecesOf [b.outputKeys | b <- fresh]) (hook . SeenAt) >>= \case
         Left why -> pure (Left why)
         Right change -> do
-          let m' = foldedManifest store.manifest files change.state
+          let m' = foldedManifest store.manifest files checksums change.state
           commitFold store m' hook
           seen <- applyChange store.seen change (hook . SeenAt)
           dropPassedFrozen store.folder m'.blocks
@@ -852,10 +916,7 @@ data Folded = Folded
     records :: !ByteString,
     recordKeys :: !ByteString,
     lastBlock :: !Int,
-    txids :: !ByteString,
-    spenders :: !ByteString,
-    addresses :: !ByteString,
-    journal :: !ByteString
+    numbered :: !(Numbered ByteString)
   }
 
 -- | The files of a fold of blocks into a store, with the journal of the
@@ -872,7 +933,7 @@ foldedFiles store journalAbove blocks = runExceptT $ do
   spenders <- lift (spendersAfter blocks <$!> store.spenders.file.range 0 (m.spendersCount * spendingSize))
   addresses <- ExceptT (addressesAfter blocks <$> store.addresses.file.range 0 m.addressesBytes)
   let journal = encodeJournal (filter (\e -> e.height > journalAbove) (store.journal <> placed.entries))
-  pure Folded {blockLines, records = placed.records, recordKeys = placed.keys, lastBlock = placed.lastBlock, txids, spenders, addresses, journal}
+  pure Folded {blockLines, records = placed.records, recordKeys = placed.keys, lastBlock = placed.lastBlock, numbered = Numbered {txids, spenders, addresses, journal}}
 
 -- | The records of the blocks of a fold, placed after those that a
 -- manifest counts.
@@ -920,11 +981,12 @@ addressesAfter blocks before = editPart addressKeySize Address.recordSizeAt (con
     merged = Map.toAscList (Map.fromListWith (\new old -> Changes {key = old.key, funded = old.funded <> new.funded, spent = old.spent <> new.spent}) [(c.key, c) | b <- blocks, c <- b.changes])
     edit (AddressKey short, changes) = Right Edit {key = SBS.fromShort short, make = \old -> folded first changes =<< traverse (fmap fst . Address.decodeRecord Base) old}
 
--- | The manifest of a store after a fold of these files, with the state
--- of the seen set after it: the counts follow from the bytes, and the
--- four files take the number of the commit.
-foldedManifest :: StoreManifest -> Folded -> SeenState -> StoreManifest
-foldedManifest m files seen =
+-- | The manifest of a store after a fold of these files, with the
+-- checksums of its four new files and the state of the seen set after
+-- it: the counts follow from the bytes, and the four files take the
+-- number of the commit.
+foldedManifest :: StoreManifest -> Folded -> Numbered Checksum -> SeenState -> StoreManifest
+foldedManifest m files checksums seen =
   StoreManifest
     { commit,
       blocks = m.blocks + BS.length files.blockLines `div` Blocks.entrySize,
@@ -932,13 +994,14 @@ foldedManifest m files seen =
       keysEnd = m.keysEnd + BS.length files.recordKeys,
       lastBlock = files.lastBlock,
       txidsFile = commit,
-      txidsCount = BS.length files.txids `div` txidSize,
+      txidsCount = BS.length files.numbered.txids `div` txidSize,
       spendersFile = commit,
-      spendersCount = BS.length files.spenders `div` spendingSize,
+      spendersCount = BS.length files.numbered.spenders `div` spendingSize,
       addressesFile = commit,
-      addressesBytes = BS.length files.addresses,
+      addressesBytes = BS.length files.numbered.addresses,
       journalFile = commit,
-      journalBytes = BS.length files.journal,
+      journalBytes = BS.length files.numbered.journal,
+      checksums,
       seen
     }
   where
@@ -947,12 +1010,13 @@ foldedManifest m files seen =
 -- | The four files of the commit after a store, by name, with their
 -- bytes.
 numberedFiles :: StoreManifest -> Folded -> [(FilePath, ByteString)]
-numberedFiles m files = [(numberedName kind (m.commit + 1), bytes) | (kind, bytes) <- [("txids", files.txids), ("spenders", files.spenders), ("addresses", files.addresses), ("journal", files.journal)]]
+numberedFiles m files = [(numberedName kind (m.commit + 1), bytes) | (kind, bytes) <- zip ["txids", "spenders", "addresses", "journal"] (toList files.numbered)]
 
 -- | Stage 1 of a fold for the files of the store, with no sync, each
 -- followed by its point: see "A fold on the drive" in the head of the
--- module.
-writeFolded :: Store -> Folded -> (StorePoint -> IO ()) -> IO ()
+-- module. Gives the checksums of the four files with a number, from the
+-- bytes that it wrote: nothing is read back.
+writeFolded :: Store -> Folded -> (StorePoint -> IO ()) -> IO (Numbered Checksum)
 writeFolded store files hook = do
   let m = store.manifest
       path = (store.folder </>)
@@ -966,6 +1030,7 @@ writeFolded store files hook = do
     -- have left a longer file under this name, whose end would stay
     BS.writeFile (path name) bytes
     hook (Wrote name)
+  pure (fmap checksumBytes files.numbered)
 
 -- | Writes bytes into a file at an offset, with no sync: the commit of
 -- the fold syncs the file. A file that gets no byte is not opened.
@@ -1095,8 +1160,11 @@ reopened store m' seen firstTxs lastEntry undos = do
 -- records, ids and spenders leave the files, each address record that it
 -- changed gets its value before it back, and its line of @blocks.dat@
 -- goes, all committed as a fold. The seen set keeps its keys. Refused
--- when the journal has no entry for the block. The ids of its records
--- must be in the left ids before (see "Haskoin.Indexer.Wallet.Index").
+-- when the journal has no entry for the block, or when a file that it
+-- writes anew does not have its checksum, which throws
+-- (checkNumbered). The ids of
+-- its records must be in the left ids before (see
+-- "Haskoin.Indexer.Wallet.Index").
 --
 -- The writes: the new files of ids, spenders, addresses and journal, the
 -- manifest, then the deletion of the files of the commit before. The
@@ -1105,59 +1173,68 @@ reopened store m' seen firstTxs lastEntry undos = do
 -- the head of the module).
 undoLastBlock :: Store -> (StorePoint -> IO ()) -> IO (Either String Store)
 undoLastBlock store hook = case (reverse store.journal, store.lastEntry) of
-  (entry : _, Just line) | entry.height == storeHeight store -> do
-    let m = store.manifest
-        commit = m.commit + 1
-        first = line.firstTx
-        keepLines size bytes test = BS.concat [one | n <- [0 .. BS.length bytes `div` size - 1], let one = BS.take size (BS.drop (n * size) bytes), test one]
-    oldTxids <- store.txids.file.range 0 (m.txidsCount * txidSize)
-    let txids = keepLines txidSize oldTxids (\one -> bigEndian (BS.take 4 (BS.drop 32 one)) < first)
-    writeDurably (store.folder </> numberedName "txids" commit) txids
-    hook (Wrote (numberedName "txids" commit))
-    oldSpenders <- store.spenders.file.range 0 (m.spendersCount * spendingSize)
-    let spenders = keepLines spendingSize oldSpenders (\one -> (spendingAt one).spender < first)
-    writeDurably (store.folder </> numberedName "spenders" commit) spenders
-    hook (Wrote (numberedName "spenders" commit))
-    oldAddresses <- store.addresses.file.range 0 m.addressesBytes
-    let edit changes = Right Edit {key = case changes.key of AddressKey short -> SBS.fromShort short, make = maybe (Left "an undo changes an address that has no record") (undone changes)}
-        undone changes old = do
-          (after, _) <- Address.decodeRecord Base old
-          maybe (Right BS.empty) (Address.encodeRecord Base) (undoChanges first after changes)
-    case editPart addressKeySize Address.recordSizeAt (const 0) oldAddresses (map edit (sortOn (\c -> c.key) entry.changes)) of
-      Left why -> pure (Left why)
-      Right addresses -> do
-        writeDurably (store.folder </> numberedName "addresses" commit) addresses
-        hook (Wrote (numberedName "addresses" commit))
-        let journalBytes = encodeJournal (init store.journal)
-        writeDurably (store.folder </> numberedName "journal" commit) journalBytes
-        hook (Wrote (numberedName "journal" commit))
-        let m' =
-              m
-                { commit,
-                  blocks = m.blocks - 1,
-                  recordsEnd = entry.recordsEnd,
-                  keysEnd = entry.keysEnd,
-                  lastBlock = entry.lastBlock,
-                  txidsFile = commit,
-                  txidsCount = BS.length txids `div` txidSize,
-                  spendersFile = commit,
-                  spendersCount = BS.length spenders `div` spendingSize,
-                  addressesFile = commit,
-                  addressesBytes = BS.length addresses,
-                  journalFile = commit,
-                  journalBytes = BS.length journalBytes
-                } ::
-                StoreManifest
-        -- Read before the commit, which a refusal must not follow
-        lastEntry <- if m'.blocks == 0 then pure (Right Nothing) else fmap Just <$> entryAt store {manifest = m'} (m'.blocks - 1)
-        case lastEntry of
-          Left why -> pure (Left why)
-          Right line' -> do
-            writeManifest store.folder m'
-            hook Committed
-            forM_ [name | name <- storeFiles m, name `notElem` storeFiles m'] $ \name -> removeIfThere (store.folder </> name) >> hook (Dropped name)
-            Right <$> reopened store m' store.seen (VU.take m'.blocks store.firstTxs) line' (store.generation.undos + 1)
+  (entry : _, Just line) | entry.height == storeHeight store -> runExceptT $ do
+    lift (checkNumbered store)
+    ExceptT (undoEntry store entry line hook)
   _ -> pure (Left "the journal of the wallet store has no entry for its last folded block")
+
+-- | 'undoLastBlock' once the files are checked: from the entry of the
+-- block in the journal, and its line.
+undoEntry :: Store -> JournalEntry -> BlockEntry -> (StorePoint -> IO ()) -> IO (Either String Store)
+undoEntry store entry line hook = do
+  let m = store.manifest
+      commit = m.commit + 1
+      first = line.firstTx
+      keepLines size bytes test = BS.concat [one | n <- [0 .. BS.length bytes `div` size - 1], let one = BS.take size (BS.drop (n * size) bytes), test one]
+  oldTxids <- store.txids.file.range 0 (m.txidsCount * txidSize)
+  let txids = keepLines txidSize oldTxids (\one -> bigEndian (BS.take 4 (BS.drop 32 one)) < first)
+  writeDurably (store.folder </> numberedName "txids" commit) txids
+  hook (Wrote (numberedName "txids" commit))
+  oldSpenders <- store.spenders.file.range 0 (m.spendersCount * spendingSize)
+  let spenders = keepLines spendingSize oldSpenders (\one -> (spendingAt one).spender < first)
+  writeDurably (store.folder </> numberedName "spenders" commit) spenders
+  hook (Wrote (numberedName "spenders" commit))
+  oldAddresses <- store.addresses.file.range 0 m.addressesBytes
+  let edit changes = Right Edit {key = case changes.key of AddressKey short -> SBS.fromShort short, make = maybe (Left "an undo changes an address that has no record") (undone changes)}
+      undone changes old = do
+        (after, _) <- Address.decodeRecord Base old
+        maybe (Right BS.empty) (Address.encodeRecord Base) (undoChanges first after changes)
+  case editPart addressKeySize Address.recordSizeAt (const 0) oldAddresses (map edit (sortOn (\c -> c.key) entry.changes)) of
+    Left why -> pure (Left why)
+    Right addresses -> do
+      writeDurably (store.folder </> numberedName "addresses" commit) addresses
+      hook (Wrote (numberedName "addresses" commit))
+      let journal = encodeJournal (init store.journal)
+      writeDurably (store.folder </> numberedName "journal" commit) journal
+      hook (Wrote (numberedName "journal" commit))
+      let checksums = fmap checksumBytes Numbered {txids, spenders, addresses, journal}
+      let m' =
+            m
+              { commit,
+                blocks = m.blocks - 1,
+                recordsEnd = entry.recordsEnd,
+                keysEnd = entry.keysEnd,
+                lastBlock = entry.lastBlock,
+                txidsFile = commit,
+                txidsCount = BS.length txids `div` txidSize,
+                spendersFile = commit,
+                spendersCount = BS.length spenders `div` spendingSize,
+                addressesFile = commit,
+                addressesBytes = BS.length addresses,
+                journalFile = commit,
+                journalBytes = BS.length journal,
+                checksums
+              } ::
+              StoreManifest
+      -- Read before the commit, which a refusal must not follow
+      lastEntry <- if m'.blocks == 0 then pure (Right Nothing) else fmap Just <$> entryAt store {manifest = m'} (m'.blocks - 1)
+      case lastEntry of
+        Left why -> pure (Left why)
+        Right line' -> do
+          writeManifest store.folder m'
+          hook Committed
+          forM_ [name | name <- storeFiles m, name `notElem` storeFiles m'] $ \name -> removeIfThere (store.folder </> name) >> hook (Dropped name)
+          Right <$> reopened store m' store.seen (VU.take m'.blocks store.firstTxs) line' (store.generation.undos + 1)
 
 -- | Runs the next step of a merge of the seen set of a store that is
 -- due, and commits it: 'Nothing' when none is due. The store after it is

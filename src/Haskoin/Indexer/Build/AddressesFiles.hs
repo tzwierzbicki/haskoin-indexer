@@ -32,7 +32,9 @@
 -- and on the drive. It names the tip of the chain that the step read,
 -- and holds the sums that a reader of the file checks it with: the
 -- count of the addresses, of their transactions and of their unspent
--- outputs, what they received and what they hold.
+-- outputs, what they received and what they hold. It also holds the
+-- checksums of both files, which the build writes into the manifest once
+-- every step is complete.
 --
 -- This module is pure, but for the read of the marker.
 -- "Haskoin.Indexer.Build.Addresses" writes the files.
@@ -57,6 +59,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.Marker (markerBytes, markerFields)
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..), readDecodedOrRedo)
+import Sediment.Checksum (Checksum (..))
 import System.FilePath ((</>))
 
 -- | The folder of step 4 in the build folder: @address-file@. Nothing
@@ -101,7 +104,11 @@ data AddressesMarker = AddressesMarker
     -- of a transaction whose id a later transaction has too
     -- ("Haskoin.Indexer.Build.Replaced"). The outputs with an address
     -- key and those without one are counted.
-    replaced :: !Int
+    replaced :: !Int,
+    -- | the checksum of the file
+    checksum :: !Checksum,
+    -- | the checksum of the table of first keys
+    keysChecksum :: !Checksum
   }
   deriving (Eq, Show)
 
@@ -123,6 +130,7 @@ encodeAddressesMarker marker = markerBytes magic $ do
     [marker.addresses, marker.bytes, marker.keysBytes, marker.transactions, marker.unspent]
   mapM_ (putLE @Word64) [marker.received, marker.balance]
   putLE @Word64 (fromIntegral marker.replaced)
+  mapM_ (\(Checksum word) -> putLE word) [marker.checksum, marker.keysChecksum]
 
 -- | The marker from the bytes of its file, or why they are not one:
 -- bytes of another layout, bytes that are cut, or bytes after the end.
@@ -138,7 +146,9 @@ decodeAddressesMarker = markerFields magic "step 4" $ do
   received <- getLE @Word64
   balance <- getLE @Word64
   replaced <- count
-  pure AddressesMarker {tipHeight, tipHash, addresses, bytes, keysBytes, transactions, unspent, received, balance, replaced}
+  checksum <- Checksum <$> getLE
+  keysChecksum <- Checksum <$> getLE
+  pure AddressesMarker {tipHeight, tipHash, addresses, bytes, keysBytes, transactions, unspent, received, balance, replaced, checksum, keysChecksum}
   where
     count :: Get Int
     count = fromIntegral <$> getLE @Word64

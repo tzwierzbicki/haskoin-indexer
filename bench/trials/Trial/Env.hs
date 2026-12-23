@@ -18,7 +18,7 @@ module Trial.Env
   )
 where
 
-import Data.Aeson (Value)
+import Data.Bytewise.Json (Value)
 import Data.IORef (readIORef)
 import Data.Maybe (isJust)
 import Data.Text (Text)

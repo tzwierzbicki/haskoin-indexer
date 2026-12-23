@@ -30,7 +30,8 @@
 -- layers and keeps it until its answer is encoded, so requests are
 -- answered during a fold, from the layers before it. A failure of the
 -- follower that no later call can mend stops the server, with its
--- reason, and the exit code 1. A node that cannot be reached stops
+-- reason, and the exit code 1, or 78 for a damaged file of the index
+-- ("Haskoin.Indexer.Files.Damage"). A node that cannot be reached stops
 -- nothing: the log and @\/health@ say so, the indexer follows the node's
 -- files meanwhile, and it reaches the node again by itself.
 --
@@ -242,6 +243,10 @@ serve settings tell node linking serving = do
     serveFollower settings tell cores linking rpcNode follower serving
   case served of
     Left (IndexRefused failure) -> failWith tell (Other ("Cannot open the index: " <> describeOpenFailure failure))
+    Left failure@(FileDamaged _) -> do
+      let line = followFailure (describeFollowFailure failure)
+      tell.warned line
+      throwIO (RunFailed (IndexDamaged line))
     Left failure -> failWith tell (Other (followFailure (describeFollowFailure failure)))
     -- The line of the failure is in the log already
     Right (Just failure) -> throwIO (RunFailed failure)
@@ -277,7 +282,9 @@ serveFollower settings tell cores linking node follower serving = do
         -- line that it cannot write, and nothing else of the line keeps
         -- the server open
         _ <- trySync (tell.logged why)
-        pure (Just (ChainNotFollowed why))
+        pure . Just $ case ended of
+          Right (Right (FileDamaged _)) -> IndexDamaged why
+          _ -> ChainNotFollowed why
   serveBeside tell Listen {socket = serving.socket, host = settings.host, port = settings.port, ready} serving.onSignal Work {run = following, halt = \_ -> pure ()} app
   where
     limits = HealthLimits {blockTimeout = settings.blockTimeout, txTimeout = settings.txTimeout}

@@ -22,10 +22,10 @@ module Haskoin.Indexer.WebSpec (spec) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import Control.Monad (void)
-import Data.Aeson (Value (..), decode, eitherDecode, encode)
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise.Json (Value (..), decode, eitherDecode, encode)
 import Data.Text qualified as T
 import Haskoin.Indexer.Audience (Audience (..))
 import Haskoin.Indexer.Follow.Node (BlocksFrom (..), NodeState (..), NodeWay (..), RunBy (..), Stage (..))

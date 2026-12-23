@@ -106,7 +106,9 @@
 -- network of the node on again if it turned it off; then its files are
 -- closed, after the last answer; and the node stops last. A failure of
 -- the follower that lasts closes the server, and the program ends with
--- the code 1, its node stopped.
+-- the code 1, its node stopped: 78 for a damaged file of the index.
+-- A later start on an index from before the checksums of its files ends
+-- with 78 too, before its node starts.
 module Haskoin.Indexer.Run.Wallet
   ( WalletStart (..),
     laterStart,
@@ -121,6 +123,7 @@ import Control.Concurrent.Async (waitCatch, withAsync)
 import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
 import Control.Exception (IOException, bracket, finally, mask, onException, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
+import Data.ByteString qualified as B
 import Data.List (isPrefixOf)
 import Data.Maybe (isJust, maybeToList)
 import Data.Set (Set)
@@ -164,7 +167,7 @@ import Haskoin.Indexer.Wallet.Follow.Course (Stage (..), SyncWait (..), WaitReas
 import Haskoin.Indexer.Wallet.Index (Wallet, closeWallet, newestHeight, openWallet, peekReaders, quietHooks, walletSettings)
 import Haskoin.Indexer.Wallet.Index qualified as Index
 import Haskoin.Indexer.Wallet.Input (givenAccounts, inputAccounts, readSource)
-import Haskoin.Indexer.Wallet.Kept (Given (..), chainSettings, followedAlready, givenAgain, leftOut, readKept, writeKept)
+import Haskoin.Indexer.Wallet.Kept (Given (..), chainSettings, followedAlready, givenAgain, leftOut, readKept, rebuildAdvice, writeKept)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..), Reindex (..), Width, firstGeneration, generationFolder, newModeFile, nextGeneration, reindexArguments, seenWidth)
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode, hardLinksWork, newModeWriter, readRequest, removeUnnamed, writeModeFile)
 import Haskoin.Indexer.Wallet.Mode.Question
@@ -176,6 +179,7 @@ import Haskoin.Indexer.Wallet.Node.Calls (chainValidation, claimRefusalNow, netw
 import Haskoin.Indexer.Wallet.Node.Claim (ClaimPlace (..), newClaimHold)
 import Haskoin.Indexer.Wallet.Node.Kind (KindRefusal (..), NodeBlocks (..), NodeKind (..), Pruning (..), Validation (..), describeKindRefusal, kindOf)
 import Haskoin.Indexer.Wallet.Rest.Range qualified as Range
+import Haskoin.Indexer.Wallet.Store.Manifest (storeManifestPath, writtenBeforeChecksums)
 import Haskoin.Indexer.Wallet.Store.Small (readCarried, writeFirstSync)
 import Haskoin.Indexer.Wallet.Web.Published (Serving (..), newlyRefused, refusedKeys, refusedLine)
 import Haskoin.Indexer.Web.Answers (nodeAnswers)
@@ -189,7 +193,7 @@ import Haskoin.Network.Data (Network)
 import Network.Socket (Socket)
 import Paths_haskoin_indexer qualified as Paths
 import Sediment.Drive (freeBytes)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import System.Posix.Files (fileSize, getFileStatus, setFileCreationMask, setFileMode)
 
@@ -285,6 +289,7 @@ accountsOf settings tell = \case
     hardLinksWork index >>= either (failWith tell . ModeRefused index . NoHardLinks) pure
     pure Accounts {followed = given, added = []}
   LaterStart mode _ -> do
+    refuseWithoutChecksums tell (index </> generationFolder mode.live)
     removed <- removeUnnamed index mode
     forM_ removed (\name -> tell.said ("Deleted " <> (index </> name) <> ", a folder of the wallet index that it no longer uses."))
     kept <- readKept settings.network (index </> generationFolder mode.live) >>= either (\why -> failWith tell (Other ("The folder " <> index <> " holds a wallet index, and " <> why))) pure
@@ -297,6 +302,19 @@ accountsOf settings tell = \case
     pure Accounts {followed = kept, added = new}
   where
     index = settings.folders.index
+
+-- | Ends the run when an indexer from before the checksums wrote the
+-- manifest of the wallet index, given the folder of its live generation:
+-- no start can read it, so the index must be built again, as one with a
+-- damaged file.
+refuseWithoutChecksums :: Tell -> FilePath -> IO ()
+refuseWithoutChecksums tell generation = do
+  there <- doesFileExist (storeManifestPath generation)
+  old <- if there then writtenBeforeChecksums <$> B.readFile (storeManifestPath generation) else pure False
+  when old $ do
+    let line = "The wallet index in " <> generation <> " is of an earlier version of the indexer, which kept no checksums of its files, and this version cannot use it. " <> rebuildAdvice tell.audience generation
+    tell.warned line
+    throwIO (RunFailed (IndexDamaged line))
 
 -- | The accounts of the file of @--descriptors@, of the standard input,
 -- or of the caller; or the run ends with a line for each refusal.
@@ -730,6 +748,7 @@ follow settings tell writer accounts linking socket onSignal = do
               Right StoppedBySignal -> pure Nothing
               -- Written in the log by the follower
               Right (EndedFor why) -> pure (Just (WalletStopped why))
+              Right end@(EndedDamaged _) -> pure (Just (IndexDamaged (describeEnded end)))
               Left failure -> do
                 let why = "Cannot follow the chain: " <> show failure
                 Just (WalletStopped why) <$ trySync (tell.logged (describeEnded (EndedFor why)))

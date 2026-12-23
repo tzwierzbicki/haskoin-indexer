@@ -25,9 +25,9 @@ module Trial.Cash.Scenario
 where
 
 import Control.Monad (forM_, replicateM, void)
-import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise.Json (Value (..))
 import Data.IORef (readIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map

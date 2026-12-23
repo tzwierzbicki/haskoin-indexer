@@ -364,7 +364,7 @@ MB before and after, of which 502 MB is the open index. The page allocates
 instead of 655 MB. The answers have the same bytes: the 2,355 answers of
 the regtest chain (`RegtestAnswers.everyAnswer`), on the settled index and
 through a tip layer of 40 blocks, before and after; and against
-haskoin-store on the chain of `bench/check/store_compare.py`, 56,035
+haskoin-store on the chain of the trial `store-compare` (`bench/trials/StoreCompare.hs`), 56,035
 requests with 4,847 differences of known causes, none new.
 
 **The walk of a spender to its input, 2026-12-05.** Until `spenders.dat`
@@ -434,5 +434,5 @@ A B B A, answers a second, and the processor time of one answer:
 The answers have the same bytes before and after: 5,000 requests of one
 transaction, 1,000 of 100, 13,130 of the sync and 1,000 of the
 transactions of a block, 8.0 GB; and against haskoin-store on the chain of
-`bench/check/store_compare.py`, 56,035 requests, none with a new
+the trial `store-compare` (`bench/trials/StoreCompare.hs`), 56,035 requests, none with a new
 difference.

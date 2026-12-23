@@ -10,6 +10,7 @@ import Haskoin.Indexer.Build.AddressesFiles
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..))
 import Haskoin.Indexer.Hex (blockHash, hex)
 import Haskoin.Indexer.RegtestData (withFolderOf)
+import Sediment.Checksum (Checksum (..))
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -38,15 +39,19 @@ spec = do
             -- 818,748,409,273 = 0xbea13545b9 held
             hex "583bff71e6000000" <> hex "b94535a1be000000",
             -- 2 outputs replaced
-            hex "0200000000000000"
+            hex "0200000000000000",
+            -- The checksums of the file and of its table
+            hex "25c9a41e0fd6b873" <> hex "6db1087fc4e3952a"
           ]
 
   describe "decodeAddressesMarker" $ do
     it "gives back the marker that was encoded" $
       decodeAddressesMarker (encodeAddressesMarker marker) `shouldBe` Right marker
     it "refuses a marker that is cut" $
-      -- 28 + 4 + 32 + 8 × 8 = 128 bytes
-      decodeAddressesMarker (BS.take 127 (encodeAddressesMarker marker)) `shouldSatisfy` isLeft
+      -- 28 + 4 + 32 + 10 × 8 = 144 bytes
+      decodeAddressesMarker (BS.take 143 (encodeAddressesMarker marker)) `shouldSatisfy` isLeft
+    it "refuses a marker without the checksums, of a build of before them" $
+      decodeAddressesMarker (BS.take 128 (encodeAddressesMarker marker)) `shouldSatisfy` isLeft
     it "refuses bytes after the marker" $
       decodeAddressesMarker (encodeAddressesMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses a marker of another version" $
@@ -80,5 +85,7 @@ spec = do
           unspent = 217,
           received = 989755030360,
           balance = 818748409273,
-          replaced = 2
+          replaced = 2,
+          checksum = Checksum 0x73b8d60f1ea4c925,
+          keysChecksum = Checksum 0x2a95e3c47f08b16d
         }

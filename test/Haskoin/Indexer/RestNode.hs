@@ -32,13 +32,13 @@ module Haskoin.Indexer.RestNode
 where
 
 import Control.Monad (unless)
-import Data.Aeson (FromJSON (..), Value, eitherDecodeFileStrict, object, withObject, (.:), (.=))
-import Data.Aeson qualified as Aeson
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytewise (encode)
+import Data.Bytewise.Json (FromJSON (..), Value, eitherDecodeStrict, object, withObject, (.:), (.=))
+import Data.Bytewise.Json qualified as Json
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -104,7 +104,7 @@ loadRestChain fixture = do
   stale <- loadStaleFrom fixture
   blocks <- Map.mapKeys blockHash <$> loadBlocksFrom fixture
   let file = if fixture.folder == bitcoinRegtest.folder then "test/data/rest/core-spent.json" else "test/data/rest/bchn-spent.json"
-  Recorded chainSpent staleSpent chainInfo outpoints answer <- either fail pure =<< eitherDecodeFileStrict file
+  Recorded chainSpent staleSpent chainInfo outpoints answer <- either fail pure . eitherDecodeStrict =<< BS.readFile file
   pure
     RestChain
       { fixture,
@@ -161,7 +161,7 @@ data Answer
 -- are those of @rest.cpp@.
 nodeAnswer :: RestChain n -> View -> ByteString -> Answer
 nodeAnswer rest view path
-  | path == "/rest/chaininfo.json" = Answer 200 (BL.toStrict (Aeson.encode info))
+  | path == "/rest/chaininfo.json" = Answer 200 (BL.toStrict (Json.encode info))
   | Just height <- bin "/rest/blockhashbyheight/" >>= readMaybe . C.unpack =
       maybe (Answer 404 "Block height out of range\r\n") (Answer 200 . encode) (view.heights V.!? height)
   | Just hash <- hashIn "/rest/block/" = case Map.lookup hash rest.blocks of

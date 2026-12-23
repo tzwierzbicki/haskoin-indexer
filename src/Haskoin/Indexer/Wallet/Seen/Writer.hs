@@ -52,6 +52,18 @@
 -- reader that holds a file open reads it whole while the writer goes on
 -- ("Haskoin.Indexer.Wallet.Seen.Snapshot").
 --
+-- The state holds the checksum of each file, computed once the file is
+-- written and closed, before its sync. A merge reads its inputs whole and
+-- writes their fingerprints under a new checksum, which would hide a
+-- damaged input for good: so the first step of a merge compares every
+-- file of its inputs with its checksum before it writes, and a damaged
+-- one throws 'Haskoin.Indexer.Files.Damage.DamagedFile', which ends the
+-- program: no later merge can pass. A new sync is not enough either: it
+-- links the files of the seen set of the index before it.
+-- The later steps of a merge do not: they read the same files, and each
+-- would read again the whole set for one part. Nor does an opening or a
+-- lookup.
+--
 -- A step is itself three parts, so that folds may commit while its file
 -- is written in another thread: 'planStep' takes its numbers out of the
 -- counters of the writer's state at once
@@ -140,12 +152,14 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, maybeToList)
 import Data.Set qualified as Set
 import Haskoin.Indexer.Exceptions (trySync)
+import Haskoin.Indexer.Files.Damage (refuseDamaged)
 import Haskoin.Indexer.Files.Manifest (FileName, fileNameText)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Indexer.Settled.Index (positionedFile)
 import Haskoin.Indexer.Wallet.Seen.Coder (Coded (..), Width, blockBytes, decodeBlock, encodeEnd, encodeMore, mergeFingerprints, newEncoder, widthBits, widthBytes)
 import Haskoin.Indexer.Wallet.Seen.Gather (Gathered, gatherKeys, gatheredCount, gatheredFull, gathering, sortGathered)
 import Haskoin.Indexer.Wallet.Seen.State
+import Sediment.Checksum (checksumFile)
 import Sediment.Drive (ReadFailure (..), readDecoded, removeIfThere, syncFile, syncFolder, writeDurably)
 import Sediment.Run (recordsBelow)
 import System.Directory (doesFileExist, listDirectory)
@@ -504,8 +518,11 @@ planStep writer = do
 -- | Writes the file of a planned step from the files and the tables of a
 -- writer whose state names its inputs, such as the writer of the plan:
 -- the file and its table, or 'Nothing' when its part holds no
--- fingerprint, and then no file is left. Refused (an input does not read
--- as the state says), it leaves no file; thrown (a full drive, a read
+-- fingerprint, and then no file is left. The first step of a merge
+-- compares the inputs of the whole merge with their checksums first.
+-- Refused (an input does not read as the state says), it leaves no
+-- file; an input whose checksum differs throws
+-- 'Haskoin.Indexer.Files.Damage.DamagedFile' before any write; thrown (a full drive, a read
 -- that fails), neither, but for a sync that fails after the write, whose
 -- file 'openWriter' deletes at the next opening. It reads only files that the state names until the
 -- step commits, and writes one file under the name that the plan
@@ -523,6 +540,8 @@ writePlanned writer planned = runExceptT $ do
       hint = fromIntegral (sum [toInteger file.count * overlap file `div` partSize file | file <- overlapping])
       partSize file = partHigh width file.part - partLow width file.part
       overlap file = min high (partHigh width file.part) - max low (partLow width file.part)
+  when step.starts $
+    lift (refuseDamaged [(path, file.checksum, checksumFile path) | run <- step.inputs, file <- run.files, let path = writer.folder </> fileNameText file.name])
   tables <- forM overlapping $ \file -> maybe (throwE ("the seen set has no table of " <> fileNameText file.name)) pure (Map.lookup file.name writer.tables)
   ExceptT . withInputs writer.folder overlapping $ \files ->
     writeRunFile writer.folder width step.name step.part hint $ \feed -> runExceptT $ do
@@ -634,7 +653,9 @@ writeRunFile folder width name part count produce = do
   pure written
 
 -- | 'writeRunFile' with no sync: the file is written whole and closed
--- when it returns, and its caller has it written to the drive.
+-- when it returns, and its caller has it written to the drive. Its
+-- checksum is computed from the closed file, as its blocks go to the
+-- drive in pieces: the system still holds them in memory.
 writeRunUnsynced :: RunWriter
 writeRunUnsynced folder width name part count produce = do
   encoder <- newEncoder width part.bits count
@@ -657,7 +678,9 @@ writeRunUnsynced folder width name part count produce = do
     Left why -> removeIfThere path >> pure (Left why)
     Right table
       | blocks == 0 -> removeIfThere path >> pure (Right Nothing)
-      | otherwise -> pure (Right (Just (RunFile {name, part, count = fingerprints, blocks}, table)))
+      | otherwise -> do
+          checksum <- checksumFile path `onException` removeIfThere path
+          pure (Right (Just (RunFile {name, part, count = fingerprints, blocks, checksum}, table)))
 
 -- | What a file of a run holds so far, while it is written. Its fields
 -- are strict, and 'fillMore' forces the first fingerprints that it

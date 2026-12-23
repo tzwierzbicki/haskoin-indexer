@@ -11,11 +11,9 @@ module Trial.Mempool
   )
 where
 
-import Data.Aeson (Value (..), object, (.=))
-import Data.Aeson.Key qualified as Key
+import Data.Bytewise.Json (Value (..), object, (.=))
 import Data.Set qualified as Set
 import Data.Text (Text)
-import Data.Vector qualified as V
 import Trial.Env (Env (..), compareStage, inWallet, rpc, say)
 import Trial.Requests (publish)
 import Trial.Rpc (coins, field, firstOf, items, maybeField, satoshisOf, text)
@@ -52,7 +50,7 @@ pay pool to satoshis = inWallet pool.env "miner" "sendtoaddress" [String to, coi
 -- | A transaction of the users, signed, of inputs and outputs.
 signed :: Pool -> [Value] -> [(Text, Integer)] -> IO Text
 signed pool inputs outputs = do
-  raw <- rpc pool.env "createrawtransaction" [Array (V.fromList inputs), Array (V.fromList [object [Key.fromText a .= coins s] | (a, s) <- outputs])]
+  raw <- rpc pool.env "createrawtransaction" [Array inputs, Array [object [a .= coins s] | (a, s) <- outputs]]
   text . field "hex" <$> inWallet pool.env "users" "signrawtransactionwithwallet" [raw]
 
 -- | A transaction of the users that spends the output of a transaction to
@@ -113,7 +111,7 @@ mempoolStages env stale = do
   taken <- address pool "bech32" >>= \a -> signed pool [fresh] [(a, freshAmount - 10000)]
   noFee <- address pool "bech32" >>= \a -> signed pool [fresh] [(a, freshAmount)]
   spent <- spentInBlock env
-  double <- text <$> rpc env "createrawtransaction" [Array (V.singleton spent), Array (V.singleton (object [Key.fromText miner .= coins 1000000]))]
+  double <- text <$> rpc env "createrawtransaction" [Array [spent], Array [object [miner .= coins 1000000]]]
   weak <- address pool "bech32" >>= \a -> spend pool child a2 a (100000000 - 20000)
   parentRaw <- text <$> rpc env "getrawtransaction" [String parent]
   let watched = Set.fromList [parent, child, grandchild, replaced, replacing, confirmed, conflicted]
@@ -122,7 +120,7 @@ mempoolStages env stale = do
   compareStage env "unconfirmed" (asked <> map (publish "publish") [taken, noFee, double, weak, parentRaw]) stale False
   watched' <- (`Set.insert` watched) <$> (idOf env taken >>= touch pool)
   -- A block that confirms one and holds a conflict of another
-  block <- text . field "hash" <$> rpc env "generateblock" [String miner, Array (V.fromList [String confirmed, String conflicting])]
+  block <- text . field "hash" <$> rpc env "generateblock" [String miner, Array [String confirmed, String conflicting]]
   watched'' <- (`Set.insert` watched') <$> (idOf env conflicting >>= touch pool)
   say ("block " <> block <> " confirms " <> confirmed <> " and removes " <> conflicted)
   waitUntilAgreed env watched'' Set.empty
@@ -131,13 +129,13 @@ mempoolStages env stale = do
   returned <- address pool "p2sh-segwit" >>= \a -> pay pool a 20000000
   let watched3 = Set.insert returned watched''
   waitUntilAgreed env watched3 Set.empty
-  left <- text . field "hash" <$> rpc env "generateblock" [String miner, Array (V.singleton (String returned))]
+  left <- text . field "hash" <$> rpc env "generateblock" [String miner, Array [String returned]]
   waitUntilAgreed env watched3 Set.empty
   -- haskoin-store hears of a reorganisation only from a longer chain: two
   -- blocks without the transaction replace the one that held it
   _ <- rpc env "invalidateblock" [String left]
-  _ <- rpc env "generateblock" [String miner, Array V.empty]
-  _ <- rpc env "generateblock" [String miner, Array V.empty]
+  _ <- rpc env "generateblock" [String miner, Array []]
+  _ <- rpc env "generateblock" [String miner, Array []]
   say ("block " <> left <> " left the chain, and " <> returned <> " is unconfirmed again")
   waitUntilAgreed env watched3 Set.empty
   asked' <- stageRequests env touched watched3 ""

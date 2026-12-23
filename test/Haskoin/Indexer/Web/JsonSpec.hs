@@ -15,12 +15,11 @@
 -- 1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu on mainnet.
 module Haskoin.Indexer.Web.JsonSpec (spec) where
 
-import Data.Aeson (toEncoding)
-import Data.Aeson.Encoding (Encoding, encodingToLazyByteString, list)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Lazy qualified as L
 import Data.Bytewise (decode)
+import Data.Bytewise.Json (Encoding, encodingToLazyByteString, list, toEncoding)
 import Data.Word (Word32)
 import Haskoin.Address (Address, pubKeyAddress)
 import Haskoin.Block.Common (BlockHeader (..))
@@ -183,7 +182,7 @@ spec = do
     sameAsStore "list toEncoding" (\network -> sameBytes blockDataOf (blocksJson network) (list toEncoding))
 
   describe "healthJson" $ do
-    it "escapes a quote, a backslash, a new line and a control character in a text, as aeson does" $
+    it "escapes a quote, a backslash, a new line and a control character in a text, as bytewise does" $
       json (healthJson Health {text = "a \"b\" c\\d\ne\1", checks = []})
         `shouldBe` "{\"ok\":true,\"degraded\":false,\"text\":\"a \\\"b\\\" c\\\\d\\ne\\u0001\",\"checks\":[]}"
     it "writes characters outside ASCII as they are, in UTF-8" $
@@ -206,7 +205,6 @@ spec = do
     sameAsCore "blocks" blocksOf
     sameAsCore "mempool" mempoolOf
     sameAsCore "of a type that haskoin-client does not know, as the check wallet of wallet mode," walletOf
-    sameAsCore "database, which the indexer never makes," databaseOf
     sameAsCore "fleet, which the indexer never makes," fleetOf
     sameAsCore "prices, which the indexer never makes," pricesOf
     modifyMaxSuccess (const 300) . prop "gives the bytes of toEncoding of haskoin-client, for any report of none to 6 checks of any type" $

@@ -69,6 +69,12 @@ fileSpec = describe "the file of the accounts" $ do
   it "is refused when it is not there" $
     inFolder $ \folder ->
       readKept btcRegTest folder `shouldReturn` Left ("the file " <> folder <> "/descriptors of its accounts is refused: " <> folder <> "/descriptors cannot be read (does not exist).")
+  it "is what the advice to build a damaged index again says to copy first, before the folder is deleted" $
+    rebuildAdvice ProgramUser "/data/wallet-1"
+      `shouldBe` "The index must be built again. First copy the file /data/wallet-1/descriptors, which holds its accounts, to another folder, and keep the copy. Then stop the indexer, delete the folder of the index, and the folder of --node-data if you gave one, as its node has deleted its blocks, and start it again with --wallet --descriptors and the copy."
+  it "is what the same advice says to keep to a program that embeds the indexer, with no option named" $
+    rebuildAdvice EmbeddingUser "/data/wallet-1"
+      `shouldBe` "The index must be deleted and built again. The file /data/wallet-1/descriptors holds its accounts: keep a copy of it first."
   where
     inFolder = withFolderOf []
 

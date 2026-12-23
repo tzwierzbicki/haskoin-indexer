@@ -310,7 +310,8 @@ option of the program; a caller may write its own from the data of the
 constructor. `needsPerson` is true for
 the failures that come again at each start until a person acts: a caller
 gives them an exit code of their own, so that its service manager stops
-starting it again.
+starting it again. The program itself ends with 78 (`EX_CONFIG`) for
+`IndexDamaged`, and with 1 for the others.
 
 | Failure | When | `needsPerson` |
 |---|---|---|
@@ -330,6 +331,7 @@ starting it again.
 | `DeletionFailed path why` | `deleteWalletIndex` stopped half way at a path that it could not write or delete; a second call finishes | no |
 | `DeletionUnfinished folder` | A start, or `requestNewSync`, on a folder whose deletion stopped before its end | no |
 | `WalletStopped sentence` | The follower of the index stopped on a failure that lasts: blocks that the node deleted before the index read them, or a fork below the folds; the sentence says what to do, in the words of `newSyncAdvice` | yes |
+| `IndexDamaged line` | A fold, an undo or a merge of the seen set found a file of the wallet index that differs from its checksum, and wrote nothing; or a start found an index from before the checksums. The line says why, and to delete the index and build it again after a copy of its file `descriptors`, which it names | yes |
 | `Other sentence` | Any other failure, with its sentence: a file of the request of a new first sync that cannot be written, or, at a start, read | no |
 
 ## The node

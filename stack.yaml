@@ -28,17 +28,17 @@ extra-deps:
   # Now on its branch own-serial (jprupp/haskoin-core#529): bytewise in place
   # of persist; bytewise from its branch first-release until it is on Hackage.
   - git: https://github.com/jprupp/haskoin-core
-    commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
+    commit: 1407a58cd317c52bef25ad8ac4071c9b725a32ba
   - git: https://github.com/jprupp/bytewise
-    commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
-  # sediment, the store of the settled files, from its branch first-release
+    commit: fe45fa16a74f89222ec010f3986bed4ff486966f
+  # sediment, the store of the settled files, from its branch checksums
   # until it is on Hackage.
   - git: https://github.com/jprupp/sediment
-    commit: 50ad5c1d005eaf5bb0ee9e8c42f4736f7a5a3d99
+    commit: 37cc638cb2e02a313602e752cb85a82297ef1ab3
   # haskoin-client 1.0.0: Haskoin.Store.*, the types and the JSON of the
   # answers of Haskoin Store, which were part of haskoin-core 4.
   - git: https://github.com/jprupp/haskoin-client
-    commit: aa23abdf06d42a633bd9a73ad97f893c161a33ad
+    commit: e1de89fd3e31399acbbba5dbbf96f28522e072fc
   # What haskoin-core and haskoin-client link; master is 3.2.0 with plain IO.
   - git: https://github.com/jprupp/secp256k1-haskell
     commit: d6d745585d3fd6656b06782eefde4122a318f812
@@ -47,7 +47,7 @@ extra-deps:
   # warpy describes the endpoints of Haskoin Store (haskoin-client uses it);
   # the indexer imports nothing of it.
   - git: https://github.com/jprupp/warpy
-    commit: 90616846695bda9c532151e90fa6045dba3d91ca
+    commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
   # warpy-server, whose middleware Warpy.Compression compresses the answers
   # with zstd or gzip by the rules of Haskoin Store. The middleware sizes its
   # buffers for the body and keeps a compressor for each capability: before
@@ -55,7 +55,7 @@ extra-deps:
   # /health with a coding, against 118 MB (docs/design/http.md, "The buffers
   # and the compressors of the middleware").
   - git: https://github.com/jprupp/warpy-server
-    commit: d3b8aa3ed58461750cfc57679c4601a8900829ef
+    commit: 60e84487a7195bacef6faa1742594209a17af3b4
   # Warp receives each connection into blocks of 16 KiB that recv takes with
   # malloc, outside GHC's heap: a dead block waits for a major collection,
   # which a load of small requests brings too seldom. Under /health with 16

@@ -47,9 +47,7 @@ module Haskoin.Indexer.Wallet.Export
   )
 where
 
-import Data.Aeson qualified as Json
-import Data.Aeson.Key qualified as Key
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json qualified as Json
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Haskoin.Indexer.Wallet.Descriptor (Descriptor, parseDescriptor)
@@ -84,7 +82,7 @@ recordDescriptor network line = do
 
 -- | A field of text of a record, or 'Nothing' when the record has none.
 field :: Json.Object -> Text -> Either Refusal (Maybe Text)
-field record name = case KeyMap.lookup (Key.fromText name) record of
+field record name = case Json.parseMaybe (Json..: name) record of
   Nothing -> Right Nothing
   Just Json.Null -> Right Nothing
   Just (Json.String text) -> Right (Just text)

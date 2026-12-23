@@ -28,8 +28,10 @@
 -- before: every @catch@, @try@ and 'Haskoin.Indexer.Exceptions.trySync'
 -- in between treats it as it treated that one, and the node stops on the
 -- way out as it did. The program catches it at the top and ends with the
--- code 1; a program that embeds the indexer catches it and has the
--- failure.
+-- code of 'exitCodeOf': 78 (@EX_CONFIG@) for an index that must be built
+-- again, which no restart mends, so that a service manager can be told
+-- not to start it again, and 1 for the others. A program that embeds the
+-- indexer catches it and has the failure.
 --
 -- The failures that a program that embeds the indexer may word itself
 -- have a constructor with their data; 'describeFailure' gives the
@@ -43,6 +45,7 @@ module Haskoin.Indexer.Run.Failure
     NoProgram (..),
     describeFailure,
     needsPerson,
+    exitCodeOf,
     RunFailed (..),
     failWith,
   )
@@ -63,6 +66,7 @@ import Haskoin.Indexer.Run.Caller (Tell (..))
 import Haskoin.Indexer.Wallet.Follow (Ended (..), describeEnded)
 import Haskoin.Indexer.Wallet.Mode.Question (cannotAskNodeFolder)
 import Haskoin.Indexer.Wallet.Mode.Start (Refusal, describeRefusal)
+import System.Exit (ExitCode (..))
 import System.Posix.Types (ProcessID)
 
 -- | Why a run ended before a stop was asked.
@@ -128,6 +132,11 @@ data Failure
   | -- | The follower of the whole index ended on a failure, with its line,
     -- which the log has told already.
     ChainNotFollowed !String
+  | -- | The index must be built again: a file of it, whole or wallet, does
+    -- not have the checksum of its manifest, or the wallet index is from
+    -- before the checksums. With the line that says which and how to build
+    -- it again, which the log or the standard error has told already.
+    IndexDamaged !String
   | -- | Any other failure, with its sentence.
     Other !String
   deriving (Eq, Show)
@@ -171,15 +180,28 @@ describeFailure audience = \case
       <> byAudience audience ("Delete the folder " <> folder <> ".") "Delete the index again to finish it."
   WalletStopped why -> describeEnded (EndedFor why)
   ChainNotFollowed line -> line
+  IndexDamaged line -> line
   Other sentence -> sentence
 
 -- | Whether a failure comes again at each start until a person acts: the
 -- end of the follower of the wallet index, whose sentence starts with
--- @The wallet index stopped.@ and says what to do.
+-- @The wallet index stopped.@ and says what to do, and an index that must
+-- be built again.
 needsPerson :: Failure -> Bool
 needsPerson = \case
   WalletStopped _ -> True
+  IndexDamaged _ -> True
   _ -> False
+
+-- | The exit code of the program for a failure: 78 (@EX_CONFIG@ of
+-- @sysexits.h@) for an index that must be built again, as haskoin-store gives
+-- for a database that it refuses, so that a service manager can be told
+-- not to start it again (@RestartPreventExitStatus=78@ of systemd); 1 for
+-- every other.
+exitCodeOf :: Failure -> ExitCode
+exitCodeOf = \case
+  IndexDamaged _ -> ExitFailure 78
+  _ -> ExitFailure 1
 
 -- | The exception that ends a run on a failure: see the head of the
 -- module.
@@ -198,10 +220,12 @@ failWith :: Tell -> Failure -> IO a
 failWith tell failure = mapM_ tell.warned (toldLines tell.audience failure) >> throwIO (RunFailed failure)
 
 -- | The lines that a run tells of its failure: none for an end of a
--- follower, which the log has told, and a line for each refused account.
+-- follower or an index that must be built again, which the log or the
+-- standard error has told, and a line for each refused account.
 toldLines :: Audience -> Failure -> [String]
 toldLines audience = \case
   WalletStopped _ -> []
   ChainNotFollowed _ -> []
+  IndexDamaged _ -> []
   AccountsRefused refusals -> map Text.unpack refusals
   failure -> [describeFailure audience failure]

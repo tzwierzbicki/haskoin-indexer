@@ -20,8 +20,8 @@ module Trial.Hw.Steps
 where
 
 import Control.Concurrent (threadDelay)
-import Data.Aeson (Value (..), decodeStrict, object, toJSON, (.=))
-import Data.Aeson.Key qualified as Key
+import Data.Bytewise.Json (Value (..), decodeStrict, object, toJSON, (.=))
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -68,7 +68,7 @@ sendPayment run index rate = do
       fee = integer (field "fee" answer)
       -- 1.5 coins, less 0.4 and the fee
       left = 150000000 - 40000000 - fee
-  change <- case [v | Object o <- [field "myoutputs" answer], v <- foldr (:) [] o] of
+  change <- case [v | Object o <- [field "myoutputs" answer], (_, v) <- KeyMap.toList o] of
     [one] -> pure one
     other -> failStep run "hw send" ("one output of the wallet, not " <> T.pack (show (length other)))
   reached run txid >>= \r -> expect run "the node has the payment that hw sent through the indexer" r True
@@ -142,7 +142,7 @@ tokens run index rate left = do
   say ("   hw says: " <> said)
   everything <- text <$> newFundsAddress run
   answer <- field "tx" <$> signed run index ["sendall", T.unpack everything, "--fee-rate", rate, "--yes"]
-  let spent = [(text (field "txid" o), integer (field "index" o)) | Object entries <- [field "myinputs" answer], entry <- foldr (:) [] entries, o <- items (field "outpoints" entry)]
+  let spent = [(text (field "txid" o), integer (field "index" o)) | Object entries <- [field "myinputs" answer], (_, entry) <- KeyMap.toList entries, o <- items (field "outpoints" entry)]
   expect
     run
     "a payment of all the coins spends the one plain coin, and leaves the coin with tokens out"
@@ -168,9 +168,9 @@ payTokens run address = do
   let category = text (field "txid" coin)
   token <- maybe (quit ("not a transaction id: " <> T.unpack category)) (\c -> pure TokenData {category = c, amount = TokenAmount 1000, nft = Nothing}) (hexToTxHash category)
   let outputs =
-        [ object [Key.fromText address .= object ["amount" .= coins 10000, "tokenData" .= tokenJson token]],
+        [ object [address .= object ["amount" .= coins 10000, "tokenData" .= tokenJson token]],
           -- the fee: 1,000 satoshis
-          object [Key.fromText (text change) .= coins (satoshisOf (field "amount" coin) - 11000)]
+          object [text change .= coins (satoshisOf (field "amount" coin) - 11000)]
         ]
   raw <- rpc run.env "createrawtransaction" [toJSON [object ["txid" .= category, "vout" .= (0 :: Int)]], toJSON outputs]
   hex <- field "hex" <$> callNode run.funds "signrawtransactionwithwallet" [raw]

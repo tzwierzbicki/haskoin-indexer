@@ -12,7 +12,8 @@ import Control.Monad (forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (sort)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
+import Data.Map.Strict qualified as Map
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHash, BlockHeight, headerHash)
 import Haskoin.Indexer.Answers (TxList (..), bestBlock, transactions)
@@ -24,16 +25,18 @@ import Haskoin.Indexer.Follow
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..))
 import Haskoin.Indexer.Follow.Fold (FoldStep (..), removeUnnamed, undoStoppedFold)
 import Haskoin.Indexer.Follow.Join (JoinStep (..))
+import Haskoin.Indexer.Follow.Loop (lasting)
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Layers (Layers (..), settledLayers, tipHoldsTx)
 import Haskoin.Indexer.Layers qualified as Layers (confirmed)
 import Haskoin.Indexer.Layers.Mempool (hasTx)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), doomed, doomedChild, fromChain, mempoolOf, spend)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
+import Haskoin.Indexer.Node.UndoFiles (undoChecksum)
 import Haskoin.Indexer.OpenedFiles (filesOpenIn)
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
-import Haskoin.Indexer.RegtestIndex (fileDigests, flatFiles, followerSettings, sameBytes, settledAt, withIndexCopy)
+import Haskoin.Indexer.RegtestIndex (fileDigests, flatFiles, followerSettings, sameBytes, settledAt, soundSums, withIndexCopy)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), describeOpenFailure, runLookup, settingsFor, withIndex)
 import Haskoin.Indexer.Settled.Txs (idsOf)
@@ -41,7 +44,8 @@ import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Transaction.Common (TxHash)
-import System.Directory (listDirectory)
+import Sediment.Verify (Damaged (..))
+import System.Directory (copyFile, listDirectory, renameFile)
 import System.FilePath (takeFileName, (</>))
 import System.IO (IOMode (ReadWriteMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 import System.Timeout (timeout)
@@ -141,6 +145,10 @@ spec = aroundAll withBuilds $ do
     it "changes nothing when the node's files hold no new block" $ \builds -> do
       again <- onWholeChain builds (\_ follower -> followChain follower Nothing)
       again `shouldBe` Right (Right Followed {disconnected = [], connected = [], folded = []})
+
+    it "names in the manifest the checksum of each base and recent file and of their tables, as the files are" $ \builds -> do
+      sums <- onWholeChain builds (\folder _ -> soundSums folder)
+      sums `shouldBe` Right (map (,True) foldedSorted)
 
   beforeAllWith foldedDigests . describe "the files of a follower that folded to 224, byte for byte" $
     sameBytes folded224Digests
@@ -255,6 +263,53 @@ spec = aroundAll withBuilds $ do
         filesOpenIn indexCopy
       open `shouldBe` []
 
+  it "fails for good, blames neither the index nor the node, and names --check-database, when a start meets one changed bit of txids.keys before any join" $ \builds -> do
+    started <- onCopy builds $ \indexCopy node -> do
+      changeByte (indexCopy </> "txids.keys") 5
+      withFollower (followerSettings indexCopy) node Nothing (\_ -> pure ())
+    either describeFollowFailure show started
+      `shouldSatisfy` \why -> "The index and the undo data of the node do not agree: " `isPrefixOf` why && "--check-database" `isInfixOf` why
+    either lasting (const False) started `shouldBe` True
+
+  it "fails for good, and does not call the sound index damaged, when block 212 has an undo record that fits its parent and its shape and names another block" $ \builds -> do
+    started <- withFolderOf regtestFiles $ \nodeCopy -> withIndexCopy builds.at200 $ \indexCopy -> do
+      grownTo nodeCopy (hashAt builds.chain 212) (hashAt builds.chain 212)
+      Just record <- Map.lookup (hashAt builds.chain 212) <$> loadUndoRecords
+      -- Block 212 spends one output, of block 122. Its undo data is one
+      -- transaction, one output, then the height: 80 74 is 244, twice
+      -- 122, and 80 72 is twice 121. A rival block that spends an output
+      -- of block 121 has such a record, and the checksum holds only the
+      -- parent, block 211. The record is at byte 10224 (files.json)
+      BS.take 4 record `shouldBe` BS.pack [0x01, 0x01, 0x80, 0x74]
+      let undo = BS.pack [0x01, 0x01, 0x80, 0x72] <> BS.drop 4 (BS.dropEnd 32 record)
+      putBytes nodeCopy "rev00003.dat" 10224 (undo <> undoChecksum (mainHash builds 211) undo)
+      node <- openBlocksFolder btcRegTest nodeCopy
+      withFollower (followerSettings indexCopy) node Nothing (\_ -> pure ())
+    either describeFollowFailure show started
+      `shouldSatisfy` \why ->
+        "The index and the undo data of the node do not agree: an input of the block at height 212 spends " `isPrefixOf` why
+          && "which the undo data places in the block at height 121, where the index has no such transaction. --check-database tells whether a sorted file of the index is damaged." `isSuffixOf` why
+    either lasting (const False) started `shouldBe` True
+
+  describe "a fold that finds a damaged recent file" $
+    forM_ recent212 $ \name ->
+      it ("fails for good on one changed bit of " <> name <> ", names the file, and changes no file of the index") $ \builds -> do
+        (reason, earlier, later) <- withFolderOf regtestFiles $ \nodeCopy -> withIndexCopy builds.at200 $ \indexCopy -> do
+          let growTo height = grownTo nodeCopy (hashAt builds.chain height) (hashAt builds.chain height)
+          -- 25 blocks above 200: the start folds 12 and settles 212, and
+          -- the 28 above it at block 240 are due for another fold
+          growTo 225
+          node <- openBlocksFolder btcRegTest nodeCopy
+          run <- withFollower (followerSettings indexCopy) node Nothing $ \follower -> do
+            changeByte (indexCopy </> name) 5
+            earlier <- settledDigests indexCopy
+            growTo 240
+            refused <- followChain follower Nothing
+            later <- settledDigests indexCopy
+            pure (either (reasonOf indexCopy) (const Nothing) refused, earlier, later)
+          either (fail . describeFollowFailure) pure run
+        (reason, later) `shouldBe` (Just name, earlier)
+
   beforeAllWith joinedRun . describe "a join of the base and recent files" $ do
     it "joins them when the recent files hold the bytes of the setting, at the height of the last fold" $ \run ->
       run.joining `shouldBe` Right (Joined 224)
@@ -268,6 +323,8 @@ spec = aroundAll withBuilds $ do
       run.flatAfter `shouldBe` run.flat224
     it "writes the manifest of the first build at that height, with the names of the new base files" $ \run ->
       run.manifest `shouldBe` renamedBases run.manifest224
+    it "names in the manifest the checksum of each new base file and of their tables, as the files are" $ \run ->
+      run.sums `shouldBe` map (,True) ["txids-base-224", "txids-base-224.keys", "addresses-base-224", "addresses-base-224.keys"]
     it "leaves in the folder of the index the files of its manifest and the folder of the follower only" $ \run ->
       run.names `shouldBe` joinedNames
     it "leaves a follower that answers every question as the index that the first build made at the best block" $ \run ->
@@ -298,16 +355,48 @@ spec = aroundAll withBuilds $ do
       (fmap (fmap roomOf) joining, names) `shouldBe` (Right (Right (Just True)), foldedNames)
     it "deletes what it wrote when it fails, and the manifest before stays" $ \builds -> do
       (joining, names) <- onCopy builds $ \indexCopy node -> do
-        joining <- withFollower ((followerSettings indexCopy) {joinAt = 1}) node Nothing $ \follower -> do
-          -- The first address record of the recent file now says that
-          -- 2,097,151 bytes follow its size, ff ff 7f: more than the
-          -- file has. The join writes the file of ids first.
-          withBinaryFile (indexCopy </> "addresses-recent-224") ReadWriteMode $ \handle -> do
-            hSeek handle AbsoluteSeek 12
-            BS.hPut handle "\xff\xff\x7f"
-          joinBeside follower
+        -- The first address record of the recent file says, once the join
+        -- has compared the files with their checksums, that 2,097,151
+        -- bytes follow its size, ff ff 7f: more than the file has. The
+        -- join writes the file of ids first.
+        let damage step = when (step == RoomReserved) $
+              withBinaryFile (indexCopy </> "addresses-recent-224") ReadWriteMode $ \handle -> do
+                hSeek handle AbsoluteSeek 12
+                BS.hPut handle "\xff\xff\x7f"
+        joining <- withFollower ((followerSettings indexCopy) {joinAt = 1, onJoinStep = damage}) node Nothing joinBeside
         (joining,) . sort <$> listDirectory indexCopy
       (fmap (either joinRefused (const False)) joining, names) `shouldBe` (Right True, foldedNames)
+
+  -- A join reads the sorted files by the descriptors that the follower
+  -- opened, and their tables as the follower loaded them: a file of
+  -- records is changed in the open file, a table before the follower
+  -- loads it, once another follower has made the folds up to 224
+  describe "a join that finds a damaged file" $ do
+    forM_ foldedSorted $ \name ->
+      it ("fails for good on one changed bit of " <> name <> ", names the file, and changes no file of the index") $ \builds -> do
+        let table = ".keys" `isSuffixOf` name
+        run <- onCopy builds $ \indexCopy node -> do
+          when table $ do
+            started <- withFollower (followerSettings indexCopy) node Nothing (\_ -> pure ())
+            either (fail . describeFollowFailure) pure started
+            changeByte (indexCopy </> name) 5
+          withFollower ((followerSettings indexCopy) {joinAt = 1}) node Nothing $ \follower -> do
+            unless table (changeByte (indexCopy </> name) 5)
+            earlier <- settledDigests indexCopy
+            joining <- joinBeside follower
+            later <- settledDigests indexCopy
+            pure (either (reasonOf indexCopy) (const Nothing) joining, earlier, later)
+        (reason, earlier, later) <- either (fail . describeFollowFailure) pure run
+        (reason, later) `shouldBe` (Just name, earlier)
+    forM_ ["txids", "addresses-recent-224"] $ \name ->
+      it ("fails for good when " <> name <> " is changed in the open file, and a sound copy then takes its name") $ \builds -> do
+        run <- onCopy builds $ \indexCopy node -> withFollower ((followerSettings indexCopy) {joinAt = 1}) node Nothing $ \follower -> do
+          let file = indexCopy </> name
+          copyFile file (file <> ".copy")
+          changeByte file 5
+          renameFile (file <> ".copy") file
+          either (reasonOf indexCopy) (const Nothing) <$> joinBeside follower
+        run `shouldBe` Right (Just name)
 
   describe "a join that stops" $ do
     forM_ [minBound .. maxBound] $ \step -> do
@@ -379,6 +468,9 @@ data JoinRun = JoinRun
     -- | the manifest after the join, and the one of the first build
     manifest :: BS.ByteString,
     manifest224 :: BS.ByteString,
+    -- | the files that the manifest names with a checksum after the join,
+    -- each with whether it is the one of the file
+    sums :: [(FilePath, Bool)],
     -- | the files of the folder after the join
     names :: [FilePath],
     -- | every answer after the join
@@ -412,9 +504,10 @@ joinedRun builds = do
     addresses <- readAll indexCopy ["addresses-base-224", "addresses-base-224.keys"]
     flatAfter <- readAll indexCopy flatFiles
     manifest <- BS.readFile (indexCopy </> "manifest")
+    sums <- soundSums indexCopy
     open <- sort . map takeFileName <$> filesOpenIn indexCopy
     digests <- fileDigests indexCopy
-    pure JoinRun {builds, joining, ids, ids224, addresses, addresses224, flatBefore, flatAfter, flat224, manifest, manifest224, names, answers, heldAnswers, open, digests}
+    pure JoinRun {builds, joining, ids, ids224, addresses, addresses224, flatBefore, flatAfter, flat224, manifest, manifest224, sums, names, answers, heldAnswers, open, digests}
   either (fail . describeFollowFailure) pure run
 
 -- | The SHA-256 of each file of the folder of a follower that started
@@ -429,7 +522,10 @@ foldedDigests builds = either (fail . describeFollowFailure) pure =<< onWholeCha
 -- files that they wrote, and the manifest. The same bytes came with 1
 -- or 24 processors for the first build, and summaries of 1, 5 or 16
 -- blocks, parts of 1 byte or 64 MiB and 1 or 64 walks at once for the
--- follower. 'sameBytes' says when they change.
+-- follower. 'sameBytes' says when they change. The manifest changed
+-- since, when it got the checksums of the sorted files: its digest is the
+-- one of the text that a program in Python writes from chain.json, without
+-- the code of the indexer.
 --
 -- The folder @follower@ is not pinned: what the follower remembers holds
 -- the stamps of the node's files, which differ with each copy of them.
@@ -441,7 +537,7 @@ folded224Digests =
     ("addresses.keys", "c93416df1abbedc251fcd7ed8d3afe577eb66399df48079592c58bdee037804b"),
     ("blocks.dat", "9ff1a12d4530339451c86d0b55ed1f3ec5227cd1f96ea226510a8b05f8977271"),
     ("ids.dat", "1761cef480257bfd3f896aee3fb0a2013727c019b97445beaf8e5eb8b9644358"),
-    ("manifest", "636daf0a9516d8b2d8fdc136868313978f5b485f627f7039434687861bb7419c"),
+    ("manifest", "c5887f643c87f3aec2f0e93a91470f94c9338b4a4abb1e6ab31f8897d2ce9624"),
     ("spenders.dat", "28a529d728de3c9faf4aecf68bb15f3f4259651894be4299405951062722d2f9"),
     ("txids", "59090bf5b6bc2a3ec7856654e9b4dfa31bdcbd0305647717401e6923464e0d9c"),
     ("txids-recent-224", "b9b5813289fb1ed3e4790b0d469f9d84a506ef38395f171cafd3704704096f21"),
@@ -454,13 +550,13 @@ folded224Digests =
 -- | The SHA-256 of the files that a join of the index of 'folded224Digests'
 -- writes, as the indexer of commit e3365d9 wrote them: the new base
 -- files and the manifest. The flat files stay those of the folds. The
--- same bytes came as for 'folded224Digests'; 'sameBytes' says when they
--- change.
+-- same bytes came as for 'folded224Digests', and the manifest changed as
+-- it did; 'sameBytes' says when they change.
 joined224Digests :: [(FilePath, String)]
 joined224Digests =
   [ ("addresses-base-224", "dd97a54efdcb035aa974b17ced53152fc28eb5047051714a24badcadcfb632ea"),
     ("addresses-base-224.keys", "0c9ebc4bbaa7f6c71102bbbb155e58abc51116f985a9a1b199c46f43d61ff112"),
-    ("manifest", "8fbc97de086a036f28e3973452d7ef8404e3f13e9c40fb08b0a14a5dd884a9de"),
+    ("manifest", "0f66f45ed9dce79bf4e431a09e134430233bb1044a9318e373fcdc04d9d32362"),
     ("txids-base-224", "b0c7ce2554dd6f95dcfd69c1616fdd6a552e6a036f4a9b3ac19fb2f0cc799ce1"),
     ("txids-base-224.keys", "fd103a599de427bd58079ea07a7e8bbf6a5487f9ff460ea81e523814ca12ad92")
   ]
@@ -478,6 +574,29 @@ stopJoinAt step indexCopy node = do
 -- the folder of what the follower remembers.
 foldedNames :: [FilePath]
 foldedNames = ["addresses", "addresses-recent-224", "addresses-recent-224.keys", "addresses.keys", "blocks.dat", "follower", "ids.dat", "manifest", "spenders.dat", "txids", "txids-recent-224", "txids-recent-224.keys", "txids.keys", "txs.dat", "undo-groups.dat"]
+
+-- | The sorted files of the index after the folds to 224, in the order of
+-- its manifest.
+foldedSorted :: [FilePath]
+foldedSorted = ["txids", "txids.keys", "txids-recent-224", "txids-recent-224.keys", "addresses", "addresses.keys", "addresses-recent-224", "addresses-recent-224.keys"]
+
+-- | The recent files after the first of these folds, to 212.
+recent212 :: [FilePath]
+recent212 = ["txids-recent-212", "txids-recent-212.keys", "addresses-recent-212", "addresses-recent-212.keys"]
+
+-- | The SHA-256 of each file of the folder of an index, but for the
+-- folder of what the follower remembers.
+settledDigests :: FilePath -> IO [(FilePath, String)]
+settledDigests folder = filter (not . isPrefixOf "follower/" . fst) <$> fileDigests folder
+
+-- | The file of the index in this folder that a fold or a join found
+-- damaged, a failure that lasts.
+reasonOf :: FilePath -> FollowFailure -> Maybe FilePath
+reasonOf folder = \case
+  FileDamaged damaged -> case [name | name <- foldedSorted <> recent212, folder </> name == damaged.file, damaged.wanted /= damaged.found] of
+    [name] -> Just name
+    _ -> Nothing
+  _ -> Nothing
 
 -- | The files of the index of the first build.
 builtNames :: [FilePath]
@@ -508,8 +627,8 @@ renamedBases :: BS.ByteString -> BS.ByteString
 renamedBases = BC.unlines . map renamed . BC.lines
   where
     renamed line = case BC.words line of
-      ["txids-base", "txids", "txids.keys", size] -> BC.unwords ["txids-base", "txids-base-224", "txids-base-224.keys", size]
-      ["addresses-base", "addresses", "addresses.keys", size] -> BC.unwords ["addresses-base", "addresses-base-224", "addresses-base-224.keys", size]
+      "txids-base" : "txids" : "txids.keys" : rest -> BC.unwords ("txids-base" : "txids-base-224" : "txids-base-224.keys" : rest)
+      "addresses-base" : "addresses" : "addresses.keys" : rest -> BC.unwords ("addresses-base" : "addresses-base-224" : "addresses-base-224.keys" : rest)
       _ -> line
 
 -- | Whether a join found no room, when it was not made.

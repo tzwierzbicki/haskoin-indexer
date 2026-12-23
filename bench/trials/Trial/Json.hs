@@ -3,15 +3,13 @@
 -- | JSON as the Python trial read it: the keys of each object in the
 -- order of the body, and written back as Python's @json.dumps@ writes.
 --
--- aeson's 'Value' sorts the keys of an object. The report of a difference
--- says where two bodies first differ, and "the keys differ" when two
--- objects hold the same keys in another order; so the trial keeps the
--- order ('Json'), and compares values as aeson does, without it
+-- The report of a difference says where two bodies first differ, and "the
+-- keys differ" when two objects hold the same keys in another order; so
+-- the trial keeps the order ('Json'), and compares values without it
 -- ('sameJson', as Python compares two @dict@s).
 module Trial.Json
   ( Json (..),
     decodeJson,
-    toValue,
     sameJson,
     dumps,
     dumpsCompact,
@@ -21,19 +19,16 @@ module Trial.Json
   )
 where
 
-import Data.Aeson (Value (..))
-import Data.Aeson.Decoding.ByteString (bsToTokens)
-import Data.Aeson.Decoding.Tokens (Lit (..), Number (..), TkArray (..), TkRecord (..), Tokens (..))
-import Data.Aeson.Key qualified as Key
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
-import Data.Char (isSpace, ord)
-import Data.Scientific (Scientific, floatingOrInteger, fromFloatDigits, toRealFloat)
+import Data.Bytewise.Json qualified as Json (decodeStrict)
+import Data.Char (isDigit, ord)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Vector qualified as V
 import Numeric (showEFloat, showFFloat, showHex)
+import Text.Read (readMaybe)
 
 -- | A JSON value whose objects keep the order of their keys. A number
 -- written with a point or an exponent is a 'JFloat', as Python reads it.
@@ -49,54 +44,85 @@ data Json
 
 -- | The JSON of a body, or 'Nothing' when it is none.
 decodeJson :: ByteString -> Maybe Json
-decodeJson bytes = case parsed (bsToTokens bytes) of
-  Right (json, rest) | C.all isSpace rest -> Just json
+decodeJson bytes = case parsed (skipped bytes) of
+  Just (json, rest) | C.null (skipped rest) -> Just json
   _ -> Nothing
 
--- | A value and what follows it.
-parsed :: Tokens k e -> Either () (Json, k)
-parsed = \case
-  TkLit literal k -> Right (literalOf literal, k)
-  TkText text k -> Right (JString text, k)
-  TkNumber number k -> Right (numberOf number, k)
-  TkArrayOpen array -> items [] array
-  TkRecordOpen record -> fields [] record
-  TkErr _ -> Left ()
-  where
-    items :: [Json] -> TkArray k e -> Either () (Json, k)
-    items seen = \case
-      TkItem tokens -> parsed tokens >>= \(item, rest) -> items (item : seen) rest
-      TkArrayEnd k -> Right (JArray (reverse seen), k)
-      TkArrayErr _ -> Left ()
-    fields :: [(Text, Json)] -> TkRecord k e -> Either () (Json, k)
-    fields seen = \case
-      TkPair key tokens -> parsed tokens >>= \(field, rest) -> fields ((Key.toText key, field) : seen) rest
-      TkRecordEnd k -> Right (JObject (reverse seen), k)
-      TkRecordErr _ -> Left ()
-    literalOf = \case
-      LitNull -> JNull
-      LitTrue -> JBool True
-      LitFalse -> JBool False
-    numberOf = \case
-      NumInteger n -> JInt n
-      NumDecimal s -> JFloat (toRealFloat s)
-      NumScientific s -> JFloat (toRealFloat s)
+-- | The bytes after the white space of JSON.
+skipped :: ByteString -> ByteString
+skipped = C.dropWhile (`elem` [' ', '\t', '\n', '\r'])
 
--- | The value as aeson has it, without the order of the keys.
-toValue :: Json -> Value
-toValue = \case
-  JObject pairs -> Object (KeyMap.fromList [(Key.fromText k, toValue v) | (k, v) <- pairs])
-  JArray items -> Array (V.fromList (map toValue items))
-  JString text -> String text
-  JInt n -> Number (fromInteger n)
-  JFloat x -> Number (fromFloatDigits x)
-  JBool b -> Bool b
-  JNull -> Null
+-- | A value, and the bytes after it.
+parsed :: ByteString -> Maybe (Json, ByteString)
+parsed bytes = case C.uncons bytes of
+  Just ('{', rest)
+    | Just ('}', after) <- C.uncons (skipped rest) -> Just (JObject [], after)
+    | otherwise -> fields [] (skipped rest)
+  Just ('[', rest)
+    | Just (']', after) <- C.uncons (skipped rest) -> Just (JArray [], after)
+    | otherwise -> items [] (skipped rest)
+  Just ('"', _) -> (\(text, rest) -> (JString text, rest)) <$> textAt bytes
+  Just ('t', _) -> (JBool True,) <$> C.stripPrefix "true" bytes
+  Just ('f', _) -> (JBool False,) <$> C.stripPrefix "false" bytes
+  Just ('n', _) -> (JNull,) <$> C.stripPrefix "null" bytes
+  _ -> numberAt bytes
+  where
+    items seen from = do
+      (item, rest) <- parsed from
+      C.uncons (skipped rest) >>= \case
+        (',', more) -> items (item : seen) (skipped more)
+        (']', after) -> Just (JArray (reverse (item : seen)), after)
+        _ -> Nothing
+    fields seen from = do
+      (key, colon) <- textAt from
+      (item, rest) <- parsed . skipped =<< C.stripPrefix ":" (skipped colon)
+      C.uncons (skipped rest) >>= \case
+        (',', more) -> fields ((key, item) : seen) (skipped more)
+        ('}', after) -> Just (JObject (reverse ((key, item) : seen)), after)
+        _ -> Nothing
+
+-- | A string of JSON, and the bytes after it: its end is the first quote
+-- that no backslash escapes, and the decoder of bytewise reads it.
+textAt :: ByteString -> Maybe (Text, ByteString)
+textAt bytes = do
+  inside <- C.stripPrefix "\"" bytes
+  size <- end 0 inside
+  let (whole, rest) = C.splitAt (size + 2) bytes
+  (,rest) <$> Json.decodeStrict whole
+  where
+    end before from = case C.break (\c -> c == '"' || c == '\\') from of
+      (plain, rest) -> case C.uncons rest of
+        Just ('"', _) -> Just (before + C.length plain)
+        Just _ | C.length rest > 1 -> end (before + C.length plain + 2) (C.drop 2 rest)
+        _ -> Nothing
+
+-- | A number, and the bytes after it.
+numberAt :: ByteString -> Maybe (Json, ByteString)
+numberAt bytes = (,rest) <$> (if C.all isDigit digits then JInt . signed <$> readMaybe shown else JFloat . signed <$> readMaybe shown)
+  where
+    (whole, rest) = C.span (\c -> isDigit c || c `elem` ("+-.eE" :: String)) bytes
+    (negative, digits) = maybe (False, whole) (True,) (C.stripPrefix "-" whole)
+    shown = C.unpack digits
+    signed :: (Num a) => a -> a
+    signed = if negative then negate else id
 
 -- | Whether two values are equal as Python's @==@ finds them: whatever the
 -- order of the keys, and 1 equal to 1.0.
 sameJson :: Json -> Json -> Bool
-sameJson a b = toValue a == toValue b
+sameJson a b = case (a, b) of
+  (JObject x, JObject y) -> let (m, n) = (fieldsOf x, fieldsOf y) in Map.keys m == Map.keys n && and (zipWith sameJson (Map.elems m) (Map.elems n))
+  (JArray x, JArray y) -> length x == length y && and (zipWith sameJson x y)
+  (JString x, JString y) -> x == y
+  (JInt x, JInt y) -> x == y
+  (JInt x, JFloat y) -> fromInteger x == y
+  (JFloat x, JInt y) -> x == fromInteger y
+  (JFloat x, JFloat y) -> x == y
+  (JBool x, JBool y) -> x == y
+  (JNull, JNull) -> True
+  _ -> False
+  where
+    fieldsOf :: [(Text, Json)] -> Map Text Json
+    fieldsOf = Map.fromList
 
 -- | The text that Python's @json.dumps@ writes for a value: @", "@ and
 -- @": "@ between the parts, every character past ASCII escaped.
@@ -184,9 +210,7 @@ pythonFloat :: Double -> String
 pythonFloat x
   | isInfinite x || isNaN x = show x
   | x /= 0 && (abs x < 1e-4 || abs x >= 1e16) = exponentForm (showEFloat Nothing x "")
-  | otherwise = case floatingOrInteger (fromFloatDigits x :: Scientific) :: Either Double Integer of
-      Right whole -> show whole <> ".0"
-      Left _ -> showFFloat Nothing x ""
+  | otherwise = showFFloat Nothing x ""
   where
     exponentForm shown =
       let (mantissa, rest) = break (== 'e') shown

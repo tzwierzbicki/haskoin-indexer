@@ -84,7 +84,10 @@
 -- network turned on again if the indexer turned it off, or with a
 -- failure that lasts, whose sentence it logs and gives to the answers:
 -- the folder stays as it is, and the next start goes on from it. A
--- failure that may mend is logged, and tried again after a pause.
+-- failure that may mend is logged, and tried again after a pause. A file
+-- of the index that a fold, an undo or a merge of the seen set finds
+-- damaged ends it too, with the line of the file and how to build the
+-- index again ('EndedDamaged').
 --
 -- == What the answers read
 --
@@ -122,6 +125,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently, race, withAsync)
 import Control.Concurrent.STM (STM, atomically)
+import Control.Exception (displayException, try)
 import Control.Monad (forM_, join, replicateM, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.Either (isRight)
@@ -133,7 +137,9 @@ import Data.Set qualified as Set
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Audience (readerOf)
 import Haskoin.Indexer.Exceptions (finallyEach)
+import Haskoin.Indexer.Files.Damage (DamagedFile)
 import Haskoin.Indexer.Follow.Loop (Timing (..))
 import Haskoin.Indexer.Follow.Node (Keeper (..), RunBy (..), nodeNetwork, nodeRpc, nodeRunBy, renewFacts, watchPeers, withNodeTiming)
 import Haskoin.Indexer.Follow.Node qualified as Node
@@ -152,13 +158,14 @@ import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Follow.TipTxids (holdsTxid)
 import Haskoin.Indexer.Wallet.Follow.Web (followerSource, webPublishedOf)
 import Haskoin.Indexer.Wallet.Index (JournalKeep (..), Point, Readers, Wallet, WalletSync (..), closeWallet, newReaders, newestHeight, peekReaders, setJournalKeep, walletCarried, walletStore, walletSync, withReader)
+import Haskoin.Indexer.Wallet.Kept (rebuildAdvice)
 import Haskoin.Indexer.Wallet.Mode.File (ModeFile (..))
 import Haskoin.Indexer.Wallet.Mode.Folder (ModeWriter, changeMode, currentMode)
 import Haskoin.Indexer.Wallet.Node.Calls (claimUsersNode, nodeFacts, othersClaim, turnOnIfOff)
 import Haskoin.Indexer.Wallet.Node.Ceiling (Link (..))
 import Haskoin.Indexer.Wallet.Node.Claim (ClaimHold, ClaimPlace, PruneRight, RightNeeded (..), othersFile, rightNeeded)
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..))
-import Haskoin.Indexer.Wallet.Store (storeHeight)
+import Haskoin.Indexer.Wallet.Store (storeFolder, storeHeight)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Net, Network)
 import Haskoin.Transaction.Common (OutPoint, TxHash)
@@ -234,6 +241,9 @@ data Ended
     StoppedBySignal
   | -- | a failure that lasts, with its sentence: only the user can go on
     EndedFor !String
+  | -- | a file of the index is damaged, with its sentence
+    -- ("Haskoin.Indexer.Files.Damage") and how to build the index again
+    EndedDamaged !String
   deriving (Eq, Show)
 
 -- | The sentence of an end.
@@ -241,6 +251,7 @@ describeEnded :: Ended -> String
 describeEnded = \case
   StoppedBySignal -> "The wallet index stopped."
   EndedFor why -> describeStage (Ended why)
+  EndedDamaged why -> describeStage (Ended why)
 
 -- | The readers of a wallet just opened, with an empty mempool: the
 -- answers read their value, and 'followWallet' gives it. Or why a line
@@ -302,25 +313,28 @@ run settings access readers logLine asker connections = do
             stageOf <- newIORef Syncing
             link <- newIORef (newNodeLink (On checked.since) checked.uptime)
             syncFirst settings again Env {context, indexNetwork = nodeNetwork access.node, connections, kinds = settings.kinds, rpc = nodeRpc access.node, nodeKind = checked.kind, pruneRight = checked.right, budget = settings.budget, ceiling = settings.ceiling, modeWriter = access.modeWriter, stageOf, link, advice = settings.advice, beforeLeave = renewFacts access.node}
-  why <-
-    -- The node's peers and best header for @\/health@ until the follower
-    -- follows the node's messages, also while the look at the start
-    -- waits for the node's blocks ('Haskoin.Indexer.Web.Health.Course')
-    withAsync (watchPeers access.node) (const firstRead) >>= \case
-      Left why -> pure why
-      Right synced -> do
-        writeIORef synced.stageOf Following
-        -- Given at once: @\/health@ no longer names a first sync
-        follower <- currentState context
-        give context follower {stage = Following}
-        told <- newIORef Nothing
-        let ending whole = endNewSync synced told whole
-            afterWake = Node.readNodeState access.node >>= \state -> ending (state.stage == Node.Following)
-        either id id <$> withNodeTiming logLine access.node (keeperOf synced (ending True)) (followLoop settings again afterWake synced False)
-  logLine (describeEnded (EndedFor why))
+  ended <-
+    try @DamagedFile $
+      -- The node's peers and best header for @\/health@ until the follower
+      -- follows the node's messages, also while the look at the start
+      -- waits for the node's blocks ('Haskoin.Indexer.Web.Health.Course')
+      withAsync (watchPeers access.node) (const firstRead) >>= \case
+        Left why -> pure why
+        Right synced -> do
+          writeIORef synced.stageOf Following
+          -- Given at once: @\/health@ no longer names a first sync
+          follower <- currentState context
+          give context follower {stage = Following}
+          told <- newIORef Nothing
+          let ending whole = endNewSync synced told whole
+              afterWake = Node.readNodeState access.node >>= \state -> ending (state.stage == Node.Following)
+          either id id <$> withNodeTiming logLine access.node (keeperOf synced (ending True)) (followLoop settings again afterWake synced False)
   follower <- currentState context
+  let advice = rebuildAdvice (readerOf (nodeRunBy access.node)) (storeFolder (walletStore follower.wallet))
+      (why, end) = either (\damaged -> (displayException damaged <> " " <> advice, EndedDamaged)) (,EndedFor) ended
+  logLine (describeEnded (end why))
   give context follower {stage = Ended why}
-  pure (EndedFor why)
+  pure (end why)
 
 -- | What steps 1 and 2 of the head of the module find of the node.
 data Checked = Checked

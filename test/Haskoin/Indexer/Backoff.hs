@@ -33,6 +33,7 @@ import System.IO (readFile')
 import System.Info (arch)
 import System.Posix.Types (ProcessID)
 import System.Timeout (timeout)
+import Test.Hspec (expectationFailure)
 import Text.Read (readMaybe)
 
 -- | The seconds after which a wait that has not seen what it waits for
@@ -40,18 +41,21 @@ import Text.Read (readMaybe)
 backstopSeconds :: Int
 backstopSeconds = 300
 
--- | Runs an action, and fails with a message if it has not ended after
--- 'backstopSeconds'.
-backstop :: String -> IO a -> IO a
+-- | Runs an action, and fails with a message, at the line of the call,
+-- if it has not ended after 'backstopSeconds'.
+backstop :: (HasCallStack) => String -> IO a -> IO a
 backstop what action =
   timeout (backstopSeconds * 1000000) action >>= \case
     Just value -> pure value
-    Nothing -> fail ("A spec waited " <> show backstopSeconds <> " seconds for " <> what <> ".")
+    -- The first one throws, with the line; the second gives the type
+    Nothing -> expectationFailure why >> fail why
+  where
+    why = "A spec waited " <> show backstopSeconds <> " seconds for " <> what <> "."
 
 -- | Runs an action again, with a pause between two runs that grows from
 -- 20 ms to 250 ms, until it gives a value that meets a condition, and
 -- gives that value; fails after 'backstopSeconds'.
-waitFor :: String -> (a -> Bool) -> IO a -> IO a
+waitFor :: (HasCallStack) => String -> (a -> Bool) -> IO a -> IO a
 waitFor what holds action = backstop what (retrying ((\value -> if holds value then Just value else Nothing) <$> action))
 
 -- | Runs an action again, with a pause between two runs that grows from

@@ -225,7 +225,7 @@ the other answers of the routes, with the bytes of the encoder of
 haskoin-core: the encoding alone of a healthy report of 1,052 bytes took
 1.04 µs and 16.0 kB allocated, against 2.68 µs and 35.9 kB for
 haskoin-core (`-O2`, one core, 2026-12-15). Its texts are escaped by
-aeson's own writer of a string: a copy with no escape at all took only
+the writer of a string of aeson, then in use (bytewise's now): a copy with no escape at all took only
 0.1 µs less. The time of the check `service` comes from the calendar of
 the library `time` (`toGregorian`), as in haskoin-core.
 

@@ -26,6 +26,7 @@ import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.OpenedFiles (filesOpenIn)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (mergingSettings)
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
 import Haskoin.Indexer.Wallet.Record (Record (..))
@@ -382,12 +383,12 @@ spec = do
       closeWallet reopened
       Set.member (txHash (cb 1 "w5")) (walletRecent reopened) `shouldBe` True
 
-  describe "a merge of the seen set that fails after a merge of the same call committed" $ aroundAll (doneOn mergeFailedMidway) $ do
+  describe "a merge of the seen set that fails after its first step committed in the same call" $ aroundAll (doneOn mergeFailedMidway) $ do
     it "gives the reason why it failed" $ \run ->
       run.failure `shouldSatisfy` isJust
     it "gives a wallet whose seen set reads: it finds the key of each block folded before the call" $ \run ->
       fmap sort run.seenBack `shouldBe` Right (sort run.askedBack)
-    it "gives the wallet of the merge that committed: the folds go on from it, and a start after them finds the key of each folded block in the seen set" $ \run ->
+    it "gives the wallet of the step that committed: the folds go on from it, and a start after them finds the key of each folded block in the seen set" $ \run ->
       fmap sort run.seen `shouldBe` Right (sort run.asked)
 
   describe "a wallet transaction whose block left the chain, then a block of the new branch held it, and folded" $ aroundAll (ranOn confirmedAgain) $ do
@@ -745,13 +746,14 @@ data MidwayFailure = MidwayFailure
 -- | 100 blocks, each of which pays x0 to x99 in turn, followed one by
 -- one, each fold followed by the merges of the seen set that it made due.
 -- In each call of 'mergeSeenSteps' until one fails, the files of the
--- runs of the seen set are filled with zeros at the commit of its first
--- merge, and their bytes given back after the call: a second merge in
--- the same call reads zeros. The size of each file stays, as a snapshot
--- reads it once, and the bytes go back through a link beside the folder,
--- to the file that a snapshot holds even if a merge deleted its name.
--- The seen set of the wallet that the failed call gave back is asked for
--- the keys of the blocks folded before the call. Then a start, whose
+-- runs of the seen set are filled with zeros at the first commit, and
+-- their bytes given back after the call: the next step of the same merge
+-- reads zeros, and compares no checksum, which the first step does. The
+-- size of each file stays, as a snapshot reads it once, and the bytes go
+-- back through a link beside the folder, to the file that a snapshot
+-- holds even if a merge deleted its name. The seen set of the wallet
+-- that the failed call gave back is asked for the keys of the blocks
+-- folded before the call. Then a start, whose
 -- seen set is asked for x0 to x95, the blocks that the folds take (a fold
 -- of 3 blocks at each block from 5 to 98).
 mergeFailedMidway :: FilePath -> IO MidwayFailure
@@ -802,12 +804,12 @@ mergeFailedMidway folder = do
             when (isNothing failedBefore) (writeIORef failure failed)
             folds merged
       connect wallet one = connectBlock hooks (sourceOfMade made) wallet one.checked >>= orFail >>= folds
-  wallet <- openedWallet (smallSettings btcRegTest) folder [namedChain kinds "w"] hooks
+  wallet <- openedWallet mergingSettings folder [namedChain kinds "w"] hooks
   done <- foldM connect wallet made
   closeWallet done
   later <- readIORef foldsAfter
   when (later == 0) (expectationFailure "no fold came after the merge that failed")
-  reopened <- openedWallet (smallSettings btcRegTest) folder [namedChain kinds "w"] quietHooks
+  reopened <- openedWallet mergingSettings folder [namedChain kinds "w"] quietHooks
   let asked = [keyOfName kinds ("x" <> show height) | height <- [0 .. 95 :: Int]]
   seen <- seenAmong (walletSeen reopened) asked
   closeWallet reopened

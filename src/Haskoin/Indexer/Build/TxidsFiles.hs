@@ -49,7 +49,8 @@
 -- The t'TxidsMarker' is written last, when the three files are complete
 -- and on the drive. It names the chain by the tip of the marker of step 2 that
 -- the step read, and holds the counts that a reader of the files checks
--- them with.
+-- them with, and the checksums of the two files of the index, which the
+-- build writes into the manifest once every step is complete.
 --
 -- This module is pure, but for the reads of the marker and of the
 -- groups. "Haskoin.Indexer.Build.Txids" writes the files.
@@ -84,6 +85,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.Marker (markerBytes, markerFields)
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..), readDecodedOrRedo)
+import Sediment.Checksum (Checksum (..))
 import System.FilePath ((</>))
 
 -- | The folder of step 5 in the build folder: @id-file@. Nothing else
@@ -162,7 +164,11 @@ data TxidsMarker = TxidsMarker
     keysBytes :: !Int,
     -- | the transactions that share the first 8 bytes of their id with
     -- another one: the numbers of the file @same-starts@
-    sameStarts :: !Int
+    sameStarts :: !Int,
+    -- | the checksum of the file of transaction ids
+    checksum :: !Checksum,
+    -- | the checksum of its table of first keys
+    keysChecksum :: !Checksum
   }
   deriving (Eq, Show)
 
@@ -173,12 +179,14 @@ magic = "haskoin-indexer txids 2\n"
 
 -- | The bytes of a marker: the name and the version of the file, as a
 -- line of text, then each field in its order. The height is 4 bytes and
--- a count 8, least significant byte first, and the hash is its 32 bytes.
+-- a count or a checksum 8, least significant byte first, and the hash is
+-- its 32 bytes.
 encodeTxidsMarker :: TxidsMarker -> ByteString
 encodeTxidsMarker marker = markerBytes magic $ do
   putLE @Word32 marker.tipHeight
   put marker.tipHash
   mapM_ (putLE @Word64 . fromIntegral) [marker.transactions, marker.buckets, marker.keysBytes, marker.sameStarts]
+  mapM_ (\(Checksum word) -> putLE word) [marker.checksum, marker.keysChecksum]
 
 -- | The marker from the bytes of its file, or why they are not one:
 -- bytes of another layout, bytes that are cut, or bytes after the end.
@@ -190,7 +198,9 @@ decodeTxidsMarker = markerFields magic "step 5" $ do
   buckets <- count
   keysBytes <- count
   sameStarts <- count
-  pure TxidsMarker {tipHeight, tipHash, transactions, buckets, keysBytes, sameStarts}
+  checksum <- Checksum <$> getLE
+  keysChecksum <- Checksum <$> getLE
+  pure TxidsMarker {tipHeight, tipHash, transactions, buckets, keysBytes, sameStarts, checksum, keysChecksum}
   where
     count :: Get Int
     count = fromIntegral <$> getLE @Word64

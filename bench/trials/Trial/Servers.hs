@@ -38,7 +38,7 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad (unless)
-import Data.Aeson (Value (..), decodeStrict)
+import Data.Bytewise.Json (Value (..), decodeStrict)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Text (Text)

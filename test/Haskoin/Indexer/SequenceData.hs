@@ -14,8 +14,8 @@ module Haskoin.Indexer.SequenceData
   )
 where
 
-import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import Data.Word (Word32)

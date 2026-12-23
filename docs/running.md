@@ -146,6 +146,65 @@ outputs takes about 57 MiB. So put a server that clients you do not
 trust can reach behind a reverse proxy that buffers the answers and
 limits the connections.
 
+## Check the database
+
+`haskoin-indexer --check-database` (with `--dir`, or `--net`, to name the
+index) checks that the sorted files of the index are as they were written:
+the files of ids and of addresses, base and recent, and the table of first
+keys of each. These files never change once written, and the manifest holds
+the checksum of each (XXH64). The command reads each of them and compares:
+
+```console
+$ haskoin-indexer --net btc --check-database
+All 8 files checked (70423187456 bytes) are sound.
+```
+
+An index with no recent files, just built or just joined, has 4 such files.
+
+When a file is damaged, one line names it, and the last line says that the
+index must be built again; the indexer does not repair a file:
+
+```console
+$ haskoin-indexer --net btc --check-database
+Damaged: /home/u/.haskoin-indexer/btc/addresses-recent-978132 (the manifest says 7af3082c5de1946b, the file has 05c1e97a3b2d468f)
+1 damaged file in /home/u/.haskoin-indexer/btc. The index must be built again.
+```
+
+To build it again, stop the indexer, delete everything in the folder of the
+index except the folder `node`, and start the indexer. The folder `node`
+holds the node that the indexer runs, with the whole chain: without it, the
+node downloads the chain again. A wallet index is built again in another
+way, which keeps its accounts:
+[Building a wallet index again](wallet-mode.md#building-a-wallet-index-again).
+
+The command ends with 0 when every file is sound and with 1 otherwise. It
+starts no node and no server, and it only reads, so it is safe beside a
+running indexer. It reads every one of these files, about 70 GB on mainnet,
+which takes as long as the drive needs to read them. When it cannot read
+them all, such as in a folder with no index, it says why, on a line that
+starts with `The files of FOLDER cannot be checked:`.
+
+It does not cover the flat files (`blocks.dat`, `txs.dat`, `ids.dat`,
+`spenders.dat`, `undo-groups.dat`): each fold changes them, so they have no
+checksum, and damage in them goes unseen. The command only says when one is
+shorter than the manifest needs. It finds damage that is there when it runs,
+not damage that comes later.
+
+In a folder of wallet mode, it checks the wallet index of the live
+generation (`wallet-N`): its four numbered files and the files of its seen
+set, which have a checksum, and that `blocks.dat`, `records.dat` and its
+table are not shorter than its manifest needs.
+
+The indexer makes the same comparison by itself, before a fold or a join
+reads these files to write new ones, and the wallet index before a fold,
+an undo or a merge of its seen set, so that it never makes a new file of a
+damaged one. It then ends with a line that names the file and says how to
+build the index again ([Messages](messages.md)), and with the exit code 78
+(`EX_CONFIG`), as haskoin-store does for a database that it refuses. No
+start can mend the file, so a service manager should not start the indexer
+again on that code: with systemd, put `RestartPreventExitStatus=78` in the
+unit.
+
 ## One indexer on a folder
 
 A start locks the folder of its index, so that a second indexer of this

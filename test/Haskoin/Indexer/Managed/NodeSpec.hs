@@ -10,8 +10,7 @@
 module Haskoin.Indexer.Managed.NodeSpec (spec) where
 
 import Control.Exception (IOException, displayException, try)
-import Data.Aeson (Value (..))
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bytewise.Json (Value (..), parseMaybe, (.:))
 import Data.IORef (IORef, newIORef, readIORef)
 import Haskoin.Indexer.Audience (Audience (..))
 import Haskoin.Indexer.Managed.Command (NodeSettings (..), Ports (..))
@@ -178,7 +177,7 @@ bitcoindSpec = describe "a bitcoind that the indexer runs" $
         rpc <- rpcOf (nodePorts node)
         info <- call rpc "getblockchaininfo" []
         blocks <- doesFileExist (folder </> "regtest" </> "blocks" </> "blk00000.dat")
-        pure (fmap (\case Object fields -> (KeyMap.lookup "chain" fields, KeyMap.lookup "blocks" fields, KeyMap.lookup "pruned" fields); _ -> (Nothing, Nothing, Nothing)) info, blocks)
+        pure (fmap (\case Object fields -> (parseMaybe (.: "chain") fields, parseMaybe (.: "blocks") fields, parseMaybe (.: "pruned") fields); _ -> (Nothing, Nothing, Nothing)) info, blocks)
       answer `shouldBe` Right (Right (Just (String "regtest"), Just (Number 0), Just (Bool False)), True)
       doesDirectoryExist (folder </> "regtest") `shouldReturn` True
 

@@ -112,9 +112,13 @@
 -- commits nothing; it is logged once ('mergeLater'), and no step starts
 -- before the next fold, as when the steps ran in line. A write of a step
 -- that throws (a full drive, a read that fails) is thrown again in the
--- thread of the steps, where the caller makes it a halt that lasts. A
--- check before the commit that fails is a defect: the commit throws,
--- and the follower stops for good.
+-- thread of the steps, where the caller makes it a halt that lasts. An
+-- input whose checksum differs throws
+-- 'Haskoin.Indexer.Files.Damage.DamagedFile' at the first step of its
+-- merge, before any write, in the worker or in line: it goes through the
+-- thread of the steps, and ends the follower and the program, since no
+-- later merge can pass. A check before the commit that fails is a
+-- defect: the commit throws, and the follower stops for good.
 --
 -- The worker forgets the file of a step when the thread of the steps
 -- takes the result that the worker put, before the checks and the

@@ -49,11 +49,11 @@ module Trial.Cash.Tx
   )
 where
 
-import Data.Aeson (Value (..), object, (.=))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (decode, encode)
+import Data.Bytewise.Json (Value (..), object, (.=))
 import Data.List (find, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)

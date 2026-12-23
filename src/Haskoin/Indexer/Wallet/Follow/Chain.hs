@@ -90,7 +90,10 @@
 -- before, a write to the drive failed. The next start opens what was
 -- committed. So does the file of a step that never committed, when the
 -- worker could not delete it safely ('keptFileLasts'), but never in the
--- place of a stop of the program.
+-- place of a stop of the program. A file of the index that a step finds
+-- damaged, before it writes anything, is no halt: its exception,
+-- t'Haskoin.Indexer.Files.Damage.DamagedFile', goes through ('guarded'),
+-- and ends the follower ("Haskoin.Indexer.Wallet.Follow").
 module Haskoin.Indexer.Wallet.Follow.Chain
   ( -- * The chain of the node
     Env (..),
@@ -101,6 +104,11 @@ module Haskoin.Indexer.Wallet.Follow.Chain
     catchUp,
     looksAgain,
     nodeUptime,
+
+    -- * The questions of a step, for the tests
+    chainFacts,
+    namedHashes,
+    OffChain (..),
 
     -- * Re-reads
     restSource,
@@ -114,9 +122,9 @@ where
 
 import Control.Exception (Exception, SomeAsyncException, SomeException, catch, displayException, fromException, throwIO, try)
 import Control.Monad (unless, when)
-import Data.Aeson (Value (..), toJSON)
 import Data.Bifunctor (first)
 import Data.ByteString qualified as BS
+import Data.Bytewise.Json (Value (..), toJSON)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -125,6 +133,7 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Block.Common (BlockHash, BlockHeight, hexToBlockHash)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Files.Damage (DamagedFile (..))
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.Rest.Client (Connection)
@@ -505,7 +514,7 @@ forkHeight env facts = do
         | from < 0 = pure (-1)
         | otherwise = do
             let heights = forkWindow 32 from
-            named <- namedHashes env facts heights
+            named <- namedHashes env.rpc facts heights
             ours <- traverse (\height -> (height,) <$> (lineHash follower.wallet height >>= either (throwIO . Retry) pure)) heights
             maybe (go (from - 32)) pure (forkIn ours named)
   go (min (indexHeight facts.blocks.height) (newestHeight follower.wallet))
@@ -515,15 +524,15 @@ forkHeight env facts = do
 -- no longer names the best block there, or no block at a height (its
 -- chain is shorter now): a node that moved, or that contradicts itself;
 -- and a halt that may mend when the request fails.
-namedHashes :: Env n -> ChainFacts -> [Int] -> IO (IntMap BlockHash)
-namedHashes env facts heights = do
+namedHashes :: Rpc -> ChainFacts -> [Int] -> IO (IntMap BlockHash)
+namedHashes rpc facts heights = do
   let top = indexHeight facts.blocks.height
       asked = heights <> [top]
-  answers <- callMany env.rpc [("getblockhash", [toJSON height]) | height <- asked]
+  answers <- callMany rpc [("getblockhash", [toJSON height]) | height <- asked]
   named <- either (throwIO . Retry . describe) (traverse hashAt . zip asked) answers
   maybe (throwIO (OffChain (RpcNames top (lookup top named)))) pure (namedOf facts.best top named)
   where
-    describe = describeRpcFailure env.rpc
+    describe = describeRpcFailure rpc
     hashAt (height, answer) = case answer of
       Right (String text) | Just hash <- hexToBlockHash text -> pure (height, hash)
       -- The node refuses a height above its chain
@@ -538,7 +547,7 @@ namedHash env facts named height =
   IntMap.lookup height <$> readIORef named >>= \case
     Just hash -> pure hash
     Nothing -> do
-      window <- namedHashes env facts (namedWindow 500 (indexHeight facts.blocks.height) height)
+      window <- namedHashes env.rpc facts (namedWindow 500 (indexHeight facts.blocks.height) height)
       writeIORef named window
       -- Never above the best height, which the reading takes as its top
       maybe (throwIO (OffChain (RpcNames height Nothing))) pure (IntMap.lookup height window)
@@ -653,14 +662,15 @@ committing step =
 
 -- | The read of a range with its worker, whose file of a step that never
 -- commits was kept, as it could not be deleted safely: a halt that
--- lasts, with the sentence of the kept file; or the halt that lasts that
--- ended the range before, whose sentence says the first cause. A failure
+-- lasts, with the sentence of the kept file; or the halt that lasts, or
+-- the damaged file, that ended the range before, the first cause. A failure
 -- that may mend does not stay one: the follower would go on beside a
 -- file that the checks kept.
 keptFileLasts :: IO a -> IO a
 keptFileLasts action =
   action `catch` \(StepFileKept why ended) -> case ended >>= fromException of
     Just halt@(Lasting _) -> throwIO halt
+    _ | Just damaged@(DamagedFile _) <- ended >>= fromException -> throwIO damaged
     _ -> throwIO (Lasting (keptFileLine why))
 
 -- | The sentence of a halt that lasts for the file of a step of a merge
@@ -675,11 +685,13 @@ lastingWrite :: String -> IO a
 lastingWrite why = throwIO (Lasting ("A write of the wallet index failed: " <> why <> " The index stops; its next start goes on from its files."))
 
 -- | An action, with an exception that is not asynchronous given as its
--- sentence.
+-- sentence; but for a t'Haskoin.Indexer.Files.Damage.DamagedFile', which
+-- goes through as a stop does: no later try can pass.
 guarded :: IO a -> IO (Either String a)
 guarded action =
   try action >>= \case
     Right value -> pure (Right value)
     Left (problem :: SomeException)
       | Just (_ :: SomeAsyncException) <- fromException problem -> throwIO problem
+      | Just (_ :: DamagedFile) <- fromException problem -> throwIO problem
       | otherwise -> pure (Left (displayException problem))

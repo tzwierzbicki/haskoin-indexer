@@ -28,14 +28,12 @@ import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.MVar (modifyMVar_, newMVar, readMVar)
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (forever, void)
-import Data.Aeson (Value (..), object, toJSON, (.=))
-import Data.Aeson qualified as Aeson
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
-import Data.Foldable (toList)
+import Data.Bytewise.Json (Value (..), object, parseMaybe, toJSON, (.:), (.=))
+import Data.Bytewise.Json qualified as Json
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (find)
 import Data.Map.Strict qualified as Map
@@ -100,17 +98,17 @@ withRpcNode network start action = do
             let (method, params) = callOf call
             atomicModifyIORef' methods (\seen -> (method : seen, ()))
             pure (answerJson call (answerOf way now address method params))
-      answer <- case Aeson.decode body of
-        Just (Array calls) -> toJSON <$> mapM answered (toList calls)
+      answer <- case Json.decode body of
+        Just (Array calls) -> toJSON <$> mapM answered calls
         Just call -> answered call
         Nothing -> pure Null
-      respond (responseLBS status200 [("Content-Type", "application/json")] (Aeson.encode answer))
+      respond (responseLBS status200 [("Content-Type", "application/json")] (Json.encode answer))
     way = (factsOf network).client.way
 
 -- | The method and the parameters of a call.
 callOf :: Value -> (Text, [Value])
 callOf = \case
-  Object call | Just (String method) <- KeyMap.lookup "method" call, Just (Array params) <- KeyMap.lookup "params" call -> (method, toList params)
+  Object call | Just (String method) <- parseMaybe (.: "method") call, Just (Array params) <- parseMaybe (.: "params") call -> (method, params)
   _ -> ("", [])
 
 -- | The answer to a call, as the node writes it: its result, or its error
@@ -121,7 +119,7 @@ answerJson call answer =
     [ "result" .= either (const Null) id answer,
       "error" .= either (\(code, message) -> object ["code" .= code, "message" .= message]) (const Null) answer,
       "id" .= case call of
-        Object fields -> KeyMap.lookup "id" fields
+        Object fields -> parseMaybe (.: "id") fields :: Maybe Value
         _ -> Nothing
     ]
 

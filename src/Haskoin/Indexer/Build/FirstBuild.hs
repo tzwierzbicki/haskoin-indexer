@@ -63,6 +63,12 @@
 -- * a manifest of another version of the format of the index: a
 --   t'BuildFailure' that asks the user to build the index again. The
 --   build does not write over an index that the user did not delete.
+-- * a manifest that does not read, as one from before the checksums: no
+--   manifest. The scan deletes it, then the files of the old index and
+--   the journal of a fold that stopped, before it writes
+--   ('Haskoin.Indexer.Build.Step.startOver'): the drive never holds the
+--   old index beside the new one. The folder @follower@ stays: a start
+--   checks what it takes from it ("Haskoin.Indexer.Follow.Remembered").
 -- * the mode file of wallet mode ("Haskoin.Indexer.Wallet.Mode.File"): a
 --   t'BuildFailure', and nothing else read or written. A wallet index
 --   has no manifest, and a build would take its folder for an empty one.
@@ -546,8 +552,8 @@ manifestOf folders scanned spent sortedIds written = do
   ids <- name (idTableFile folders)
   spenders <- name (spendersFile folders)
   undoGroups <- name (undoGroupsFile folders)
-  txids <- sorted (txidsFile folders) (txidKeysFile folders) (txidSize * sortedIds.transactions)
-  addresses <- sorted (addressesFile folders) (addressKeysFile folders) written.bytes
+  txids <- sorted (txidsFile folders) (txidKeysFile folders) (txidSize * sortedIds.transactions) sortedIds.checksum sortedIds.keysChecksum
+  addresses <- sorted (addressesFile folders) (addressKeysFile folders) written.bytes written.checksum written.keysChecksum
   pure
     Manifest
       { height = scanned.tipHeight,
@@ -565,7 +571,10 @@ manifestOf folders scanned spent sortedIds written = do
   where
     name path = maybe (Left (path <> " has a name that a manifest cannot hold")) Right (fileName (takeFileName path))
     -- A first build writes no recent file
-    sorted records keys size = (\base -> SortedFiles {base, recent = Nothing}) <$> (SortedFile <$> name records <*> name keys <*> pure size)
+    sorted recordsPath keysPath size checksum keysChecksum = do
+      records <- name recordsPath
+      keys <- name keysPath
+      pure SortedFiles {base = SortedFile {records, keys, size, checksum, keysChecksum}, recent = Nothing}
 
 -- | Each file of the index with the count of bytes that the markers of
 -- the steps give it.

@@ -10,7 +10,7 @@
 module Haskoin.Indexer.Wallet.Node.NetworkSpec (spec) where
 
 import Control.Monad (forM_)
-import Data.Aeson (Value (..), decode)
+import Data.Bytewise.Json (Value (..), decode)
 import Data.Maybe (fromJust)
 import Data.Text (Text)
 import Haskoin.Indexer.Audience (Audience (..), RunBy (..))

@@ -124,7 +124,7 @@ import Warpy.Compression (compressing, defaultCompression)
 -- A @HEAD@ is shown to the middleware as a @GET@, while the routes get
 -- the request as it came: the answer then has the headers of the answer
 -- to a @GET@, its coding included, as RFC 9110 asks and as
--- haskoin-store answers, since its @autohead@ of wai-extra runs outside
+-- haskoin-store answers, since its handling of HEAD requests runs outside
 -- the middleware. Warp sends no body for a @HEAD@, so nothing is
 -- compressed. Shown as it is, a @HEAD@ would get its answer without
 -- @Content-Encoding@ and @Vary@.

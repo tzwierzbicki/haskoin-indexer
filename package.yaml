@@ -59,6 +59,9 @@ extra-source-files:
   # The answers of haskoin-store that the routes must match byte for
   # byte: the head of each file says from where
   - test/data/store-wire/*.txt
+  # The JSON that this package writes, and what it makes of the JSON that
+  # it reads: test/Haskoin/Indexer/JsonRecordSpec.hs
+  - test/data/json/*.txt
   # The export of a wallet of hw: test/data/wallet/README.md
   - test/data/wallet/README.md
   - test/data/wallet/*.jsonl
@@ -77,8 +80,6 @@ ghc-options:
   - -Wpartial-fields
   - -Wredundant-constraints
 dependencies:
-  # The JSON of the answers and of the errors of the routes
-  - aeson ^>= 2.2.5.1
   # The walks of several files of the node at once
   - async ^>= 2.2.6
   - base ^>= 4.21.2.0
@@ -106,8 +107,8 @@ dependencies:
   # The sockets of the ZeroMQ subscriber, which speaks ZMTP itself
   - network ^>= 3.2.9.0
   - optparse-applicative ^>= 0.19.0.0
-  # The decoder of the records of the node's files and the coder of the
-  # files of the index
+  # The decoder of the records of the node's files, the coder of the files
+  # of the index, and the JSON of the answers and of the node
   - bytewise >= 0.1 && < 0.2
   # The settled files: sorted runs, the recent layer, reads from the page
   # cache first, the fold and the join
@@ -352,14 +353,14 @@ benchmarks:
       - haskoin-indexer
       # The programs of the trial, and their end with it (stack.yaml)
       - testbed
+      # Haskoin.Indexer.Backoff of the tests fails with it
+      - hspec >= 2.11.17 && < 2.12
       # The HMAC of the user of the RPC that haskoin-store is given
       - crypton >= 1.1.5 && < 2.4
       # The names of the headers that both servers must give alike
       - case-insensitive ^>= 1.2.1.0
       # The decoder of an answer in zstd, as a client reads it
       - zstd ^>= 0.1.4.0
-      # The amounts of the node, read as exact decimals
-      - scientific
   # The generator of the test data of Bitcoin Cash, test/data/bch-regtest,
   # with two nodes of Bitcoin Cash Node that it runs, and its check:
   # bench/trials/CashTestData.hs. It makes the chain of store-compare on
@@ -395,10 +396,10 @@ benchmarks:
       - haskoin-indexer
       # The nodes, and their end with the program (stack.yaml)
       - testbed
+      # Haskoin.Indexer.Backoff of the tests fails with it
+      - hspec >= 2.11.17 && < 2.12
       # The HMAC of the user of the RPC of Trial.Rpc
       - crypton >= 1.1.5 && < 2.4
-      # The amounts of the node, read as exact decimals
-      - scientific
 tests:
   spec:
     main: Spec.hs

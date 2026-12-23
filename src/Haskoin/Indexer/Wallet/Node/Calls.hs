@@ -53,9 +53,8 @@ module Haskoin.Indexer.Wallet.Node.Calls
   )
 where
 
-import Data.Aeson (Value (..), toJSON)
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bifunctor (bimap, first)
+import Data.Bytewise.Json (Value (..), parseMaybe, toJSON, (.:))
 import Data.Functor ((<&>))
 import Data.Maybe (isNothing)
 import Data.Text (Text)
@@ -202,7 +201,7 @@ nodeFolderRefusal network rpc place =
 nodeLogPath :: Rpc -> IO (Either RpcFailure FilePath)
 nodeLogPath rpc =
   call rpc "getrpcinfo" [] <&> \case
-    Right (Object fields) | Just (String path) <- KeyMap.lookup "logpath" fields -> Right (T.unpack path)
+    Right (Object fields) | Just (String path) <- parseMaybe (.: "logpath") fields -> Right (T.unpack path)
     Right _ -> Left (Unreadable "the answer to getrpcinfo has no logpath")
     Left failure -> Left failure
 

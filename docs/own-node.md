@@ -199,9 +199,9 @@ goes on sees it, and reads every block again. A complete index stops the
 indexer: `Cannot open the index: The node's files do not hold the last
 settled block at its place, …` when the reindex moved its last block, or
 else `Cannot follow the chain: The node's files no longer hold the settled
-block at height HEIGHT, … Build the index again.` Delete the folder of the
-index, or give another with `--dir`, and start the indexer: it builds the
-index again.
+block at height HEIGHT, … Build the index again.` Delete everything in
+the folder of the index except a folder `node`, or give another folder with
+`--dir`, and start the indexer: it builds the index again.
 
 ## What the indexer says of a node that is not ready
 

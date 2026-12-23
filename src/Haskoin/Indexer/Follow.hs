@@ -91,8 +91,9 @@
 -- Every failure is a t'FollowFailure', and the layers stay those of the
 -- last step that ended well. A reorganisation deeper than the tip layer,
 -- and node's files whose settled blocks moved, say that the index must be
--- built again. A best block that the node's files do not hold yet asks
--- for a later call.
+-- built again; so does a file of the index that a fold or a join finds
+-- damaged ('FileDamaged'), before it writes anything. A best block that
+-- the node's files do not hold yet asks for a later call.
 module Haskoin.Indexer.Follow
   ( -- * Settings
     FollowSettings (..),
@@ -130,6 +131,7 @@ import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Files.Damage (DamagedFile (..), describeDamage)
 import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Follow.Chain (ChainProblem (..), Link (..), chainAbove, describeChainProblem)
 import Haskoin.Indexer.Follow.Fold (FoldStep, foldBlocks, removeUnnamed, undoStoppedFold)
@@ -146,6 +148,7 @@ import Haskoin.Indexer.Scan.Summary (Summary (..))
 import Haskoin.Indexer.Settled.Index (Failure (..), Index (..), OpenFailure, Settings (..), describeFailure, describeOpenFailure, openIndex, reopenIndex)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Net)
+import Sediment.Verify (Damaged)
 import System.Directory (doesFileExist)
 
 -- | How the follower works.
@@ -236,6 +239,10 @@ data FollowFailure
   | -- | a join could not write the new base files, with the reason: the
     -- manifest before stays
     JoinRefused !String
+  | -- | A file of the index that a fold or a join was about to read does
+    -- not have the checksum of the manifest. Nothing was written, and the
+    -- index must be built again.
+    FileDamaged !Damaged
   deriving (Eq, Show)
 
 -- | A sentence that says why the follower stopped.
@@ -247,6 +254,9 @@ describeFollowFailure = \case
   BlockRefused failure -> describeFailure failure
   FoldRefused why -> "The blocks could not be written into the settled files: " <> why
   JoinRefused why -> "The base and recent files of the index could not be joined: " <> why
+  -- The folder of the index may hold the node of the indexer, whose
+  -- blocks take days to download
+  FileDamaged damaged -> describeDamage damaged <> " The index must be built again: stop the indexer, delete everything in its folder except the folder node, and start it again."
 
 -- | What a call of 'followChain' changed.
 data Followed = Followed
@@ -349,8 +359,7 @@ start settings node named =
       either (\problem -> retireCurrent >> pure (Left problem)) (pure . Right) started
   where
     prepare index current = do
-      repaired <- lift (tryIO (undoStoppedFold settings.index.folder index.manifest))
-      either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) repaired
+      written FoldRefused (undoStoppedFold settings.index.folder index.manifest)
       memory <- lift (readRemembered settings.index.folder)
       walk <- withExceptT FilesRefused (ExceptT (startWatch settings.walkers settings.trustAfter node index.blocks memory))
       lift (writeRemembered settings.index.folder walk.remembered)
@@ -604,8 +613,7 @@ foldDue follower progress
     foldOnce = do
       let layers = progress.layers
           (taken, left) = takeOldest settings.foldSize layers.tip
-      written <- lift (tryIO (foldBlocks settings.index.folder layers.settled.manifest settings.partBytes taken settings.onFoldStep))
-      manifest <- either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) written
+      manifest <- written FoldRefused (foldBlocks settings.index.folder layers.settled.manifest settings.partBytes taken settings.onFoldStep)
       folded <- ExceptT (switchIndex follower layers.settled manifest left layers.mempool)
       lift (settleWatchOf follower folded >> removeSettled follower taken)
       foldDue follower (Progress folded (progress.folded <> [manifest.height]) progress.fromFiles)
@@ -636,8 +644,7 @@ foldBeside follower = (begin >>= maybe (pure (Right Nothing)) write) `finally` a
           atomically (writeTVar follower.folding settings.foldSize)
           pure (Just (layers.settled, fst (takeOldest settings.foldSize layers.tip)))
     write (settled, taken) = runExceptT $ do
-      written <- lift (tryIO (foldBlocks settings.index.folder settled.manifest settings.partBytes taken settings.onFoldStep))
-      manifest <- either (throwE . FoldRefused . show) (either (throwE . FoldRefused) pure) written
+      manifest <- written FoldRefused (foldBlocks settings.index.folder settled.manifest settings.partBytes taken settings.onFoldStep)
       ExceptT . withMVar follower.lock $ \_ -> runExceptT $ do
         now <- lift (readLayers follower)
         let (still, left) = takeOldest settings.foldSize now.tip
@@ -685,8 +692,7 @@ joinBeside follower = mask $ \restore -> do
     -- The join reads the index of the layers, which no fold replaces
     -- meanwhile
     joinNow = withLayers follower $ \layers -> runExceptT $ do
-      written <- lift (tryIO (joinFiles settings.index.folder layers.settled settings.partBytes settings.joinMargin settings.onJoinStep))
-      either (throwE . JoinRefused . show) (either (throwE . JoinRefused) pure) written >>= \case
+      written JoinRefused (joinFiles settings.index.folder layers.settled settings.partBytes settings.joinMargin settings.onJoinStep) >>= \case
         Left room -> pure (NoRoom room)
         Right manifest -> do
           ExceptT . withMVar follower.lock $ \_ -> do
@@ -721,3 +727,14 @@ publish follower layers = atomically (modifyTVar' follower.current (\now -> Curr
 -- | An action, or the error of the system that it threw.
 tryIO :: IO a -> IO (Either IOException a)
 tryIO = try
+
+-- | A step that writes files of the index, with its failure: the reason
+-- that it gives or the error of the system, as the failure given, and a
+-- damaged file, as 'FileDamaged'.
+written :: (String -> FollowFailure) -> IO (Either String a) -> ExceptT FollowFailure IO a
+written refused action =
+  ExceptT $
+    try (tryIO action) >>= \case
+      Left (DamagedFile damaged) -> pure (Left (FileDamaged damaged))
+      Right (Left problem) -> pure (Left (refused (show problem)))
+      Right (Right outcome) -> pure (first refused outcome)

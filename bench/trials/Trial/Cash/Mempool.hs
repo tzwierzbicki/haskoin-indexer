@@ -22,8 +22,7 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_, replicateM_, unless, when)
-import Data.Aeson (Value (..), decodeStrict, object, (.=))
-import Data.Aeson.Key qualified as AesonKey
+import Data.Bytewise.Json (Value (..), decodeStrict, object, (.=))
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (elemIndex, isInfixOf)
 import Data.Map.Strict qualified as Map
@@ -34,7 +33,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Vector qualified as V
 import Haskoin.Block.Common (Block (..))
 import Haskoin.Indexer.Node.Rpc (Rpc)
 import Haskoin.Script.CashToken (TokenCapability (..))
@@ -191,7 +189,7 @@ cashMempoolStages env miner stale = do
   free <- nextCoin
   (noFee, _) <- pay kit [free] [plain free.amount a2]
   spent <- spentInBlock env
-  double <- text <$> rpc env "createrawtransaction" [Array (V.singleton spent), Array (V.singleton (object [AesonKey.fromText (addressOf a1) .= String "0.01"]))]
+  double <- text <$> rpc env "createrawtransaction" [Array [spent], Array [object [addressOf a1 .= String "0.01"]]]
   (weak, _) <- pay kit [gFt] [tokens 9000 a2 (fungible cat 1000)]
   (unbacked, _) <- pay kit [gBoth] [tokens 9000 a1 (withNft cat 700 MutableCapability "\xcc")]
   let watched = Set.fromList (map txid [g, c, d, p, x])
@@ -315,7 +313,7 @@ silentStage pool stage watched silent stale = do
 indexerAgreesWithNode :: Env -> [Text] -> IO ()
 indexerAgreesWithNode env names = do
   forM_ names $ \name -> do
-    scan <- rpc env "scantxoutset" [String "start", Array (V.singleton (String ("addr(" <> name <> ")")))]
+    scan <- rpc env "scantxoutset" [String "start", Array [String ("addr(" <> name <> ")")]]
     let node = Set.fromList [(text (field "txid" u), integer (field "vout" u), satoshisOf (field "amount" u)) | u <- items (field "unspents" scan)]
     unspent <- asked ("/address/unspent?addresses=" <> name <> "&limit=0")
     let index

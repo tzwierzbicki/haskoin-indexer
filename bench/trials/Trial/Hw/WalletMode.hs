@@ -31,9 +31,9 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Exception (finally)
 import Control.Monad (forM_, unless, void)
-import Data.Aeson (Value (..), decodeStrict, encode)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise.Json (Value (..), decodeStrict, encode)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (delete, sort)
 import Data.Maybe (fromMaybe)

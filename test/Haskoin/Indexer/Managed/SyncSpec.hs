@@ -4,8 +4,8 @@
 -- | How far a node is with its chain, from what it answers.
 module Haskoin.Indexer.Managed.SyncSpec (spec) where
 
-import Data.Aeson (Value, decode)
 import Data.ByteString.Lazy (ByteString)
+import Data.Bytewise.Json (Value, decode)
 import Data.Maybe (fromJust)
 import Haskoin.Indexer.Managed.Sync
 import Haskoin.Indexer.Node.Rpc (RpcFailure (..))

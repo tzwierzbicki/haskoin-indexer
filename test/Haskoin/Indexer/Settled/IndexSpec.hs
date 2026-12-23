@@ -48,7 +48,7 @@ openSpec = aroundAll withRegtestIndex . describe "withIndex" $ do
     let withRecent index = do
           manifest <- BS.readFile (index </> "manifest")
           -- The line goes before the last line, "end"
-          BS.writeFile (index </> "manifest") (BS.take (BS.length manifest - 4) manifest <> "txids-recent recent recent.keys 0\nend\n")
+          BS.writeFile (index </> "manifest") (BS.take (BS.length manifest - 4) manifest <> "txids-recent recent recent.keys 0 0123456789abcdef fedcba9876543210\nend\n")
     opened <- withChangedCopy regtest.folder withRecent noChange (\_ -> pure ())
     differs "recent.keys" opened `shouldBe` True
   it "refuses a file of transactions with fewer than the 530 records of the manifest" $ \regtest -> do

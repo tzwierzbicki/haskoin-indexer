@@ -19,7 +19,7 @@
 -- @docs\/design\/decisions.md@), so an answer must be the bytes that haskoin-store
 -- gives: the same keys in the same order, the same numbers, @null@ and
 -- absent fields, hex and addresses. The encoders of haskoin-core
--- give them, through the 'Data.Aeson.Encoding.Encoding' of aeson. On
+-- give them, through the 'Data.Bytewise.Json.Encoding' of bytewise. On
 -- mainnet they took as long as the reads of the large answers: 50 ms for
 -- the 7 to 8 MB of the transactions of a block, and 0.46 s for 200,000
 -- unspent outputs, most of it for the text of the addresses. The encoders
@@ -36,7 +36,7 @@
 -- a time. The strings of the large answers are not escaped: they are
 -- hex, ids and addresses, whose characters are letters, digits and the
 -- colon of CashAddr, which JSON writes as they are. The numbers are the
--- decimal writers of bytestring, which aeson uses too. An id is written
+-- decimal writers of bytestring, which bytewise uses too. An id is written
 -- in hex from its bytes, in reverse, as haskoin-core writes it; a script
 -- in hex as bytestring writes it. The unspent outputs of one address in
 -- a row share the string of their address, made once ('unspentsJson').
@@ -58,17 +58,17 @@
 -- 35.9 kB for @toEncoding@ of haskoin-core.
 --
 -- Its texts are sentences, and some carry the words of a failure from
--- the node, so each is escaped by aeson's own writer of a string
+-- the node, so each is escaped by bytewise's own writer of a string
 -- (@textJson@). Each part measured alone, with a builder of its own: the
 -- texts of that report took 0.32 µs so, and 0.22 µs copied with no
 -- escape at all, so a writer of our own could gain 0.1 µs at most. The
 -- time of the check @service@ comes from the calendar of the library
 -- @time@ ('toGregorian'), as in haskoin-core: its date took 0.27 µs. A
 -- calendar written here took half the time of that one on 2026-12-13:
--- too little a gain for a second calendar to keep right. Aeson
+-- too little a gain for a second calendar to keep right. Bytewise
 -- also writes what the indexer does not shape itself: the data of a
--- check of another type (the check @wallet@ of wallet mode, a 'Data.Aeson.Value'
--- whose keys aeson sorts), and of the checks that the indexer never
+-- check of another type (the check @wallet@ of wallet mode, a 'Data.Bytewise.Json.Value'
+-- whose keys bytewise sorts), and of the checks that the indexer never
 -- makes (@database@, @fleet@, @prices@).
 --
 -- == What keeps the encoders of haskoin-core
@@ -78,7 +78,7 @@
 -- a transaction. They are small, rare, and their bytes are those of
 -- haskoin-store by construction; a copy here would be a second layout to
 -- keep right for no gain that a client sees. The tokens of an output of
--- Bitcoin Cash are rare too, and are left to aeson (@tokenJson@).
+-- Bitcoin Cash are rare too, and are left to bytewise (@tokenJson@).
 --
 -- The tests compare each encoder with the encoder of haskoin-core
 -- on generated values, the report of @\/health@ on reports of every
@@ -98,9 +98,6 @@ module Haskoin.Indexer.Web.Json
 where
 
 import Control.Monad ((>=>))
-import Data.Aeson (ToJSON, toEncoding)
-import Data.Aeson.Encoding (fromEncoding)
-import Data.Aeson.Encoding qualified as E (text)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder, byteString, byteStringHex, char7, int64Dec, intDec, integerDec, word32Dec, word64Dec)
 import Data.ByteString.Builder.Prim qualified as P
@@ -108,6 +105,8 @@ import Data.ByteString.Builder.Prim.Internal qualified as PI
 import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as SBS
+import Data.Bytewise.Json (ToJSON, fromEncoding, toEncoding)
+import Data.Bytewise.Json qualified as Json (text)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Time.Calendar (Day (ModifiedJulianDay), toGregorian)
@@ -372,10 +371,10 @@ unspentJson network address u =
 -- of @toEncoding@ of haskoin-core, written straight into the buffer.
 --
 -- A report is small, but a monitor may ask for one many times a second,
--- and the encoder of haskoin-core goes through the pairs of aeson for
+-- and the encoder of haskoin-core goes through the pairs of bytewise for
 -- every field of every check. Unlike the other answers, a report holds
 -- sentences, and some carry the words of a failure from the node: each
--- text is escaped by aeson (@textJson@).
+-- text is escaped by bytewise (@textJson@).
 healthJson :: Health -> Builder
 healthJson h =
   lit "{\"ok\":"
@@ -409,13 +408,11 @@ checkJson c =
       NodeDetail n -> (lit "\"node\"", nodeJson n)
       BlocksDetail b -> (lit "\"blocks\"", blocksHealthJson b)
       MempoolDetail m -> (lit "\"mempool\"", mempoolJson m)
-      -- The check of wallet mode: data of its own, which aeson writes
-      OtherDetail named value -> (textJson named, aesonJson value)
-      -- Checks that the indexer never makes: no database, no fleet and no
-      -- price service
-      other@(DatabaseDetail d) -> (textJson (checkType other), aesonJson d)
-      other@(FleetDetail f) -> (textJson (checkType other), aesonJson f)
-      other@(PricesDetail p) -> (textJson (checkType other), aesonJson p)
+      -- The check of wallet mode: data of its own, which bytewise writes
+      OtherDetail named value -> (textJson named, valueJson value)
+      -- Checks that the indexer never makes: no fleet and no price service
+      other@(FleetDetail f) -> (textJson (checkType other), valueJson f)
+      other@(PricesDetail p) -> (textJson (checkType other), valueJson p)
 
 -- | The data of the check @service@.
 serviceJson :: ServiceHealth -> Builder
@@ -552,15 +549,15 @@ mempoolJson m =
     <> int64Dec m.maxAge
     <> lit "}"
 
--- | A text as a string of JSON, escaped as aeson escapes it: a quote, a
+-- | A text as a string of JSON, escaped as bytewise escapes it: a quote, a
 -- backslash and the control characters, with the rest in UTF-8.
 textJson :: Text -> Builder
-textJson = fromEncoding . E.text
+textJson = fromEncoding . Json.text
 
--- | A value as aeson writes it, for what this module does not write
+-- | A value as bytewise writes it, for what this module does not write
 -- itself.
-aesonJson :: (ToJSON a) => a -> Builder
-aesonJson = fromEncoding . toEncoding
+valueJson :: (ToJSON a) => a -> Builder
+valueJson = fromEncoding . toEncoding
 
 -- | A value that may be absent, or @null@.
 maybeJson :: (a -> Builder) -> Maybe a -> Builder
@@ -572,10 +569,10 @@ maybeAddressJson = maybeJson addrJson
 {-# INLINEABLE maybeAddressJson #-}
 
 -- | The CashTokens of an output script, on the networks of Bitcoin Cash
--- only, as haskoin-core writes them: rare, and left to aeson.
+-- only, as haskoin-core writes them: rare, and left to bytewise.
 tokenJson :: (KnownNetwork n) => Network n -> ByteString -> Builder
 tokenJson network script
-  | isJust network.cashAddrPrefix = lit ",\"token\":" <> aesonJson (scriptTokens network script)
+  | isJust network.cashAddrPrefix = lit ",\"token\":" <> valueJson (scriptTokens network script)
   | otherwise = mempty
 {-# INLINEABLE tokenJson #-}
 

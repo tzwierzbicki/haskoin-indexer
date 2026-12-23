@@ -99,12 +99,11 @@ module Haskoin.Indexer.Node.Rpc
 where
 
 import Control.Exception (displayException, fromException, try)
-import Data.Aeson (FromJSON (..), Value (..), eitherDecode, object, withObject, (.!=), (.:), (.:?), (.=))
-import Data.Aeson qualified as Aeson
-import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise.Json (FromJSON (..), Parser, Value (..), eitherDecode, object, parseEither, withObject, (.!=), (.:), (.:?), (.=))
+import Data.Bytewise.Json qualified as Json
 import Data.List (isPrefixOf, sortOn)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -288,8 +287,8 @@ loading = \case
 -- numbered from 0 by their order: one call, or several in a batch.
 callsBody :: [(Text, [Value])] -> L.ByteString
 callsBody = \case
-  [one] -> Aeson.encode (callObject (0 :: Int, one))
-  several -> Aeson.encode (map callObject (zip [0 :: Int ..] several))
+  [one] -> Json.encode (callObject (0 :: Int, one))
+  several -> Json.encode (map callObject (zip [0 :: Int ..] several))
   where
     callObject (number, (method, params)) = object ["jsonrpc" .= ("1.0" :: Text), "id" .= number, "method" .= method, "params" .= params]
 

@@ -235,7 +235,8 @@ standard error, each line of the log is lost: the follower follows the
 node, the watch of the node starts a node that ended again, and a request
 whose answer writes a line is answered. A failure of the follower still
 closes the server, whatever its line does, and the program ends with the
-code 1: an indexer that no longer follows its node must not serve. On a
+code 1, or 78 for a damaged file of the index: an indexer that no longer
+follows its node must not serve. On a
 full standard error, the log gives a line up after one second, then gives
 its lines up at once for 10 seconds before it tries again. Else a burst of
 lines, as the blocks of a reorganisation, would hold the follower one

@@ -21,6 +21,7 @@
 | `--fingerprint-bits BITS` | `64` | At the first start of wallet mode, the width of the fingerprints of the addresses that the chain has paid: 48, 56, 64, 72, 80, 88 or 96 |
 | `--yes` | | In wallet mode, answers yes to its questions, for a program with no terminal; not to the question of a node folder that holds the blocks of another, which only a terminal answers: [The node of wallet mode](wallet-mode.md#the-node-of-wallet-mode) |
 | `--new-sync` | | In wallet mode, at a later start: a new first sync of the index in its folder, after a question: [A new first sync](wallet-mode.md#a-new-first-sync) |
+| `--check-database` | | Reads the files of the index that never change once written, compares each with the checksum of the manifest, prints one line for each damaged file and a last line with the result (the files and bytes checked, that the index must be built again, or why the files cannot be checked), and ends with 0 when all are sound and 1 otherwise. It starts no node and no server, needs no node, and reads only, so it is safe beside a running indexer. It takes the folder of `--dir`, or of `--net`. It does not cover the flat files, which each fold changes: they have no checksum. In a folder of wallet mode it checks the wallet index of the live generation. [Check the database](running.md#check-the-database) |
 | `--version` | | Prints the version |
 | `--help` | | Prints the options |
 

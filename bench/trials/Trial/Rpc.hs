@@ -38,13 +38,9 @@ where
 import Control.Exception (Exception, throwIO)
 import Crypto.Hash.Algorithms (SHA256)
 import Crypto.MAC.HMAC (HMAC, hmac, hmacGetDigest)
-import Data.Aeson (Value (..))
-import Data.Aeson.Key qualified as Key
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bifunctor (first)
 import Data.ByteString.Char8 qualified as C
-import Data.Foldable (toList)
-import Data.Scientific (Scientific, floatingOrInteger)
+import Data.Bytewise.Json (Value (..), floatingOrInteger, parseMaybe, (.:))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Indexer.Node.Rpc (Rpc, RpcAddress (..), call, describeRpcFailure, newRpc)
@@ -92,7 +88,7 @@ field key value = maybe (error ("no " <> T.unpack key <> " in " <> take 300 (sho
 -- | The value of a key of an object, if it has one.
 maybeField :: Text -> Value -> Maybe Value
 maybeField key = \case
-  Object object -> KeyMap.lookup (Key.fromText key) object
+  Object object -> parseMaybe (.: key) object
   _ -> Nothing
 
 -- | A text of an answer.
@@ -110,14 +106,14 @@ integer = \case
 -- | The items of a list of an answer.
 items :: Value -> [Value]
 items = \case
-  Array array -> toList array
+  Array array -> array
   other -> error ("not a list: " <> take 300 (show other))
 
 -- | An amount of the node, in coins, as satoshis: the client reads it as
 -- an exact decimal.
 satoshisOf :: Value -> Integer
 satoshisOf = \case
-  Number n -> round (n * 100000000 :: Scientific)
+  Number n -> either round id (floatingOrInteger (n * 100000000) :: Either Double Integer)
   other -> error ("not an amount: " <> take 300 (show other))
 
 -- | An amount for the RPC of the node, which takes 8 decimals at most, as

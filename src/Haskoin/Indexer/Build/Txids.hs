@@ -123,6 +123,7 @@ import Haskoin.Indexer.Build.TxidsFiles
 import Haskoin.Indexer.Build.TxidsPlan
 import Haskoin.Indexer.Files.Txids (sameStarts, txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Kernel.Ids (Window (..), countStarts, spreadStarts)
+import Sediment.Checksum (checksumFile)
 import Sediment.Drive
 import Sediment.Run (FirstKeys, concatKeys, keysEnd, storedKeys)
 import Sediment.Sort (Layout (..), sortBuffer)
@@ -172,8 +173,8 @@ data TxidsCost = TxidsCost
     spreadPasses :: !Double,
     -- | the time of the sorts and of the writes of the groups
     sortPasses :: !Double,
-    -- | the time of the end: the table of the file, and the writes of
-    -- both files to the drive
+    -- | the time of the end: the table of the file, the checksums of
+    -- both files, and their writes to the drive
     finishing :: !Double
   }
   deriving (Eq, Show)
@@ -322,15 +323,17 @@ fromNothing plan folders scan report = do
   -- Two transactions with the same start are in one bucket, so the
   -- groups of the buckets are the groups of the file
   let same = concat [sharing | (sorted, _, _, _) <- passes, (_, sharing) <- sorted]
-  (keysBytes, finishing) <- timed $ do
+  ((keysBytes, checksum, keysChecksum), finishing) <- timed $ do
     keys <- either (throwIO . FilesDiffer) pure (concatKeys txidKeySize [keys | (sorted, _, _, _) <- passes, (keys, _) <- sorted])
     unless (keysEnd keys == txidSize * transactions) . throwIO . FilesDiffer $
       printf "its table of first keys ends at byte %d of a file of %d bytes" (keysEnd keys) (txidSize * transactions)
     writeDurably (txidKeysFile folders) (storedKeys keys)
     writeDurably (sameStartsFile folders) (encodeSameStarts same)
+    checksum <- checksumFile output
+    keysChecksum <- checksumFile (txidKeysFile folders)
     syncFile output
     syncFolder folders.index
-    pure (BS.length (storedKeys keys))
+    pure (BS.length (storedKeys keys), checksum, keysChecksum)
   let work = countWork <> mconcat [w | (_, w, _, _) <- passes]
       cost =
         TxidsCost
@@ -350,7 +353,7 @@ fromNothing plan folders scan report = do
             sortPasses = sum [t | (_, _, _, t) <- passes],
             finishing
           }
-  pure (TxidsMarker {tipHeight = scan.tipHeight, tipHash = scan.tipHash, transactions, buckets, keysBytes, sameStarts = sum (map length same)}, cost)
+  pure (TxidsMarker {tipHeight = scan.tipHeight, tipHash = scan.tipHash, transactions, buckets, keysBytes, sameStarts = sum (map length same), checksum, keysChecksum}, cost)
   where
     transactions = scan.transactions
     input = Input {path = txIdsFile folders, transactions, chunkStarts = max 1 plan.chunkStarts}

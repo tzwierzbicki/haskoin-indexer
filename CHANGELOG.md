@@ -6,13 +6,29 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+- Checksums (XXH64) of the sorted files of the index and of their tables of
+  first keys, in the manifest. A fold and a join compare the files that they
+  read with them first, and write nothing from a damaged file. A damaged
+  file, of the index or of a wallet index, ends the program with a line
+  that names it and the exit code 78 (`EX_CONFIG`), on which a service
+  manager should not start it again. An index of before has none. A whole
+  index is built again at the next start, which first deletes its old files
+  and keeps the folder of the node. A wallet index is refused with the exit
+  code 78 and a line that says how to build it again with its accounts.
+- `--check-database`: compares these files with their checksums, prints each
+  damaged file, and ends with 0 when all are sound; it starts no node and is
+  safe beside a running indexer. The flat files, which each fold changes,
+  have no checksum and are not covered. In a folder of wallet mode it
+  checks the wallet index of the live generation.
+
 ### Changed
 - Faster answers: balances, unspent outputs and transactions of addresses,
   blocks and `/health` take less processor time and less memory. The JSON
   and the files of the index keep their bytes.
 - The package links haskoin-core 5 and haskoin-client, which holds the
-  types and the JSON of the answers, and reads and writes its files with
-  bytewise. The parts of the index files that know nothing of Bitcoin are
+  types and the JSON of the answers, and reads and writes its files and all
+  its JSON with bytewise. The parts of the index files that know nothing of Bitcoin are
   in the library sediment, which haskoin-store uses too. `stack.yaml` pins
   these libraries by commit until they are on Hackage.
 - **Breaking, for a program that embeds the library:** the networks of

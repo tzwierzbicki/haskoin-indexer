@@ -62,8 +62,7 @@ module Haskoin.Indexer.Managed.Sync
 where
 
 import Control.Concurrent (threadDelay)
-import Data.Aeson (Value, withObject, (.:))
-import Data.Aeson.Types (parseEither)
+import Data.Bytewise.Json (Value, parseEither, withObject, (.:))
 import Data.Text qualified as T
 import Haskoin.Indexer.Audience (Audience (ProgramUser))
 import Haskoin.Indexer.Follow.Node (RunBy (..), updateAdvice)

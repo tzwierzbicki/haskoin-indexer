@@ -112,8 +112,8 @@
 -- 1.04 µs in place of 2.68 on a healthy report of 1,052 bytes (the head
 -- of that module has the measure, and why the texts and the time are
 -- written as they are). The indexer once wrote the object of the report
--- and the check @service@ with the 'Data.Aeson.Encoding.Encoding' of
--- aeson, and left the other checks to haskoin-core, because its encoder
+-- and the check @service@ with the 'Data.Bytewise.Json.Encoding' of
+-- bytewise, and left the other checks to haskoin-core, because its encoder
 -- wrote the time with @formatTime@ (2.9 µs of the 7.7 µs of a report,
 -- 2026-12-13); haskoin-core 4.0.0 writes it from the calendar
 -- (@isoTime@), and that copy was then slower than haskoin-core: 2.73 µs.

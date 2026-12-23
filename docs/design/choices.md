@@ -80,8 +80,9 @@
   the address file: a record of the table that the drive damaged gives
   a wrong id, as a damaged history gives a wrong transaction. A check of
   an id against its transaction costs the read and the hash that the
-  table saves, and a checksum of the records would guard the table
-  against a damage that no other file of the index is guarded against.
+  table saves. The checksums of the sorted files cover whole files that
+  never change, and are compared before a fold or a join reads them, not
+  at a question; the table grows at each fold.
   The checks are on the node's files instead: the
   merkle root, the checksum of the undo records and the CRC of the
   groups, because another program writes them, and writes them again at

@@ -21,22 +21,22 @@
     # release on Hackage). When a library is released, take it from its tag
     # (github:jprupp/NAME/vX.Y.Z) and update stack.yaml likewise.
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/89051633c7f6103a739a8d25a3dcea67d41722cd";
+      url = "github:jprupp/haskoin-core/1407a58cd317c52bef25ad8ac4071c9b725a32ba";
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/aa23abdf06d42a633bd9a73ad97f893c161a33ad";
+      url = "github:jprupp/haskoin-client/e1de89fd3e31399acbbba5dbbf96f28522e072fc";
       flake = false;
     };
     # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
     bytewise = {
-      url = "github:jprupp/bytewise/23be95351e6ea19a3ef651266c88c7c7e7a04fe8";
+      url = "github:jprupp/bytewise/fe45fa16a74f89222ec010f3986bed4ff486966f";
       flake = false;
     };
     # TEMPORARY: sediment, the store of the settled files, from its branch
-    # first-release until it is on Hackage; stack.yaml names the same commit.
+    # checksums until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/50ad5c1d005eaf5bb0ee9e8c42f4736f7a5a3d99";
+      url = "github:jprupp/sediment/37cc638cb2e02a313602e752cb85a82297ef1ab3";
       flake = false;
     };
     secp256k1-haskell = {
@@ -48,11 +48,11 @@
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/90616846695bda9c532151e90fa6045dba3d91ca";
+      url = "github:jprupp/warpy/037a8d709e2d33552dbf2177eae59708a44bea0a";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/d3b8aa3ed58461750cfc57679c4601a8900829ef";
+      url = "github:jprupp/warpy-server/60e84487a7195bacef6faa1742594209a17af3b4";
       flake = false;
     };
     # the benchmarks only

@@ -19,6 +19,8 @@ and the node"; what the node sends in each case is in
   the wakes of `withNodeTiming` beside `RpcNode` (`LoopSpec`, `NodeSpec.beside`).
 - The command line: `readLine` of the test module `CommandLine` reads it
   as the program does. `Options` has no `Show`: compare its fields.
+  `--check-database` ends in `Main` before the node choice, through
+  `CheckDatabase.checkDatabase` (`verifyNamed`); its lines are `reportOf`.
 - Bitcoin Cash Node: its hints are tested on `test/data/bch-notify`
   (`SequenceData.loadRecordedIn`, `Node/HintsSpec`); what a list of its
   mempool changes on `compareWith` (`Follow/NodeSpec`), with no node.
@@ -79,10 +81,6 @@ and the node"; what the node sends in each case is in
   the line then says the cookie cannot be read, not that the RPC is down.
 - `getrawtransaction TXID 2` has no `prevout` for a transaction of the mempool:
   take the spent amounts from `gettxout`, or from the parent in the mempool.
-- Inside the smallest machine, start `systemd-run --user --scope ...
-  taskset -c 0-3 BIN` from Python: `Popen.pid` is the program's.
-- The memory of the mempool: the live bytes of `+RTS -S` after the load, against
-  a start with `--node DIR --node-rpc http://127.0.0.1:1`, which has none.
 
 ## The collector on mainnet
 

@@ -84,13 +84,13 @@ where
 
 import Control.Monad (forM, replicateM, unless, when)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
-import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.Bits (testBit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Short (toShort)
 import Data.Bytewise (Get, decode, encode, getBytes, getLE, remaining, runGet, skip)
+import Data.Bytewise.Json (FromJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.Containers.ListUtils (nubOrd)
 import Data.Int (Int32)
 import Data.Map.Strict (Map)

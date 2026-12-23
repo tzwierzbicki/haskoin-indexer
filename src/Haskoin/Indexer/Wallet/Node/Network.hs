@@ -57,8 +57,7 @@ module Haskoin.Indexer.Wallet.Node.Network
   )
 where
 
-import Data.Aeson (Value (..), withObject, (.:))
-import Data.Aeson.Types (parseEither)
+import Data.Bytewise.Json (Value (..), parseEither, withObject, (.:))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash, hexToBlockHash)

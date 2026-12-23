@@ -11,6 +11,7 @@ import Data.Maybe (fromJust, isNothing)
 import Haskoin.Indexer.Files.Manifest
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
+import Sediment.Checksum (Checksum (..))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (Gen, arbitrary, chooseInt, elements, forAll, listOf1, oneof, (===))
@@ -61,6 +62,18 @@ spec = do
       decodeManifest (BC.unlines (changed "txs" "txs ../txs.dat")) `shouldSatisfy` isLeft
     it "refuses a sorted file without its size" $
       decodeManifest (BC.unlines (changed "txids-base" "txids-base txids.1 txids.1.keys")) `shouldSatisfy` isLeft
+    it "refuses a sorted file without checksums: an index of before them" $
+      wrongIds "txids-base txids.1 txids.1.keys 17870532408"
+    it "refuses a sorted file without the checksum of its table" $
+      wrongIds "txids-base txids.1 txids.1.keys 17870532408 41c0f8e2b7d3956a"
+    it "refuses a sorted file with a value after its checksums" $
+      wrongIds "txids-base txids.1 txids.1.keys 17870532408 41c0f8e2b7d3956a 9be07713a5c2d84f 0"
+    it "refuses a checksum of the records of 15 digits" $
+      wrongIds "txids-base txids.1 txids.1.keys 17870532408 1c0f8e2b7d3956a 9be07713a5c2d84f"
+    it "refuses a checksum of the table of 17 digits" $
+      wrongIds "txids-base txids.1 txids.1.keys 17870532408 41c0f8e2b7d3956a 09be07713a5c2d84f"
+    it "refuses a checksum with capital letters" $
+      wrongIds "txids-base txids.1 txids.1.keys 17870532408 41C0F8E2B7D3956A 9be07713a5c2d84f"
     it "refuses a manifest without the line of the table of ids" $
       decodeManifest (BC.unlines (filter (not . BC.isPrefixOf "ids ") baseOnlyLines)) `shouldBe` Left "the manifest has no line ids"
     it "refuses a table of ids with a second value" $
@@ -79,6 +92,19 @@ spec = do
       forAll manifests $
         \manifest -> decodeManifest (encodeManifest manifest) === Right manifest
 
+  describe "sortedFiles and checksums" $
+    it "give the records and the table of the base files and of the recent files, each with its checksum" $
+      [(fileNameText file, checksum) | sorted <- sortedFiles withRecent, (file, checksum) <- checksums sorted]
+        `shouldBe` [ ("txids.1", Checksum 0x41c0f8e2b7d3956a),
+                     ("txids.1.keys", Checksum 0x9be07713a5c2d84f),
+                     ("txids.2", Checksum 0x0d52ae99c7613fb8),
+                     ("txids.2.keys", Checksum 0xe6f1048b3d7a25c0),
+                     ("addresses.1", Checksum 0x73b8d60f1ea4c925),
+                     ("addresses.1.keys", Checksum 0x2a95e3c47f08b16d),
+                     ("addresses.2", Checksum 0xc81f5a720b96ed34),
+                     ("addresses.2.keys", Checksum 0x5f3d0ae6918c47b2)
+                   ]
+
   describe "fileName" $ do
     it "takes letters, digits, dots, dashes and underscores" $
       fmap fileNameText (fileName "addresses_Base-2.keys") `shouldBe` Just "addresses_Base-2.keys"
@@ -89,6 +115,8 @@ spec = do
     it "refuses a name with a folder, a space or a line end" $
       map fileName ["a/b", "a b", "a\nb"] `shouldSatisfy` all isNothing
   where
+    -- This line of the base file of ids is refused, by its name
+    wrongIds line = decodeManifest (BC.unlines (changed "txids-base" line)) `shouldBe` Left "the manifest has a wrong line txids-base"
     -- The lines of the manifest without recent files, with the line of
     -- this name replaced
     changed label line = [if (label <> " ") `BC.isPrefixOf` l then line else l | l <- baseOnlyLines]
@@ -110,8 +138,8 @@ baseOnly =
       ids = name "ids.dat",
       spenders = name "spenders.dat",
       undoGroups = GroupsFile (name "undo-groups.dat") 16 93765432,
-      txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408) Nothing,
-      addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730) Nothing
+      txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408 (Checksum 0x41c0f8e2b7d3956a) (Checksum 0x9be07713a5c2d84f)) Nothing,
+      addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730 (Checksum 0x73b8d60f1ea4c925) (Checksum 0x2a95e3c47f08b16d)) Nothing
     }
 
 -- | The lines of 'baseOnly'.
@@ -127,8 +155,8 @@ baseOnlyLines =
     "ids ids.dat",
     "spenders spenders.dat 6",
     "undo-groups undo-groups.dat 16 93765432",
-    "txids-base txids.1 txids.1.keys 17870532408",
-    "addresses-base addresses.1 addresses.1.keys 52204117730",
+    "txids-base txids.1 txids.1.keys 17870532408 41c0f8e2b7d3956a 9be07713a5c2d84f",
+    "addresses-base addresses.1 addresses.1.keys 52204117730 73b8d60f1ea4c925 2a95e3c47f08b16d",
     "end"
   ]
 
@@ -145,8 +173,8 @@ withRecent =
       ids = name "ids.dat",
       spenders = name "spenders.dat",
       undoGroups = GroupsFile (name "undo-groups.dat") 16 93765432,
-      txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408) (Just (SortedFile (name "txids.2") (name "txids.2.keys") 20740512)),
-      addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730) (Just (SortedFile (name "addresses.2") (name "addresses.2.keys") 80112997))
+      txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408 (Checksum 0x41c0f8e2b7d3956a) (Checksum 0x9be07713a5c2d84f)) (Just (SortedFile (name "txids.2") (name "txids.2.keys") 20740512 (Checksum 0x0d52ae99c7613fb8) (Checksum 0xe6f1048b3d7a25c0))),
+      addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730 (Checksum 0x73b8d60f1ea4c925) (Checksum 0x2a95e3c47f08b16d)) (Just (SortedFile (name "addresses.2") (name "addresses.2.keys") 80112997 (Checksum 0xc81f5a720b96ed34) (Checksum 0x5f3d0ae6918c47b2)))
     }
 
 -- | The lines of 'withRecent'.
@@ -162,10 +190,10 @@ withRecentLines =
     "ids ids.dat",
     "spenders spenders.dat 6",
     "undo-groups undo-groups.dat 16 93765432",
-    "txids-base txids.1 txids.1.keys 17870532408",
-    "txids-recent txids.2 txids.2.keys 20740512",
-    "addresses-base addresses.1 addresses.1.keys 52204117730",
-    "addresses-recent addresses.2 addresses.2.keys 80112997",
+    "txids-base txids.1 txids.1.keys 17870532408 41c0f8e2b7d3956a 9be07713a5c2d84f",
+    "txids-recent txids.2 txids.2.keys 20740512 0d52ae99c7613fb8 e6f1048b3d7a25c0",
+    "addresses-base addresses.1 addresses.1.keys 52204117730 73b8d60f1ea4c925 2a95e3c47f08b16d",
+    "addresses-recent addresses.2 addresses.2.keys 80112997 c81f5a720b96ed34 5f3d0ae6918c47b2",
     "end"
   ]
 
@@ -183,9 +211,10 @@ manifests =
     <*> names
     <*> names
     <*> (GroupsFile <$> names <*> chooseInt (1, 4294967295) <*> arbitrary)
-    <*> sortedFiles
-    <*> sortedFiles
+    <*> baseAndRecent
+    <*> baseAndRecent
   where
     names = name <$> listOf1 (elements (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9'] <> "_-")) :: Gen FileName
-    sortedFile = SortedFile <$> names <*> names <*> chooseInt (0, maxBound)
-    sortedFiles = SortedFiles <$> sortedFile <*> oneof [pure Nothing, Just <$> sortedFile]
+    sortedFile = SortedFile <$> names <*> names <*> chooseInt (0, maxBound) <*> sums <*> sums
+    sums = Checksum <$> arbitrary
+    baseAndRecent = SortedFiles <$> sortedFile <*> oneof [pure Nothing, Just <$> sortedFile]

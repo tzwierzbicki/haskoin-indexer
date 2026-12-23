@@ -38,6 +38,16 @@ The program prints these lines on its standard output:
 | `The node has stopped.` | The node of the indexer has ended |
 | `Stopped.` | The program ends after a signal |
 
+It prints these on its standard error, and ends with the exit code 78
+(`EX_CONFIG`), on which a service manager should not start it again
+([Check the database](running.md#check-the-database)):
+
+| Line | Why |
+|---|---|
+| `Cannot follow the chain: FILE is damaged: its checksum is SUM, and the manifest says SUM. The index must be built again: stop the indexer, delete everything in its folder except the folder node, and start it again.` | A fold or a join of the whole index found a file that changed on the drive since it was written. Nothing was written from it, and no start can mend it. `--check-database` finds every damaged file. The folder `node` holds the node of the indexer, whose blocks the new index is built from: keep it |
+| `The wallet index stopped. FILE is damaged: its checksum is SUM, and the manifest says SUM. The index must be built again. First copy the file DIR/wallet-N/descriptors, which holds its accounts, to another folder, and keep the copy. Then stop the indexer, delete the folder of the index, and the folder of --node-data if you gave one, as its node has deleted its blocks, and start it again with --wallet --descriptors and the copy.` | The same of a wallet index, found by a fold, an undo or a merge of its seen set: [Building a wallet index again](wallet-mode.md#building-a-wallet-index-again) |
+| `The wallet index in DIR/wallet-N is of an earlier version of the indexer, which kept no checksums of its files, and this version cannot use it. The index must be built again. First copy the file DIR/wallet-N/descriptors, …` | A start on a wallet index from before the checksums. It starts no node and changes nothing. The end of the line is that of the line above |
+
 It prints these on its standard error, and ends with the exit code 1:
 
 | Line | Why |
@@ -80,7 +90,7 @@ It prints these on its standard error, and ends with the exit code 1:
 | `Cannot open the index: WHY.` | A file of the index is missing or does not match the manifest |
 | `Cannot open the index: The node's files do not hold the last settled block at its place, in file N at byte B: WHY. The index was built from the files of another node or of another network, or the node was reindexed after the build. Give the folder of this node's index with --dir, or a new folder, where the indexer builds one.` | `--dir` names the index of another node, or of another network, such as an index of `btcreg` given to a start with `--net bchreg`; or the node was reindexed ([A reindex of the node](own-node.md#a-reindex-of-the-node)). The indexer does not change the index |
 | `The index in DIR is not one of the network NET: its first block is another.` | The index was built for another network |
-| `Cannot follow the chain: WHY` | The follower cannot go on, at the start or while it serves; the server stops first |
+| `Cannot follow the chain: WHY` | The follower cannot go on, at the start or while it serves; the server stops first. For a damaged file, the exit code is 78 (above) |
 | `Cannot serve on ADDRESS:PORT: WHY.` | The address or the port cannot be used. A port where a server listens ends the start before the node starts, or before the build with `--node` |
 
 It writes these lines on its standard error, at its start and while it
@@ -103,10 +113,26 @@ reindex. `The build stopped: The manifest of the index is refused: the
 index is in version N of the format of its files, and this indexer reads
 version 1 only. Build the index again.` says that another version of the
 indexer built the index, whose files this one cannot read. The indexer
-does not delete its index by itself: to build it again, delete the
-folder of the index, or give another with `--dir`, and start the
-indexer. For other reasons, such as files of the node that were
+does not delete its index by itself: to build it again, delete everything
+in the folder of the index except the folder `node`, which holds the node
+of the indexer and its blocks, or give another folder with `--dir`, and
+start the indexer. For other reasons, such as files of the node that were
 replaced, a new start checks the files again.
+
+`Cannot follow the chain: The index and the undo data of the node do not
+agree: …` says that a new block spends an output of a transaction that the
+index does not have in the block that the undo data names. A file of the
+index is damaged, or the undo data is wrong, or it is that of a rival block
+with the same parent; the indexer cannot tell which. Stop it and run
+`haskoin-indexer --check-database`
+([Check the database](running.md#check-the-database)):
+
+- If it names a damaged file, build the index again, as above.
+- If every file is sound, start the indexer again once the node has a newer
+  block: the chain with the most work then tells rival blocks apart.
+- If the line comes again, build the index again: the check does not cover
+  its flat files. If it still comes, the undo files of the node are wrong:
+  run the node once with `-reindex`, and build the index again after it.
 
 While it serves, it writes these lines on its standard error:
 
@@ -181,8 +207,9 @@ those of its node:
 | `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |
 | `The node's RPC contradicts itself. … The index stays where it is, and asks the node again after a pause.` | The node's RPC names at the height of its best block another block than its best block, or no block at a height at or below it, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index answers as it stands, and asks again every minute; `/health` warns meanwhile |
 
-Wallet mode ends with the exit code 1 after a line on its standard
-error that says why it does not start, and what to do. Among them:
+Wallet mode ends with the exit code 1 (78 for the lines above) after
+a line on its standard error that says why it does not start, and what to
+do. Among them:
 
 | Line | Why |
 |---|---|
@@ -227,10 +254,11 @@ block`. It writes these lines too:
 | `The node's REST and its RPC disagree. … The index stays where it is, and asks the node again after a pause.` | The node's REST interface gives at a height another block than its RPC names there, or its chain ends or turns below the RPC's best block, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index connects only the blocks that the RPC names, answers as it stands, and asks again every minute; `/health` warns meanwhile |
 | `The node's RPC contradicts itself. … The index stays where it is, and asks the node again after a pause.` | The node's RPC names at the height of its best block another block than its best block, or no block at a height at or below it, under the same best block twice in a row: a broken node, or a proxy between the indexer and the node. The index answers as it stands, and asks again every minute; `/health` warns meanwhile |
 | `The node restarted, or another node answers in its place: the indexer checks its network and its kind again, as at a start.` | The node's uptime grew otherwise than the time since the last look; also after the computer slept. A node that a start refuses then stops wallet mode, with the line of the start. Else the indexer looks at the node every 5 seconds, until two looks in a row find the same best block: the notifications may come from another node than the one that answers |
-| `The wallet index stopped. WHY` | The follower cannot go on; the server stops first |
+| `The wallet index stopped. WHY` | The follower cannot go on; the server stops first. For a damaged file, the exit code is 78 (above) |
 | `The wallet index stopped. The node's chain parts from the index's above height HEIGHT, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync: …` | The node reorganised its chain deeper than the index can undo: [A new first sync](wallet-mode.md#a-new-first-sync). The end of the line says what the sync costs on this node. The program ends with the exit code 1, and each start after it stops with the same line until a new first sync |
 | `The wallet index stopped. The node deleted the block at height H: WORDS. The index has not read it, and needs a new first sync: start the indexer again with --new-sync: …` | The node deleted a block that the index has not read yet, by a `pruneblockchain` of another program or by hand: the indexer deletes only blocks that the index has read. The program ends with the exit code 1 |
 | `The wallet index stopped. The node has deleted its blocks below height LOW, but the index has read the blocks up to height HEIGHT only: …` | A later start, or a restart of the node under a running program, after the node deleted blocks that the index had not read. The program ends with the exit code 1 |
+| `The wallet index stopped. The node has deleted its blocks below height LOW, and the first sync of wallet mode reads every block: …` | A first sync in a node folder that holds the node of another wallet index, such as the folder of `--node-data` of an index that you deleted. Once no index uses that folder, delete it and start again: the indexer makes a new node there. The program ends with the exit code 1 |
 | `The wallet index stopped. A copy of this wallet index runs on the node in DIR: …` | A copy of the folder of the index started on a node of `--node` with `prune=1`, while the index runs on it: [The node of wallet mode](wallet-mode.md#the-node-of-wallet-mode). The program ends with the exit code 1 |
 | `The wallet index stopped. Another wallet index runs on the node in DIR, or a copy of this one. …` | An index started on a node of `--node` with `prune=1` whose file `indexer-wallet` was deleted, while another index, or a copy, runs on it: [The node of wallet mode](wallet-mode.md#the-node-of-wallet-mode). The program ends with the exit code 1 |
 | `The new first sync has read the node's whole chain, to height HEIGHT: it has ended.` | A new first sync has ended |

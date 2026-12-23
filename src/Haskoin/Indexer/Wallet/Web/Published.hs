@@ -116,7 +116,7 @@ module Haskoin.Indexer.Wallet.Web.Published
   )
 where
 
-import Data.Aeson (Value, object, (.=))
+import Data.Bytewise.Json (Value, object, (.=))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
 import Data.Set (Set)

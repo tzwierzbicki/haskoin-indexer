@@ -14,7 +14,8 @@ the whole index, and `Run.Wallet` runs wallet mode.
 folder (`~/.haskoin-indexer`, `~/.bitcoin`), writes the lines of the run
 on its standard output and error (`Run.Caller.Tell`, given by `Lines`),
 answers its questions at the terminal (`Run.Caller.Questions`), and ends
-with the code 1 when the run throws its failure (`Run.Failure`). So a
+with the code 1 when the run throws its failure (`Run.Failure`), or 78
+for an index that must be built again. So a
 program that embeds the indexer, as hw, runs the same code with its own
 folders, its own log and no terminal: the run never asks the system for
 the home folder, never writes on a standard output, never reads the
@@ -182,7 +183,8 @@ node's REST. Then the files of the index are closed, after the last
 answer, then the connection of the routes to the node's REST, and the
 node stops last. Bitcoin Cash Node waits up to 30 seconds for an open
 connection before it stops, so none is left open. A stop by a signal
-ends with the code 0, a failure with the code 1, as in the whole index.
+ends with the code 0, a failure with the code 1, or 78 for a damaged
+file, as in the whole index.
 
 **Tried.** On 2026-12-09, `hw` 0.10.0 ran against wallet mode on the
 regtest chains of Bitcoin Core, with `--node` and with a pruned node,

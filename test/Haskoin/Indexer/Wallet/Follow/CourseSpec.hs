@@ -4,8 +4,8 @@
 module Haskoin.Indexer.Wallet.Follow.CourseSpec (spec) where
 
 import Control.Monad (forM_)
-import Data.Aeson (Value (..), decode, object, (.=))
 import Data.ByteString.Lazy (ByteString)
+import Data.Bytewise.Json (Value (..), decode, object, (.=))
 import Data.Maybe (fromJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -178,6 +178,9 @@ spec = do
         `shouldBe` "The wallet index stopped. The node's chain parts from the index's above height 1037, below the folds that the index can undo. The index needs a new first sync: start the indexer again with --new-sync: the index reads the whole chain again from your node."
     it "after a signal says that the wallet index stopped" $
       describeEnded StoppedBySignal `shouldBe` "The wallet index stopped."
+    it "after a damaged file says that the wallet index stopped, then the line of the file" $
+      describeEnded (EndedDamaged "/w/wallet-1/seen-0-0 is damaged.")
+        `shouldBe` "The wallet index stopped. /w/wallet-1/seen-0-0 is damaged."
   describe "the end of a new first sync" $ do
     -- The index before it had folded blocks 0 to 1040
     let carried = Just Carried {reach = 1040, ids = Set.fromList [payment]}

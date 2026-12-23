@@ -24,8 +24,8 @@
 -- its tip layer holds 6, and a journal of the 7 newest blocks.
 module Haskoin.Indexer.Wallet.Follow.FasterBlocksSpec (spec) where
 
-import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
+import Data.Bytewise.Json (Value (..))
 import Data.Map.Strict qualified as Map
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)

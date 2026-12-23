@@ -19,11 +19,9 @@
 module Haskoin.Indexer.WalletModeSpec (spec) where
 
 import Control.Exception (finally, onException, try)
-import Data.Aeson (Value (..), decode, object, (.=))
-import Data.Aeson.Key qualified as Key
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy.Char8 qualified as LC
+import Data.Bytewise.Json (Value (..), decode, object, parseMaybe, toRealFloat, (.:), (.=))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (fromMaybe)
@@ -382,10 +380,10 @@ runSpec = describe "on the regtest node that it runs" $ do
       -- A coinbase can be spent 100 blocks after its own
       Right _ <- call rpc "generatetoaddress" [Number 101, funds]
       -- 1 BTC to the first address of the wallet, at 2 sat/vB
-      Right created <- call rpc "createrawtransaction" [Array mempty, object [Key.fromString firstAddress .= (1 :: Int)]]
+      Right created <- call rpc "createrawtransaction" [Array mempty, object [Text.pack firstAddress .= (1 :: Int)]]
       Right (Object funded) <- call rpc "fundrawtransaction" [created, object ["fee_rate" .= (2 :: Int)]]
-      Right (Object signed) <- call rpc "signrawtransactionwithwallet" [fromMaybe Null (KeyMap.lookup "hex" funded)]
-      let raw = case KeyMap.lookup "hex" signed of
+      Right (Object signed) <- call rpc "signrawtransactionwithwallet" [fromMaybe Null (parseMaybe (.: "hex") funded)]
+      let raw = case parseMaybe (.: "hex") signed of
             Just (String hex) -> Text.unpack hex
             _ -> ""
       Just txid <- publish wallet.port raw
@@ -622,7 +620,7 @@ publish port raw = do
   request <- parseRequest ("http://127.0.0.1:" <> show port <> "/transactions")
   answer <- httpLbs request {method = "POST", requestBody = RequestBodyLBS (LC.pack raw)} manager
   pure $ case decode (responseBody answer) of
-    Just (Object published) | Just (String txid) <- KeyMap.lookup "txid" published -> Just (Text.unpack txid)
+    Just (Object published) | Just (String txid) <- parseMaybe (.: "txid") published -> Just (Text.unpack txid)
     _ -> Nothing
 
 -- | The ids of the transactions that the program answers for an id, if
@@ -637,7 +635,7 @@ transactionIds port txid = do
     _ -> Nothing
   where
     idOf = \case
-      Object tx | Just (String found) <- KeyMap.lookup "txid" tx -> Just (Text.unpack found)
+      Object tx | Just (String found) <- parseMaybe (.: "txid") tx -> Just (Text.unpack found)
       _ -> Nothing
 
 -- | The answers of the program for an id, asked with a pause that grows
@@ -661,9 +659,9 @@ receivedBy port address = do
   answer <- try @HttpException (balanceAnswer port address)
   pure $ case decode . LC.pack =<< either (const Nothing) Just answer of
     Just [Object balance]
-      | Just (Number satoshis) <- KeyMap.lookup "received" balance,
-        Just (Number count) <- KeyMap.lookup "txs" balance ->
-          Just (truncate satoshis, truncate count)
+      | Just (Number satoshis) <- parseMaybe (.: "received") balance,
+        Just (Number count) <- parseMaybe (.: "txs") balance ->
+          Just (truncate (toRealFloat satoshis :: Double), truncate (toRealFloat count :: Double))
     _ -> Nothing
 
 -- | The body of the answer of the program for the balance of an address.

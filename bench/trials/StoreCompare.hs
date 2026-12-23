@@ -44,7 +44,7 @@ module Main (main) where
 import Control.Concurrent (myThreadId, threadDelay, throwTo)
 import Control.Exception (Exception (..), asyncExceptionFromException, asyncExceptionToException, finally, handle)
 import Control.Monad (forever, unless, void, when)
-import Data.Aeson (Value (..))
+import Data.Bytewise.Json (Value (..))
 import Data.List (isInfixOf)
 import Data.Maybe (isJust)
 import Data.Text (Text)

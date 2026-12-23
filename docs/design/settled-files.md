@@ -9,7 +9,7 @@
 | `undo-groups.dat` | group of 16 undo entries of a block, in the order of the blocks | offset of its first entry in the undo data of its block (4 bytes), CRC-32C of its bytes (4 bytes) | 0.75 GB |
 | `txids` (base and recent) | transaction, sorted by id | first 8 bytes of the id, transaction number (12 bytes) | 17.9 GB |
 | `addresses` (base and recent) | address, sorted by address key | see below | about 50 GB |
-| `manifest` | | names of the current files, last settled block, counts, as lines of text | 1 kB |
+| `manifest` | | names of the current files, checksums of the sorted ones, last settled block, counts, as lines of text | 1 kB |
 
 The first five files are flat arrays: the place of a record is its number
 times its size. A lookup is arithmetic, with no search. Their numbers have
@@ -23,6 +23,15 @@ a block alone. A small table holds the first key of each block and its
 offset. It is a file of its own, held in memory: about 0.3 GB for both
 files. A search in that table gives the place to read, so a lookup is one
 disk read. No format depends on the machine.
+
+**Checksums.** A sorted file and its table never change once written, and
+the manifest holds the XXH64 of each. The build, the fold or the join that
+wrote a file reads it back once for it, before the manifest names the file.
+A fold compares the recent files that it reads with their checksums, and a
+join the base and recent files; a file that differs ends the program, with
+the exit code 78, as no start can mend it. `--check-database` compares them
+all. A start and a question compare nothing. The flat files have no checksum: each
+fold adds records to them, and writes in place in `spenders.dat`.
 
 **The record of an address** starts with what `/address/balances` asks:
 

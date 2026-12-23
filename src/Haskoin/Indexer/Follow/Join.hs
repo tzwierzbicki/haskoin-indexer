@@ -20,7 +20,8 @@
 -- base that holds them both makes the recent files empty again. It must
 -- be written beside the calls, while every question still reads the
 -- files before: 67 GB of base files on mainnet, read and written in
--- under 3 minutes on the 4 cores of a server ('joinThreads').
+-- under 3 minutes on the 4 cores of a server ('joinThreads'), before the
+-- join also read them for their checksums.
 --
 -- == The design
 --
@@ -57,8 +58,20 @@
 --    the table and to learn their place in the file, in the order of the
 --    file, as the buckets of step 4 of the first build do: the table of
 --    first keys of the whole file does not depend on the parts.
+--    The new files are read back once for their checksums.
 -- 4. The manifest names the new base files and no recent file, in one
 --    rename. This is the commit of the join.
+--
+-- Once the room is there, and before it writes anything, the join reads
+-- the files that it joins and compares them with the checksums of the
+-- manifest: a new base made of a damaged file would have a good checksum,
+-- and hide the damage for good. So the join reads its input twice, and
+-- its output once. It checks what it merges, the open files of records
+-- and the tables in memory of the open index, and not the files that
+-- have their names now: a file put back from a copy since the opening
+-- would pass, and the damaged one, still open, be merged. A table that
+-- was damaged on the drive after the opening does not stop a join, which
+-- does not read it, and writes a good one.
 --
 -- The follower ("Haskoin.Indexer.Follow") then opens the new index,
 -- gives it to new questions, and deletes the base and recent files
@@ -73,7 +86,9 @@
 -- manifest does not name ("Haskoin.Indexer.Follow.Fold"). A stop after
 -- the manifest leaves the new index, and the next start deletes the
 -- files before. A join that fails deletes what it wrote, and the index
--- stays as it was.
+-- stays as it was. A join that finds a damaged file writes nothing, and
+-- throws 'Haskoin.Indexer.Files.Damage.DamagedFile', which ends the
+-- program: no later join can pass.
 --
 -- == Why the bytes of a first build
 --
@@ -97,7 +112,7 @@ import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, readTVarI
 import Control.Exception (IOException, evaluate, throwIO, try)
 import Control.Monad (unless)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (runExceptT, throwE)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word32BE)
 import Data.ByteString.Lazy qualified as BL
@@ -107,11 +122,13 @@ import Data.Set qualified as Set
 import Haskoin.Indexer.Build.TxidsPlan (bucketStart, txidBuckets)
 import Haskoin.Indexer.Files.Address.Join (joinPart)
 import Haskoin.Indexer.Files.Address.Record (recordSizeAt)
-import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), encodeManifest, fileName, fileNameText, manifestPath)
+import Haskoin.Indexer.Files.Damage (refuseDamaged)
+import Haskoin.Indexer.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), checksums, encodeManifest, fileName, fileNameText, manifestPath, sortedFiles)
 import Haskoin.Indexer.Files.Txids (txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Follow.Fold (removeUnnamed)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Indexer.Settled.Index (Index (..))
+import Sediment.Checksum (Checksum, checksumBytes, checksumFile, checksumOf)
 import Sediment.Drive (createFlat, freeBytes, syncFile, withFd, writeDurably, writeDurablyWith)
 import Sediment.Join (Defect (..), Sorted (..), SortedPair (..), orDefect, placesOf, readSpan, spans, writeBytes)
 import Sediment.Run (FirstKeys, Span (..), blockOf, concatKeys, cutsOf, fileStart, keysEnd, mergeFixed, partKeys, seamEnd, storedKeys)
@@ -166,7 +183,8 @@ roomMargin = 1024 * 1024 * 1024
 -- tables, and the margin. The action is told each step when it is done.
 --
 -- A join that fails gives the reason, and deletes what it wrote: the
--- manifest before stays.
+-- manifest before stays. One that finds a damaged file throws
+-- 'Haskoin.Indexer.Files.Damage.DamagedFile' before it writes anything.
 joinFiles ::
   FilePath ->
   Index n ->
@@ -179,7 +197,7 @@ joinFiles ::
 joinFiles folder index partSize margin tell = do
   -- What a join that stopped left
   removeUnnamed folder before
-  needed <- (margin +) . sum <$> mapM (fmap (fromIntegral . fileSize) . getFileStatus . path) joined
+  needed <- (margin +) . sum <$> mapM (fmap (fromIntegral . fileSize) . getFileStatus . path . fst) (concatMap checksums joined)
   free <- fromIntegral <$> freeBytes folder
   if free < needed
     then pure (Right (Left DriveRoom {needed, free}))
@@ -190,8 +208,8 @@ joinFiles folder index partSize margin tell = do
     before = index.manifest
     path :: FileName -> FilePath
     path name = folder </> fileNameText name
-    -- The files that the join reads, with their tables
-    joined = [name | files <- [before.txids, before.addresses], file <- files.base : toList files.recent, name <- [file.records, file.keys]]
+    -- The sorted files that the join reads
+    joined = sortedFiles before
     recentSize files = maybe 0 (\file -> file.size) files.recent
     write = do
       (idsName, idsKeys) <- named "txids"
@@ -199,15 +217,18 @@ joinFiles folder index partSize margin tell = do
       let idsSize = txidSize * fromIntegral before.txCount
       unless (before.txids.base.size + recentSize before.txids == idsSize) $
         throwE "the files of ids do not hold one record for each settled transaction"
+      lift (refuseDamaged (merged before.txids index.txids <> merged before.addresses index.addresses))
       threads <- lift (joinThreads <$> getNumCapabilities)
       lift $ do
         createFlat (path idsName) idsSize
         createFlat (path addressesName) (before.addresses.base.size + recentSize before.addresses)
         tell RoomReserved
-      idsTable <- lift (joinTxids threads (path idsName) (fromIntegral before.txCount) index.txids)
+      (idsTable, idsSum) <- lift (joinTxids threads (path idsName) (fromIntegral before.txCount) index.txids)
       lift (writeDurably (path idsKeys) (storedKeys idsTable) >> tell TxidsJoined)
-      addressesEnd <- lift (writeDurablyWith (path addressesKeys) (joinAddresses threads partSize (path addressesName) index.addresses))
+      (addressesEnd, addressesSum) <- lift (writeDurablyWith (path addressesKeys) (joinAddresses threads partSize (path addressesName) index.addresses))
       lift (tell AddressesJoined)
+      idsKeysSum <- lift (checksumFile (path idsKeys))
+      addressesKeysSum <- lift (checksumFile (path addressesKeys))
       let after =
             Manifest
               { height = before.height,
@@ -219,11 +240,19 @@ joinFiles folder index partSize margin tell = do
                 ids = before.ids,
                 spenders = before.spenders,
                 undoGroups = before.undoGroups,
-                txids = SortedFiles {base = SortedFile {records = idsName, keys = idsKeys, size = keysEnd idsTable}, recent = Nothing},
-                addresses = SortedFiles {base = SortedFile {records = addressesName, keys = addressesKeys, size = addressesEnd}, recent = Nothing}
+                txids = SortedFiles {base = SortedFile {records = idsName, keys = idsKeys, size = keysEnd idsTable, checksum = idsSum, keysChecksum = idsKeysSum}, recent = Nothing},
+                addresses = SortedFiles {base = SortedFile {records = addressesName, keys = addressesKeys, size = addressesEnd, checksum = addressesSum, keysChecksum = addressesKeysSum}, recent = Nothing}
               }
       lift (writeDurably (manifestPath folder) (encodeManifest after) >> tell JoinCommitted)
       pure after
+    -- What the join reads of the files of a kind, with their checksums:
+    -- the open files and their tables in memory
+    merged files pair = opened files.base pair.base <> concat (zipWith opened (toList files.recent) (toList pair.recent))
+    opened :: SortedFile -> Sorted -> [(FilePath, Checksum, IO Checksum)]
+    opened named' sorted =
+      [ (path named'.records, named'.checksum, checksumOf sorted.file),
+        (path named'.keys, named'.keysChecksum, evaluate (checksumBytes (storedKeys sorted.keys)))
+      ]
     -- The names of the new base file of a kind and of its table
     named kind = do
       let base = kind <> "-base-" <> show before.height
@@ -250,8 +279,8 @@ joinThreads :: Int -> Int
 joinThreads cores = max 1 (min 4 (cores `div` 4))
 
 -- | Writes the joined file of ids, by the buckets of step 5 of the first
--- build, and gives its table: see the head of the module.
-joinTxids :: Int -> FilePath -> Int -> SortedPair -> IO FirstKeys
+-- build, and gives its table and its checksum: see the head of the module.
+joinTxids :: Int -> FilePath -> Int -> SortedPair -> IO (FirstKeys, Checksum)
 joinTxids threads output transactions pair = do
   let buckets = txidBuckets transactions
       starts = [BL.toStrict (toLazyByteString (word32BE (fromIntegral (bucketStart buckets bucket)))) <> BS.replicate 4 0 | bucket <- [1 .. buckets - 1]]
@@ -269,12 +298,14 @@ joinTxids threads output transactions pair = do
   table <- orDefect "the joined file of ids" (concatKeys txidKeySize (map snd (sortOn fst tables)))
   unless (keysEnd table == txidSize * transactions) $
     throwIO (Defect "the joined file of ids does not end after the record of the last transaction")
+  checksum <- checksumFile output
   syncFile output
-  pure table
+  pure (table, checksum)
 
 -- | Writes the joined address file, by parts, adds the entries of its
--- table to a file, and gives its size: see the head of the module.
-joinAddresses :: Int -> Int -> FilePath -> SortedPair -> Handle -> IO Int
+-- table to a file, and gives its size and its checksum: see the head of
+-- the module.
+joinAddresses :: Int -> Int -> FilePath -> SortedPair -> Handle -> IO (Int, Checksum)
 joinAddresses threads partSize output pair keys = do
   let cuts = Set.toAscList (Set.fromList (map snd (concatMap (\sorted -> cutsOf sorted.keys partSize) (pair.base : toList pair.recent))))
       ofAddresses = placesOf addressKeySize recordSizeAt
@@ -297,5 +328,6 @@ joinAddresses threads partSize output pair keys = do
     writeBytes output descriptor (seamEnd seam) records
   end <- seamEnd . snd <$> readTVarIO turn
   setFileSize output (fromIntegral end)
+  checksum <- checksumFile output
   syncFile output
-  pure end
+  pure (end, checksum)

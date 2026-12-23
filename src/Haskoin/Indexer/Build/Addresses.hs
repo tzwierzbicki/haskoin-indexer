@@ -209,6 +209,7 @@ import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (KnownChain)
 import Haskoin.Transaction.Common (TxHash)
+import Sediment.Checksum (checksumFile)
 import Sediment.Drive (PartReader (..), createFlat, readPart, sizesDiffer, syncFile, syncFolder, timed, withFd, withPartReader, writeAt, writeDurably, writeDurablyWith)
 import Sediment.Run (Seam, fileStart, partKeys, seamEnd)
 import Sediment.Sort (Layout (..), sortBuffer)
@@ -256,8 +257,8 @@ data AddressesCost = AddressesCost
     -- blocks, the bits, and the whole ids that are read in the node's
     -- files.
     starting :: !Double,
-    -- | The time, not summed, of the end of the step: the last writes
-    -- to the drive, and the marker.
+    -- | The time, not summed, of the end of the step: the checksums of
+    -- both files, the last writes to the drive, and the marker.
     finishing :: !Double,
     -- | the buckets: the tasks of the step
     buckets :: !Int,
@@ -504,6 +505,7 @@ fromNothing custom settings node scanned ids report = do
     end <- readTVarIO turn
     unless (end.bucket == bucketCount && seamEnd end.seam == sums.bytes) . differ $
       printf "the address records end at byte %d of a file of %d bytes" (seamEnd end.seam) sums.bytes
+    ((checksum, keysChecksum), summing) <- timed ((,) <$> checksumFile (addressesFile folders) <*> checksumFile (addressKeysFile folders))
     let marker =
           AddressesMarker
             { tipHeight = scanned.tipHeight,
@@ -515,13 +517,15 @@ fromNothing custom settings node scanned ids report = do
               unspent = sums.unspent,
               received = sums.received,
               balance = sums.balance,
-              replaced
+              replaced,
+              checksum,
+              keysChecksum
             }
-    ((), finishing) <- timed $ do
+    ((), syncing) <- timed $ do
       syncFile (addressesFile folders)
       mapM_ syncFolder [folders.index, addressesFolder folders]
       writeDurably (addressesMarkerFile folders) (encodeAddressesMarker marker)
-    pure (marker, cost <> mempty {bytesWritten = end.keysBytes, starting = loading + replacing, finishing, shared, idsRead})
+    pure (marker, cost <> mempty {bytesWritten = end.keysBytes, starting = loading + replacing, finishing = summing + syncing, shared, idsRead})
   where
     folders = settings.folders
 

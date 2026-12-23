@@ -40,9 +40,18 @@
 --    that start at its blocks, with the records of the fold put into
 --    each part ('writeRecent'). The records that the fold does not touch
 --    are copied as runs of bytes, and the memory of the fold holds a few
---    parts, however large the recent files have grown.
+--    parts, however large the recent files have grown. Each new file is
+--    read back once for its checksum.
 -- 5. The manifest, replaced in one rename.
 -- 6. The journal and the recent files before are deleted.
+--
+-- Before the journal, the fold reads the recent files that the manifest
+-- names and compares them with their checksums: the new files that it
+-- would make of a damaged one would have good checksums, and hide the
+-- damage for good. A fold that finds a damaged file writes nothing, and
+-- throws 'Haskoin.Indexer.Files.Damage.DamagedFile', which ends the
+-- program: no later fold can pass. It does not read the base files, and
+-- does not check them: a join does.
 --
 -- A fold that stops before step 5 leaves the manifest before, and the
 -- next start ('undoStoppedFold') writes no spender again at each output
@@ -71,7 +80,6 @@ module Haskoin.Indexer.Follow.Fold
     foldBlocks,
     undoStoppedFold,
     removeUnnamed,
-    journalPath,
   )
 where
 
@@ -87,15 +95,16 @@ import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (fromShort, toShort)
 import Data.Bytewise (encode, getBE, runGet)
-import Data.List (isPrefixOf, partition)
+import Data.List (partition)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Indexer.Files.Address.Fold (Changes (..), foldPart)
 import Haskoin.Indexer.Files.Address.Record (Output (..), recordSizeAt)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), encodeEntry, entrySize)
+import Haskoin.Indexer.Files.Damage (refuseDamaged)
 import Haskoin.Indexer.Files.IdTable (idRecordSize)
-import Haskoin.Indexer.Files.Manifest (FileName, GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, fileNameText, manifestPath)
+import Haskoin.Indexer.Files.Manifest (FileName, GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), checksums, decodeManifest, encodeManifest, fileName, fileNameText, isFollowerFile, journalPath, manifestPath, sortedFiles)
 import Haskoin.Indexer.Files.Spenders (SpendingInput, encodeSpender, spenderSize)
 import Haskoin.Indexer.Files.Txids (txidKeySize, txidKeys, txidSize)
 import Haskoin.Indexer.Files.Txs (encodeTxPlace, txPlaceSize)
@@ -104,6 +113,7 @@ import Haskoin.Indexer.Layers.Tip (Taken (..), TipBlock (..), tipFacts)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.Summary (Spent (..), decodeSpenderRecord, decodeSpent, storedBytes)
 import Sediment.Array (replaceEnd)
+import Sediment.Checksum (checksumFile)
 import Sediment.Drive (readDecoded, removeDurably, removeIfThere, writeDurably, writeDurablyWith)
 import Sediment.Fold (writeRecent)
 import Sediment.Fold qualified
@@ -125,16 +135,14 @@ data FoldStep
   | Cleaned
   deriving (Eq, Ord, Show, Enum, Bounded)
 
--- | The journal of a fold, in the folder of an index.
-journalPath :: FilePath -> FilePath
-journalPath folder = folder </> "fold-journal"
-
 -- | Writes the blocks that a fold takes from the tip layer into the
 -- settled files of the index in a folder, whose manifest is the one
 -- given, and gives the new manifest: see the head of the module. The
 -- recent files are written again by parts of about so many bytes. The
 -- action is told each step when it is done. A fold whose records cannot
--- be written ends with the reason, and the manifest before stays.
+-- be written ends with the reason, and one whose recent files are damaged
+-- throws 'Haskoin.Indexer.Files.Damage.DamagedFile': the manifest before
+-- stays.
 foldBlocks :: FilePath -> Manifest -> Int -> Taken -> (FoldStep -> IO ()) -> IO (Either String Manifest)
 foldBlocks folder before partBytes taken tell = runExceptT $ do
   top <- case reverse taken.blocks of
@@ -150,6 +158,14 @@ foldBlocks folder before partBytes taken tell = runExceptT $ do
   entries <- except (traverse (\block -> encodeEntry block.entry) taken.blocks)
   -- What a fold before this one that failed left: its blocks can differ
   ExceptT (undoStoppedFold folder before)
+  -- Before a new file is made of a damaged one. By their paths, as the
+  -- fold then reads them
+  lift . refuseDamaged $
+    [ (path name, checksum, checksumFile (path name))
+    | files <- [before.txids, before.addresses],
+      Just file <- [files.recent],
+      (name, checksum) <- checksums file
+    ]
   -- 1
   lift (writeDurably (journalPath folder) (encodeJournal height top.hash (map fst older)))
   lift (tell Journaled)
@@ -215,7 +231,9 @@ foldBlocks folder before partBytes taken tell = runExceptT $ do
         withBefore old $ \oldFile -> writeRecent (BS.hPut handle) keySize partBytes oldFile rewrite
       table <- either (\why -> lift (removeIfThere (path records')) >> throwE ("the recent file of " <> kind <> ": " <> why)) pure written
       lift (writeDurably (path keys') (storedKeys table))
-      pure SortedFile {records = records', keys = keys', size = keysEnd table}
+      checksum <- lift (checksumFile (path records'))
+      keysChecksum <- lift (checksumFile (path keys'))
+      pure SortedFile {records = records', keys = keys', size = keysEnd table, checksum, keysChecksum}
     -- A recent file before the fold, with its table
     recentTable :: Int -> SortedFile -> IO (Either String (FilePath, FirstKeys))
     recentTable keySize file = fmap (path file.records,) . loadKeys keySize file.size <$> BS.readFile (path file.keys)
@@ -306,11 +324,9 @@ removeUnnamed :: FilePath -> Manifest -> IO ()
 removeUnnamed folder manifest =
   Sediment.Fold.removeUnnamed folder sortedFile (either (const Nothing) (Just . namesOf) <$> readDecoded decodeManifest (manifestPath folder)) (namesOf manifest)
   where
-    namesOf named = [fileNameText name | files <- [named.txids, named.addresses], file <- files.base : maybe [] pure files.recent, name <- [file.records, file.keys]]
-    -- The names that a manifest gives a sorted file, and the temporary
-    -- names of their writes
-    sortedFile name = flip any ["txids", "addresses"] $ \kind ->
-      name `elem` [kind, kind <> ".keys"] || any (\part -> (kind <> part) `isPrefixOf` name) ["-recent-", "-base-"]
+    namesOf named = [fileNameText name | file <- sortedFiles named, name <- [file.records, file.keys]]
+    -- The names that the first build and the follower give a sorted file
+    sortedFile name = name `elem` ["txids", "txids.keys", "addresses", "addresses.keys"] || isFollowerFile name
 
 -- | Undoes a fold that stopped before its manifest, and deletes what a
 -- fold that stopped after it left: see the head of the module. The

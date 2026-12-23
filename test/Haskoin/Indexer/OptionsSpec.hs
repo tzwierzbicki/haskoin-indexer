@@ -23,6 +23,7 @@ spec = do
   healthSpec
   pathSpec
   walletSpec
+  checkSpec
 
 networkSpec :: Spec
 networkSpec = describe "the network" $ do
@@ -128,3 +129,10 @@ walletSpec = describe "the options of wallet mode" $ do
     either Just (const Nothing) (readLine ["--fingerprint-bits", "60"]) `shouldBe` Just "option --fingerprint-bits: The width must be 48, 56, 64, 72, 80, 88 or 96 bits."
   it "say yes in advance with --yes" $
     ((.yes) <$> readLine ["--yes"]) `shouldBe` Right True
+
+checkSpec :: Spec
+checkSpec = describe "the check of the database" $ do
+  it "is not asked for by default" $
+    ((.checkDatabase) <$> readLine []) `shouldBe` Right False
+  it "is asked for with --check-database, beside the folder of the index" $
+    ((\options -> (options.checkDatabase, options.index)) <$> readLine ["--check-database", "--dir", "/data/index"]) `shouldBe` Right (True, Just "/data/index")

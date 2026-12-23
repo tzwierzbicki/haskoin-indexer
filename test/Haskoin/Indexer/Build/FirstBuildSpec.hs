@@ -17,6 +17,7 @@ module Haskoin.Indexer.Build.FirstBuildSpec (spec) where
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.List (sort)
 import Haskoin.Indexer.Build.FirstBuild
 import Haskoin.Indexer.Build.Runs
@@ -29,8 +30,8 @@ import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Node.BlocksFolder (SurveyError (..))
 import Haskoin.Indexer.Node.ChainMap (MapError (..))
 import Haskoin.Indexer.RegtestData
-import Haskoin.Indexer.RegtestIndex (fileDigests, sameBytes)
-import System.Directory (createDirectory, doesDirectoryExist, doesFileExist, listDirectory, removeFile)
+import Haskoin.Indexer.RegtestIndex (fileDigests, sameBytes, soundSums)
+import System.Directory (createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -56,8 +57,8 @@ manifest240 =
   \ids ids.dat\n\
   \spenders spenders.dat 6\n\
   \undo-groups undo-groups.dat 16 37\n\
-  \txids-base txids txids.keys 6360\n\
-  \addresses-base addresses addresses.keys 4647\n\
+  \txids-base txids txids.keys 6360 68ae37483947aca9 60608872870ac422\n\
+  \addresses-base addresses addresses.keys 4647 3a6a2f2789d578cd 1bf5612aae2bc726\n\
   \end\n"
 
 indexSpec :: Spec
@@ -65,6 +66,9 @@ indexSpec = describe "firstBuild" $ do
   it "writes the manifest of block 240, with its 530 transactions and 1,343 outputs, last" $
     builtIndex id blocksFolder $ \out _ ->
       BS.readFile (manifestPath (out </> "index")) `shouldReturn` manifest240
+  it "names in the manifest the checksum of each of the two sorted files and of their tables, as the files are" $
+    builtIndex id blocksFolder $ \out _ ->
+      soundSums (out </> "index") `shouldReturn` [("txids", True), ("txids.keys", True), ("addresses", True), ("addresses.keys", True)]
   it "writes the files of the index with their sizes" $
     builtIndex id blocksFolder $ \out _ ->
       -- 241 × 180 of blocks.dat, 530 × 8 of txs.dat, 530 × 32 of
@@ -74,7 +78,7 @@ indexSpec = describe "firstBuild" $ do
       -- or fewer: 255 in block 131 make 16, and the 34 others of 33
       -- blocks make 21.
       sizes (out </> "index")
-        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("ids.dat", 16960), ("manifest", 321), ("spenders.dat", 8058), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240), ("undo-groups.dat", 296)]
+        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("ids.dat", 16960), ("manifest", 389), ("spenders.dat", 8058), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240), ("undo-groups.dat", 296)]
   it "runs steps 2, 3, 5 and 4 in that order, and deletes the spend records after step 3 and txids.dat after step 5" $
     builtIndex id blocksFolder $ \_ events ->
       milestones events `shouldBe` [Done ScanStep True, Done SpendersStep True, Gone SpendRecords, Done TxidsStep True, Gone IdStarts, Done AddressesStep True]
@@ -103,6 +107,23 @@ indexSpec = describe "firstBuild" $ do
       (result, events) <- wholeBuild (buildSettings out) blocksFolder
       (either describeBuildFailure (const "built") result, milestones events)
         `shouldBe` ("The manifest of the index is refused: the index is in version 2 of the format of its files, and this indexer reads version 1 only. Build the index again.", [])
+  it "deletes the files of an index from before the checksums before its scan, keeps the folder of the node and the files that it does not know, and builds the index again" $
+    builtIndex id blocksFolder $ \out _ -> do
+      let index = out </> "index"
+          path = manifestPath index
+          others = ["lock", "node/blocks/blk00000.dat", "notes"]
+          -- A line of a sorted file: its two names and its size
+          withoutChecksums line = if "-base " `BS.isInfixOf` line then BC.unwords (take 4 (BC.words line)) else line
+      createDirectoryIfMissing True (index </> "node" </> "blocks")
+      forM_ (["addresses-base-212", "addresses-base-212.keys", "txids-recent-224", "txids-recent-224.keys", "fold-journal"] <> others) $ \name ->
+        BS.writeFile (index </> name) "x"
+      BS.writeFile path . BC.unlines . map withoutChecksums . BC.lines =<< BS.readFile path
+      stoppedAt (firstPartOf ScanStep) (buildSettings out) blocksFolder
+      atScan <- map fst <$> writtenFiles index
+      (result, _) <- wholeBuild (buildSettings out) blocksFolder
+      -- The files of step 2 are those of the new scan
+      (filter (`notElem` ["ids.dat", "txs.dat", "undo-groups.dat"]) atScan, fmap (const ()) result) `shouldBe` (others, Right ())
+      BS.readFile path `shouldReturn` manifest240
   it "refuses a folder that holds the mode file of wallet mode, and writes nothing in it or in the build folder" $
     withFolderOf [] $ \out -> do
       let index = out </> "index"
@@ -140,14 +161,16 @@ bytesSpec = describe "firstBuild, byte for byte" $ do
 -- same bytes with 1 to 24 processors, with 8 MiB to 2 GiB of memory or
 -- what the machine had, and with the temporary folder in memory or on a
 -- drive. 'sameBytes' says when these digests change, and how to take
--- them again.
+-- them again. The manifest changed since, when it got the checksums of
+-- the sorted files: its digest is the one of the text that a program in
+-- Python writes from chain.json, without the code of the indexer.
 index240Digests :: [(FilePath, String)]
 index240Digests =
   [ ("addresses", "12c24194cede057760376dc7f2dae1be0bc97e3a1162f4268fc63ee99e301090"),
     ("addresses.keys", "7e626e18895cdb3a4d4a3e4314f89b330c0a6e9f9a2d1437ea783e305014798c"),
     ("blocks.dat", "97c930c18fbf67822a2bd99a51bd23c83c33468de910ff2798e70d213467227e"),
     ("ids.dat", "aea2a83025c57b4b039eed5f966955e0fc06884d22ffc355a7cb737b3ef7c155"),
-    ("manifest", "5d39a7a50ff5c17145ad500878fd62d88602fabc2bde32dbc54a25daa397c7d9"),
+    ("manifest", "0f705dff53076f078d6b90ca0e05d8091159d7faf08dc2fd357372a3dc3a3634"),
     ("spenders.dat", "e337bfe189d06184bcc4bdfb7ce45baf5ca1a578cb1fb18c2622311b121837ee"),
     ("txids", "1dfb192a8ce531d4e65967a5c2e83de5fd1de175fcefcd05fd2fee4947f55e24"),
     ("txids.keys", "508dea597fcba27f6d25c0f5cfb76d99bbe49d10a3b7d28953b3362bc92a7c01"),
@@ -163,7 +186,7 @@ cashIndex130Digests =
     ("addresses.keys", "08d59b3390632998bd48a8904b8b6b5e40c8d1a9fbf8003f56e340028bc52f6b"),
     ("blocks.dat", "7c736d312f9ac04051103d8590836272049560d925f0f33efe6f7dd2aa16da37"),
     ("ids.dat", "5aa4e59cead9955cd7f0c500bb438a7d0bd2bff35ca2fb09f20141f45ce261bf"),
-    ("manifest", "5ac4c586fb06cc1fff31fd86ab0c7318beabb6c3620db729137e3e685d4cbe4b"),
+    ("manifest", "a5f3a0a597c7afec0bf783be95c0e4695d9326d502362a0a8056d2d2a62d9fc2"),
     ("spenders.dat", "a2d672103c8b6ff4131f1cf7cf061d71c527cc4062899e809ac462297af96f64"),
     ("txids", "71bdc125de2b62222b5f12b7953ae63b9b6e6cdc099b4e7c22563348f3b098ac"),
     ("txids.keys", "669f778b7eeffaa83d0ccfb9b7188b5a1a4c9b88c8b981fcf9020a42b0ae8f9d"),

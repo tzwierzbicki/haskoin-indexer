@@ -119,7 +119,7 @@ import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Record qualified as WalletRecord
 import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
 import Haskoin.Indexer.Wallet.Seen.State (Run (..), RunFile (..), SeenState (..), Tier (Fresh), wholeRange)
-import Haskoin.Indexer.Wallet.Store.Manifest (StoreManifest (..), decodeStoreManifest, encodeStoreManifest)
+import Haskoin.Indexer.Wallet.Store.Manifest (Numbered (..), StoreManifest (..), decodeStoreManifest, encodeStoreManifest)
 import Haskoin.Indexer.Wallet.Store.Small
   ( Carried (..),
     ChainLine (..),
@@ -139,6 +139,7 @@ import Haskoin.Network.Constants (btc)
 import Haskoin.Store.Data (Prev (..))
 import Haskoin.Transaction.Common (Satoshi (..), TxHash)
 import Haskoin.Util (encodeHex)
+import Sediment.Checksum (Checksum (..))
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -251,7 +252,7 @@ cases =
       ( concat
           [ "6861736b6f696e2d696e64657865722061646472657373657320310a0302010017161514131211100f0e0d0c0b0a0908",
             "0706050403020100000000000000000005040302010000000a090807060000000c0b00000000000011100f0e0d000000",
-            "1312000000000000080706050403020115141312110000000300000000000000"
+            "13120000000000000807060504030201151413121100000003000000000000001817161514131211201f1e1d1c1b1a19"
           ]
       ),
     Case
@@ -270,7 +271,8 @@ cases =
       (pure (encodeTxidsMarker sampleTxidsMarker))
       ( concat
           [ "6861736b6f696e2d696e646578657220747869647320320a0302010017161514131211100f0e0d0c0b0a090807060504",
-            "030201000000000000000000050403020100000007060000000000000a090800000000000200000000000000"
+            "030201000000000000000000050403020100000007060000000000000a09080000000000020000000000000018171615",
+            "14131211201f1e1d1c1b1a19"
           ]
       ),
     Case
@@ -425,9 +427,12 @@ cases =
             "383731393336350a626c6f636b7320626c6f636b732d332e6461740a747873207478732d332e6461740a696473206964",
             "732d332e6461740a7370656e64657273207370656e646572732d332e64617420360a756e646f2d67726f75707320756e",
             "646f2d67726f7570732d332e646174203136203235380a74786964732d626173652074786964732d332e646174207478",
-            "6964732d6b6579732d332e6461742036363035310a6164647265737365732d62617365206164647265737365732d332e",
-            "64617420616464726573732d6b6579732d332e64617420343332383731393336350a6164647265737365732d72656365",
-            "6e74206164647265737365732d342e64617420616464726573732d6b6579732d342e646174203235380a656e640a"
+            "6964732d6b6579732d332e64617420363630353120313131323133313431353136313731382031393161316231633164",
+            "3165316632300a6164647265737365732d62617365206164647265737365732d332e64617420616464726573732d6b65",
+            "79732d332e64617420343332383731393336352031313132313331343135313631373138203139316131623163316431",
+            "65316632300a6164647265737365732d726563656e74206164647265737365732d342e64617420616464726573732d6b",
+            "6579732d342e64617420323538203131313231333134313531363137313820313931613162316331643165316632300a",
+            "656e640a"
           ]
       ),
     Case
@@ -456,11 +461,14 @@ cases =
       (pure (encodeStoreManifest sampleStoreManifest))
       ( concat
           [ "6861736b6f696e2d696e64657865722d77616c6c65742d73746f726520310a636f6d6d69742031320a626c6f636b7320",
-            "3234310a7265636f72647320343332383731393336352033302031373938300a74786964732031322032360a7370656e",
-            "6465727320313120340a6164647265737365732031322036363035310a6a6f75726e616c2031302037370a7365656e0a",
-            "6861736b6f696e2d696e64657865722d7365656e20310a77696474682036340a6c696e6561676520300a6e6578742d72",
-            "756e20370a6e6578742d66696c6520370a72756e203420667265736820310a66696c65207365656e2d302d3420302030",
-            "20313220310a72756e203620667265736820300a66696c65207365656e2d302d3620302030203320310a656e640a"
+            "3234310a7265636f72647320343332383731393336352033302031373938300a74786964732031322032362030313032",
+            "3033303430353036303730380a7370656e64657273203131203420313131323133313431353136313731380a61646472",
+            "657373657320313220363630353120323132323233323432353236323732380a6a6f75726e616c203130203737206666",
+            "66656664666366626661663966380a7365656e0a6861736b6f696e2d696e64657865722d7365656e20310a7769647468",
+            "2036340a6c696e6561676520300a6e6578742d72756e20370a6e6578742d66696c6520370a72756e2034206672657368",
+            "20310a66696c65207365656e2d302d3420302030203132203120303730363035303430333032303130630a72756e2036",
+            "20667265736820300a66696c65207365656e2d302d36203020302033203120303730363035303430333032303130330a",
+            "656e640a"
           ]
       ),
     Case
@@ -565,7 +573,9 @@ sampleAddressesMarker =
       unspent = 0x1213,
       received = 0x0102030405060708,
       balance = 0x1112131415,
-      replaced = 3
+      replaced = 3,
+      checksum = Checksum 0x1112131415161718,
+      keysChecksum = Checksum 0x191a1b1c1d1e1f20
     }
 
 sampleScanMarker :: Marker
@@ -595,7 +605,9 @@ sampleTxidsMarker =
       transactions = 0x0102030405,
       buckets = 0x0607,
       keysBytes = 0x08090a,
-      sameStarts = 2
+      sameStarts = 2,
+      checksum = Checksum 0x1112131415161718,
+      keysChecksum = Checksum 0x191a1b1c1d1e1f20
     }
 
 sampleSpendersMarker :: SpendersMarker
@@ -829,10 +841,10 @@ sampleManifest =
           }
     }
 
--- | Sorted records and their keys.
+-- | Sorted records and their keys, with their checksums.
 sortedFile :: String -> String -> Int -> SortedFile
 sortedFile recordsName keysName bytesSize =
-  SortedFile {records = named recordsName, keys = named keysName, size = bytesSize}
+  SortedFile {records = named recordsName, keys = named keysName, size = bytesSize, checksum = Checksum 0x1112131415161718, keysChecksum = Checksum 0x191a1b1c1d1e1f20}
 
 -- | The raw transaction of 'sampleTxid': two inputs and two outputs.
 sampleRaw :: ByteString
@@ -894,6 +906,13 @@ sampleStoreManifest =
       addressesBytes = 0x010203,
       journalFile = 10,
       journalBytes = 77,
+      checksums =
+        Numbered
+          { txids = Checksum 0x0102030405060708,
+            spenders = Checksum 0x1112131415161718,
+            addresses = Checksum 0x2122232425262728,
+            journal = Checksum 0xfffefdfcfbfaf9f8
+          },
       seen =
         SeenState
           { width = defaultWidth,
@@ -911,7 +930,7 @@ seenRun runNumber runTier fileText fingerprints =
   Run
     { number = runNumber,
       tier = runTier,
-      files = [RunFile {name = named fileText, part = wholeRange, count = fingerprints, blocks = 1}]
+      files = [RunFile {name = named fileText, part = wholeRange, count = fingerprints, blocks = 1, checksum = Checksum (0x0706050403020100 + fromIntegral fingerprints)}]
     }
 
 sampleWindow :: [ChainLine]

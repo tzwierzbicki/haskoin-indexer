@@ -16,11 +16,11 @@ module Trial.Addresses
   )
 where
 
-import Data.Aeson (Value)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
+import Data.Bytewise.Json (Value)
 import Data.Char (isAlpha, toUpper)
 import Data.List (elemIndex)
 import Data.Maybe (fromMaybe)

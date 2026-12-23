@@ -70,7 +70,8 @@ import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, headerHash,
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
 import Haskoin.Indexer.Follow
-import Haskoin.Indexer.Follow.Fold (FoldStep (..), journalPath)
+import Haskoin.Indexer.Files.Manifest (journalPath)
+import Haskoin.Indexer.Follow.Fold (FoldStep (..))
 import Haskoin.Indexer.Follow.Join (JoinStep)
 import Haskoin.Indexer.Follow.Watch (describeWatchFailure, startWatch)
 import Haskoin.Indexer.Layers (Layers (..), settledLayers)

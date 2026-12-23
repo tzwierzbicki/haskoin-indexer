@@ -26,6 +26,11 @@ src/Haskoin/Indexer/
     Rpc          input/output: the JSON-RPC of the node, with its cookie file
     Zmq          input/output: a subscriber of ZeroMQ, without a library
     Sequence     pure: the messages of the channel sequence, and a lost one
+    Rest         what the indexer asks the REST interface of a node, and the formats of the answers
+    Rest/Client  input/output: the client of that interface, on a connection that stays open
+    Hints        pure: the hashtx and hashblock notifications of Bitcoin Cash Node, read as hints
+    Inbox        input/output: the queue between the node's notifications and the follower
+  Work         the work of a block header, to tell the best of two chains of the node's files
   Kernel/      the bindings of the kernels in C
     Sha256       the hashes that Haskell makes
     Scan         the scan of many blocks of a file in one call, the unmasking
@@ -44,6 +49,7 @@ src/Haskoin/Indexer/
     Totals       pure: a block checked against the map, the totals of a scan
     Chain        input/output: every file of the chain, several at once
     Summary      pure: what one block changes
+    Tokens       pure: the outputs that hold tokens on Bitcoin Cash, marked in an address record
   Build/       the first build
     ScanPlan     pure: tasks, buckets and ranges from the machine and the map
     ScanFiles    the files of step 2, their records and the marker
@@ -70,7 +76,7 @@ src/Haskoin/Indexer/
     Addresses    input/output: step 4, from the buckets to the address file
     FirstBuild   input/output: the whole build, its states and its events
   Files/       pure: one module for each settled file, its format, read and write
-    Blocks, Txs, IdTable, Spenders, Txids, UndoGroups, Manifest
+    Blocks, Txs, IdTable, Spenders, Txids, UndoGroups, Manifest, Damage
     Address/     the record of an address: Record, Build, Pack, Lookup, Join, Fold
   Settled/     the answers of the settled files: what the tip and the mempool join
     Index        input/output: the open index, its checks, its reads at a place, its failures
@@ -82,6 +88,7 @@ src/Haskoin/Indexer/
   Networks     pure: the facts of each network, its files, its node and the blocks that prove its chain
   Options      the command line of the program
   FolderLock   input/output: one indexer at a time on a folder, by the lock of the system in two places
+  CheckDatabase  the check of the files of an index (`--check-database`)
   Exceptions   input/output: the failures that the program catches, apart from its stops
   Managed/     the node that the indexer runs
     Choice       pure: the node that the options ask for, the question before a first start
@@ -95,11 +102,15 @@ src/Haskoin/Indexer/
     Confine      the confinement of the node: what the system gives, the paths of its rule, its loader and libraries
     Node         input/output: the start, the watch and the stop of the node
     Sync         input/output: the wait for the RPC of the node and for its first download
+    Nodes        input/output: the node with an RPC of its own, and the ordered stop of the program
+    Answer       the user's answer to a question of yes or no
+    IndexId      the id that ties a node's data folder to the wallet index that deletes its blocks
   Layers       the layers of an answer joined, and the summaries of new blocks
   FasterBlocks pure: where a chain of Bitcoin Cash switched to one-minute blocks, kept from one chain to the next
   Layers/      pure: the tip layer, the mempool layer, and the sorted records they keep
     Tip          the summaries of the blocks above the last settled block
     Mempool      the unconfirmed transactions, by id, spent output and address
+    Outputs      pure: the outputs of a transaction read from its bytes, for the mempool
   Follow       input/output: the layers kept up to date with the node's files
   Follow/
     Watch        input/output: the blocks and undo records that the files hold beside the settled ones
@@ -119,7 +130,7 @@ src/Haskoin/Indexer/
     Gate         input/output: the questions admitted and the turns of those that run, in order of arrival
     Application  the application of WAI: turns, bodies, encoding, failures to the log
     Compress     the compression of haskoin-store, for a client of another machine
-  Wallet/      wallet mode
+  Wallet/      wallet mode (its design: `wallet/README.md`)
     Mode/
       File       pure: the mode file, its fields, its frame and its refusals
       Start      pure: the mode of a start, or why it is refused
@@ -132,6 +143,17 @@ src/Haskoin/Indexer/
       Prune      pure: the height to which the indexer prunes a node, and the node's answers
       Ceiling    pure: when the indexer turns the network of a node off, and on again
       Calls      input/output: the calls of the RPC that these decide, and the flag of the mode file
+      Claim, Network  the claim on a node, and its network
+    Account, Added, Derive, Descriptor/ (Checksum, Refusal), Export, Input, Record, Window
+                 the accounts, their addresses and descriptors, what they add and export
+    Index, KeyTable, Journal, Store/ (Manifest, Small), NewSync, View
+                 the wallet index: its files, key table, journal and first sync
+    Tip/ (KeySets, Match), Seen/ (Coder, Gather, Snapshot, State, Writer)
+                 the tip layer and the seen set of the wallet index
+    Follow, Follow/ (Chain, Course, Pool, SeenMerges, Statement, Steps, TipTxids, Web)
+                 the follower of the wallet index
+    Rest/ (Block, Range, Reference), Web/ (Answers, Published, Refusals)
+                 its questions over REST and HTTP
   Embedded      the interface of a program that embeds the indexer, as hw: its calls, settings and failures
   Audience      pure: who reads a sentence, the user of the program or of a program that embeds the indexer, and who runs the node: so the remedy of a sentence, and whether it names an option
   Run           a run of the indexer: the lock, the mode of a start, the signals, and what a caller that goes on gets back
@@ -144,10 +166,11 @@ src/Haskoin/Indexer/
     Whole        the whole index: the first build with its progress, the follower
     Wallet       wallet mode: its accounts, its questions, the follower of the wallet index
     Progress     pure: the lines of the first build
+    Delete       input/output: the deletion of a wallet index and of its node's data folder
 app/           the program: its options, its terminal, its exit code
-  Main           the settings of a run from the options and the home folder, the run, its exit code
+  Main           the settings of a run from the options and the home folder, the run, its exit code (`exitCodeOf`: 78 for an index that must be built again, else 1)
   Lines          the lines that it says, warns, logs and asks, each written within a second or given up
-cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, join, ids, mark; the start of the node
+cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), route (the router), spend (the join), ids, mark, match, seen, walk, memory, signal, spawn (the start of the node)
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
   standard.py    the standard benchmark, which compares two builds ("The standard benchmark" of tests.md)
 vendor/        packages with a fix that no release has yet, linked by stack.yaml: recv
@@ -168,8 +191,9 @@ start to end, listen to the node.
 
 ## The kernels in C
 
-Haskell is the language of the indexer. Eight small parts of the first build
-do almost all of its processor work, and they are written in C. I call them
+Haskell is the language of the indexer. Seven small parts of the first build
+do almost all of its processor work, and they are written in C (the sort of
+steps 4 and 5 is in sediment). I call them
 kernels. Cabal and Stack compile C files of a package with no other tool, as
 haskoin-store does for its own.
 

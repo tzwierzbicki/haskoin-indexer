@@ -3,8 +3,8 @@
 -- | What wallet mode does with a node, by the node's own answers.
 module Haskoin.Indexer.Wallet.Node.KindSpec (spec) where
 
-import Data.Aeson (decode)
 import Data.ByteString.Lazy (ByteString)
+import Data.Bytewise.Json (decode)
 import Data.Maybe (fromJust)
 import Haskoin.Indexer.Node.Rpc (RpcFailure (..))
 import Haskoin.Indexer.Wallet.Node.Kind

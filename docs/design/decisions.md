@@ -50,7 +50,7 @@ cites them by number. An open one starts with "Open."
    node of the other chain is refused (edge cases 24 and 26). The
    alternative to the undo files, all unspent outputs in memory, works with
    any node but reads the blocks one after the other: hours, not minutes.
-3. **Bitcoin first.** Bitcoin Cash Node writes the block and undo files of
+3. **Bitcoin Cash Node reads like Core's.** Bitcoin Cash Node writes the block and undo files of
    Bitcoin Core, with no `xor.dat`: the readers read them with no
    unmasking, and compare each record with the magic bytes of the files
    of the network (`Haskoin.Indexer.Networks`), which are not those of

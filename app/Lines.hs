@@ -14,7 +14,7 @@
 -- with the code 0. With a log that nobody reads, the indexer follows its
 -- node, starts it again when it ends, and answers the requests that write
 -- a line; a failure of the follower still stops the server, with the code
--- 1. On an output that a reader does not read, as a full pipe, a line is
+-- 1, or 78 for a damaged file of the index. On an output that a reader does not read, as a full pipe, a line is
 -- given up after a second, and the end of the process waits for the
 -- reader, after the node has stopped.
 module Lines

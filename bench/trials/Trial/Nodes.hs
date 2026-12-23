@@ -32,7 +32,7 @@ module Trial.Nodes
 where
 
 import Control.Monad (forM_)
-import Data.Aeson (Value (..))
+import Data.Bytewise.Json (Value (..))
 import Data.Either (isRight)
 import Data.List (isInfixOf)
 import Data.Text (Text)

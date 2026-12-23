@@ -5,8 +5,8 @@
 -- | When wallet mode turns the network of a node off, and on again.
 module Haskoin.Indexer.Wallet.Node.CeilingSpec (spec) where
 
-import Data.Aeson (decode)
 import Data.ByteString.Lazy (ByteString)
+import Data.Bytewise.Json (decode)
 import Data.Maybe (fromJust)
 import Haskoin.Indexer.Wallet.Node.Ceiling
 import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), Pruning (..), blocksOf)

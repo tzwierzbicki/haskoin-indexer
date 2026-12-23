@@ -664,7 +664,7 @@ own:
   `/health` a second.
 - A `HEAD` is shown to the middleware as a `GET`, so that it gets the
   headers of the `GET`, its coding included, as from the store, whose
-  `autohead` of wai-extra runs outside its middleware. The middleware
+  handling of HEAD requests runs outside its middleware. The middleware
   alone leaves a `HEAD` as it is.
 
 The store's rules replaced three rules of the indexer's earlier gzip:

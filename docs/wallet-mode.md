@@ -312,7 +312,10 @@ question before the first sync then says that the node will delete
 them, and a later start asks a question of its own. Only an answer at a
 terminal says yes to it, never `--yes`: on mainnet, those blocks took
 days to download. Without a terminal, the start stops with the exit
-code 1, after the question in its log, and deletes no block.
+code 1, after the question in its log, and deletes no block. The node of
+another wallet index does not serve a first sync, as it has deleted
+blocks: the index stops with a line that says so. Delete that folder,
+once no index uses it, and start again.
 
 With `--node DIR`, wallet mode uses a node that you run. That node must
 answer REST (`rest=1` in its `bitcoin.conf`), and either keep every
@@ -525,6 +528,41 @@ transaction that the index answered before, and that the sync found in
 no block, is answered as gone from then on. If
 the node's chain is shorter than the index's was, the sync waits for it,
 says so in the log, and `/health` says so until it ends.
+
+## Building a wallet index again
+
+A new first sync cannot mend an index with a damaged file, as it keeps the
+files that say which addresses the chain has paid. Such an index must be
+built again from nothing, and so must one of a version of the indexer from
+before the checksums. The program ends with the exit code 78 and a line that
+says so ([Messages](messages.md)).
+
+The accounts are in the file `descriptors` of the index, in the folder that
+the line `live` of the file `wallet` names. **Copy that file first**, to a
+folder outside the index, and keep it private and safe: the index may be
+the only other place that holds all of them. Then stop the indexer, delete
+the folder of the index, and the folder of `--node-data` if you gave one,
+and start it with the copy:
+
+```console
+$ grep live index/wallet
+live wallet-1
+$ cp -p index/wallet-1/descriptors descriptors
+$ rm -r index
+$ haskoin-indexer --net btcreg --dir index --wallet --descriptors descriptors
+```
+
+This is a first start, with its questions and its first sync. The options
+of the first start are given again, such as `--fingerprint-bits`. The node
+that the indexer runs, in the folder `node` of the index or in that of
+`--node-data`, must be deleted with the index: it has deleted the blocks
+that the index read, and a first sync reads every block. The new node
+downloads the whole chain again.
+
+A node of yours, given with `--node`, stays as it is. If it has `prune=1`,
+start it again with `-reindex`, as the first sync reads every block, and
+delete the file `indexer-wallet` in its folder, which names the index that
+you deleted.
 
 ## Answers during a new first sync
 

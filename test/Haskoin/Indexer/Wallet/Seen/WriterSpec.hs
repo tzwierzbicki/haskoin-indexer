@@ -9,10 +9,12 @@
 -- the names and the order of their points, and a refusal, a failure or
 -- a stop leaves none of their files; a flush ends after its own steps
 -- when folds and merges of one step come between them; a snapshot reads
--- its state while merges delete its files; linked files survive the merges and the deletions of
--- the other folder; a check reads one block of each file at most; and
--- the false alarms are the keys that share a fingerprint with one that
--- the set holds.
+-- its state while merges delete its files; the state holds the checksum
+-- of each file, and the first step of a merge refuses a damaged input,
+-- which the steps after it do not look for; linked files survive the
+-- merges and the deletions of the other folder; a check reads one block
+-- of each file at most; and the false alarms are the keys that share a
+-- fingerprint with one that the set holds.
 module Haskoin.Indexer.Wallet.Seen.WriterSpec (spec) where
 
 import Control.Exception (Exception, IOException, bracket, throwIO, try)
@@ -26,14 +28,17 @@ import Data.List.NonEmpty qualified as NE
 import Data.Maybe (fromJust, isJust)
 import Data.Set qualified as Set
 import Haskoin.Indexer.CountedFile (countedReads)
+import Haskoin.Indexer.Files.Damage (DamagedFile (..))
 import Haskoin.Indexer.Files.Manifest (fileName, fileNameText)
 import Haskoin.Indexer.Hex (hex)
-import Haskoin.Indexer.RegtestData (withFolderOf)
+import Haskoin.Indexer.RegtestData (changeByte, withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Wallet.Seen.Coder (Width, decodeBlock, defaultWidth, widthBits, widthOfBits, widths)
 import Haskoin.Indexer.Wallet.Seen.Snapshot
-import Haskoin.Indexer.Wallet.Seen.State (Merging (..), Policy (..), Run (..), RunFile (..), SeenState (..), Tier (..), stateNames, wholeRange)
+import Haskoin.Indexer.Wallet.Seen.State (Merging (..), Policy (..), Run (..), RunFile (..), SeenState (..), Step (..), Tier (..), stateNames, wholeRange)
 import Haskoin.Indexer.Wallet.Seen.Writer
+import Sediment.Checksum (checksumFile)
+import Sediment.Verify (Damaged (..))
 import System.Directory (createDirectory, doesFileExist, listDirectory, removeFile)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -238,14 +243,53 @@ spec = do
         -- second fold writes runs 3 and 4 in seen-0-3 and seen-0-4. Each
         -- file holds one block: 300 fingerprints of 56 bits fit one
         let (one, two) = (fixedFolds 1 300, drop 1 (fixedFolds 2 300))
-            run number tier name count = Run {number, tier, files = [RunFile {name = fromJust (fileName name), part = wholeRange, count, blocks = 1}]}
+            run number tier name count = do
+              checksum <- checksumFile (folder </> name)
+              pure Run {number, tier, files = [RunFile {name = fromJust (fileName name), part = wholeRange, count, blocks = 1, checksum}]}
         planned <- openNew width56 folder >>= \w -> foldAllWith serverAtOnce 0 w one ignore (const (pure ())) (const (pure ()))
         (step, reserved) <- maybe (fail "no step is due") pure (planStep planned)
         written <- writePlanned planned step >>= either fail pure
         folded <- foldAllWith serverAtOnce 0 reserved two ignore (const (pure ())) (const (pure ()))
         afterBeside <- either fail pure (settleChange folded step written) >>= commitChange folded
-        (writerState afterBeside).runs `shouldBe` [run 2 (Fresh 1) "seen-0-2" 300, run 3 (Fresh 0) "seen-0-3" 256, run 4 (Fresh 0) "seen-0-4" 44]
+        expected <- sequence [run 2 (Fresh 1) "seen-0-2" 300, run 3 (Fresh 0) "seen-0-3" 256, run 4 (Fresh 0) "seen-0-4" 44]
+        (writerState afterBeside).runs `shouldBe` expected
         seenAll afterBeside (concatMap (concatMap keysOf) (one <> two)) `shouldReturn` True
+
+  describe "the checksum of a file" $
+    it "is that of its bytes on the drive, for every file of the state after each fold and each step of a merge" $
+      withFolderOf [] $ \folder -> do
+        let check w =
+              forM_ [file | run <- (writerState w).runs, file <- run.files] $ \file ->
+                checksumFile (folder </> fileNameText file.name) `shouldReturn` file.checksum
+        writer <- openNew width56 folder
+        finished <- foldAllWith serverAtOnce 1 writer (fixedFolds 8 300) ignore (const (pure ())) check
+        -- The folds were followed by merges: a run of the state is no fold's
+        any (\run -> run.tier /= Fresh 0) (writerState finished).runs `shouldBe` True
+
+  describe "a flush of 4 parts" $ do
+    it "throws DamagedFile at its first step when an input has one bit changed, which names the file, and nothing in the folder changes" $
+      withFolderOf [] $ \folder -> do
+        writer <- beforeFlush folder
+        (planned, _) <- maybe (fail "no step is due") pure (planStep writer)
+        (planned.step.starts, planned.step.ends) `shouldBe` (True, False)
+        let file = folder </> lastInput planned
+        wanted <- checksumFile file
+        changeByte file 0
+        found <- checksumFile file
+        old <- contentsOf folder
+        thrown <- try (writeStep writer ignorePoint)
+        new <- contentsOf folder
+        (either (\(DamagedFile damaged) -> Just damaged) (const Nothing) thrown, new == old)
+          `shouldBe` (Just Damaged {file, wanted, found}, True)
+    it "compares no checksum at its second step, which finds an input emptied after the first only as it reads its blocks" $
+      withFolderOf [] $ \folder -> do
+        writer <- beforeFlush folder
+        started <- writeStep writer ignorePoint >>= either fail (maybe (fail "no step is due") (commitChange writer))
+        (planned, _) <- maybe (fail "no second step is due") pure (planStep started)
+        planned.step.starts `shouldBe` False
+        BS.writeFile (folder </> lastInput planned) BS.empty
+        refused <- writeStep started ignorePoint
+        either id (const "written") refused `shouldBe` "a file of the seen set ends before its blocks"
 
   describe "a snapshot" $
     it "finds every key of its state after the merges delete its files" $
@@ -398,6 +442,10 @@ oneBlockFingerprints width path = BS.readFile path >>= \bytes -> pure (decodeBlo
 ignore :: Event -> IO ()
 ignore _ = pure ()
 
+-- | Ignores the points of a step.
+ignorePoint :: SeenPoint -> IO ()
+ignorePoint _ = pure ()
+
 -- | A writer of an empty seen set in a folder.
 openNew :: Width -> FilePath -> IO Writer
 openNew = openUnder testPolicy
@@ -472,6 +520,25 @@ foldBeside writer folds tell check = go writer Nothing folds
       commitAlone (writerFolder w) change.state
       tell event
       applyChange w change (tell . At)
+
+-- | The writer of the test of 'writeStep' above, before the step that
+-- starts its flush of 4 parts: 7 folds of 50 keys with every step, 6 with
+-- one step each, and one with none.
+beforeFlush :: FilePath -> IO Writer
+beforeFlush folder = do
+  let (early, beside) = splitAt 7 (fixedFolds 14 50)
+      (stepped, final) = splitAt 6 beside
+      folds cadence writer blocks = foldAllWith serverAtOnce cadence writer blocks ignore (const (pure ())) (const (pure ()))
+  writer <- openNew width56 folder >>= \w -> foldAll w early ignore
+  folds 1 writer stepped >>= \w -> folds 0 w final
+
+-- | The name of the last file that the merge of a planned step reads.
+lastInput :: Planned -> FilePath
+lastInput planned = last [fileNameText file.name | run <- planned.step.inputs, file <- run.files]
+
+-- | The bytes of each file of a folder, by its name.
+contentsOf :: FilePath -> IO [(FilePath, ByteString)]
+contentsOf folder = listDirectory folder >>= mapM (\name -> (name,) <$> BS.readFile (folder </> name)) . sort
 
 -- | Commits a change alone, and deletes the files that it drops.
 commitChange :: Writer -> Change -> IO Writer

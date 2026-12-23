@@ -2,19 +2,19 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | What the steps of the first build share: which markers a step that
--- starts over deletes, and which steps read the parts of the files of
+-- starts over deletes, which files of the index, and which steps read the parts of the files of
 -- step 2 that the build deletes.
 module Haskoin.Indexer.Build.StepSpec (spec) where
 
 import Control.Monad (forM_)
 import Data.ByteString qualified as BS
-import Haskoin.Indexer.Build.Runs (foldersIn)
+import Haskoin.Indexer.Build.Runs (foldersIn, writtenFiles)
 import Haskoin.Indexer.Build.ScanFiles (ScanFolders (..), ScanPart (..))
 import Haskoin.Indexer.Build.Step
 import Haskoin.Indexer.Files.Manifest (manifestPath)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
-import System.FilePath (takeDirectory)
+import System.FilePath (takeDirectory, (</>))
 import Test.Hspec
 
 spec :: Spec
@@ -28,14 +28,23 @@ spec = do
       afterStartOver TxidsStep `shouldReturn` (False, [True, True, False, False])
     it "deletes, for step 4, the manifest and its own marker, and keeps those of the steps before" $
       afterStartOver AddressesStep `shouldReturn` (False, [True, True, True, False])
-    it "deletes the files that the step writes to the index, and no other" $
+    it "deletes the files that the step and the later steps write to the index, and keeps those of the steps before" $
       withFolderOf [] $ \out -> do
         let folders = foldersIn out
         createDirectoryIfMissing True folders.index
         forM_ (concatMap (indexFiles folders) [minBound .. maxBound]) (`BS.writeFile` "x")
         startOver folders TxidsStep
         mapM (doesFileExist . (folders.index <>)) ["/txs.dat", "/spenders.dat", "/blocks.dat", "/txids", "/txids.keys", "/addresses", "/addresses.keys"]
-          `shouldReturn` [True, True, True, False, False, True, True]
+          `shouldReturn` [True, True, True, False, False, False, False]
+    it "deletes, for step 2, the files of the follower, and keeps the folder of the node and each file that the indexer did not write" $
+      withFolderOf [] $ \out -> do
+        let folders = foldersIn out
+            kept = ["addresses.txt", "lock", "node/blocks/blk00000.dat", "txids-notes"]
+        createDirectoryIfMissing True (folders.index </> "node" </> "blocks")
+        forM_ (["addresses-base-212", "addresses-base-212.keys", "addresses-recent-224", "addresses-recent-224.keys", "txids-base-212", "txids-base-212.keys", "txids-recent-224", "txids-recent-224.keys", "fold-journal"] <> kept) $ \name ->
+          BS.writeFile (folders.index </> name) "x"
+        startOver folders ScanStep
+        map fst <$> writtenFiles folders.index `shouldReturn` kept
 
   describe "readersOf" $
     it "says that step 3 reads the spend records, and steps 3 and 5 read txids.dat" $

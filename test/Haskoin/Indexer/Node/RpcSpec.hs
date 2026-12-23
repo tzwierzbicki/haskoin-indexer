@@ -8,7 +8,7 @@
 -- Bitcoin Cash Node 29.2.0 answers where they differ.
 module Haskoin.Indexer.Node.RpcSpec (spec) where
 
-import Data.Aeson (Value (..))
+import Data.Bytewise.Json (Value (..))
 import Data.Text (Text)
 import Haskoin.Indexer.Audience (Audience (..), RunBy (..))
 import Haskoin.Indexer.Node.Rpc

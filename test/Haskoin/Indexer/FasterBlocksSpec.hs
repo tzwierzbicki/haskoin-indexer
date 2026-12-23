@@ -25,9 +25,9 @@
 module Haskoin.Indexer.FasterBlocksSpec (spec) where
 
 import Control.Monad.Trans.State.Strict (State, modify', runState)
-import Data.Aeson (Value (..), encode)
 import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise.Json (Value (..), encode)
 import Data.Functor.Identity (Identity (..))
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeight)

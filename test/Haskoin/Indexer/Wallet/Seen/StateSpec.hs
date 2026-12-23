@@ -19,6 +19,7 @@ import Data.Set qualified as Set
 import Haskoin.Indexer.Files.Manifest (FileName, fileName, fileNameText)
 import Haskoin.Indexer.Wallet.Seen.Coder (Width, widthOfBits)
 import Haskoin.Indexer.Wallet.Seen.State
+import Sediment.Checksum (Checksum (..))
 import Test.Hspec
 import Test.QuickCheck (Gen, chooseInt, chooseInteger, frequency, vectorOf)
 import Test.QuickCheck.Gen (unGen)
@@ -49,23 +50,29 @@ spec = do
       decodeState (BC.unlines (replaced "end" "colour blue" twoRunsLines <> ["end"]))
         `shouldBe` Left "the manifest of the seen set has a wrong line: colour blue"
     it "refuses a number with a 0 before it" $
-      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1" "file seen-0-3 0 0 010 1" twoRunsLines))
-        `shouldBe` Left "the manifest of the seen set has a wrong line: file seen-0-3 0 0 010 1"
+      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1 c00000000000000a" "file seen-0-3 0 0 010 1 c00000000000000a" twoRunsLines))
+        `shouldBe` Left "the manifest of the seen set has a wrong line: file seen-0-3 0 0 010 1 c00000000000000a"
+    it "refuses a file with no checksum" $
+      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1 c00000000000000a" "file seen-0-3 0 0 10 1" twoRunsLines))
+        `shouldBe` Left "the manifest of the seen set has a wrong line: file seen-0-3 0 0 10 1"
+    it "refuses a checksum that is not 16 hexadecimal digits" $
+      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1 c00000000000000a" "file seen-0-3 0 0 10 1 c0000000000000a" twoRunsLines))
+        `shouldBe` Left "the manifest of the seen set has a wrong line: file seen-0-3 0 0 10 1 c0000000000000a"
     it "refuses a file with more fingerprints than its blocks can hold" $
       -- One block holds 32,745 fingerprints at most
-      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1" "file seen-0-3 0 0 32746 1" twoRunsLines))
+      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1 c00000000000000a" "file seen-0-3 0 0 32746 1 c00000000000000a" twoRunsLines))
         `shouldBe` Left "the file seen-0-3 of the seen set has counts that cannot be"
     it "refuses a part of 1 bit whose index is 2" $
-      decodeState (BC.unlines (replaced "file seen-0-2 1 1 90 2" "file seen-0-2 1 2 90 2" twoRunsLines))
+      decodeState (BC.unlines (replaced "file seen-0-2 1 1 90 2 c00000000000005a" "file seen-0-2 1 2 90 2 c00000000000005a" twoRunsLines))
         `shouldBe` Left "the file seen-0-2 of the seen set has a part that is not one"
     it "refuses files of a run whose ranges are out of order" $
-      decodeState (BC.unlines (replaced "file seen-0-1 1 0 100 2" "file seen-0-1 1 1 100 2" twoRunsLines))
+      decodeState (BC.unlines (replaced "file seen-0-1 1 0 100 2 c000000000000064" "file seen-0-1 1 1 100 2 c000000000000064" twoRunsLines))
         `shouldBe` Left "the files of run 1 of the seen set overlap or are out of order"
     it "refuses a file named twice" $
-      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1" "file seen-0-1 0 0 10 1" twoRunsLines))
+      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1 c00000000000000a" "file seen-0-1 0 0 10 1 c00000000000000a" twoRunsLines))
         `shouldBe` Left "the manifest of the seen set names a file twice"
     it "refuses a run with no file that no merge writes" $
-      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1" "run 0 fresh 1" twoRunsLines))
+      decodeState (BC.unlines (replaced "file seen-0-3 0 0 10 1 c00000000000000a" "run 0 fresh 1" twoRunsLines))
         `shouldBe` Left "the manifest of the seen set has a run with no file that no merge writes"
     it "reads a flush whose first part was empty beside the run of a merge of one step" $
       decodeState (encodeState emptyFirstMerged) `shouldBe` Right emptyFirstMerged
@@ -267,9 +274,14 @@ width56 = fromJust (widthOfBits 56)
 named :: String -> FileName
 named = fromJust . fileName
 
--- | A file of a run.
+-- | A file of a run. No test reads it: its checksum is any, and tells its
+-- count.
 file :: String -> Part -> Int -> Int -> RunFile
-file name part count blocks = RunFile {name = named name, part, count, blocks}
+file name part count blocks = RunFile {name = named name, part, count, blocks, checksum = anyChecksum count}
+
+-- | A checksum for a file of so many fingerprints.
+anyChecksum :: Int -> Checksum
+anyChecksum count = Checksum (0xc000000000000000 + fromIntegral count)
 
 -- | A run of tier 0, and a run of the base.
 freshRun, baseRun :: Int -> [RunFile] -> Run
@@ -303,10 +315,10 @@ twoRunsLines =
     "next-run 3",
     "next-file 4",
     "run 1 base",
-    "file seen-0-1 1 0 100 2",
-    "file seen-0-2 1 1 90 2",
+    "file seen-0-1 1 0 100 2 c000000000000064",
+    "file seen-0-2 1 1 90 2 c00000000000005a",
     "run 2 fresh 0",
-    "file seen-0-3 0 0 10 1",
+    "file seen-0-3 0 0 10 1 c00000000000000a",
     "end"
   ]
 
@@ -323,7 +335,7 @@ merging =
 mergingLines :: [ByteString]
 mergingLines =
   replaced "next-file 4" "next-file 5" (replaced "next-run 3" "next-run 4" (init twoRunsLines))
-    <> ["run 3 base", "file seen-0-4 1 0 105 2", "merge 3 1 1 1 2", "end"]
+    <> ["run 3 base", "file seen-0-4 1 0 105 2 c000000000000069", "merge 3 1 1 1 2", "end"]
 
 -- | Four runs of tier 0, of one block each.
 fourFresh :: SeenState
@@ -633,7 +645,7 @@ writtenBy keys step
 -- | A file of the model of a part, with its fingerprints: 100 in a
 -- block.
 fileOf :: FileName -> Part -> Set Integer -> (RunFile, Set Integer)
-fileOf name part keys = (RunFile {name, part, count = Set.size keys, blocks = (Set.size keys + 99) `div` 100}, keys)
+fileOf name part keys = (RunFile {name, part, count = Set.size keys, blocks = (Set.size keys + 99) `div` 100, checksum = anyChecksum (Set.size keys)}, keys)
 
 -- | The fingerprints of files of the model, by their names.
 namedKeys :: [(RunFile, Set Integer)] -> Map FileName (Set Integer)

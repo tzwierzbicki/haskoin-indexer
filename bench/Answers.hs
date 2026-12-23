@@ -84,12 +84,12 @@ import Control.DeepSeq (force)
 import Control.Exception (bracket, evaluate)
 import Control.Monad (forM, forM_, when)
 import Control.Monad.Trans.Class (lift)
-import Data.Aeson qualified as A
 import Data.Bits (shiftR, xor, (.&.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy.Char8 qualified as BL
 import Data.ByteString.Short (toShort)
 import Data.Bytewise (decode)
+import Data.Bytewise.Json qualified as Json
 import Data.Containers.ListUtils (nubOrd)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
@@ -195,7 +195,7 @@ measureOn blocks folder run net = do
       "show-raw" : ids -> showRaw layers =<< maybe (die "an id is 64 hex digits") pure (mapM (hexToTxHash . T.pack) ids)
       "show-address" : names -> mapM_ (showAddress layers) =<< addressesOf names
       ["show-wallet", count, used, seed] -> showWallet net layers (read count) (read used) (read seed)
-      "show-balance" : names -> mapM_ (\balance -> BL.putStr (A.encode balance) >> putStrLn "") =<< orDie . balances layers =<< addressesOf names
+      "show-balance" : names -> mapM_ (\balance -> BL.putStr (Json.encode balance) >> putStrLn "") =<< orDie . balances layers =<< addressesOf names
       _ -> die usage
     line "largest resident memory (bytes)" =<< statusBytes "VmHWM"
 
@@ -377,7 +377,7 @@ paidAddresses layers numbers count = do
 
 -- | Prints a transaction of the answers in JSON, on a line.
 printTx :: (KnownNetwork n) => Transaction n -> IO ()
-printTx tx = BL.putStr (A.encode tx) >> putStrLn ""
+printTx tx = BL.putStr (Json.encode tx) >> putStrLn ""
 
 -- | Prints the transactions of ids, then those that spend their outputs.
 showTxs :: (KnownNetwork n) => Layers n -> [TxHash] -> IO ()
@@ -399,7 +399,7 @@ printSpenders layers txs = do
 showBlocks :: (KnownNetwork n) => Layers n -> [BlockHeight] -> IO ()
 showBlocks layers heights = do
   blocks <- orDie (blocksAtHeights layers CoinbaseOnly heights)
-  forM_ blocks $ \block -> BL.putStr (A.encode block) >> putStrLn ""
+  forM_ blocks $ \block -> BL.putStr (Json.encode block) >> putStrLn ""
   forM_ blocks $ \block -> do
     printf "-- block %d\n" block.height
     txs <- maybe (die "a block has no transactions") pure =<< orDie (blockTransactions layers (headerHash block.header))
@@ -417,12 +417,12 @@ showRaw layers ids = mapM_ (putStrLn . T.unpack . encodeHex) =<< orDie (rawTrans
 showAddress :: (KnownNetwork n) => Layers n -> Address n -> IO ()
 showAddress layers one = do
   printf "-- address %s\n" (T.unpack (addrToText one))
-  mapM_ (\balance -> BL.putStr (A.encode balance) >> putStrLn "") =<< orDie (balances layers [one])
+  mapM_ (\balance -> BL.putStr (Json.encode balance) >> putStrLn "") =<< orDie (balances layers [one])
   putStrLn "-- txs"
   refs <- orDie (addressTxs layers one Limits {limit = 0, offset = 0, start = Nothing})
-  mapM_ (\ref -> BL.putStr (A.encode ref) >> putStrLn "") refs
+  mapM_ (\ref -> BL.putStr (Json.encode ref) >> putStrLn "") refs
   putStrLn "-- unspent"
-  mapM_ (\unspent -> BL.putStr (A.encode unspent) >> putStrLn "") =<< orDie (unspents layers [one] Limits {limit = 0, offset = 0, start = Nothing})
+  mapM_ (\unspent -> BL.putStr (Json.encode unspent) >> putStrLn "") =<< orDie (unspents layers [one] Limits {limit = 0, offset = 0, start = Nothing})
   putStrLn "-- full"
   mapM_ (printTx) =<< orDie (transactions layers (map (.txid) refs))
 

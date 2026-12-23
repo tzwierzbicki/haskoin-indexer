@@ -608,7 +608,9 @@ describeFailure = Text.pack . Failure.describeFailure EmbeddingUser
 
 -- | Whether a failure comes again at each start until a person acts: the
 -- follower of the index stopped ('WalletStopped'), and its sentence says
--- what to do. A caller gives it its own exit code, so that a service
--- manager stops starting it again.
+-- what to do, or a file of the index is damaged, or the index is of a
+-- version before the checksums of its files ('IndexDamaged'), and the
+-- index must be built again. A caller gives it its own exit code, so that
+-- a service manager stops starting it again: the program gives 78.
 needsPerson :: Failure -> Bool
 needsPerson = Failure.needsPerson

@@ -81,6 +81,8 @@ extra-source-files:
     test/data/bch-notify/steps.jsonl
     test/data/store-wire/BitcoinCashNode.txt
     test/data/store-wire/BitcoinCore.txt
+    test/data/json/read.txt
+    test/data/json/written.txt
     test/data/wallet/README.md
     test/data/wallet/hw-export.jsonl
     test/data/wallet/hw-descriptors.txt
@@ -157,6 +159,7 @@ library
       Haskoin.Indexer.Build.TxidsPlan
       Haskoin.Indexer.Build.UnspentBits
       Haskoin.Indexer.Build.UnspentMark
+      Haskoin.Indexer.CheckDatabase
       Haskoin.Indexer.Embedded
       Haskoin.Indexer.Exceptions
       Haskoin.Indexer.FasterBlocks
@@ -167,6 +170,7 @@ library
       Haskoin.Indexer.Files.Address.Pack
       Haskoin.Indexer.Files.Address.Record
       Haskoin.Indexer.Files.Blocks
+      Haskoin.Indexer.Files.Damage
       Haskoin.Indexer.Files.IdTable
       Haskoin.Indexer.Files.Manifest
       Haskoin.Indexer.Files.Spenders
@@ -336,8 +340,7 @@ library
       cbits/haskoin_indexer_spend.c
       cbits/haskoin_indexer_walk.c
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -378,8 +381,7 @@ executable haskoin-indexer
       app
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -C0.001"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -444,6 +446,7 @@ test-suite spec
       Haskoin.Indexer.Build.TxidsSpec
       Haskoin.Indexer.Build.UnspentBitsSpec
       Haskoin.Indexer.Build.UnspentMarkSpec
+      Haskoin.Indexer.CheckDatabaseSpec
       Haskoin.Indexer.CommandLine
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.EmbeddedSpec
@@ -472,6 +475,7 @@ test-suite spec
       Haskoin.Indexer.GoldenSpec
       Haskoin.Indexer.Hex
       Haskoin.Indexer.IdOrderSpec
+      Haskoin.Indexer.JsonRecordSpec
       Haskoin.Indexer.Kernel.Crc32cSpec
       Haskoin.Indexer.Kernel.IdsSpec
       Haskoin.Indexer.Kernel.MarkSpec
@@ -528,6 +532,7 @@ test-suite spec
       Haskoin.Indexer.RegtestReads
       Haskoin.Indexer.RestNode
       Haskoin.Indexer.RpcNode
+      Haskoin.Indexer.Run.FailureSpec
       Haskoin.Indexer.Scan.AddressKeySpec
       Haskoin.Indexer.Scan.ByHand
       Haskoin.Indexer.Scan.ChainSpec
@@ -617,7 +622,6 @@ test-suite spec
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
       QuickCheck >=2.16 && <2.18
-    , aeson >=2.2.5.1 && <2.3
     , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
@@ -665,8 +669,7 @@ benchmark answers
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -723,8 +726,7 @@ benchmark cash-test-data
       test
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -736,13 +738,13 @@ benchmark cash-test-data
     , haskoin-client >=1.0.0 && <1.1
     , haskoin-core >=5.0.0 && <5.1
     , haskoin-indexer
+    , hspec >=2.11.17 && <2.12
     , http-client >=0.7.19 && <0.8
     , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , process >=1.6.26.1 && <1.7
-    , scientific
     , secp256k1-haskell >=3.3.0 && <3.4
     , sediment ==0.1.*
     , stm >=2.5.3.1 && <2.6
@@ -769,8 +771,7 @@ benchmark first-build
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -812,8 +813,7 @@ benchmark follow
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -855,8 +855,7 @@ benchmark scan-chain
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -898,8 +897,7 @@ benchmark seen-set
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -939,8 +937,7 @@ benchmark serve-index
       bench
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -1011,8 +1008,7 @@ benchmark store-compare
       test
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
     , bytewise ==0.1.*
@@ -1025,13 +1021,13 @@ benchmark store-compare
     , haskoin-client >=1.0.0 && <1.1
     , haskoin-core >=5.0.0 && <5.1
     , haskoin-indexer
+    , hspec >=2.11.17 && <2.12
     , http-client >=0.7.19 && <0.8
     , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , network >=3.2.9.0 && <3.3
     , optparse-applicative >=0.19.0.0 && <0.20
     , process >=1.6.26.1 && <1.7
-    , scientific
     , secp256k1-haskell >=3.3.0 && <3.4
     , sediment ==0.1.*
     , stm >=2.5.3.1 && <2.6
@@ -1062,7 +1058,6 @@ benchmark wallet-index
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001"
   build-depends:
       QuickCheck >=2.16 && <2.18
-    , aeson >=2.2.5.1 && <2.3
     , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13

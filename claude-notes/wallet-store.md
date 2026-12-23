@@ -83,6 +83,10 @@ index".
   cache of the system: it sees neither a missing sync nor the bound of 16
   syncs at once. What a fold syncs is told at `StoreAt (Synced names)`
   (`syncPointOf` in `StoreSpec`).
+- A spec that damages a numbered or a `seen-*` file gets `DamagedFile`
+  thrown at the next fold, undo or first step of a merge. The journal is
+  checked as held in memory: damage it before an opening. For a refusal
+  that is retried, cut an input after the first step of a merge.
 - The proof of the order of the syncs: a first sync of the release build
   under `strace -f -y -e trace=fsync,rename,openat`. A `seen-*` file
   written and not synced at a rename of the manifest is the step that the

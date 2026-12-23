@@ -40,6 +40,10 @@
 -- folder ("Haskoin.Indexer.Wallet.NewSync"), on the user's word for
 -- that way alone: @--yes@ never starts one. Its name is
 -- 'newSyncOption', which the sentences that name it take.
+--
+-- @--check-database@ is no mode of the index but a command of its own: it
+-- checks the files of the index folder ('index', or the default folder of
+-- @--net@) and ends ("Haskoin.Indexer.CheckDatabase").
 module Haskoin.Indexer.Options
   ( Options (..),
     readOptions,
@@ -119,7 +123,10 @@ data Options = Options
     -- | whether the questions of wallet mode are answered yes in advance
     yes :: !Bool,
     -- | whether a new first sync of a wallet index starts in its folder
-    newSync :: !Bool
+    newSync :: !Bool,
+    -- | whether to check the files of the index and end, with no node and no
+    -- server: @--check-database@ ("Haskoin.Indexer.CheckDatabase")
+    checkDatabase :: !Bool
   }
 
 -- | The options of the command line, or the help, the version or an
@@ -185,6 +192,7 @@ parser =
     <*> optional (option (eitherReader bits) (long "fingerprint-bits" <> metavar "BITS" <> help "at the first start of wallet mode, the width of the fingerprints of the addresses that the chain has paid: 48, 56, 64, 72, 80, 88 or 96 (default: 64); more bits take more room, and refuse fewer addresses by mistake"))
     <*> switch (long "yes" <> help "in wallet mode, answers yes to its questions, for a program with no terminal: to the accounts that it follows before its first sync, to the pruning of a node that you run, and to the use of a node folder that holds the blocks of another")
     <*> switch (long (drop 2 newSyncOption) <> help "in wallet mode, a new first sync of the index in its folder: it reads the whole chain again, which a pruned node downloads again, and hw cannot sync until it ends; it reads the past of the addresses that the index refuses")
+    <*> switch (long "check-database" <> help "reads the files of the index that never change, compares each with the checksum of the manifest, prints each damaged file and the result, and ends with 0 when all are sound and 1 otherwise; it starts no node and no server, and is safe beside a running indexer; the flat files, which each fold changes, have no checksum; in a folder of wallet mode, it checks the wallet index of the live generation")
   where
     names = intercalate ", " (map (.name) (init knownNetworks)) <> " or " <> (last knownNetworks).name
     bits = maybe (Left "The width must be 48, 56, 64, 72, 80, 88 or 96 bits.") Right . (widthOf <=< readMaybe)

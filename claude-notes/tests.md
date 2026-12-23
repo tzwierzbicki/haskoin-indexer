@@ -30,7 +30,8 @@ of the kernels in C, and a spec that fails on CI alone.
 - The source archive (`cabal sdist`) holds only the data that
   `extra-source-files` names, and drops the executable bit: a new data
   folder goes in that list, and a program of the data that a spec runs goes
-  in `test/SpecHook.hs`. Check: unpack the archive, `cabal test` there.
+  in `test/SpecHook.hs`. Check the archive by listing it
+  (`tar tzf`); no Cabal tests, ever: the way to test is `haskell-dev test` in the Nix shell.
 - A rule of the answers (a balance, a list, a spender, a page, a start, an
   id that the index does not hold): the
   header of `AnswerRulesSpec.hs` is the home of the rules, each tested over
@@ -70,3 +71,7 @@ of the kernels in C, and a spec that fails on CI alone.
   -outputdir SCRATCH -package-env - -no-user-package-db -package-db` for
   each of the snapshot and local databases (`stack path`) and the dist dir's
   `package.conf.inplace`, `-package haskoin-indexer -XGHC2024 -ibench -itest`.
+- A change of the JSON that the indexer writes or accepts fails
+  `JsonRecordSpec`, which compares the code with `test/data/json/*.txt`. Its
+  header says how to make the files again; the difference in git is the
+  change that a client or the reader of the node sees.

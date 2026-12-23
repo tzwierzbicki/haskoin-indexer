@@ -22,7 +22,7 @@ module Trial.Cash.FasterBlocks
 where
 
 import Control.Monad (forM)
-import Data.Aeson (Value (..), decodeStrict)
+import Data.Bytewise.Json (Value (..), decodeStrict)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T

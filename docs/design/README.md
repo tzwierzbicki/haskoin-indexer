@@ -32,7 +32,7 @@ heading that explains it.
 
 - The indexer keeps **no copy of the chain**. Bitcoin Core's block files
   (`blk*.dat`) and undo files (`rev*.dat`) stay the only place where
-  transactions are stored. The indexer adds about 144 GB of files that say
+  transactions are stored. The indexer adds about 152 GB of files that say
   where things are, a third of them the id of each transaction.
 - The indexer has **no database, no write-ahead log and no undo log of
   blocks**: a reorganisation changes only memory. It has a few large files
@@ -61,12 +61,12 @@ heading that explains it.
   indexer runs").
 
 The counts of this document are those of Bitcoin mainnet at height 978,160,
-in November 2026, as the scan of step 1 of the build order measured them:
+in December 2026, as the scan of step 1 of the build order measured them:
 978,161 blocks, 1.49 billion transactions, 3.58 billion inputs, 4.04 billion
 outputs, 787 GB of block files and 110 GB of undo files. Witness data is 285
 GB of the block files, and 63% of the transactions have some. The sizes of
-the files of the indexer follow from these counts, except the address
-file, whose size is still my estimate.
+the files of the indexer follow from these counts; the total, 152 GB,
+was measured.
 
 The formats of Bitcoin Core's block files, undo files and `xor.dat` are
 checked against files that a Bitcoin Core 32.1 node wrote on regtest.

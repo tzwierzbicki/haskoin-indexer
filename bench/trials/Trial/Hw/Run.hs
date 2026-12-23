@@ -59,12 +59,11 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad (unless, void, when)
-import Data.Aeson (Value (..), decodeStrict, encode, object, toJSON, (.=))
-import Data.Aeson.Key qualified as Key
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise.Json (Value (..), decodeStrict, encode, object, parseMaybe, toJSON, (.:), (.=))
+import Data.Bytewise.Json.KeyMap qualified as KeyMap
 import Data.Char (isAlpha, isAlphaNum, isLower)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (sort)
@@ -356,7 +355,7 @@ single run what = \case
 -- has not: its pending transactions, the times it made them, its labels.
 plain :: Value -> Value
 plain = \case
-  Object o -> Object (KeyMap.map plain (KeyMap.filterWithKey (\k _ -> Key.toText k `notElem` local) o))
+  Object o -> Object (KeyMap.map plain (KeyMap.filterWithKey (\k _ -> k `notElem` local) o))
   Array a -> Array (fmap plain a)
   other -> other
   where
@@ -369,11 +368,11 @@ differences = go "$"
   where
     go path a b = case (a, b) of
       (Object x, Object y) ->
-        concat [go (path <> "." <> Key.toText k) (at k x) (at k y) | k <- sort (KeyMap.keys (KeyMap.union x y))]
+        concat [go (path <> "." <> k) (at k x) (at k y) | k <- sort (KeyMap.keys (KeyMap.union x y))]
       (Array x, Array y) | length x == length y -> concat (zipWith3 go [path <> "[" <> T.pack (show i) <> "]" | i <- [0 :: Int ..]] (foldr (:) [] x) (foldr (:) [] y))
       _ | a == b -> []
       _ -> [path <> ": " <> dumped a <> " against " <> dumped b]
-    at k o = fromMaybe Null (KeyMap.lookup k o)
+    at k o = fromMaybe Null (parseMaybe (.: k) o)
     dumped = T.take 160 . T.decodeUtf8 . L.toStrict . encode
 
 -- | The balance, the transactions and the coins of a home, after a sync,

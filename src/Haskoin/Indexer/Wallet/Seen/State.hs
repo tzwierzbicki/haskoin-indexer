@@ -110,10 +110,10 @@
 -- > next-run 9
 -- > next-file 12
 -- > run 4 base
--- > file seen-0-5 1 0 813404 869
--- > file seen-0-6 1 1 812911 868
+-- > file seen-0-5 1 0 813404 869 1f6b0c5a9e2d4478
+-- > file seen-0-6 1 1 812911 868 c08e71d25b3a964f
 -- > run 8 fresh 0
--- > file seen-0-11 0 0 1002 2
+-- > file seen-0-11 0 0 1002 2 7d4490ab13fe6c25
 -- > merge 4 1 1 2 3
 -- > end
 --
@@ -122,11 +122,12 @@
 -- A @run@ line gives the number of a run and its tier, @base@ or
 -- @fresh@ and its number, and the @file@ lines after it give its files,
 -- in the order of their ranges: the name, the part as its count of
--- first bits and their value, the count of fingerprints, and the count
--- of blocks. A @merge@ line names a merge of several steps that has not
--- ended: the run that it writes, the bits of its parts, the part that it
--- writes next, and the runs that it reads. The last line is @end@, so
--- that a manifest cut short is refused.
+-- first bits and their value, the count of fingerprints, the count of
+-- blocks, and the checksum of the file ("Sediment.Checksum"), in 16
+-- hexadecimal digits. A @merge@ line names a merge of several steps
+-- that has not ended: the run that it writes, the bits of its parts,
+-- the part that it writes next, and the runs that it reads. The last
+-- line is @end@, so that a manifest cut short is refused.
 module Haskoin.Indexer.Wallet.Seen.State
   ( -- * Parts of the range of fingerprints
     Part (..),
@@ -187,6 +188,7 @@ import Data.List (nub, sort)
 import Data.Maybe (isNothing, listToMaybe, maybeToList)
 import Haskoin.Indexer.Files.Manifest (FileName, fileName, fileNameText)
 import Haskoin.Indexer.Wallet.Seen.Coder (Width, blockBytes, maxPerBlock, widthBits, widthBytes, widthOfBits)
+import Sediment.Checksum (Checksum, checksumFromHex, checksumHex)
 import Text.Read (readMaybe)
 
 -- | The fingerprints whose first so many bits are this value: a range of
@@ -226,7 +228,9 @@ data RunFile = RunFile
     part :: !Part,
     -- | its fingerprints, each once
     count :: !Int,
-    blocks :: !Int
+    blocks :: !Int,
+    -- | the checksum of its bytes, which never change
+    checksum :: !Checksum
   }
   deriving (Eq, Show)
 
@@ -343,7 +347,7 @@ encodeState state =
     tierText = \case
       Base -> "base"
       Fresh t -> "fresh " <> decimal t
-    fileLine file = BC.unwords ["file", BC.pack (fileNameText file.name), decimal file.part.bits, decimal file.part.index, decimal file.count, decimal file.blocks]
+    fileLine file = BC.unwords ["file", BC.pack (fileNameText file.name), decimal file.part.bits, decimal file.part.index, decimal file.count, decimal file.blocks, checksumHex file.checksum]
     mergeLine merging = BC.unwords (["merge", decimal merging.output, decimal merging.bits, decimal merging.next] <> map decimal merging.inputs)
 
 -- | A state from the bytes of its manifest. Refused, with the reason: a
@@ -392,14 +396,15 @@ decodeState bytes = do
       [] -> Right (reverse (map (\run -> run {files = reverse run.files}) runs), merging)
       ["run", n, "base"] : more | Just numberValue <- number n -> bodyOf more (Run numberValue Base [] : runs) merging
       ["run", n, "fresh", t] : more | Just numberValue <- number n, Just tierValue <- number t -> bodyOf more (Run numberValue (Fresh tierValue) [] : runs) merging
-      ["file", name, b, i, c, k] : more
+      ["file", name, b, i, c, k, s] : more
         | run : older <- runs,
           Just parsed <- fileName (BC.unpack name),
           Just partBits <- number b,
           Just index <- integer i,
           Just count <- number c,
-          Just blocks <- number k ->
-            bodyOf more (run {files = RunFile parsed (Part partBits index) count blocks : run.files} : older) merging
+          Just blocks <- number k,
+          Just checksum <- checksumFromHex s ->
+            bodyOf more (run {files = RunFile parsed (Part partBits index) count blocks checksum : run.files} : older) merging
       ("merge" : o : b : n : inputs) : more
         | isNothing merging,
           Just output <- number o,
