@@ -156,7 +156,8 @@ followOn run net = do
         line "summaries read from their files at the start" facts.summariesRead
         line "blocks summarised at the start" facts.summarised
   result <- withFollower settings {onFoldStep = noted, onJoinStep = joinStep, onStart = started} node run.best $ \follower -> do
-    seconds "start of the follower (s)" . subtract began =<< getMonotonicTime
+    -- More digits than the other times: the standard benchmark compares it
+    printf "start of the follower (s): %.4f\n" . subtract began =<< getMonotonicTime
     foldSteps began
     describeLayers follower
     forM_ run.hashAt $ \height -> withLayers follower $ \layers -> do
@@ -173,7 +174,7 @@ followOn run net = do
         foldSteps called
         case followed of
           Left failure -> printf "follow to %s: %s\n" (show hash) (describeFollowFailure failure)
-          Right done -> printf "follow to %s: %d blocks out, %d in, folds at %s: %.3f s\n" (show hash) (length done.disconnected) (length done.connected) (show done.folded) time
+          Right done -> printf "follow to %s: %d blocks out, %d in, folds at %s: %.6f s\n" (show hash) (length done.disconnected) (length done.connected) (show done.folded) time
         describeLayers follower
         line "memory of the tip layer and the walk: live data (bytes)" . subtract (fst alone) =<< liveBytes
     when run.join (joinNow run.folder joinFrom follower)

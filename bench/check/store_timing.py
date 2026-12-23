@@ -10,7 +10,7 @@
 #       [--clients N] [--publish WALLET] [--pid NAME=PID[,PID...]...]
 #       [--max-load LOAD] [--only WORD...] [--label TEXT]
 #       [--encoding gzip|zstd] [--gzip] [--source ADDRESS] [--cold DIR...]
-#       [--depth N]
+#       [--depth N] [--list]
 #
 # OUT is a folder for the results. Each --server names a server and its
 # URL, such as --server store http://127.0.0.1:3000; all follow the same
@@ -99,6 +99,12 @@
 # on several cores.
 # --only keeps the cases whose route or input holds one of the words.
 # --label names the setting in the files.
+#
+# With --list, the script times nothing: it writes the cases, without the
+# one that publishes, as OUT/requests.tsv, the requests in the format of
+# store_load.c with the route and the input as their class. With --inputs,
+# it then asks nothing of the node. The standard benchmark
+# (bench/standard.py) takes its routes from there.
 #
 # Files of OUT: inputs.json; samples.csv, one line per timed request;
 # summary.csv, one line per case; differences.txt, the cases whose bytes
@@ -688,6 +694,12 @@ def main():
     inputs = json.load(open(given)) if given else choose_inputs()
     json.dump(inputs, open(os.path.join(OUT, "inputs.json"), "w"), indent=1)
     print(f"inputs: settled {inputs['settled']}, blocks {inputs['few'][0]}, {inputs['middle'][0]}, {inputs['many'][0]}, busy {inputs['busy']}", flush=True)
+    if "--list" in args:
+        with open(os.path.join(OUT, "requests.tsv"), "w") as out:
+            for route, what, method, target, form, raw in cases(inputs):
+                kind, body = ("form", form) if form is not None else ("text", raw) if raw is not None else ("-", "")
+                out.write("\t".join([f"{route} | {what}" if what else route, method, target, "-1", kind, body]) + "\n")
+        return
     memory("start")
     with open(os.path.join(OUT, "differences.txt"), "a") as differences:
         if COLD:

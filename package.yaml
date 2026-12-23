@@ -252,6 +252,21 @@ benchmarks:
       - '"-with-rtsopts=-N -T -C0.001"'
     dependencies:
       - haskoin-indexer
+  # An index served as the program serves it, to a fixed best block and
+  # with no node, for the standard benchmark: bench/ServeIndex.hs.
+  # bench/standard.py copies this entry into the package.yaml of a commit
+  # that lacks it, down to the next name of a benchmark.
+  serve-index:
+    main: ServeIndex.hs
+    source-dirs: bench
+    other-modules: []
+    # As scan-chain: the options of the program, and -T
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - '"-with-rtsopts=-N -T -C0.001"'
+    dependencies:
+      - haskoin-indexer
   # The seen set of wallet mode built fold by fold from the outputs of a
   # chain, its drive, writes, time and memory, and its checks:
   # bench/SeenSet.hs

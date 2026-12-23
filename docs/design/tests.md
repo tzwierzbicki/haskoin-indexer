@@ -207,6 +207,69 @@ others, 1,717,153.95351267 BTC, have no address.
   of its own node, and a container would test a setup that no user runs.
   Not Nix: CI and many machines have none.
 
+## The standard benchmark
+
+Is a build faster or slower than an earlier one? A whole first build of
+mainnet with the trials of its answers takes hours, too long to ask this
+at each change. `bench/standard.py` answers in about 10 minutes, the same
+way each time. It is a tool of the developers, and the tests do not run
+it. The head of the script gives its commands, and
+`bench/standard_parts/design.py` holds what is measured and the limits.
+
+A run measures six areas:
+
+- **First build**: mainnet cut at block 300,000, a scan of 60 recent files
+  of blocks of mainnet, and the whole of testnet4 up to block 167,876,
+  each 3 times.
+- **Small requests**, **lists of 100** and **huge pages**: every route
+  that reads, one request at a time, then 13 workloads with 1, 4 and 64
+  clients (the two heaviest with 1 and 4), and light requests at a fixed
+  rate beside clients that ask huge pages. All is done in two passes.
+- **Compression**: the sync of a wallet with gzip and zstd.
+- **Follower**: its start, 300 new blocks and 3 folds, 5 times.
+
+The server is `bench/ServeIndex.hs`: the code of the program over the index
+of testnet4 that the run has just built, with no node. Its best block and
+the time of its `/health` are fixed, so two builds give the same bytes. The
+run asks every request once and keeps the digest of each answer: a build
+that is faster because it answers something else is found out.
+
+Four choices make two runs comparable:
+
+- **A pinned program.** A build that never changes is measured at the
+  start and at the end of each run. When its figures moved by more than
+  2 %, the machine changed, and the report says that the comparison is not
+  reliable.
+- **Costs beside times.** For each request the report also compares the
+  processor time, the bytes allocated and the read calls of the server.
+  The last two hardly depend on the machine, nor does the live data of the
+  server, which the report compares once.
+- **Scores.** The score of an area is the geometric mean of the changes of
+  its tests, and says nothing within 2 %, nor the score of all within 1 %.
+  A single test is listed only past 8 % (12 % for a route asked one request
+  at a time), and when the repeats of the two builds do not overlap.
+- **Frozen inputs.** The requests, the cores of the server and of the
+  clients, and the load tool are kept outside the repository, and never
+  change from one run to the next.
+
+What it does not measure: a node, the mempool, wallet mode, a cold cache,
+and the late blocks of a whole first build of mainnet, whose sorts and
+joins are larger than the memory. The first build of mainnet reads its
+blocks from the drive, past the page cache, as the program does.
+
+**Measured** on 24 December 2026, by five whole runs of 10 minutes, of two
+builds in turn. The runs of one build differ by 0.3 % at most in the score
+of all, and by 1.0 % in the score of an area, in speed and in processor
+time. The bytes allocated for a request agree within 0.4 %, and the live
+data within 0.1 %. The merge of the libraries bytewise and sediment
+(`ba10184` to `f2fbc07`) gives 42 % more speed on the requests, for 31 %
+less processor time; the benchmark of a whole day had said 1.4 times on the
+same counts of clients. Three measures are noisy by nature, and have a
+wider limit of their own: the speed of whole blocks for 64 clients (51 to
+73 a second in repeats of one run), one route that takes 0.24 or 0.45 ms
+for the same work, and the resident memory of the server, which settles at
+210, 260 or 340 MiB when it starts.
+
 ## The trial on testnet4
 
 The first trial on a public chain with payments: testnet4, beside a node

@@ -149,6 +149,7 @@ app/           the program: its options, its terminal, its exit code
   Lines          the lines that it says, warns, logs and asks, each written within a second or given up
 cbits/         the kernels in C: SHA-256, CRC-32C, scanner, router, join, ids, mark; the start of the node
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
+  standard.py    the standard benchmark, which compares two builds ("The standard benchmark" of tests.md)
 vendor/        packages with a fix that no release has yet, linked by stack.yaml: recv
 ```
 
