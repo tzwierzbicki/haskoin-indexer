@@ -570,16 +570,6 @@ newestFirst = \case
     merge as [] = as
     merge [] bs = bs
 
--- | The order of haskoin-store for unspent outputs, newest first: by
--- block and place in the block, falling, then by the bytes of the output
--- point, rising. The bytes of the index of an output are least
--- significant first, so output 256 of a transaction comes before output
--- 1.
---
--- The bytes are not made: a hash compares as its bytes do, and the bytes
--- of an index compare as the index with its bytes swapped. An encoding
--- for each comparison made 30 million strings of bytes to sort the 1.5
--- million unspent outputs of the largest record of mainnet.
 -- | 'sortBy', with no work for a list that is in order already, as the
 -- outputs of one address read from its records most often are. The sort is
 -- stable, so it gives such a list unchanged.

@@ -130,8 +130,12 @@ Read a file before any work on what its line names.
   `stack.yaml` names (TEMPORARY, until they are on Hackage); `../haskoin-core`
   and `../haskoin-client` are their masters, which may be ahead
   (`git -C ../haskoin-core show COMMIT:PATH`).
-- `haskoin-indexer.cabal` is not in git: hpack writes it from `package.yaml`.
-  Binary serialisation is `Data.Bytewise` (package bytewise), never cereal or persist.
+- `haskoin-indexer.cabal` is in git, and hpack writes it from `package.yaml`:
+  change `package.yaml`, build, and commit both.
+- Binary serialisation is `Data.Bytewise` (package bytewise), never cereal or persist.
+- The sort, the sorted files, the safe writes and the reads from the page
+  cache are `Sediment.*`, the library that `stack.yaml` pins: a fix there
+  is a change to jprupp/sediment, then a new pin.
 
 ### Traps
 

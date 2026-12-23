@@ -9,7 +9,8 @@
 #       --workload NAME --server NAME URL PID [--server NAME URL PID...]
 #       (--clients N,... | --rates R,... | --mixed WORKLOAD RATE N,...)
 #       [--duration S] [--warmup S] [--repeat N] [--connections N]
-#       [--timeout S] [--gzip] [--source ADDRESS] [--client-cpus CPUS]
+#       [--timeout S] [--encoding gzip|zstd] [--gzip] [--source ADDRESS]
+#       [--client-cpus CPUS]
 #       [--server-cpus CPUS] [--max-other CORES] [--label TEXT] [--samples]
 #   python3 -I bench/check/store_load.py quiet [--max-other CORES]
 #
@@ -38,9 +39,10 @@
 #   items of the busy addresses, from 100 heights each), light (balances
 #   and transactions by 1: the light part of --mixed).
 #
-# --gzip and --source go to the tool (see its head): the indexer compresses
-# no answer for a client on the loopback, so a measure of its gzip needs
-# --source, an address of another interface of this machine.
+# --encoding (gzip or zstd; --gzip is --encoding gzip) and --source go to
+# the tool (see its head): the indexer compresses no answer for a client
+# on the loopback, so a measure of its compression needs --source, an
+# address of another interface of this machine.
 #
 # "run" asks a workload of each --server (a name, its URL, and the pid of
 # one of its processes: the measures take every process of its cgroup, so
@@ -64,7 +66,8 @@
 # every request of the workload once (the tool with --once, stopped if
 # the server dies, since it would retry the connection forever), which
 # warms all alike and gives the size of each of its answers, so that the runs
-# count the answers whose size changed; without --gzip, the requests
+# count the answers whose size changed (with --encoding, the compressed
+# size, read once in the same coding); without --encoding, the requests
 # whose sizes differ between the servers are counted as well. Around each
 # run: the processor time of the server's cgroup (the time of a request
 # is that of a second over the answers of a second, since the time of
@@ -591,8 +594,9 @@ def first_pass(server, command):
 def expected_sizes(workload, servers):
     """The file of the requests of a workload for each server, with the
     size of each of its answers, which each server gives once, so that
-    every server has seen every request before the runs. Without --gzip,
-    the requests whose sizes differ between the servers are counted: all
+    every server has seen every request before the runs, in the coding of
+    the runs. Without --encoding, the requests whose sizes differ between
+    the servers are counted: all
     should give the same bytes. /health and the best block change with
     each block: they are not checked. A server that is gone gets no file."""
     lines = read_requests(os.path.join(POOLS, workload + ".tsv"))
@@ -600,8 +604,10 @@ def expected_sizes(workload, servers):
     once = os.path.join(OUT, "files", f"{workload}-once.tsv")
     write_requests(once, unique)
     files, all_sizes = {}, {}
+    # the sizes of each coding in files of their own
+    coded = f"-{ENCODING}" if ENCODING else ""
     for server in servers:
-        samples = os.path.join(OUT, "files", f"{workload}-{server.name}-once.csv")
+        samples = os.path.join(OUT, "files", f"{workload}-{server.name}{coded}-once.csv")
         extra = ["--once", "--connections", "4", "--threads", "4", "--timeout", str(TIMEOUT), "--samples", samples] + client_options()
         command = ["taskset", "-c", CLIENT_CPUS, TOOL, "run", server.url, once] + extra
         summary = first_pass(server, command)
@@ -616,19 +622,19 @@ def expected_sizes(workload, servers):
         log(f"sizes of {workload} from {server.name}: {len(unique)} requests, {bad} not answered with 200")
         by_request = all_sizes[server.name] = {u: sizes.get(i, -1) for i, u in enumerate(unique)}
         changing = lambda target: target.startswith("/health") or target.startswith("/block/best")
-        files[server.name] = os.path.join(OUT, "files", f"{workload}-{server.name}{'-gzip' if GZIP else ''}.tsv")
+        files[server.name] = os.path.join(OUT, "files", f"{workload}-{server.name}{coded}.tsv")
         write_requests(files[server.name], [line[:3] + [-1 if changing(line[2]) else by_request[tuple(line)]] + line[4:] for line in lines])
-    if not GZIP and len(all_sizes) > 1:
+    if not ENCODING and len(all_sizes) > 1:
         differ = [u[2] for u in unique if len({sizes[u] for sizes in all_sizes.values()}) > 1 and not changing(u[2])]
         log(f"sizes of {workload}: {len(differ)} requests of other sizes on the servers" + (f", such as {differ[0][:150]}" if differ else ""))
     return files
 
 
 def client_options():
-    """The options of the tool that say how the client asks: --gzip and
-    --source."""
+    """The options of the tool that say how the client asks: --encoding
+    and --source."""
     source = option("--source")
-    return (["--gzip"] if GZIP else []) + (["--source", source] if source else [])
+    return (["--encoding", ENCODING] if ENCODING else []) + (["--source", source] if source else [])
 
 
 def measure_run(server, servers, files, point, repetition, extra, workload, mixed=None):
@@ -735,7 +741,7 @@ def measure_run(server, servers, files, point, repetition, extra, workload, mixe
 
 
 def run_series(folder):
-    global OUT, TOOL, POOLS, LABEL, GZIP, DURATION, WARMUP, TIMEOUT, CLIENT_CPUS, SERVER_CPUS, LIGHT_FILES, MAX_OTHER
+    global OUT, TOOL, POOLS, LABEL, ENCODING, DURATION, WARMUP, TIMEOUT, CLIENT_CPUS, SERVER_CPUS, LIGHT_FILES, MAX_OTHER
     OUT = os.path.abspath(folder)
     MAX_OTHER = float(option("--max-other", MAX_OTHER))
     os.makedirs(os.path.join(OUT, "raw"), exist_ok=True)
@@ -744,7 +750,9 @@ def run_series(folder):
     POOLS = option("--pools") or sys.exit("give --pools DIR")
     workload = option("--workload") or sys.exit("give --workload NAME")
     LABEL = option("--label", "")
-    GZIP = "--gzip" in ARGS
+    ENCODING = option("--encoding") or ("gzip" if "--gzip" in ARGS else None)
+    if ENCODING not in (None, "gzip", "zstd"):
+        sys.exit(f"--encoding takes gzip or zstd, not {ENCODING}")
     DURATION, WARMUP = float(option("--duration", "10")), float(option("--warmup", "2"))
     TIMEOUT = float(option("--timeout", "60"))
     CLIENT_CPUS = option("--client-cpus", "0-%d" % (os.cpu_count() - 1))

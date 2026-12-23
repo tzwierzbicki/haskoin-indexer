@@ -98,7 +98,7 @@ cites them by number. An open one starts with "Open."
    block, tokens and one-minute blocks on Bitcoin Cash) and follows it
    with both servers. By default the store is the one of the flake of
    haskoin-store at its release 3.0.0 (commit 07e974cb, the tag `v3.0.0`),
-   on haskoin-core 4.0.0, the release that the indexer links; the result
+   on haskoin-core 4.0.0; the indexer links haskoin-core 5. The result
    below was of its code of 2026-12-12. The trial asks every route, method and
    error, forms, a grid of limits, offsets and starts on four addresses
    spread evenly over the sorted ones, compression with each coding, more

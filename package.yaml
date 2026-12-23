@@ -1,6 +1,6 @@
 name: haskoin-indexer
 version: 0.1.0
-synopsis: Indexer of the Bitcoin and Bitcoin Cash chains for haskoin-wallet, without a database
+synopsis: Indexer of Bitcoin and Bitcoin Cash for haskoin-wallet, without a database
 description: |
   An indexer that answers the questions haskoin-wallet asks its server, with
   the routes and the JSON of Haskoin Store. It has no database and keeps no
@@ -8,9 +8,14 @@ description: |
   Core or of Bitcoin Cash Node on the same machine, and keeps flat arrays and
   sorted files that say where things are. The design is in docs/design.
 category: Bitcoin, Finance, Network
+author: JP Rupp, Claude (Anthropic)
+maintainer: jprupp@protonmail.ch
 copyright: (c) Haskoin Developers
 license: MIT
 license-file: LICENSE
+github: tzwierzbicki/haskoin-indexer
+homepage: https://github.com/tzwierzbicki/haskoin-indexer#readme
+bug-reports: https://github.com/tzwierzbicki/haskoin-indexer/issues
 tested-with: GHC == 9.12.5
 extra-doc-files:
   - README.md

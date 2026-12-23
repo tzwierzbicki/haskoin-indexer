@@ -1,5 +1,10 @@
 # haskoin-indexer
 
+[![CI](https://github.com/tzwierzbicki/haskoin-indexer/actions/workflows/ci.yml/badge.svg)](https://github.com/tzwierzbicki/haskoin-indexer/actions/workflows/ci.yml)
+[![Hackage haskoin-indexer](https://img.shields.io/hackage/v/haskoin-indexer.svg?label=haskoin-indexer)](https://hackage.haskell.org/package/haskoin-indexer)
+[![Hackage haskoin-core](https://img.shields.io/hackage/v/haskoin-core.svg?label=haskoin-core)](https://hackage.haskell.org/package/haskoin-core)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/LICENSE)
+
 An indexer of the chains of Bitcoin and Bitcoin Cash for
 [haskoin-wallet](https://github.com/jprupp/haskoin-wallet). It answers the
 questions the wallet asks its server, with the routes and the JSON of
@@ -30,7 +35,7 @@ its node deletes each block once the indexer has read it.
   build. For mainnet of Bitcoin Cash: 254 GB for the node, and 41 GB for
   the index, with 113 GB at the peak. Testnet4 of Bitcoin takes 15 GB for
   the node, and 1.6 GB for the index:
-  [Room on the drive](docs/managed-node.md#room-on-the-drive).
+  [Room on the drive](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/managed-node.md#room-on-the-drive).
 - Memory. 8 GB is enough for the indexer, with the whole index of
   mainnet: the first build of Bitcoin took 12 minutes inside 4 cores and
   8 GB. By default the
@@ -41,12 +46,12 @@ its node deletes each block once the indexer has read it.
 - The C library `libsecp256k1`, 0.4.0 or later, and [Stack] to build the
   program: [Install](#install).
 - No node to install or to set up, by default. To use a node that you run,
-  see [Configure a node that you run](docs/own-node.md).
+  see [Configure a node that you run](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/own-node.md).
 
 ## Install
 
 The indexer is built from its source, with [Stack]. These commands are for
-Debian and Ubuntu. [Install](docs/install.md) says what each package is
+Debian and Ubuntu. [Install](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/install.md) says what each package is
 for, how to build the secp256k1 library on a system whose own is too old,
 and the other ways to get Stack.
 
@@ -97,7 +102,7 @@ and the other ways to get Stack.
    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
    ```
 
-   [Put `haskoin-indexer` on your `PATH`](docs/install.md#put-haskoin-indexer-on-your-path)
+   [Put `haskoin-indexer` on your `PATH`](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/install.md#put-haskoin-indexer-on-your-path)
    has the line for zsh and for fish.
 
 ## Get started
@@ -134,7 +139,7 @@ mainnet of Bitcoin Cash, and `--help` lists the options.
 These figures were measured on mainnet in December 2026, with the
 release build, on a machine with a drive of flash. A slower drive or
 fewer cores make the first build longer.
-[The first build](docs/design/first-build.md) of the design gives each
+[The first build](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/design/first-build.md) of the design gives each
 measure and how it was taken.
 
 **The first build.** It starts once the node has the chain.
@@ -182,30 +187,30 @@ A client that asks for gzip got 60,000 and 33,000.
 
 ## Documentation
 
-- [Install](docs/install.md): what the build needs, the ways to get
+- [Install](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/install.md): what the build needs, the ways to get
   Stack, the tests, and what the indexer uses when it runs.
-- [Run](docs/running.md): what a start does, step by step, with an example
+- [Run](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/running.md): what a start does, step by step, with an example
   on regtest, and the locks of a folder.
-- [The node that the indexer runs](docs/managed-node.md): its start, its
+- [The node that the indexer runs](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/managed-node.md): its start, its
   files, its settings, its confinement, its stop, and the room it takes.
-- [The nodes that the indexer downloads](docs/node-downloads.md): how to
+- [The nodes that the indexer downloads](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/node-downloads.md): how to
   check the archives of Bitcoin Core and Bitcoin Cash Node yourself.
-- [Configure a node that you run](docs/own-node.md): its version, its
+- [Configure a node that you run](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/own-node.md): its version, its
   `bitcoin.conf` for one network or two, its RPC, and its checks.
-- [Bitcoin Cash](docs/bitcoin-cash.md): its node, its mempool, tokens, and
+- [Bitcoin Cash](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/bitcoin-cash.md): its node, its mempool, tokens, and
   the one-minute blocks of May 2027.
-- [Wallet mode](docs/wallet-mode.md): an index of the accounts of one
+- [Wallet mode](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/wallet-mode.md): an index of the accounts of one
   wallet, on a node that keeps few blocks.
-- [Options](docs/options.md): each option of the program, and its default.
-- [Routes](docs/routes.md): the routes that the indexer answers, the report
+- [Options](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/options.md): each option of the program, and its default.
+- [Routes](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/routes.md): the routes that the indexer answers, the report
   of `/health`, and the limits of a request.
-- [Messages](docs/messages.md): each line that the program prints, and
+- [Messages](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/messages.md): each line that the program prints, and
   what it means.
-- [Using the indexer as a library](docs/library.md): the interface of a
+- [Using the indexer as a library](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/library.md): the interface of a
   program that runs a wallet index of its own, as hw does.
-- [The design](docs/design/README.md): how the indexer is made and why,
+- [The design](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/design/README.md): how the indexer is made and why,
   for contributors.
-- [CHANGELOG.md](CHANGELOG.md): the changes of each version.
+- [CHANGELOG.md](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/CHANGELOG.md): the changes of each version.
 
 [Stack]: https://docs.haskellstack.org
 [GHCup]: https://www.haskell.org/ghcup/

@@ -51,10 +51,12 @@ collections come as often as they should, and the same load left the
 indexer at the memory of an idle one, 158 MiB, with 310,000 answers a
 second (`docs/design/http.md`, "The receive buffers in GHC's heap").
 
-**Until then.** `freeReceiveBuffers` in `app/Main.hs` makes a major
-collection every 10 seconds while the server runs. It bounds the blocks
-of the recv of Hackage to those of 10 seconds, and has nothing to do with
-this copy.
+**Until then.** `freeReceiveBuffers` in `Haskoin.Indexer.Run.Serve`
+makes a major collection every 10 seconds while the server runs, in the
+program and in a wallet index that a caller runs through
+`Haskoin.Indexer.Embedded`. It bounds the blocks of the recv of Hackage
+to those of 10 seconds. A build with this copy runs it too, and needs it
+less.
 
 **When to delete it.** When a release of recv has the fix:
 
@@ -62,7 +64,7 @@ this copy.
    `stack.yaml`;
 2. require that release in `package.yaml`, as `recv >= VERSION`, so that
    a build from Hackage gets it too;
-3. remove `freeReceiveBuffers` from `app/Main.hs`, and say so in
+3. remove `freeReceiveBuffers` from `Haskoin.Indexer.Run.Serve`, and say so in
    `docs/design/http.md`.
 
 If the snapshot moves to another version of recv before that, make the

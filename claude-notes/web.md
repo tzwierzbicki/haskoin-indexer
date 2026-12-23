@@ -50,10 +50,10 @@ comparison of the trial `store-compare`: `compare.md`.
 - `store_timing.py` times the servers (`--server NAME URL` each, the first
   the reference) on real data, or on a WORK of `store-compare --keep`
   with `--depth 0`. `--publish WALLET` spends 90 coins: mine between runs.
-- haskoin-store on testnet4: one container with Valkey inside, `--peer
-  127.0.0.1:48333 --node-rpc http://COOKIE@127.0.0.1:48332
-  --no-blockchain-info`. Synced in 15 minutes to 17 GB; until then it
-  answers from block 0 (`/health` `blocks.blocks` gives its height).
+- Store 3 on testnet4 for a benchmark: the flake's programs from testbed's
+  volume (paths in `~/.cache/testbed/flakes/*`), Valkey and the store in one
+  busybox container (`Trial.Servers.storeGroup` gives the options). Its
+  bootstrap from the node's files took 2 minutes to 4.2 GB (2026-12-21).
 - Rootless podman has no cpuset controller: `taskset -c CPUS podman run`
   (inherited), limit with `--memory M --memory-swap M`.
 - `store_timing.py` gives a request no time limit and prints a case only
@@ -71,7 +71,8 @@ comparison of the trial `store-compare`: `compare.md`.
   a run: `--max-other 100 --max-load 1000` let the quick trial run.
 - The indexer compresses nothing for a loopback client: measure it from
   another address of this machine to 127.0.0.1 (`store_load.py --source`).
-  `store_load.c` asks gzip alone: for zstd, change its header in a copy.
+  `--encoding gzip|zstd` of the three tools; the sizes of each coding are
+  files of their own (`files/WORKLOAD-SERVER-CODING.tsv`).
 - A knee past as many clients as cores, even on `/health`: time-manager
   0.3 in the binary (`strings` shows it), or a `registerDelay` a request.
 - haskoin-store answers 429 in 0.1 ms past about 112 long requests at
