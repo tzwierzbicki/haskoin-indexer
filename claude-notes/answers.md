@@ -81,9 +81,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
   `+RTS -s` gives the most live data; the census of `-hT` misses pins.
 - The rows of a page of an address never become values: `addressTxsBy` and
-  `unspentsBy` of `Answers` give each part to a writer, on its thread, and
-  `Web.Answers` has the JSON. `addressTxs` and `unspents` are the values, for
-  tests and benches; a spec reads the JSON with `RegtestAnswers.unspentsFrom`.
+  `unspentsBy` of `Answers` give each part to a writer. `txRows` and `outputRows`
+  of `Kernel.Rows` read a part; what they leave (cold, tip layer, a defect), and
+  a counted index, takes `txRowsWaiting`, `outputRowsWaiting` of `Settled.Rows`.
 
 ## The benchmark and the mainnet check
 

@@ -185,6 +185,7 @@ module Haskoin.Indexer.Files.Address.Record
     -- vector type of the library
     pattern MV_Output,
     pattern V_Output,
+    columnsOf,
   )
 where
 
@@ -256,6 +257,11 @@ deriving via (Output `VU.As` (Word32, Word32, Word64)) instance VGM.MVector VU.M
 deriving via (Output `VU.As` (Word32, Word32, Word64)) instance VG.Vector VU.Vector Output
 
 instance VU.Unbox Output
+
+-- | The numbers of the transactions of outputs, their positions and their
+-- amounts: the three arrays that hold them, with no copy.
+columnsOf :: VU.Vector Output -> (VU.Vector Word32, VU.Vector Word32, VU.Vector Word64)
+columnsOf (V_Output columns) = VU.unzip3 columns
 
 -- | What the record of an address holds, as values. The count of its
 -- transactions and its balance are not fields: they are the length of

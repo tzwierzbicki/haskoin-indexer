@@ -7,7 +7,8 @@
  * Why: the formats belong to Haskell, which writes them and says in the
  * head of each module of Haskoin.Indexer.Files what they are and why. The
  * fetch of a transaction (haskoin_indexer_fetch.c) reads five of them in
- * one call, so all that C knows of them is here, in one place, and
+ * one call, and the rows of a page (haskoin_indexer_rows.c) two, so all that
+ * C knows of them is here, in one place, and
  * Haskoin.Indexer.Settled.CachedTxsSpec compares it with the readers in
  * Haskell on every transaction of the regtest chains of both nodes. The
  * two sorted files are in haskoin_indexer_lookup.c.

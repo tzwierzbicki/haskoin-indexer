@@ -542,8 +542,9 @@ heightOfTx blocks number = do
       where
         middle = (low + high) `div` 2
 
--- | What 'heightOfTx' searches, for a kernel that makes the same search
--- ("Haskoin.Indexer.Kernel.Fetch"): see the head of the module.
+-- | What 'heightOfTx' searches, for the kernels that make the same search
+-- ("Haskoin.Indexer.Kernel.Fetch", "Haskoin.Indexer.Kernel.Rows"): see the
+-- head of the module.
 data HeightSearch = HeightSearch
   { -- | the number of the first transaction of each block, by height
     firstTxs :: !(VS.Vector Word32),
@@ -557,7 +558,7 @@ data HeightSearch = HeightSearch
 heightSearch :: Blocks -> HeightSearch
 heightSearch blocks = HeightSearch {firstTxs = blocks.firstTxs, runs = blocks.runs, runBits = blocks.runBits}
 
--- | The records of a table, one after the other, for the same kernel.
+-- | The records of a table, one after the other, for the same kernels.
 tableBytes :: Blocks -> ByteString
 tableBytes blocks = blocks.entries
 

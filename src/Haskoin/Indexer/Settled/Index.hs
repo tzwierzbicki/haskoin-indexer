@@ -147,6 +147,8 @@ import Haskoin.Indexer.Files.UndoGroups (firstGroups, undoGroupSize)
 import Haskoin.Indexer.Kernel.Fetch (FetchFiles (..), FetchIndex, fetchIndex)
 import Haskoin.Indexer.Kernel.Json (addressRules)
 import Haskoin.Indexer.Kernel.Lookup (DirectFile, directFile)
+import Haskoin.Indexer.Kernel.Rows (DirectIds, directIds)
+import Haskoin.Indexer.Networks (hasTokens)
 import Haskoin.Indexer.Node.BlockFiles (File (..), Place (..), headerSize)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind, readBlock, readUndo, readUndoPart, withKeptFile)
 import Haskoin.Indexer.Node.UndoFiles (checkUndo)
@@ -204,7 +206,7 @@ data Index (n :: Net) = Index
     txids :: !SortedPair,
     -- | the address files
     addresses :: !SortedPair,
-    -- | the sorted files again, for the lookups of the kernel
+    -- | the files that the kernels read themselves
     direct :: !(Maybe Direct),
     -- | the reads of the node's files
     node :: !NodeReads,
@@ -214,12 +216,15 @@ data Index (n :: Net) = Index
 
 -- | The files of an index as the kernels read them themselves, past the
 -- t'File' of each: the sorted files for "Haskoin.Indexer.Kernel.Lookup",
--- and all that a transaction needs for "Haskoin.Indexer.Kernel.Fetch". An
--- index without them reads through the files alone, with the same answers:
--- a test that counts the reads of a question opens such an index.
+-- the table of ids for "Haskoin.Indexer.Kernel.Rows", and all that a
+-- transaction needs for "Haskoin.Indexer.Kernel.Fetch". An index without
+-- them reads through the files alone, with the same answers: a test that
+-- counts the reads of a question opens such an index.
 data Direct = Direct
   { txids :: !DirectPair,
     addresses :: !DirectPair,
+    -- | the table of ids with the table of blocks, for the rows of a page
+    ids :: !DirectIds,
     fetch :: !FetchIndex,
     -- | runs an action on a file of the node: 'withNodeFileOf'
     nodeFile :: forall a. Kind -> Int -> (Fd -> IO a) -> IO a
@@ -347,6 +352,7 @@ openWith settings node before = runExceptT $ do
   case (opened, pair txidKeys (drop 4 opened)) of
     ((txsFd, txs) : (idsFd, ids) : (spendersFd, spenders) : (groupsFd, undoGroups) : _, Just (txids, directTxids, rest))
       | Just (addresses, directAddresses, []) <- pair addressKeys rest -> do
+          directRows <- lift (directIds blocks idsFd (hasTokens node.network))
           fetch <-
             lift . fetchIndex $
               FetchFiles
@@ -378,6 +384,7 @@ openWith settings node before = runExceptT $ do
                       Direct
                         { txids = directTxids,
                           addresses = directAddresses,
+                          ids = directRows,
                           fetch,
                           nodeFile = \kind number action -> withKeptFile node kind number (\descriptor _ -> action descriptor)
                         },
@@ -528,10 +535,10 @@ describeFailure = \case
       UndoGroupsFile -> "file of undo groups"
       TableOfIds -> "table of ids"
 
--- | What the kernel finds in a sorted file of the index, or, for what it
--- does not decide and for an index without 'direct', what the path in
--- Haskell finds: see "Haskoin.Indexer.Kernel.Lookup".
-kernelOr :: Maybe DirectFile -> (DirectFile -> IO (Maybe a)) -> Lookup a -> Lookup a
+-- | What a kernel finds in a file of the index, or, for what it does not
+-- decide and for an index without 'direct', what the path in Haskell finds:
+-- see "Haskoin.Indexer.Kernel.Lookup".
+kernelOr :: Maybe file -> (file -> IO (Maybe a)) -> Lookup a -> Lookup a
 kernelOr file ask otherwise' = maybe (pure Nothing) (lift . ask) file >>= maybe otherwise' pure
 {-# INLINE kernelOr #-}
 

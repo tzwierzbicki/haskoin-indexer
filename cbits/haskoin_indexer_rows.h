@@ -16,8 +16,13 @@
  *     one list in that order: by falling transaction number, then by
  *     rising position in the block. It stops at a count, so that a page
  *     of the newest outputs of busy addresses does not merge them all.
- *   - The caller fills a row for each output or transaction, with what it
- *     read of it ("Haskoin.Indexer.Settled.Rows").
+ *   - haskoin_indexer_rows_fill_txs and haskoin_indexer_rows_fill_outputs
+ *     fill a row for each transaction or output: its id from the table of
+ *     ids, a file, and its block from the table of blocks, in memory. They
+ *     read only what is in the memory of the system, and stop at the first
+ *     row that they do not decide. The caller then fills these rows itself:
+ *     it waits for the drive, and names each defect
+ *     ("Haskoin.Indexer.Settled.Rows").
  *   - haskoin_indexer_rows_order puts the outputs of each transaction in
  *     the order of haskoin-store.
  *   - haskoin_indexer_rows_txs and haskoin_indexer_rows_unspent write the
@@ -33,8 +38,7 @@
  * the tests compare. The code is plain C11 for any processor: the hex is
  * written 8 digits at a time on numbers of 64 bits, with no table and no
  * instruction to look for at run time. No function allocates memory, but
- * for what qsort of the C library takes, keeps a state or does input or
- * output.
+ * for what qsort of the C library takes, or keeps a state.
  *
  * Haskoin.Indexer.Kernel.Rows is the Haskell binding.
  */
@@ -44,6 +48,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "haskoin_indexer_lookup.h"
 
 /* A row, in the byte order of the processor: it never leaves the memory.
  * A transaction of a history has the id, the height, the position and the
@@ -75,6 +81,27 @@ struct haskoin_indexer_rows_cursor {
     uint64_t owner;
 };
 
+/* The settled chain, as the rows take their facts from it. The pointers are
+ * those of the table of blocks in memory (Haskoin.Indexer.Files.Blocks,
+ * which says how the search works). */
+struct haskoin_indexer_rows_chain {
+    /* the number of the first transaction of each block, by height */
+    const uint32_t *first_txs;
+    /* the height of the block of the first number of each run of
+     * 2^run_bits transaction numbers, then the height of the last block */
+    const uint32_t *runs;
+    /* the records of the blocks, as blocks.dat has them */
+    const uint8_t *entries;
+    uint32_t blocks;
+    uint32_t run_bits;
+    /* the count of the settled transactions */
+    uint32_t txs;
+    /* the descriptor of the table of ids */
+    int32_t ids;
+    /* 1 for a network whose outputs can hold tokens, or 0 */
+    uint32_t tokens;
+};
+
 /* The most bytes of the JSON of a transaction of a history, its comma
  * included. */
 #define HASKOIN_INDEXER_ROWS_TX_BOUND 128
@@ -102,6 +129,37 @@ size_t haskoin_indexer_rows_merge(const uint32_t *txs,
                                   uint32_t *merged_positions,
                                   uint64_t *merged_amounts,
                                   uint32_t *merged_owners);
+
+/*
+ * Fills the rows of "count" transactions of a history from the rank "from"
+ * on, given the numbers of all of them, and gives how many it filled. It
+ * stops after some 30 us of reads, so that no collection of the runtime
+ * waits long for a call: the caller asks again from the next row, and 0
+ * says that the kernel leaves that row to the caller. It leaves a number at
+ * or above the count of the settled transactions, and an id that "read"
+ * does not give whole. The fields of an output are zero.
+ *
+ * Numbers near each other share a read.
+ */
+size_t
+haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
+                              haskoin_indexer_lookup_read read,
+                              const uint32_t *txs, size_t from, size_t count,
+                              struct haskoin_indexer_rows_row *rows);
+
+/*
+ * The same for unspent outputs, given their columns: the number of
+ * the transaction, the position in the block, the amount with its marks,
+ * and the owner. It also leaves an output whose amount does not hold its
+ * index (Haskoin.Indexer.Scan.OutputIndex), and one that its block cannot
+ * have at that position and with that index.
+ */
+size_t haskoin_indexer_rows_fill_outputs(
+    const struct haskoin_indexer_rows_chain *chain,
+    haskoin_indexer_lookup_read read, const uint32_t *txs,
+    const uint32_t *positions, const uint64_t *amounts,
+    const uint32_t *owners, size_t from, size_t count,
+    struct haskoin_indexer_rows_row *rows);
 
 /*
  * Puts the outputs of each transaction, which are next to each other, in

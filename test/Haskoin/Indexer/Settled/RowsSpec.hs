@@ -4,21 +4,30 @@
 
 -- | The rows of a page of an address: each unspent output as haskoin-store
 -- answers it, from the index alone, but for the script field of an output
--- with tokens, from its transaction; and the JSON of the pages, which the
--- row kernel writes, against the encoders of lists of values.
+-- with tokens, from its transaction; the JSON of the pages, which the row
+-- kernel writes, against the encoders of lists of values; and the rows that
+-- the kernel fills itself, against the path in Haskell that waits for the
+-- drive.
 module Haskoin.Indexer.Settled.RowsSpec (spec) where
 
-import Control.Monad (forM)
+import Control.Monad (forM, forM_)
 import Data.ByteString.Builder (toLazyByteString)
+import Data.List (find)
+import Data.Maybe (isJust)
+import Data.Vector qualified as V
+import Data.Vector.Storable qualified as VS
+import Data.Vector.Unboxed qualified as VU
 import Haskoin.Indexer.Answers (Limits (..), addressTxs, addressTxsBy, unspents, unspentsBy)
 import Haskoin.Indexer.Files.Address.Record (Output (..))
+import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Hex (hex, txHash)
-import Haskoin.Indexer.Kernel.Rows (txRowsJson)
-import Haskoin.Indexer.RegtestAddresses (addressAs, named, namedAs, nodeAddresses)
+import Haskoin.Indexer.Kernel.Rows (orderRows, outputRows, txRows, txRowsJson)
+import Haskoin.Indexer.RegtestAddresses (NodeAddress (..), addressAs, named, namedAs, nodeAddresses, scriptAs)
 import Haskoin.Indexer.RegtestIndex
+import Haskoin.Indexer.Settled.Addresses (findRecords, settledUnspent)
 import Haskoin.Indexer.Settled.Confirmed (settledOnly)
-import Haskoin.Indexer.Settled.Index (Failure (..), Index (..), IndexFile (..), runLookup)
-import Haskoin.Indexer.Settled.Rows (unspentsOf)
+import Haskoin.Indexer.Settled.Index (Direct (..), Failure (..), Index (..), IndexFile (..), runLookup)
+import Haskoin.Indexer.Settled.Rows (OutputRows (..), ownerOf, txParts, unspentParts, unspentsOf)
 import Haskoin.Indexer.Web.Json (txRefsJson, txRefsPage, unspentsJson, unspentsPage, unspentsPart)
 import Haskoin.Network.Constants (KnownNetwork, bchRegTest)
 import Haskoin.Store.Data (BlockRef (..), Unspent (..))
@@ -31,6 +40,8 @@ spec = do
   tokensSpec
   aroundAll withRegtestIndex . describe "the JSON of the pages of the regtest chain" $ pageSpec
   aroundAll withCashRegtestIndex . describe "the JSON of the pages of the chain of Bitcoin Cash Node, some of whose outputs hold tokens" $ pageSpec
+  aroundAll withRegtestIndex . describe "the rows that the kernel fills on the regtest chain" $ kernelSpec
+  aroundAll withCashRegtestIndex . describe "the rows that the kernel fills on the chain of Bitcoin Cash Node" $ kernelSpec
 
 unspentSpec :: Spec
 unspentSpec = aroundAll withRegtestIndex . describe "unspentsOf" $ do
@@ -143,3 +154,44 @@ pageSpec = do
     addressesOf regtest = map (addressAs regtest.index.network) (nodeAddresses regtest.chain)
     cuts = [Limits {limit, offset, start = Nothing} | (limit, offset) <- [(0, 0), (1, 0), (3, 2), (300, 7)]]
     firstDifferent pages = lookup False [(one == other, pair) | pair@(one, other) <- pages]
+
+-- | The kernel against the path in Haskell, which an index without 'direct'
+-- takes. The path in Haskell reads first, which brings the ids into memory:
+-- the kernel then leaves nothing.
+kernelSpec :: (KnownNetwork n) => SpecWith (Regtest n)
+kernelSpec = do
+  it "are those of the path in Haskell for every transaction of the chain, and for every seventh one, whose reads are apart" $ \regtest -> do
+    (index, _) <- countedIndex regtest.index
+    forM_ [1, 7] $ \step -> do
+      let numbers = VU.fromList [last', last' - step .. 0]
+          last' = fromIntegral regtest.index.manifest.txCount - 1 :: Int
+      inHaskell <- runLookup (VS.concat <$> txParts (settledOnly index) id (VU.map fromIntegral numbers))
+      inKernel <- (`txRows` VU.map fromIntegral numbers) =<< idsOfIndex regtest.index
+      sameRows inHaskell inKernel
+  it "are those of the path in Haskell for the unspent outputs of each address" $ \regtest -> do
+    (index, _) <- countedIndex regtest.index
+    ids <- idsOfIndex regtest.index
+    forM_ (nodeAddresses regtest.chain) $ \address -> do
+      outputs <- runLookup (findRecords index address.key >>= \records -> settledUnspent index records Nothing maxBound) >>= either (fail . show) pure
+      inHaskell <- runLookup (VS.concat <$> unspentParts (settledOnly index) (V.singleton (ownerOf (scriptAs regtest.index.network address))) (.rows) 0 maxBound [outputs])
+      inKernel <- outputRows ids outputs (VU.replicate (VU.length outputs) 0)
+      mapM_ orderRows inKernel
+      sameRows inHaskell inKernel
+  it "are none when one of the transactions is not settled" $ \regtest -> do
+    ids <- idsOfIndex regtest.index
+    rows <- txRows ids (VU.fromList [regtest.index.manifest.txCount, 0])
+    isJust rows `shouldBe` False
+  it "are none when a record does not give the index of its output" $ \regtest -> do
+    ids <- idsOfIndex regtest.index
+    rows <- outputRows ids (VU.fromList [Output {tx = 0, position = 0, amount = 5000000000}]) (VU.fromList [0])
+    isJust rows `shouldBe` False
+  where
+    idsOfIndex index = maybe (fail "an open index has its files for the kernel") (pure . (.ids)) index.direct
+    sameRows inHaskell inKernel = do
+      rows <- traverse VS.freeze inKernel
+      -- The first row that differs, not the thousands of a whole chain
+      case (inHaskell, rows) of
+        (Right one, Just other) -> do
+          VS.length other `shouldBe` VS.length one
+          find (uncurry (/=)) (zip (VS.toList one) (VS.toList other)) `shouldBe` Nothing
+        _ -> expectationFailure "a path gave no rows"

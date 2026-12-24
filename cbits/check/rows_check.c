@@ -3,7 +3,9 @@
  * and undefined-behaviour sanitizers. It merges lists of outputs of every
  * small shape and compares them with a sort of all the outputs, orders the
  * outputs of transactions, and writes rows of numbers of every length and
- * compares them with printf.
+ * compares them with printf. It fills rows from a chain made here, and
+ * compares them with a walk over its blocks: numbers near each other and
+ * far apart, and a row that the kernel must leave at every kind of place.
  *
  * Every array is an allocation of its exact size, so that an access outside
  * one is caught; the buffer of the JSON has the room that the header says.
@@ -214,8 +216,128 @@ static void check_json(size_t count, int largest)
     free(rows), free(texts), free(starts), free(end), free(txs), free(unspent), free(expected);
 }
 
+/* The table of ids of the chain below: the id of a transaction is its
+ * number, in each 4 bytes. It ends after "ids_size" bytes. */
+static uint64_t ids_size;
+
+static int64_t read_ids(int fd, void *buffer, size_t size, uint64_t at)
+{
+    if (fd != 7)
+        fail("the descriptor", (size_t)fd, 7);
+    size_t got = at > ids_size ? 0 : size < ids_size - at ? size : (size_t)(ids_size - at);
+    for (size_t i = 0; i + 4 <= got; i += 4) {
+        uint32_t tx = (uint32_t)((at + i) / 32);
+        memcpy((uint8_t *)buffer + i, &tx, 4);
+    }
+    return (int64_t)got;
+}
+
+static int64_t read_nothing(int fd, void *buffer, size_t size, uint64_t at)
+{
+    (void)fd, (void)buffer, (void)size, (void)at;
+    return -1;
+}
+
+/* A chain of "blocks" blocks of up to "largest" transactions, with as many
+ * outputs as three times its transactions in each block, and pages of its
+ * transactions. */
+static void check_fill(uint32_t blocks, uint32_t largest)
+{
+    uint32_t *first_txs = exact(blocks * 4), *height_of = exact((size_t)blocks * largest * 4);
+    uint32_t *runs = exact(((size_t)blocks + 1) * 4), txs = 0, bits = 0;
+    uint8_t *entries = exact((size_t)blocks * 180);
+    memset(entries, 0xff, (size_t)blocks * 180);
+    for (uint32_t height = 0; height < blocks; height++) {
+        uint32_t held = 1 + (uint32_t)(next_random() % largest);
+        first_txs[height] = txs;
+        for (int b = 0; b < 4; b++)
+            entries[180 * (size_t)height + 112 + (size_t)b] = (uint8_t)(3 * held >> 8 * b);
+        for (uint32_t i = 0; i < held; i++)
+            height_of[txs++] = height;
+    }
+    while ((txs - 1) >> bits >= blocks)
+        bits++;
+    size_t run_count = ((txs - 1) >> bits) + 1;
+    for (size_t run = 0; run < run_count; run++)
+        runs[run] = height_of[run << bits];
+    runs[run_count] = blocks - 1;
+    runs = realloc(runs, (run_count + 1) * 4);
+    struct haskoin_indexer_rows_chain chain = {first_txs, runs, entries, blocks, bits, txs, 7, 1};
+    for (size_t round = 0; round < 60; round++) {
+        size_t from = next_random() % 5, count = next_random() % 150, all = from + count;
+        uint32_t step = round % 3 == 0 ? 2 : round % 3 == 1 ? 100 : txs;
+        uint32_t *page = exact(all * 4), *positions = exact(all * 4), *owners = exact(all * 4);
+        uint64_t *amounts = exact(all * 8);
+        row *rows = exact(all * sizeof *rows);
+        uint32_t tx = txs - 1;
+        for (size_t i = 0; i < all; i++) {
+            page[i] = tx;
+            uint32_t outputs = 3 * ((height_of[tx] + 1 < blocks ? first_txs[height_of[tx] + 1] : txs) - first_txs[height_of[tx]]);
+            positions[i] = (uint32_t)(next_random() % outputs);
+            uint32_t index = (uint32_t)(next_random() % ((positions[i] < 2046 ? positions[i] : 2046) + 1));
+            amounts[i] = number(51) | (uint64_t)(index + 1) << 51 | next_random() % 2 << 62;
+            owners[i] = (uint32_t)i * 3;
+            tx = (uint32_t)((tx + txs - next_random() % step) % txs);
+        }
+        /* A row to leave, if any: past the chain, past the end of the file,
+         * with no index, with an index above its position, or with a
+         * position past its block. The last three only for outputs. */
+        size_t left = count, wrong = next_random() % 7;
+        ids_size = (uint64_t)txs * 32;
+        if (count > 0 && wrong < 5) {
+            left = next_random() % count;
+            size_t at = from + left;
+            if (wrong == 0)
+                page[at] = next_random() % 2 ? txs : UINT32_MAX;
+            else if (wrong == 1)
+                ids_size = (uint64_t)page[at] * 32 + next_random() % 32;
+            else if (wrong == 2)
+                amounts[at] &= ~((uint64_t)2047 << 51);
+            else if (wrong == 3)
+                positions[at] = 0, amounts[at] |= (uint64_t)2 << 51;
+            else
+                positions[at] = UINT32_MAX;
+        }
+        for (int outputs = 0; outputs < 2; outputs++) {
+            size_t filled = 0, more = count > 0;
+            while (more > 0) {
+                more = outputs ? haskoin_indexer_rows_fill_outputs(&chain, read_ids, page, positions, amounts, owners,
+                                                                   from + filled, count - filled, rows)
+                               : haskoin_indexer_rows_fill_txs(&chain, read_ids, page, from + filled, count - filled, rows);
+                filled += more;
+                more = filled < count ? more : 0;
+            }
+            /* A read that takes in the row to leave leaves those before it
+             * too, and a file cut short has other numbers past its end */
+            if (outputs && wrong >= 2 && wrong < 5 ? filled != left : wrong >= 2 ? filled != count : count > 0 && filled > left)
+                fail("the count of rows", filled, left);
+            for (size_t i = from; i < from + filled; i++) {
+                uint32_t height = height_of[page[i]], id[8];
+                memcpy(id, rows[i].id, 32);
+                for (int b = 0; b < 8; b++)
+                    if (id[b] != page[i])
+                        fail("an id", count, i);
+                if (rows[i].tx != page[i] || rows[i].height != height || rows[i].position != page[i] - first_txs[height])
+                    fail("the place of a row", count, i);
+                uint32_t next = (uint32_t)(amounts[i] >> 51) & 2047;
+                if (outputs ? rows[i].amount != (amounts[i] & 0x7ffffffffffff) || rows[i].index != next - 1 ||
+                                  rows[i].owner != i * 3 || rows[i].tokens != (amounts[i] >> 62)
+                            : rows[i].amount != 0 || rows[i].index != 0 || rows[i].owner != 0 || rows[i].tokens != 0)
+                    fail("the output of a row", count, i);
+            }
+        }
+        if (haskoin_indexer_rows_fill_txs(&chain, read_nothing, page, from, count, rows) != 0)
+            fail("rows with no id in memory", count, 0);
+        free(page), free(positions), free(owners), free(amounts), free(rows);
+    }
+    free(first_txs), free(height_of), free(runs), free(entries);
+}
+
 int main(void)
 {
+    for (uint32_t blocks = 1; blocks < 300; blocks += 1 + blocks / 2)
+        for (uint32_t largest = 1; largest <= 3000; largest *= 7)
+            check_fill(blocks, largest);
     for (size_t lists = 0; lists <= 12; lists++)
         for (size_t longest = 0; longest <= 20; longest += 4)
             for (uint32_t range = 1; range <= 1000; range *= 10)

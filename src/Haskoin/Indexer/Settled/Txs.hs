@@ -94,6 +94,7 @@ module Haskoin.Indexer.Settled.Txs
     nearRuns,
     NearRun (..),
     nearRunsIn,
+    joinsRun,
 
     -- * What an answer adds to it
     settledTxData,

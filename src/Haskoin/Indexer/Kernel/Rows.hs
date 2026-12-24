@@ -1,5 +1,7 @@
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE UnliftedFFITypes #-}
 {-# LANGUAGE NoFieldSelectors #-}
 
 -- |
@@ -21,8 +23,12 @@
 --
 -- == The design
 --
--- A t'Row' is 64 bytes of an array, which "Haskoin.Indexer.Settled.Rows"
--- fills from the files. 'mergeNewest' joins the outputs of several
+-- A t'Row' is 64 bytes of an array. 'txRows' and 'outputRows' fill the array
+-- of a part of a page: they read the ids themselves, from the memory of the
+-- system only, and find the blocks in the table in memory. What they do not
+-- decide is for the path in Haskell of "Haskoin.Indexer.Settled.Rows", which
+-- waits for the drive and names each defect, as for the lookups of
+-- "Haskoin.Indexer.Kernel.Lookup". 'mergeNewest' joins the outputs of several
 -- addresses before that, 'orderRows' puts the outputs of each transaction
 -- in the order of haskoin-store, and 'txRowsJson' and 'unspentRowsJson'
 -- write the rows as the encoders of "Haskoin.Indexer.Web.Json" write the
@@ -31,14 +37,21 @@
 -- == The foreign calls
 --
 -- The calls are @unsafe@: they never wait, and each writes some thousand
--- rows at most, or 256 for the JSON (@rowsACall@), so that no
--- collection waits long for one. The merge is one call for all the
--- outputs of the question: 2,500 outputs of 100 addresses take some 50 µs.
+-- rows at most, or 256 for the JSON (@rowsACall@), and a call that reads
+-- ends after some 30 µs, so that no collection waits long for one. The merge
+-- is one call for all the outputs of the question: 2,500 outputs of 100
+-- addresses take some 50 µs.
 module Haskoin.Indexer.Kernel.Rows
   ( -- * Rows
     Row (..),
     pokeRow,
     orderRows,
+
+    -- * Rows from the files
+    DirectIds,
+    directIds,
+    txRows,
+    outputRows,
 
     -- * The outputs of several addresses
     mergeNewest,
@@ -51,21 +64,30 @@ module Haskoin.Indexer.Kernel.Rows
   )
 where
 
+import Data.Array.Byte (ByteArray (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (unsafeCreateUptoN)
 import Data.ByteString.Unsafe (unsafeUseAsCString)
+import Data.Vector.Primitive qualified as VP
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
+import Data.Vector.Unboxed.Base qualified as VUB
 import Data.Word (Word32, Word64, Word8)
+import Foreign.C.String (CString)
 import Foreign.C.Types (CSize (..))
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrBytes, withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Foreign.Ptr (FunPtr, Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable (..))
-import Haskoin.Indexer.Files.Address.Record (Output (..))
+import GHC.Exts (ByteArray#)
+import Haskoin.Indexer.Files.Address.Record (Output (..), columnsOf)
+import Haskoin.Indexer.Files.Blocks (Blocks, HeightSearch (..), blockCount, heightSearch, settledTxCount, tableBytes)
+import Haskoin.Indexer.Kernel.Lookup (CachedRead, c_cachedRead)
 import Haskoin.Indexer.Scan.BuildRecord (WholeId (..))
 import System.IO.Unsafe (unsafePerformIO)
+import System.Posix.Types (Fd (..))
 
 -- | A row of a page: a transaction of the chain, or an unspent output of
 -- it. @struct haskoin_indexer_rows_row@, 64 bytes. A transaction of a
@@ -132,6 +154,87 @@ pokeFacts at amount height position index owner tx tokens = do
 -- significant first, so that output 256 comes before output 1.
 orderRows :: VSM.IOVector Row -> IO ()
 orderRows rows = VSM.unsafeWith rows $ \at -> c_order at (fromIntegral (VSM.length rows))
+
+-- | The table of ids and the table of blocks as the kernel reads them.
+data DirectIds = DirectIds
+  { -- | @struct haskoin_indexer_rows_chain@, which points into the arrays
+    -- of the table of blocks
+    chain :: !(ForeignPtr Chain),
+    blocks :: !Blocks
+  }
+
+-- | The struct of the C header, only ever passed.
+data Chain
+
+-- | The tables of an index: that of its blocks, and that of its ids by its
+-- descriptor, which must stay open while a page can be read; and whether
+-- its outputs can hold tokens.
+directIds :: Blocks -> Fd -> Bool -> IO DirectIds
+directIds blocks (Fd ids) tokens = do
+  chain <- mallocForeignPtrBytes 48
+  let direct = DirectIds {chain, blocks}
+  withChain direct $ \at firstTxs runs entries -> do
+    pokeByteOff at 0 firstTxs
+    pokeByteOff at 8 runs
+    pokeByteOff at 16 entries
+    pokeByteOff at 24 (fromIntegral (blockCount blocks) :: Word32)
+    pokeByteOff at 28 (fromIntegral (heightSearch blocks).runBits :: Word32)
+    pokeByteOff at 32 (settledTxCount blocks)
+    pokeByteOff at 36 ids
+    pokeByteOff at 40 (if tokens then 1 else 0 :: Word32)
+  pure direct
+
+-- | The struct and the arrays that it points into, which stay in memory
+-- while an action runs.
+withChain :: DirectIds -> (Ptr Chain -> Ptr Word32 -> Ptr Word32 -> CString -> IO a) -> IO a
+withChain direct action =
+  withForeignPtr direct.chain $ \chain ->
+    VS.unsafeWith search.firstTxs $ \firstTxs ->
+      VS.unsafeWith search.runs $ \runs ->
+        unsafeUseAsCString (tableBytes direct.blocks) (action chain firstTxs runs)
+  where
+    search = heightSearch direct.blocks
+{-# INLINE withChain #-}
+
+-- | The rows of transactions of a history, by their numbers. 'Nothing'
+-- when the kernel leaves one of them: its id is not in the memory of the
+-- system, or it is not settled.
+txRows :: DirectIds -> VU.Vector Word32 -> IO (Maybe (VSM.IOVector Row))
+txRows direct txs = filled direct (VU.length txs) (\chain -> c_fillTxs chain c_cachedRead bytes)
+  where
+    !(ByteArray bytes) = column txs
+
+-- | The rows of unspent outputs, given with the rank of the owner of each.
+-- 'Nothing' also for an output whose record does not give its index, and
+-- for one that its block cannot have.
+outputRows :: DirectIds -> VU.Vector Output -> VU.Vector Word32 -> IO (Maybe (VSM.IOVector Row))
+outputRows direct outputs owners =
+  filled direct (VU.length owners) (\chain -> c_fillOutputs chain c_cachedRead txBytes positionBytes amountBytes ownerBytes)
+  where
+    (txs, positions, VUB.V_Word64 amounts) = columnsOf outputs
+    !(ByteArray txBytes) = column txs
+    !(ByteArray positionBytes) = column positions
+    !(ByteArray ownerBytes) = column owners
+    !(VP.Vector _ _ (ByteArray amountBytes)) = VP.force amounts
+
+-- | The memory of an array of numbers, from its first one: a copy, for a
+-- part of an array, as the kernel takes one offset for all the columns.
+column :: VU.Vector Word32 -> ByteArray
+column (VUB.V_Word32 numbers) = let VP.Vector _ _ bytes = VP.force numbers in bytes
+
+-- | An array of so many rows that the kernel fills, by calls that are given
+-- the rank of the first row that is left and how many are left. A call that
+-- fills none leaves that row to the caller.
+filled :: DirectIds -> Int -> (Ptr Chain -> CSize -> CSize -> Ptr Row -> IO CSize) -> IO (Maybe (VSM.IOVector Row))
+filled direct count fill = do
+  rows <- VSM.unsafeNew count
+  let go chain at from
+        | from >= count = pure (Just rows)
+        | otherwise = do
+            got <- fill chain (fromIntegral from) (fromIntegral (count - from)) at
+            if got > 0 then go chain at (from + fromIntegral got) else pure Nothing
+  VSM.unsafeWith rows $ \at -> withChain direct (\chain _ _ _ -> go chain at 0)
+{-# INLINE filled #-}
 
 -- | The unspent outputs of several addresses, each newest first as the
 -- address file holds them, as one list in that order, with the rank of
@@ -229,6 +332,14 @@ rowsACall = 256
 -- | @haskoin_indexer_rows_order@
 foreign import ccall unsafe "haskoin_indexer_rows_order"
   c_order :: Ptr Row -> CSize -> IO ()
+
+-- | @haskoin_indexer_rows_fill_txs@
+foreign import ccall unsafe "haskoin_indexer_rows_fill_txs"
+  c_fillTxs :: Ptr Chain -> FunPtr CachedRead -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO CSize
+
+-- | @haskoin_indexer_rows_fill_outputs@
+foreign import ccall unsafe "haskoin_indexer_rows_fill_outputs"
+  c_fillOutputs :: Ptr Chain -> FunPtr CachedRead -> ByteArray# -> ByteArray# -> ByteArray# -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO CSize
 
 -- | @haskoin_indexer_rows_merge@
 foreign import ccall unsafe "haskoin_indexer_rows_merge"

@@ -622,7 +622,8 @@ one waits for the drive.
 A page of 100 transactions in one part took less processor time still
 (51 µs) and gave 70,300 answers a second to 4 clients, but it kept one
 core: a single client got 12 % fewer answers than before the change. So a
-small page is cut into about 12 parts, and a single client gets 27 % more.
+small page was cut into about 12 parts, and a single client got 27 % more,
+until the kernel read the ids (below).
 
 **The index of an output in its record, since 2026-12-24.** Half of the
 reads of the unspent outputs were those of `txs.dat`, for the index of each
@@ -634,6 +635,38 @@ second instead of 1,300; 200,000 unspent outputs took 30 ms instead of 32.
 A position outside its transaction was refused by those reads. A record
 with the index is refused when the position is outside the block, or below
 the index.
+
+**The ids of a page read by the kernel, since 2026-12-24.** A page reads the
+id of each transaction in `ids.dat`, 32 bytes, mostly one by one: an address
+seldom has two transactions near each other. The system gives one that is in
+memory in 0.32 µs, and the path in Haskell around that call took four times
+as long. The kernel of the rows now takes the numbers of a part of a page,
+reads their ids from the memory of the system, finds their blocks in the
+table of blocks, and writes the rows. It never waits for the drive: a part
+with an id that is not in memory, or with anything else that the kernel does
+not decide, takes the path in Haskell, which names each defect. The same
+index, 4 clients:
+
+| Answer | Processor time | Allocated | Answers a second |
+|---|---|---|---|
+| 100 transactions of an address | 54 to 38 µs | 144 to 60 KiB | 61,500 to 91,100 |
+| Unspent outputs of 100 addresses | 1.80 to 1.34 ms | 5.5 to 2.8 MiB | 1,950 to 2,700 |
+| 200,000 transactions | 14.9 to 12.5 ms | 66 to 42 MiB | 230 to 280 |
+| 200,000 unspent outputs | 29.6 to 25.3 ms | 129 to 90 MiB | 107 to 126 |
+
+A part has 64 rows or more, since the kernel takes less time for them than a
+thread costs. So a page of 100 transactions keeps one core, and a single
+client gets 11 % fewer of them a second (24,400 in place of 27,400), for a
+third less processor time.
+From a cold page cache nothing changes: 100 transactions
+of an address take 0.18 ms at the median and the unspent outputs of 100
+addresses 11 ms, with the same bytes read.
+
+The reads are the same as before. Two numbers share a read when they are 128
+or less apart, and a read has 1,024 ids at most: a call costs as much as the
+copy of 140 ids more. With 32 in place of 128, the pages took 3 to 5 % more
+processor time. Reads handed to the system in groups (io_uring, 64 at once)
+took 287 ns each in place of 315: too little for a second way to read.
 
 **The turns of the questions, since 2026-12-04.** The gate of the
 server admitted 100 questions, and all of them ran at once. A timer for

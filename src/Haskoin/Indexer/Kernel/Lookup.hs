@@ -52,7 +52,7 @@ module Haskoin.Indexer.Kernel.Lookup
     -- * Sorted records in memory
     recordsOf,
 
-    -- * The read, for another kernel
+    -- * The read of a kernel
     CachedRead,
     c_cachedRead,
   )
@@ -209,7 +209,7 @@ word32At :: MutableByteArray RealWorld -> Int -> IO Word32
 word32At (MutableByteArray bytes) (I# rank) = IO $ \s -> case readWord32Array# bytes rank s of
   (# s1, number #) -> (# s1, W32# number #)
 
--- | The read of the kernel, from the memory of the system only: the one of
+-- | The read of a kernel, from the memory of the system only: the one of
 -- "Sediment.CacheFirst", which knows the file systems that hold their
 -- files in memory.
 foreign import ccall "&sediment_cached_read"

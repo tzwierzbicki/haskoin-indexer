@@ -36,14 +36,22 @@
 -- then two ranks of it, and transactions of different addresses that lie
 -- near each other share their reads.
 --
--- The transactions of a page are taken by runs of numbers near each
--- other ('nearRunsIn'), with one read of the ids for a run, and the runs
--- by parts of some hundred rows, several parts at once. A part reads its
--- runs, fills one array of rows ("Haskoin.Indexer.Kernel.Rows"), and makes
--- of it what the caller asks, on its own thread: the JSON of the rows, or
--- their values for a caller in Haskell. So no row is a value of the heap
--- on its way to the JSON, and nothing but the JSON is kept until the page
--- is done. The parts are the chunks that the server sends.
+-- A page is cut into parts of some hundred rows, several at once. A part
+-- fills one array of rows, and makes of it what the caller asks, on its own
+-- thread: the JSON of the rows, or their values for a caller in Haskell. So
+-- no row is a value of the heap on its way to the JSON, and nothing but the
+-- JSON is kept until the page is done. The parts are the chunks that the
+-- server sends.
+--
+-- The kernel fills the rows of a part, with their reads
+-- ("Haskoin.Indexer.Kernel.Rows"): in Haskell, a read of one id cost four
+-- times its call of the system. The kernel leaves a part that has a row it
+-- does not decide: an id that is not in the memory of the system, a
+-- transaction of the tip layer, an output whose record does not give its
+-- index, and every defect. This module then fills the whole part: it takes
+-- the transactions by runs of numbers near each other ('nearRunsIn'), with
+-- one read of the ids for a run, and waits for the drive for several runs
+-- at once.
 --
 -- == The script of an unspent output
 --
@@ -101,9 +109,10 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Haskoin.Address (Address, scriptToAddressBS)
-import Haskoin.Indexer.Files.Address.Record (Output (..))
+import Haskoin.Indexer.Files.Address.Record (Output (..), columnsOf)
 import Haskoin.Indexer.Files.Blocks (TxSpan (..))
 import Haskoin.Indexer.Files.IdTable (decodeIdRecord, idRecordSize)
+import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Files.Txs (txPlaceSize)
 import Haskoin.Indexer.Kernel.Rows
 import Haskoin.Indexer.Networks (hasTokens)
@@ -112,7 +121,7 @@ import Haskoin.Indexer.Scan.OutputIndex (indexOf)
 import Haskoin.Indexer.Scan.Tokens (holdsTokens, withoutMark)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Txs (NearRun (..), SettledTx (..), nearRunsIn, pastChain, readTx)
+import Haskoin.Indexer.Settled.Txs (NearRun (..), SettledTx (..), joinsRun, nearRunsIn, pastChain, readTx)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain, Net)
 import Haskoin.Script.CashToken (splitTokenData)
@@ -127,15 +136,24 @@ import Text.Printf (printf)
 txParts :: Confirmed n -> (VS.Vector Row -> a) -> VU.Vector Word32 -> Lookup [a]
 txParts confirmed make numbers = do
   allInChain confirmed numbers
-  inParallel confirmed.index part (partsOf 256 numbers)
+  inParallel confirmed.index part (partsOf confirmed 256 numbers)
   where
-    part runs = do
-      ids <- readRuns confirmed.index (idsOfRun confirmed) runs
-      rows <- fillRows confirmed numbers (zip runs ids) $ \run ofRun _ number block at -> do
-        withRecord ofRun run number $ \txid -> pokeRow at txid 0 block.height (number - block.firstTx) 0 0 number False
-        pure Nothing
+    part ranks = do
+      rows <- kernelOr ((.ids) <$> confirmed.index.direct) (`txRows` ofPart) (txRowsWaiting confirmed ofPart)
       make' =<< lift (VS.unsafeFreeze rows)
+      where
+        ofPart = sliceOf ranks numbers
     make' rows = pure $! make rows
+
+-- | The rows of transactions that the kernel leaves: see the head of the
+-- module.
+txRowsWaiting :: Confirmed n -> VU.Vector Word32 -> Lookup (VSM.IOVector Row)
+txRowsWaiting confirmed numbers = do
+  let runs = nearRunsIn numbers
+  ids <- readRuns confirmed.index (idsOfRun confirmed) runs
+  fillRows confirmed numbers (zip runs ids) $ \run ofRun _ number block at -> do
+    withRecord ofRun run number $ \txid -> pokeRow at txid 0 block.height (number - block.firstTx) 0 0 number False
+    pure Nothing
 
 -- | The rows of transactions as values.
 txRefsOf :: VS.Vector Row -> [TxRef]
@@ -176,41 +194,54 @@ data OutputRows = OutputRows
 unspentParts :: (KnownChain n) => Confirmed n -> V.Vector (Owner n) -> (OutputRows -> a) -> Int -> Int -> [VU.Vector Output] -> Lookup [a]
 unspentParts confirmed owners make offset limit lists = do
   allInChain confirmed numbers
-  inParallel confirmed.index part (partsOf 128 numbers)
+  inParallel confirmed.index part (partsOf confirmed 128 numbers)
   where
-    (outputs, ownerAt) = case [(rank, list) | (rank, list) <- zip [0 ..] lists, not (VU.null list)] of
-      [(rank, list)] -> (list, const rank)
-      _ -> let (merged, ranks) = mergeNewest pageEnd lists in (merged, VU.unsafeIndex ranks)
+    (outputs, ownersOf) = case [(rank, list) | (rank, list) <- zip [0 ..] lists, not (VU.null list)] of
+      [(rank, list)] -> (list, \_ size -> VU.replicate size rank)
+      _ -> let (merged, ranks) = mergeNewest pageEnd lists in (merged, \from size -> VU.unsafeSlice from size ranks)
     count = VU.length outputs
     -- The ranks of the page, then those of its transactions, whole
     pageStart = min offset count
     pageEnd = if limit > maxBound - offset then maxBound else offset + limit
-    sameTx one other = (VU.unsafeIndex outputs one).tx == (VU.unsafeIndex outputs other).tx
-    wholeStart = until (\at -> at == 0 || at == count || not (sameTx (at - 1) at)) (subtract 1) pageStart
-    wholeEnd = until (\at -> at == 0 || at == count || not (sameTx (at - 1) at)) (+ 1) (min pageEnd count)
-    page = if pageStart >= min pageEnd count then VU.empty else VU.unsafeSlice wholeStart (wholeEnd - wholeStart) outputs
-    numbers = VU.map (\output -> output.tx) page
+    (ofAll, _, _) = columnsOf outputs
+    wholeStart = until (startsTx ofAll) (subtract 1) pageStart
+    wholeEnd = until (startsTx ofAll) (+ 1) (min pageEnd count)
+    pageSize = if pageStart >= min pageEnd count then 0 else wholeEnd - wholeStart
+    page = VU.unsafeSlice wholeStart pageSize outputs
+    numbers = VU.unsafeSlice wholeStart pageSize ofAll
     tokens = hasTokens confirmed.index.network
-    -- Read only for an output whose record does not give its index
-    placesOfRun run
-      | VU.all (isJust . indexOf . (.amount)) (VU.unsafeSlice run.from run.size page) = pure BS.empty
-      | otherwise = confirmed.placeRecords run.low (recordsOf run + 1)
-    part runs = do
-      ids <- readRuns confirmed.index (\run -> (,) <$> idsOfRun confirmed run <*> placesOfRun run) runs
-      let from = wholeStart + sum (map (\run -> run.from) (take 1 runs))
-      filled <- fillRows confirmed numbers (zip runs ids) $ \run (ofRun, places) rank number block at -> do
-        let output = VU.unsafeIndex page rank
-        case maybe (indexIn run places number block output.position) (indexGiven number block output.position) (indexOf output.amount) of
-          Left failure -> pure (Just failure)
-          Right index -> do
-            withRecord ofRun run number $ \txid ->
-              pokeRow at txid (withoutMark output.amount) block.height (number - block.firstTx) index (ownerAt (wholeStart + rank)) number (tokens && holdsTokens output.amount)
-            pure Nothing
+    part ranks = do
+      let ofPart = sliceOf ranks page
+          from = wholeStart + ranks.from
+          ownersOfPart = ownersOf from ranks.size
+      filled <- kernelOr ((.ids) <$> confirmed.index.direct) (\ids -> outputRows ids ofPart ownersOfPart) (outputRowsWaiting confirmed ofPart ownersOfPart)
       lift (orderRows filled)
       -- The rows of the page among those of its transactions
       rows <- VS.take (pageEnd - max from pageStart) . VS.drop (pageStart - from) <$> lift (VS.unsafeFreeze filled)
       fields <- if tokens then tokenFields confirmed owners rows else pure IntMap.empty
       pure $! make OutputRows {rows, fields}
+
+-- | The rows of outputs that the kernel leaves, given with the rank of the
+-- owner of each: see the head of the module.
+outputRowsWaiting :: Confirmed n -> VU.Vector Output -> VU.Vector Word32 -> Lookup (VSM.IOVector Row)
+outputRowsWaiting confirmed outputs owners = do
+  let (numbers, _, _) = columnsOf outputs
+      runs = nearRunsIn numbers
+  ids <- readRuns confirmed.index (\run -> (,) <$> idsOfRun confirmed run <*> placesOfRun run) runs
+  fillRows confirmed numbers (zip runs ids) $ \run (ofRun, places) rank number block at -> do
+    let output = VU.unsafeIndex outputs rank
+    case maybe (indexIn run places number block output.position) (indexGiven number block output.position) (indexOf output.amount) of
+      Left failure -> pure (Just failure)
+      Right index -> do
+        withRecord ofRun run number $ \txid ->
+          pokeRow at txid (withoutMark output.amount) block.height (number - block.firstTx) index (VU.unsafeIndex owners rank) number (tokens && holdsTokens output.amount)
+        pure Nothing
+  where
+    tokens = hasTokens confirmed.index.network
+    -- Read only for an output whose record does not give its index
+    placesOfRun run
+      | VU.all (isJust . indexOf . (.amount)) (VU.unsafeSlice run.from run.size outputs) = pure BS.empty
+      | otherwise = confirmed.placeRecords run.low (recordsOf run + 1)
 
 -- | The unspent outputs of the script of an address, as values, in the
 -- order of haskoin-store.
@@ -302,24 +333,46 @@ txidOfRow row = case row.txid of
 allInChain :: Confirmed n -> VU.Vector Word32 -> Lookup ()
 allInChain confirmed numbers = maybe (pure ()) (except . Left . pastChain confirmed AddressFile) (VU.find (>= confirmed.txCount) numbers)
 
--- | The runs of near numbers of a page ('nearRunsIn'), by parts of so many
--- rows at least, or of a twelfth of a smaller page: the work of one thread
--- at a time, and one chunk of the answer.
---
--- 'inParallel' takes up to 8 parts one after the other, so a page of 100
--- rows in one part had one core: 12 % fewer answers to a single client than
--- in parts of 8 rows, which run at once.
-partsOf :: Int -> VU.Vector Word32 -> [[NearRun]]
-partsOf most numbers = go (nearRunsIn numbers)
-  where
-    rows = max 8 (min most (VU.length numbers `div` 12))
-    go [] = []
-    go runs = let (part, rest) = splitAt (1 + length (takeWhile (< rows) (scanl1 (+) (map (\run -> run.size) runs)))) runs in part : go rest
+-- | Ranks that follow each other: the first one, and how many.
+data Ranks = Ranks
+  { from :: !Int,
+    size :: !Int
+  }
 
--- | A read for each run of a part. They run one after the other in the
--- thread of the part, as long as their bytes are in memory: a thread costs
--- more than some tens of such reads. When one waits for the drive, they
--- run again, several at once.
+-- | The part of an array at ranks that it has.
+sliceOf :: (VU.Unbox a) => Ranks -> VU.Vector a -> VU.Vector a
+sliceOf ranks = VU.unsafeSlice ranks.from ranks.size
+
+-- | Whether a transaction starts at a rank of the numbers of a page, whose
+-- entries of one transaction are next to each other. The two ends of the
+-- page count as such a rank.
+startsTx :: VU.Vector Word32 -> Int -> Bool
+startsTx numbers at = at <= 0 || at >= VU.length numbers || VU.unsafeIndex numbers (at - 1) /= VU.unsafeIndex numbers at
+
+-- | The numbers of a page, which fall, cut into parts of so many rows, or
+-- of a twelfth of a smaller page, that hold whole transactions: the work of
+-- one thread at a time, and one chunk of the answer. A part is not smaller
+-- than 64 rows, some 30 µs of the kernel, for which a thread costs more
+-- than it gives. It goes on past these rows to where the next number is far
+-- from the last, so that no read of the drive is cut in two, or to 1,024
+-- rows. The transactions of the tip layer, which the kernel does not know,
+-- come first, in parts of their own.
+partsOf :: Confirmed n -> Int -> VU.Vector Word32 -> [Ranks]
+partsOf confirmed most numbers = go 0 atTip <> go atTip count
+  where
+    count = VU.length numbers
+    atTip = VU.length (VU.takeWhile (>= confirmed.index.manifest.txCount) numbers)
+    rows = max 64 (min most (count `div` 12))
+    go from end
+      | from >= end = []
+      | otherwise = let next = until (endsPart from end) (+ 1) (min end (from + rows)) in Ranks {from, size = next - from} : go next end
+    endsPart from end at = at >= end || farBefore at || (at - from >= 1024 && startsTx numbers at)
+    farBefore at = let before = VU.unsafeIndex numbers (at - 1) in not (joinsRun before before (VU.unsafeIndex numbers at))
+
+-- | A read for each run of a part that the kernel left. They run one after
+-- the other in the thread of the part, as long as their bytes are in memory:
+-- a thread costs more than some tens of such reads. When one waits for the
+-- drive, they run again, several at once.
 readRuns :: Index n -> (NearRun -> Lookup a) -> [NearRun] -> Lookup [a]
 readRuns index action runs = lift (fromMemory (runLookup (mapM action runs))) >>= maybe (inParallel index action runs) except
 

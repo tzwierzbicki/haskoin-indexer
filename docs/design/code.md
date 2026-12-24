@@ -46,7 +46,7 @@ src/Haskoin/Indexer/
     Fetch        a settled transaction from its id to the raw bytes or the JSON of an answer
     SegWit       the witness program of an address from its text
     BytesHex     bytes in hex, for the raw transactions and the witnesses of the answers
-    Rows         the rows of a page of an address: their order, and their JSON
+    Rows         the rows of a page of an address: their ids and blocks, their order, and their JSON
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
