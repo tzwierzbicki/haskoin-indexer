@@ -56,7 +56,7 @@ def scores(old, new, measure):
     areas, so that each area counts the same."""
     areas = {}
     for name, test in old.items():
-        change = ratio(test, new.get(name, {}), measure) if test["scored"] else None
+        change = ratio(test, new.get(name, {}), measure) if test["scored"] and (name, measure) not in design.OWN_LIMITS else None
         if change:
             areas.setdefault(test["area"], {}).setdefault(test["group"], []).append(change)
     found = {area: geometric_mean([geometric_mean(group) for group in areas[area].values()]) for area in design.AREAS if area in areas}

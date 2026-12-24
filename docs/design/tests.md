@@ -272,11 +272,13 @@ time. The bytes allocated for a request agree within 0.4 %, and the live
 data within 0.1 %. The merge of the libraries bytewise and sediment
 (`ba10184` to `f2fbc07`) gives 42 % more speed on the requests, for 31 %
 less processor time; the benchmark of a whole day had said 1.4 times on the
-same counts of clients. Three measures are noisy by nature, and have a
-wider limit of their own: the speed of whole blocks for 64 clients (51 to
-73 a second in repeats of one run), one route that takes 0.24 or 0.45 ms
-for the same work, and the resident memory of the server, which settles at
-210, 260 or 340 MiB when it starts.
+same counts of clients. A few measures are noisy by nature: they have a
+wider limit of their own and no part in the scores. Such are the speed
+of whole blocks for 64 clients (51 to 73 a second in repeats of one
+run), one route that takes 0.24 or 0.45 ms for the same work, the
+processor time of the scan (16.5 seconds in most runs, 18 to 28 in a
+few), and the resident memory of the server, which settles at 210, 260
+or 340 MiB when it starts.
 
 The cold files came later the same day. Four measures of them on one build
 differ by 0.5 % at most in the score of the area and by 0.3 % in its

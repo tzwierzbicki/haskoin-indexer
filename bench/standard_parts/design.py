@@ -20,16 +20,19 @@ TEST_LIMIT = 0.08
 # processor time, 14 %, but only 11 % with the repeats apart)
 ROUTE_LIMIT = 0.12
 # The measures that differ more from one run to the next, by their nature:
-# they have a limit of their own, and such a speed has no part in the scores.
+# they have a limit of their own, and no part in the scores.
 # With 64 clients, the server gives 51 to 73 answers of blocktxs a second and
 # keeps only 2 of its 4 cores busy. The route takes 0.24 or 0.45 ms for the
 # same work. The server settles at 210, 260 or 340 MiB when it starts, for
-# the same live data. A cold balance is one read of the drive, 13 % apart
+# the same live data. A cold balance is one read of the drive, 13 % apart.
+# The scan of the same 60 files takes 16.5 s of the processor in most runs, and
+# 18 to 28 s in 5 of 27
 SERVER = "the server of the requests"
 OWN_LIMITS = {
     ("blocktxs, 64 clients", "speed"): 0.35,
     ("GET /address/ADDRESS/transactions: 1,000 transactions, 0 unspent: limit=0", "speed"): 0.5,
     ("bal1, cold, 1 client", "speed"): 0.25,
+    ("scan of recent blocks of mainnet", "cpu"): 0.25,
     (SERVER, "peak"): 0.7}
 # The bytes allocated and the reads for a request, and the live data (0.4 %,
 # and 2 % for the reads of a few routes)
