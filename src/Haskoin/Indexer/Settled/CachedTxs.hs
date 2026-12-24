@@ -43,17 +43,17 @@ module Haskoin.Indexer.Settled.CachedTxs
   )
 where
 
-import Control.Concurrent (getNumCapabilities)
 import Control.Exception (IOException, try)
 import Data.ByteString (ByteString)
 import Data.ByteString.Internal qualified as BI
 import Data.Either (lefts)
 import Data.Word (Word8)
 import Foreign.ForeignPtr (ForeignPtr, plusForeignPtr, withForeignPtr)
+import Haskoin.Indexer.FanOut (onFreeCores)
 import Haskoin.Indexer.Files.Txids (idPrefix)
 import Haskoin.Indexer.Kernel.Fetch
 import Haskoin.Indexer.Kernel.Json (bufferSize)
-import Haskoin.Indexer.Node.BlocksFolder (Kind (..), pooled)
+import Haskoin.Indexer.Node.BlocksFolder (Kind (..))
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Transaction.Common (TxHash)
@@ -114,17 +114,15 @@ withOthers index readOne items = joined items <$> inParallel index readOne (left
     joined (Left _ : rest) (one : found) = maybe id (:) one (joined rest found)
     joined _ _ = []
 
--- | Gives the ids to a function in parts, on as many threads as the runtime
--- has cores when there is more than one part, and joins what it gives. A
+-- | Gives the ids to a function in parts, on the free cores when there is
+-- more than one part, and joins what it gives. A
 -- part of 32 transactions takes some 150 µs, and a thread a few.
 --
 -- An index without the files for the kernels leaves every id.
 overParts :: Confirmed n -> (Direct -> [TxHash] -> IO [Either TxHash a]) -> [TxHash] -> IO [Either TxHash a]
 overParts confirmed part txids = case confirmed.index.direct of
   Nothing -> pure (map Left txids)
-  Just direct -> do
-    cores <- getNumCapabilities
-    concat <$> pooled cores (chunks txids) (part direct)
+  Just direct -> concat <$> onFreeCores (chunks txids) (part direct)
   where
     chunks [] = []
     chunks ids = let (some, rest) = splitAt 32 ids in some : chunks rest

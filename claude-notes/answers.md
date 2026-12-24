@@ -66,10 +66,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   read for each run of `nearRuns`), never from a read and a hash. Give
   `Confirmed.ids` numbers near each other: one settled read spans the
   lowest to the highest.
-- `inParallel` costs on its own: time it alone, on items that do nothing
-  (200,000 on 4 cores: 29 ms; a `Maybe` per item and a pass to join them,
-  7 ms more). A spec makes a read cold with `fromDrive`; tmpfs counts as
-  memory, so a cold file needs a drive and DONTNEED.
+- `inParallel` (`FanOut`) costs on its own: time it alone, on items that do
+  nothing (200,000 on 4 cores: 29 ms). Its header has the ways that lost. A
+  spec makes a read cold with `fromDrive`; tmpfs counts as memory, so a cold
+  file needs a drive and DONTNEED.
 - A page's long parts at once (`togetherFor`) tripled light waits in a mix,
   fewer threads did not help; one item of `inParallel` a part (`txParts`) did.
 - A probe that times a pure computation in rounds: pass the round in and

@@ -483,6 +483,35 @@ with 1 and 4 clients. A free core taken by the thread that asked, once it
 was woken, gave 7 % fewer answers of the sync with 64 clients, and 15 %
 fewer with 128.
 
+**The items on the free cores only, since 2026-12-24.** A question with
+more than 8 items shared them between a thread for each core, whatever
+the cores did. With many clients every core had work already: the threads
+gained nothing, and cost 25 to 45 µs a question. Now a question shares its
+items only with the cores that no question works on, which it claims as a
+heavy question claims its own, and starts no thread when none is free
+(`Haskoin.Indexer.FanOut`). A light question claims its core too while it
+runs, which costs the balance of one address 1 to 2 %. With 1 client the
+unspent outputs of 100 addresses give 4 to 5 % fewer answers a second:
+the parts of an address with many outputs find the cores taken by the
+other addresses. The other questions stay as they were with 1 client, and
+all of them stay or gain up to 6 % with 4. With 64 clients, on testnet4
+inside 4 cores, before and after:
+
+| Question | Before | After |
+|---|---|---|
+| The 100 latest blocks | 42,809 | 50,361 |
+| Transactions of an address | 41,143 | 51,331 |
+| Balances of 100 addresses | 7,748 | 8,733 |
+| Unspent outputs of 100 addresses | 586 | 628 |
+| The sync of a wallet | 7,229 | 7,731 |
+
+Light requests beside 2 clients of pages of 200,000 transactions wait 10 %
+less than before (0.81 ms on average instead of 0.89 to 0.94), and beside
+4 clients of 100 full transactions 0.1 ms more (0.74 ms instead of 0.63).
+The two builds were measured in turns, on a machine with more other work
+than for the table above: compare inside a line only. The head of the
+module has three other ways that were measured and gave less.
+
 **A page run by run, since 2026-12-05.** The thread of its own did not
 free the light requests of the mix: a page read its ids on every core
 while it worked out its places on one more thread, at once

@@ -188,9 +188,10 @@ whose bytes are not in memory ends the attempt instead of waiting. The
 part that ended, and those after it, which skip their attempt since the
 next reads are mostly cold too, then run on threads of their own, with
 reads that wait for the drive as before. Warm, a question starts no
-thread, but for its items when it has more than 8, which share the cores,
-each core with one attempt for all its items: an attempt costs a few
-hundred nanoseconds, as much as a small item, and a page of 200,000
+thread, but for its items when it has more than 8, which share the cores
+that no other question works on ("The items on the free cores only" in
+[http.md](http.md)), each thread with one attempt for all its items: an
+attempt costs a few hundred nanoseconds, as much as a small item, and a page of 200,000
 transactions has tens of thousands of them. Cold, the first part stops at
 its first read, and the parts then run as they did. A lone item, such as
 the one transaction of a question, runs once, with no attempt: it has no

@@ -9,13 +9,12 @@
 module Haskoin.Indexer.Settled.IndexSpec (spec) where
 
 import Control.Concurrent (myThreadId)
-import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar)
 import Control.Monad.Trans.Class (lift)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isSuffixOf)
-import Haskoin.Indexer.Backoff (backstopSeconds)
+import Haskoin.Indexer.Backoff (backstopSeconds, meeting)
 import Haskoin.Indexer.Files.Manifest (Manifest (..))
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.RegtestData (blocksFolder, changeByte, cutFile)
@@ -192,12 +191,3 @@ severalSpec = aroundAll withRegtestIndex $ do
       meet <- meeting 2
       timeout (backstopSeconds * 1000000) (runLookup (together (lift (fromDrive (meet >> pure 'a'))) (lift (fromDrive (meet >> pure 'b')))))
         `shouldReturn` Just (Right ('a', 'b'))
-  where
-    -- An action that returns once as many threads as the count run it:
-    -- threads that run it one after the other never all return
-    meeting :: Int -> IO (IO ())
-    meeting count = do
-      arrived <- newTVarIO 0
-      pure $ do
-        atomically (modifyTVar' arrived (+ 1))
-        atomically (readTVar arrived >>= check . (>= count))

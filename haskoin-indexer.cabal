@@ -173,6 +173,7 @@ library
       Haskoin.Indexer.Cores
       Haskoin.Indexer.Embedded
       Haskoin.Indexer.Exceptions
+      Haskoin.Indexer.FanOut
       Haskoin.Indexer.FasterBlocks
       Haskoin.Indexer.Files.Address.Build
       Haskoin.Indexer.Files.Address.Fold
@@ -485,6 +486,7 @@ test-suite spec
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.EmbeddedSpec
       Haskoin.Indexer.ExceptionsSpec
+      Haskoin.Indexer.FanOutSpec
       Haskoin.Indexer.FasterBlocksSpec
       Haskoin.Indexer.Files.Address.BuildSpec
       Haskoin.Indexer.Files.Address.Cases

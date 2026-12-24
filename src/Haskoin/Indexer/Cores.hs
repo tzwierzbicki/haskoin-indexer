@@ -8,8 +8,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- Which cores of the runtime work for a question of many items, so that
--- the next work of milliseconds goes to a core that has none.
+-- Which cores of the runtime work for a question, so that other work goes
+-- to a core that has none.
 --
 -- == The problem
 --
@@ -18,19 +18,22 @@
 -- never moves a held thread. With many clients, several heavy questions
 -- came on the connections of one core and shared it, while other cores had
 -- nothing to run: 64 clients that asked the transactions of a block kept
--- 1.8 of 4 cores busy. The runtime does not tell which cores are at work.
+-- 1.8 of 4 cores busy. And a question that shares its many items among the
+-- cores must know which are free ("Haskoin.Indexer.FanOut"). The runtime
+-- does not tell which cores are at work.
 --
 -- == The design
 --
 -- A mark for each core, which one claim at a time holds. A claim is one
 -- instruction of the processor and never waits: a core that is taken is
 -- passed. The marks are those of the whole process, as the cores of the
--- runtime are. They are advice and not a lock: a thread without a claim,
--- such as a light question, runs on any core as before.
+-- runtime are. They are advice and not a lock: a thread without a claim
+-- runs on any core as before, and a thread that the runtime may move
+-- claims a core for the count alone, wherever it runs.
 module Haskoin.Indexer.Cores
   ( ownCore,
     claim,
-    claimOthers,
+    claimFree,
     release,
   )
 where
@@ -55,20 +58,18 @@ claim core
   where
     !(Marks bytes) = marks
 
--- | Claims at most so many cores that no claim holds, other than the
--- given one. The search starts after the given core, so that searches
--- from several cores at once seldom meet.
-claimOthers :: Int -> Int -> IO [Int]
-claimOthers most own = do
-  cores <- getNumCapabilities
-  let go count = \case
-        core : rest | count > 0 -> claim core >>= \case
-          True -> (core :) <$> go (count - 1) rest
-          False -> go count rest
-        _ -> pure []
-  go most [(own + step) `mod` cores | step <- [1 .. cores - 1]]
+-- | Claims at most so many of the cores that no claim holds.
+claimFree :: Int -> IO [Int]
+claimFree most = go most 0 =<< getNumCapabilities
+  where
+    go left core cores
+      | left <= 0 || core >= cores = pure []
+      | otherwise =
+          claim core >>= \case
+            True -> (core :) <$> go (left - 1) (core + 1) cores
+            False -> go left (core + 1) cores
 
--- | Gives back a core that 'claim' or 'claimOthers' gave.
+-- | Gives back a core that 'claim' or 'claimFree' gave.
 release :: Int -> IO ()
 release core = IO $ \s -> case atomicWriteIntArray# bytes (place core) 0# s of
   s1 -> (# s1, () #)

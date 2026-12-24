@@ -16,7 +16,7 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (listToMaybe)
 import Data.Text qualified as T
 import Haskoin.Indexer.Backoff (backstop, backstopSeconds, hang, retrying, waitFor)
-import Haskoin.Indexer.Cores (claimOthers, ownCore)
+import Haskoin.Indexer.Cores (ownCore)
 import Haskoin.Indexer.Cores qualified as Cores
 import Haskoin.Indexer.Hex (txHash)
 import Haskoin.Indexer.RegtestAddresses (named)
@@ -249,7 +249,7 @@ freeCore :: IO Int
 freeCore = do
   performMajorGC
   backstop "a core that no question works on" . retrying $ do
-    cores <- claimOthers 1 =<< ownCore
+    cores <- Cores.claimFree 1
     listToMaybe cores <$ mapM_ Cores.release cores
 
 -- | The bounds of the routes with so many questions admitted, and a wait

@@ -21,10 +21,12 @@ module Haskoin.Indexer.Backoff
     asleep,
     hang,
     stagger,
+    meeting,
   )
 where
 
 import Control.Concurrent (ThreadId, threadDelay)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar)
 import Control.Exception (IOException, try)
 import Control.Monad (forever)
 import GHC.Conc (BlockReason (..), ThreadStatus (..), threadStatus)
@@ -136,3 +138,12 @@ hang = forever (threadDelay 1000000)
 -- never on the pause.
 stagger :: Int -> IO ()
 stagger = threadDelay
+
+-- | An action that returns once as many threads as the count run it:
+-- threads that run it one after the other never all return.
+meeting :: Int -> IO (IO ())
+meeting count = do
+  arrived <- newTVarIO 0
+  pure $ do
+    atomically (modifyTVar' arrived (+ 1))
+    atomically (readTVar arrived >>= check . (>= count))

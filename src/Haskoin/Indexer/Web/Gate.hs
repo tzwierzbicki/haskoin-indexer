@@ -77,7 +77,9 @@
 -- connection is not always the right one to run the question:
 --
 -- * A __light__ question runs on the thread of its connection. A thread of
---   its own would cost it more than it takes.
+--   its own would cost it more than it takes. It marks its core as taken
+--   while it runs, so that no question about many items shares its items
+--   with that core ("Haskoin.Indexer.FanOut").
 -- * A __heavy__ question takes a core that no other heavy one works on
 --   ("Haskoin.Indexer.Cores"). It runs on the thread of its connection
 --   when the core of that thread is free, as with a few clients: a
@@ -129,7 +131,7 @@ import Data.Sequence (Seq, ViewL (..), viewl, (|>))
 import Data.Sequence qualified as Seq
 import Data.Word (Word64)
 import Haskoin.Indexer.Answers (TxList (..))
-import Haskoin.Indexer.Cores (claim, claimOthers, ownCore, release)
+import Haskoin.Indexer.Cores (claim, claimFree, ownCore, release)
 import Haskoin.Indexer.Web.Limits (WebLimits (..))
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..))
 
@@ -252,7 +254,11 @@ inTurn limits gate Light action = mask $ \restore -> do
   entry <- atomically (enter limits gate Light (pure ()))
   room <- maybe (pure True) (\place -> waitAtDoor limits place `onException` leaving (giveUp limits gate Light place)) entry
   if room
-    then Just <$> restore action `finally` leaving (leave limits gate Light)
+    then do
+      -- The core counts as taken, but the question runs there whoever has it
+      own <- ownCore
+      mine <- claim own
+      Just <$> restore action `finally` (when mine (release own) >> leaving (leave limits gate Light))
     else pure Nothing
 inTurn limits gate weight action = mask $ \restore -> do
   -- The thread of the question, once it is started: by this thread, or by
@@ -278,20 +284,17 @@ inTurn limits gate weight action = mask $ \restore -> do
 -- | Starts the action of a heavy or huge question on a thread of its own,
 -- which runs a last action when it ends, however it ends. That of a heavy
 -- one is held on a core that no other heavy one works on, the core of the
--- caller first; that of a huge one on none. See the head of the module.
+-- caller first; a huge one claims one for the count, and is held on none.
+-- See the head of the module.
 startApart :: Weight -> IO a -> IO () -> IO (Async a)
 startApart weight action after = do
-  core <- if weight == Heavy then claimOwnOrOther else pure Nothing
-  case core of
-    Just free -> Async.asyncOnWithUnmask free (\unmask -> unmask action `finally` (release free >> after))
-    Nothing -> Async.asyncWithUnmask (\unmask -> unmask action `finally` after)
-
--- | Claims the core of the caller, or else another one.
-claimOwnOrOther :: IO (Maybe Int)
-claimOwnOrOther = do
   own <- ownCore
   mine <- claim own
-  if mine then pure (Just own) else listToMaybe <$> claimOthers 1 own
+  core <- if mine then pure (Just own) else listToMaybe <$> claimFree 1
+  let start = case core of
+        Just free | weight == Heavy -> Async.asyncOnWithUnmask free
+        _ -> Async.asyncWithUnmask
+  start (\unmask -> unmask action `finally` (mapM_ release core >> after))
 
 -- | Admits a question that runs at once ('Nothing'), or gives its place
 -- in a queue, given what starts it later. A heavy or huge question runs

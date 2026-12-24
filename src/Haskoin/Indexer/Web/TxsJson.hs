@@ -24,8 +24,9 @@
 -- An answer is cut into parts, each a list of its own buffers, which join
 -- in order. One part takes all of a small answer, and a block of many
 -- transactions has one for every @txsOfPart@ of them: the parts are
--- written at once on the cores of the runtime. Each transaction is written
--- after a comma, so that a part does not have to know what is before it.
+-- written at once on the cores that are free ("Haskoin.Indexer.FanOut").
+-- Each transaction is written after a comma, so that a part does not have
+-- to know what is before it.
 --
 -- A buffer has room for what is left to write, as @roomOf@ guesses it, up
 -- to @bufferSize@. A guess that is too low costs one more buffer.
@@ -35,7 +36,6 @@ module Haskoin.Indexer.Web.TxsJson
   )
 where
 
-import Control.Concurrent (getNumCapabilities)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (char7)
@@ -46,6 +46,7 @@ import Data.Word (Word8)
 import Foreign.ForeignPtr (ForeignPtr, withForeignPtr)
 import Foreign.Ptr (Ptr)
 import Haskoin.Indexer.Answers (AnswerTxs (..))
+import Haskoin.Indexer.FanOut (onFreeCores)
 import Haskoin.Indexer.Kernel.Json (AddressRules, KernelRun, Run (..), Stop (..), Written (..), addressRules, bufferSize, withRun, writeTxs)
 import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Indexer.Settled.FullTxs (FoundTxs (..), TxRun (..), transactionOf)
@@ -54,7 +55,6 @@ import Haskoin.Indexer.Web.Json (rendered, transactionJson)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (Transaction)
-import Sediment.Parallel (pooled)
 
 -- | The JSON of a list of transactions, or why one of them cannot be
 -- written: its bytes do not hold what the index says.
@@ -66,8 +66,7 @@ answerTxsJson :: (KnownNetwork n) => Network n -> [AnswerTxs n] -> IO (Either Fa
 answerTxsJson network found = case partsOf found of
   [] -> pure (Right "[]")
   parts -> do
-    cores <- getNumCapabilities
-    written <- pooled cores parts (partJson network (addressRules network))
+    written <- onFreeCores parts (partJson network (addressRules network))
     pure (L.fromChunks . asList . concat <$> sequence written)
 
 -- | A list from the buffers of its items, each after a comma: the first

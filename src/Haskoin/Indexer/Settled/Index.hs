@@ -136,6 +136,7 @@ import Data.Bytewise (encode)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader (..))
+import Haskoin.Indexer.FanOut qualified as FanOut
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, blocksTable, heightOfHash, settledOutputCount, settledTxCount, txCounts)
 import Haskoin.Indexer.Files.IdTable (idRecordSize)
 import Haskoin.Indexer.Files.Manifest (FileName, GroupsFile (..), Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText, manifestPath)
@@ -576,11 +577,11 @@ nodeUndoPart index place = ExceptT (first (NodeDefect place . show) <$> tryIO (i
 
 -- | A lookup of each item, in the order of the items, or the failure of
 -- the first item that has one, @readsAtOnce@ at a time when they wait
--- for the drive: see 'Sediment.Parallel.inParallel'. The lookup of an
--- item may run its own reads several at once too: see the head of the
--- module.
+-- for the drive, and on the free cores from memory: see
+-- "Haskoin.Indexer.FanOut". The lookup of an item may run its own reads
+-- several at once too: see the head of the module.
 inParallel :: Index n -> (a -> Lookup b) -> [a] -> Lookup [b]
-inParallel index action items = ExceptT (Sediment.Parallel.inParallel index.readsAtOnce (runLookup . action) items)
+inParallel index action items = ExceptT (FanOut.inParallel index.readsAtOnce (runLookup . action) items)
 
 -- | Two lookups at once, or the failure of the first that has one: see
 -- 'Sediment.Parallel.together'.
