@@ -7,6 +7,8 @@
  *     random characters: not taken, and no access outside the text, the
  *     prefix or the program, each an allocation of its exact size. The
  *     checksum finds each change of up to four characters.
+ *   - The table of the checksum: a value of a group six steps ahead, by the
+ *     steps of BIP 173.
  *
  * Prints what failed and exits with 1, or exits with 0.
  */
@@ -16,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "haskoin_indexer_bech32.h"
 #include "haskoin_indexer_segwit.h"
 
 static int failures = 0;
@@ -81,8 +84,26 @@ static const char *const other[] = {
     "",
 };
 
+/* Six steps of BIP 173 with groups of zeros, as its text gives them. */
+static uint32_t six_steps(uint32_t checksum)
+{
+    static const uint32_t generator[5] = {0x3b6a57b2, 0x26508e6d, 0x1ea119fa,
+                                          0x3d4233dd, 0x2a1462b3};
+    for (int step = 0; step < 6; step++) {
+        uint32_t top = checksum >> 25;
+        checksum = (checksum & 0x1ffffff) << 5;
+        for (int i = 0; i < 5; i++)
+            checksum ^= (top >> i & 1) ? generator[i] : 0;
+    }
+    return checksum;
+}
+
 int main(void)
 {
+    for (int place = 0; place < 6; place++)
+        for (uint32_t value = 0; value < 32; value++)
+            if (bech32_ahead[place][value] != six_steps(value << (5 * place)))
+                fail("the table of the checksum", "");
     static const char charset[] = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
     uint8_t program[HASKOIN_INDEXER_SEGWIT_PROGRAM];
     for (size_t i = 0; i < sizeof valid / sizeof *valid; i++) {

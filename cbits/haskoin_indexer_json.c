@@ -13,6 +13,7 @@
  * transaction, one for each input and output, and of the bytes in hex.
  */
 
+#include "haskoin_indexer_bech32.h"
 #include "haskoin_indexer_json.h"
 #include "haskoin_indexer_parse.h"
 #include "haskoin_indexer_sha256.h"
@@ -207,16 +208,6 @@ static uint8_t *put_base58check(uint8_t *at, uint8_t version, const uint8_t hash
     return at + (sizeof digits - first);
 }
 
-/* One step of the checksum of Bech32 (BIP 173): the checksum so far, and
- * the next group of five bits. */
-static inline uint32_t bech32_step(uint32_t checksum, uint32_t group)
-{
-    uint32_t top = checksum >> 25;
-    return ((checksum & 0x1ffffff) << 5 ^ group) ^ (-(top & 1) & 0x3b6a57b2) ^
-           (-(top >> 1 & 1) & 0x26508e6d) ^ (-(top >> 2 & 1) & 0x1ea119fa) ^
-           (-(top >> 3 & 1) & 0x3d4233dd) ^ (-(top >> 4 & 1) & 0x2a1462b3);
-}
-
 /* One step of the checksum of CashAddr, of 40 bits. */
 static inline uint64_t cash_step(uint64_t checksum, uint32_t group)
 {
@@ -227,12 +218,19 @@ static inline uint64_t cash_step(uint64_t checksum, uint32_t group)
 }
 
 /* The bytes of an address in groups of five bits, the most significant
- * first, the last one filled with zeros. "groups" has room for 64 of
- * them: 40 bytes at most. Gives their count. */
-static unsigned groups_of(const uint8_t *bytes, size_t size, uint8_t groups[64])
+ * first, the last one filled with zeros: 8 groups for each 5 bytes, 64 for
+ * the 40 bytes that an address has at most. Gives their count. */
+static unsigned groups_of(const uint8_t *bytes, size_t size, uint8_t *groups)
 {
+    unsigned count = 0;
+    for (; size >= 5; size -= 5, bytes += 5, count += 8) {
+        uint64_t held = (uint64_t)bytes[0] << 32 | (uint32_t)bytes[1] << 24 |
+                        (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 8 | bytes[4];
+        for (unsigned i = 0; i < 8; i++)
+            groups[count + i] = held >> (35 - 5 * i) & 31;
+    }
     uint32_t held = 0;
-    unsigned bits = 0, count = 0;
+    unsigned bits = 0;
     for (size_t i = 0; i < size; i++) {
         held = held << 8 | bytes[i];
         for (bits += 8; bits >= 5; bits -= 5)
@@ -249,27 +247,18 @@ static unsigned groups_of(const uint8_t *bytes, size_t size, uint8_t groups[64])
 static uint8_t *put_segwit(uint8_t *at, const struct haskoin_indexer_json_rules *rules,
                            uint32_t version, const uint8_t *program, size_t size)
 {
-    uint32_t checksum = 1;
-    for (unsigned i = 0; i < rules->prefix_size; i++)
-        checksum = bech32_step(checksum, (uint32_t)rules->prefix[i] >> 5);
-    checksum = bech32_step(checksum, 0);
-    for (unsigned i = 0; i < rules->prefix_size; i++)
-        checksum = bech32_step(checksum, rules->prefix[i] & 31);
     at = put(at, rules->prefix, rules->prefix_size);
     *at++ = '1';
-    checksum = bech32_step(checksum, version);
-    *at++ = (uint8_t)GROUPS[version];
-
-    uint8_t groups[64];
-    unsigned count = groups_of(program, size, groups);
-    for (unsigned i = 0; i < count; i++) {
-        checksum = bech32_step(checksum, groups[i]);
+    uint8_t groups[1 + 64];
+    groups[0] = (uint8_t)version;
+    unsigned count = 1 + groups_of(program, size, groups + 1);
+    for (unsigned i = 0; i < count; i++)
         *at++ = (uint8_t)GROUPS[groups[i]];
-    }
-    for (int i = 0; i < 6; i++)
-        checksum = bech32_step(checksum, 0);
-    checksum ^= version == 0 ? 1 : 0x2bc830a3;
-    for (int i = 5; i >= 0; i--)
+
+    uint32_t checksum = bech32_prefix((const uint8_t *)rules->prefix, rules->prefix_size);
+    checksum = bech32_six(bech32_groups(checksum, groups, count));
+    checksum ^= version == 0 ? BECH32 : BECH32M;
+    for (int i = BECH32_GROUPS - 1; i >= 0; i--)
         *at++ = (uint8_t)GROUPS[checksum >> (5 * i) & 31];
     return at;
 }

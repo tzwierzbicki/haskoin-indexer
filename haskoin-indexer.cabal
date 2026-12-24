@@ -24,6 +24,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.5
 extra-source-files:
+    cbits/haskoin_indexer_bech32.h
     cbits/haskoin_indexer_bytes_hex.h
     cbits/haskoin_indexer_crc32c.h
     cbits/haskoin_indexer_fetch.h
