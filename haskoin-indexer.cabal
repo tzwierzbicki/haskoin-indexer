@@ -26,6 +26,8 @@ tested-with:
 extra-source-files:
     cbits/haskoin_indexer_bytes_hex.h
     cbits/haskoin_indexer_crc32c.h
+    cbits/haskoin_indexer_fetch.h
+    cbits/haskoin_indexer_files.h
     cbits/haskoin_indexer_gzip.h
     cbits/haskoin_indexer_hex.h
     cbits/haskoin_indexer_ids.h
@@ -197,6 +199,7 @@ library
       Haskoin.Indexer.Follow.Watch
       Haskoin.Indexer.Kernel.BytesHex
       Haskoin.Indexer.Kernel.Crc32c
+      Haskoin.Indexer.Kernel.Fetch
       Haskoin.Indexer.Kernel.Gzip
       Haskoin.Indexer.Kernel.Hex
       Haskoin.Indexer.Kernel.Ids
@@ -268,6 +271,7 @@ library
       Haskoin.Indexer.Scan.Totals
       Haskoin.Indexer.Settled.Addresses
       Haskoin.Indexer.Settled.Blocks
+      Haskoin.Indexer.Settled.CachedTxs
       Haskoin.Indexer.Settled.Confirmed
       Haskoin.Indexer.Settled.FullTxs
       Haskoin.Indexer.Settled.Index
@@ -348,6 +352,7 @@ library
   c-sources:
       cbits/haskoin_indexer_bytes_hex.c
       cbits/haskoin_indexer_crc32c.c
+      cbits/haskoin_indexer_fetch.c
       cbits/haskoin_indexer_hex.c
       cbits/haskoin_indexer_gzip.c
       cbits/haskoin_indexer_ids.c
@@ -582,6 +587,7 @@ test-suite spec
       Haskoin.Indexer.SequenceData
       Haskoin.Indexer.Settled.AddressesSpec
       Haskoin.Indexer.Settled.BlocksSpec
+      Haskoin.Indexer.Settled.CachedTxsSpec
       Haskoin.Indexer.Settled.ConfirmedSpec
       Haskoin.Indexer.Settled.IndexSpec
       Haskoin.Indexer.Settled.RowsSpec

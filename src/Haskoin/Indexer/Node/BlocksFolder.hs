@@ -94,6 +94,7 @@ module Haskoin.Indexer.Node.BlocksFolder
     readBlock,
     readUndo,
     readUndoPart,
+    withKeptFile,
 
     -- * The survey of all the files
     Survey (..),
@@ -335,7 +336,7 @@ readUndoPart folder = readPlace folder UndoFile 0
 -- of a transaction cost 0.11 to 0.13 µs, a quarter of its read.
 readPlace :: BlocksFolder n -> Kind -> Int -> Place -> IO ByteString
 readPlace folder kind more place = do
-  bytes <- withOpenFile folder.openFiles (keyOf kind place.file) path $ \descriptor size ->
+  bytes <- withKeptFile folder kind place.file $ \descriptor size ->
     if place.offset < 0 || wanted < 0 || place.offset + wanted > size
       then pure BS.empty
       else createAndTrim wanted $ \buffer -> do
@@ -348,6 +349,11 @@ readPlace folder kind more place = do
   where
     wanted = place.size + more
     path = folder.path </> fileName kind place.file
+
+-- | Runs an action on a file of the folder that is kept open, with its
+-- size now ('withOpenFile'): for a read at a place, here and in a kernel.
+withKeptFile :: BlocksFolder n -> Kind -> Int -> (Fd -> Int -> IO a) -> IO a
+withKeptFile folder kind number = withOpenFile folder.openFiles (keyOf kind number) (folder.path </> fileName kind number)
 
 -- | The key of a file of a kind in 'OpenFiles': two keys for each
 -- number, so that a block file and its undo file are kept apart.

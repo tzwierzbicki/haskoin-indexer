@@ -123,7 +123,7 @@ import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..), BlockHeight, blockHashToHex, headerHash)
-import Haskoin.Indexer.Answers (From (..), Limits (..), Start (..), TxList (..), chainSpentByMempool, keyOf, limitOf, pooledRaw, pooledTransaction, pooledTxRefs, pooledUnspents, unspentOrder, withMempool, withMempoolSpenders)
+import Haskoin.Indexer.Answers (AnswerTxs (..), From (..), Limits (..), Start (..), TxList (..), chainSpentByMempool, keyOf, limitOf, pooledRaw, pooledTransaction, pooledTxRefs, pooledUnspents, unspentOrder, withMempool, withMempoolSpenders)
 import Haskoin.Indexer.Files.Address.Join (newestOfBoth)
 import Haskoin.Indexer.Files.Address.Lookup (Page (..), pageOf)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..))
@@ -159,7 +159,7 @@ walletAnswers serving published =
       blocksAtHeights = \list -> runLookup . blocksAt network published list,
       latestBlocks = \list -> runLookup (blocksAt network published list (takeWhile (> 0) (take 100 [top, top - 1 ..]))),
       blockTransactions = fmap (fmap (fmap (map Decoded))) . runLookup . synced . blockTransactionsOf serving published,
-      transactions = fmap (fmap (map Decoded)) . runLookup . synced . transactionsOf network published,
+      transactions = fmap (fmap (map (Found . Decoded))) . runLookup . synced . transactionsOf network published,
       rawTransactions = runLookup . synced . rawOf published,
       balances = runLookup . synced . balancesOf serving published,
       addressTxs = \address -> runLookup . synced . fmap txRefsJson . addressTxsOf serving published address,

@@ -43,7 +43,7 @@
 -- the bytes of a t'ShortByteString', which no collection moves meanwhile.
 module Haskoin.Indexer.Kernel.Lookup
   ( -- * A sorted file
-    DirectFile,
+    DirectFile (..),
     directFile,
     startIn,
     foundIn,
@@ -51,6 +51,10 @@ module Haskoin.Indexer.Kernel.Lookup
 
     -- * Sorted records in memory
     recordsOf,
+
+    -- * The read, for another kernel
+    CachedRead,
+    c_cachedRead,
   )
 where
 

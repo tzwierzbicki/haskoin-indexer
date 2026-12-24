@@ -214,7 +214,9 @@ confirmed layers =
       txidsAt = \prefix height ->
         if height <= below.height
           then settledTxidsAt index prefix height
-          else pure (maybe [] (\entry -> filter (holdsTx entry) (tipTxids tip prefix)) (tipEntry tip height))
+          else pure (maybe [] (\entry -> filter (holdsTx entry) (tipTxids tip prefix)) (tipEntry tip height)),
+      heldAbove = not . null . tipTxids tip,
+      spentAbove = tipSpendsAny tip
     }
   where
     index = layers.settled

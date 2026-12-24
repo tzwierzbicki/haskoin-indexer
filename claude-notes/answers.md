@@ -39,8 +39,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   5,000 transactions takes 30 to 50 ms with `+RTS -N4`, up to 180 ms with
   `-N24`, whatever the options of the collector. Compare at `-N4`.
 - Whole transactions (`Settled.FullTxs`) are bytes, `TxRun`, until the
-  answer is written: `decodedTx` is for the few that the kernel leaves and
-  for programs. A spec reads values with `foundTransactions`.
+  answer is written. The server asks `answerByIds` (`Settled.CachedTxs`, JSON
+  from `Kernel.Fetch`), and `foundByIds` is the path in Haskell for what it
+  leaves: a spec reads them with `transactionsFrom`, `foundTransactions`.
 - `answers` prints its median to 10 µs, its `gate` swung 4,607 to 7,537
   a second for one binary: time a few µs alone, on `Settled.Index.Index`.
 - Compare what two builds allocate for a page at `+RTS -N1`, A B B A: at

@@ -75,6 +75,8 @@ module Haskoin.Indexer.Answers
     blockTransactions,
 
     -- * Transactions
+    AnswerTxs (..),
+    answerByIds,
     foundByIds,
     transactions,
     rawTransactions,
@@ -106,6 +108,7 @@ module Haskoin.Indexer.Answers
 where
 
 import Control.Monad (when)
+import Control.Monad.Trans.Class (lift)
 import Data.ByteString (ByteString)
 import Data.ByteString.Short qualified as BSS
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
@@ -127,7 +130,7 @@ import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Kernel.Rows (Row)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
-import Haskoin.Indexer.Layers.Mempool (AddressPool (..), Member (..), Mempool, addressPool, memTxData, memberOf, memberTx, spendersOfTx, summaryOf)
+import Haskoin.Indexer.Layers.Mempool (AddressPool (..), Member (..), Mempool, addressPool, hasTx, memTxData, memberOf, memberTx, spendersOfTx, summaryOf)
 import Haskoin.Indexer.Layers.Mempool qualified as Mempool
 import Haskoin.Indexer.Layers.Tip (Below (..), Tip, tipBelow, tipFundings, tipSpent)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressScript, keyOfAddress, scriptKey)
@@ -135,6 +138,7 @@ import Haskoin.Indexer.Scan.Summary (Spent (..))
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Addresses
 import Haskoin.Indexer.Settled.Blocks (ChainBlock, TxList (..), blockData)
+import Haskoin.Indexer.Settled.CachedTxs (cachedJson, cachedRaw, withOthers)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.FullTxs (FoundTxs (..), foundTransactions, fullBlock, fullTx)
 import Haskoin.Indexer.Settled.Index
@@ -208,12 +212,29 @@ foundInBlock layers hash = runLookup $ case chain.heightOfHash hash of
 -- A transaction of the mempool comes from it, and the others from the
 -- chain, as in haskoin-store.
 foundByIds :: (KnownNetwork n) => Layers n -> [TxHash] -> IO (Either Failure [FoundTxs n])
-foundByIds layers txids = runLookup (catMaybes <$> inParallel layers.settled full (nubOrd txids))
+foundByIds layers txids = runLookup (catMaybes <$> inParallel layers.settled (foundById layers) (nubOrd txids))
+
+-- | The transaction of an id, for 'foundByIds' and 'answerByIds'.
+foundById :: (KnownNetwork n) => Layers n -> TxHash -> Lookup (Maybe (FoundTxs n))
+foundById layers txid = case pooledTransaction layers.mempool txid of
+  Just pooled -> pure (Just (Decoded pooled))
+  Nothing -> fmap OfBlock <$> fullTx (confirmed layers) (spendersOfTx layers.mempool) txid
+
+-- | Transactions of an answer of the server, in their order.
+data AnswerTxs n
+  = -- | the JSON of one or more, each after a comma
+    InJson !ByteString
+  | Found !(FoundTxs n)
+
+-- | The transactions that 'foundByIds' gives, for the answer of the server:
+-- the settled ones whose bytes are in memory come as JSON, written as they
+-- were read ("Haskoin.Indexer.Settled.CachedTxs").
+answerByIds :: (KnownNetwork n) => Layers n -> [TxHash] -> IO (Either Failure [AnswerTxs n])
+answerByIds layers txids = runLookup $ do
+  cached <- lift (cachedJson (confirmed layers) inPool (nubOrd txids))
+  withOthers layers.settled (fmap (fmap Found) . foundById layers) (map (fmap InJson) cached)
   where
-    chain = confirmed layers
-    full txid = case pooledTransaction layers.mempool txid of
-      Just pooled -> pure (Just (Decoded pooled))
-      Nothing -> fmap OfBlock <$> fullTx chain (spendersOfTx layers.mempool) txid
+    inPool txid = hasTx layers.mempool txid || not (null (spendersOfTx layers.mempool txid))
 
 -- | 'foundInBlock' as values, for a program that reads them.
 blockTransactions :: (KnownNetwork n) => Layers n -> BlockHash -> IO (Either Failure (Maybe [Transaction n]))
@@ -229,9 +250,10 @@ transactions layers txids = (>>= foundTransactions) <$> foundByIds layers txids
 -- A raw transaction is its bytes, as the node gave them to the mempool or
 -- as its block holds them: haskoin-store answers the bytes that it
 -- writes for the transaction, which are the same for any transaction
--- that Bitcoin Core accepts. Nothing is decoded (see 'findRaw').
+-- that Bitcoin Core accepts. Nothing is decoded: see 'cachedRaw', and
+-- 'findRaw' for what it leaves.
 rawTransactions :: Layers n -> [TxHash] -> IO (Either Failure [ByteString])
-rawTransactions layers txids = runLookup (catMaybes <$> inParallel layers.settled raw (nubOrd txids))
+rawTransactions layers txids = runLookup (withOthers layers.settled raw =<< lift (cachedRaw (confirmed layers) (hasTx layers.mempool) (nubOrd txids)))
   where
     raw txid = case pooledRaw layers.mempool txid of
       Just bytes -> pure (Just bytes)

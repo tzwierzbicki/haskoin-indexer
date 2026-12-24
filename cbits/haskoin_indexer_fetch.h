@@ -1,0 +1,167 @@
+/*
+ * The fetch kernel of haskoin-indexer: a settled transaction by its id,
+ * from the pages of the files that are in memory to the JSON or the raw
+ * bytes of the answer.
+ *
+ * Why: a transaction of an answer takes about 7 reads that depend on each
+ * other: its number in the file of ids, its place in txs.dat, its bytes in
+ * the node's block file, the group of its undo entry in undo-groups.dat,
+ * the group in the node's undo file, the spenders of its outputs in
+ * spenders.dat, and their ids in ids.dat. Each read costs 0.4 us in the
+ * system. In Haskell, each also took a buffer, a value for each record, and
+ * a call: 11 us and 30 KiB of garbage a transaction, of which the JSON was
+ * 1 us. Here the bytes are read into the stack of the call, and only the
+ * answer leaves it.
+ *
+ * There are two calls, because the files of the node are not the index's:
+ * Haskell keeps them open and notices one that was deleted or replaced
+ * (Haskoin.Indexer.Node.OpenFiles). The first call finds where the
+ * transaction is and names the two files, Haskell opens them, and the
+ * second call reads them. Between the two, Haskell also looks whether the
+ * tip layer or the mempool spends an output of the transaction.
+ *
+ * What these functions do not decide. They make every check that the path
+ * in Haskell makes on what it reads (Haskoin.Indexer.Settled.Txs and
+ * Haskoin.Indexer.Settled.FullTxs): the places inside their block, the
+ * bytes one whole transaction with the id asked and the count of outputs of
+ * the index, the CRC of the undo group, an undo entry of one output for
+ * each input. Whatever fails one, a page that is not in memory, two
+ * transactions with the same start of id, a transaction larger than the
+ * bounds below, and one that the writer of the JSON leaves to the encoder
+ * all give HASKOIN_INDEXER_FETCH_UNDECIDED. The path in Haskell then
+ * answers: it waits for the drive, and it names what is damaged.
+ *
+ * So a call never waits for a drive, and takes 1 to 6 us, some tens at the
+ * bounds: Haskell calls these functions "unsafe". No number read from a
+ * file is used before it is compared with a bound. No function allocates
+ * memory or keeps a state; the stack of a call is below 48 KiB.
+ *
+ * Haskoin.Indexer.Kernel.Fetch is the Haskell binding.
+ */
+
+#ifndef HASKOIN_INDEXER_FETCH_H
+#define HASKOIN_INDEXER_FETCH_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "haskoin_indexer_json.h"
+#include "haskoin_indexer_lookup.h"
+
+/* The largest transaction and the largest group of undo entries that are
+ * made JSON here, in bytes, and the most outputs: of the transactions of
+ * testnet4, 1 in 200 is above one of them. */
+#define HASKOIN_INDEXER_FETCH_BYTES 16384
+#define HASKOIN_INDEXER_FETCH_OUTPUTS 128
+
+/* A sorted file of ids, as haskoin_indexer_lookup_ids takes it. */
+struct haskoin_indexer_fetch_ids {
+    const uint8_t *keys;
+    uint64_t blocks;
+    uint64_t end;
+    /* below 0 when there is no such file */
+    int64_t file;
+};
+
+/* An open index: what a fetch reads, all of it words of 8 bytes. The
+ * memory and the descriptors are the caller's, and stay while a call
+ * runs. */
+struct haskoin_indexer_fetch_index {
+    /* the base file of ids, and the recent one */
+    struct haskoin_indexer_fetch_ids ids[2];
+    /* blocks.dat in memory, whole records */
+    const uint8_t *blocks;
+    /* the number of the first transaction of each block */
+    const uint32_t *first_txs;
+    /* Where the search for the block of a transaction starts: the height
+     * of the block of the first number of each run of 2^run_bits numbers,
+     * then the last height (Haskoin.Indexer.Files.Blocks) */
+    const uint32_t *runs;
+    /* the number of the first undo group of each block */
+    const uint32_t *first_groups;
+    uint64_t block_count;
+    /* of the array "runs" */
+    uint64_t run_count;
+    uint64_t run_bits;
+    /* the settled transactions, outputs and undo groups */
+    uint64_t tx_count;
+    uint64_t output_count;
+    uint64_t group_count;
+    /* the entries of an undo group */
+    uint64_t group_size;
+    /* the descriptors of the flat files */
+    int64_t txs;
+    int64_t tx_ids;
+    int64_t spenders;
+    int64_t undo_groups;
+    /* the read of all these files, from memory only */
+    haskoin_indexer_lookup_read read;
+    /* the key of xor.dat, zeros for none */
+    uint8_t key[HASKOIN_INDEXER_SCAN_KEY];
+    /* how the network writes its addresses */
+    struct haskoin_indexer_json_rules rules;
+};
+
+/* Where a transaction is: words of 8 bytes. */
+struct haskoin_indexer_fetch_place {
+    /* the count of its outputs, and the number of the first */
+    uint64_t outputs;
+    uint64_t first_output;
+    /* its place in a block file of the node */
+    uint64_t block_file;
+    uint64_t offset;
+    uint64_t size;
+    /* The undo data of its block in an undo file of the node. A size of 0
+     * for a coinbase, which spends nothing: no file is then to open. */
+    uint64_t undo_file;
+    uint64_t undo_offset;
+    uint64_t undo_size;
+    /* its block, and its index in it */
+    uint64_t height;
+    uint64_t position;
+    /* in and out of haskoin_indexer_fetch_json: the bytes of the buffer
+     * that are taken. */
+    uint64_t used;
+    /* out of haskoin_indexer_fetch_json, after FULL: the bytes that the
+     * JSON may need */
+    uint64_t needed;
+};
+
+/* What a call answers. */
+enum haskoin_indexer_fetch_status {
+    HASKOIN_INDEXER_FETCH_UNDECIDED = -1,
+    /* no settled transaction has the id */
+    HASKOIN_INDEXER_FETCH_ABSENT = 0,
+    HASKOIN_INDEXER_FETCH_DONE = 1,
+    /* the buffer has less room left than the JSON may need */
+    HASKOIN_INDEXER_FETCH_FULL = 2,
+};
+
+/* Finds where the settled transaction of an id is: UNDECIDED, ABSENT, or
+ * DONE with "place" filled but its last two fields. That it has the whole
+ * id is checked by the two functions below, on its bytes. */
+int haskoin_indexer_fetch_place(
+    const struct haskoin_indexer_fetch_index *index,
+    const uint8_t id[HASKOIN_INDEXER_SCAN_HASH],
+    struct haskoin_indexer_fetch_place *place);
+
+/* Reads the transaction of an id at its place, from the open block file,
+ * into "out", which has room for its size: DONE or UNDECIDED. */
+int haskoin_indexer_fetch_raw(
+    const struct haskoin_indexer_fetch_index *index,
+    const uint8_t id[HASKOIN_INDEXER_SCAN_HASH],
+    const struct haskoin_indexer_fetch_place *place, int block_file,
+    uint8_t *out);
+
+/* Writes the JSON of the transaction of an id at its place, after a comma,
+ * as haskoin_indexer_json_write writes it, into a buffer of "capacity"
+ * bytes from the place's "used" on: DONE, FULL or UNDECIDED. Only the
+ * settled spenders of its outputs are in it. "undo_file" is not read for a
+ * coinbase. */
+int haskoin_indexer_fetch_json(
+    const struct haskoin_indexer_fetch_index *index,
+    const uint8_t id[HASKOIN_INDEXER_SCAN_HASH],
+    struct haskoin_indexer_fetch_place *place, int block_file, int undo_file,
+    uint8_t *out, uint64_t capacity);
+
+#endif

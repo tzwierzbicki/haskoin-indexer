@@ -155,7 +155,10 @@ The standard benchmark on testnet4, before and after:
 | The transactions of a block | 1 | 49 and 161 | 21.3 and 8.9 ms | 84 and 24 MiB |
 | The transactions of a block | 4 | 109 and 308 | 23.6 and 9.2 ms | 85 and 24 MiB |
 
-What is left of `/transactions` is the seven reads of each transaction.
+What was left of `/transactions` was the seven reads of each transaction.
+Since the same day, a kernel makes them and calls the writer ("A
+transaction read by the kernel", in
+[The cost of each question](cost-of-questions.md)).
 
 The transactions of a block are written 256 at a time, on several cores at
 once: one client gets 158 blocks a second, and 119 when one thread writes

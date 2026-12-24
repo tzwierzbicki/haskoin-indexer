@@ -222,11 +222,11 @@ import Haskoin.Indexer.Layers.Tip (tipHeight)
 import Haskoin.Indexer.MempoolTxs (Pooled (..), child, fan, fanA, fanB, fanC, fanD, fromChainOf, mempoolOn, mh5c, spend, sweep)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
 import Haskoin.Indexer.RegtestAddresses (named, namedAs)
-import Haskoin.Indexer.RegtestAnswers (addressTxsFrom, unspentsFrom)
+import Haskoin.Indexer.RegtestAnswers (addressTxsFrom, transactionsFrom, unspentsFrom)
 import Haskoin.Indexer.RegtestData (Fixture (..), bitcoinRegtest, blocksFolder, blocksFolderOf, cashRegtest, grownTo, grownToFrom, hashAt, loadChain, loadChainFrom, loadStale, regtestFiles, stale210, withFolderFrom, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), followerSettings, settledAt, withIndexAt, withIndexCopy, withRegtestIndex)
 import Haskoin.Indexer.RestNode (loadRestChain)
-import Haskoin.Indexer.Settled.FullTxs (FoundTxs, foundTransactions)
+import Haskoin.Indexer.Settled.FullTxs (foundTransactions)
 import Haskoin.Indexer.Settled.Index (Failure, Index (..), SortedPair (..))
 import Haskoin.Indexer.Wallet.Followed (followedWhere, sourceOfFollowed)
 import Haskoin.Indexer.Wallet.Index (closeWallet, newestHeight, walletStore)
@@ -885,10 +885,6 @@ forCells rule rows asks check =
 got :: IO (Either Failure a) -> IO a
 got answer = answer >>= either (fail . show) pure
 
--- | The values of an answer of whole transactions.
-gotTxs :: (KnownNetwork n) => IO (Either Failure [FoundTxs n]) -> IO [Transaction n]
-gotTxs answer = got ((>>= foundTransactions) <$> answer)
-
 -- | Every entry of a list: the most that the routes ask for.
 everything :: Limits
 everything = Limits {limit = 200000, offset = 0, start = Nothing}
@@ -995,7 +991,7 @@ spentSpec =
   describe "An output that an input of a block or of the mempool spends is not unspent, and its transaction names that input as its spender" $
     forCells Spent holdings "" $ \facts answers -> do
       found <- forM facts.spent $ \(address, outpoint, _) -> do
-        txs <- gotTxs (answers.transactions [outpoint.hash])
+        txs <- got (transactionsFrom answers [outpoint.hash])
         outputs <- got (unspentsFrom answers [address] everything)
         pure ([(tx.outputs !! fromIntegral outpoint.index).spender | tx <- txs], outpoint `elem` map (.outpoint) outputs)
       found `shouldBe` [([Just spender], False) | (_, _, spender) <- facts.spent]
@@ -1010,7 +1006,7 @@ inputsSpec =
   describe "An unconfirmed transaction is answered with its fee and, for each input, the address and the amount of the output that it spends, wherever the index holds that output" $
     forCells Inputs (wholeIndex holdings) "" $ \facts answers -> do
       let (txid, inputs, fee) = facts.unconfirmed
-      txs <- gotTxs (answers.transactions [txid])
+      txs <- got (transactionsFrom answers [txid])
       [(tx.fee.get, [(address, value.get) | StoreInput {address, value} <- tx.inputs]) | tx <- txs]
         `shouldBe` [(fee, inputs)]
 
@@ -1026,7 +1022,7 @@ sameTxSpec =
   describe "A transaction is the same in the transactions of its block and by its id, with the inputs of the mempool that spend its outputs" $
     forCells SameTx (wholeIndex holdings) "" $ \facts answers -> do
       inBlock <- got ((>>= traverse foundTransactions) <$> answers.blockTransactions facts.spentIn)
-      byId <- gotTxs (answers.transactions (maybe [] (map (.txid)) inBlock))
+      byId <- got (transactionsFrom answers (maybe [] (map (.txid)) inBlock))
       (inBlock, [(tx.outputs !! fromIntegral outpoint.index).spender | (_, outpoint, _) <- take 1 facts.spent, tx <- byId, tx.txid == outpoint.hash])
         `shouldBe` (Just byId, [Just spender | (_, _, spender) <- take 1 facts.spent])
 
@@ -1096,6 +1092,6 @@ absentIdSpec =
       -- every holding has, asked between two ids of no transaction
       let known = [outpoint.hash | (_, outpoint, _) <- take 1 facts.spent]
           asked = [txHash "1111111111111111111111111111111111111111111111111111111111111111"] <> known <> [txHash "2222222222222222222222222222222222222222222222222222222222222222"]
-      txs <- gotTxs (answers.transactions asked)
+      txs <- got (transactionsFrom answers asked)
       raw <- got (answers.rawTransactions asked)
       (map (.txid) txs, length raw) `shouldBe` (known, 1)

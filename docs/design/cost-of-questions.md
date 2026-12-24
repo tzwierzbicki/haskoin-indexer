@@ -513,3 +513,39 @@ Tried and not kept:
   of its name, was then read by its old descriptor for up to a second. The
   tests of the node's files pin that the next read sees it, and a test of a
   follower whose node's files are replaced failed.
+
+**A transaction read by the kernel, since 2026-12-24.** A settled
+transaction takes about 7 reads, each of a place that the one before gives:
+its number in the file of ids, its record in `txs.dat`, its bytes in the
+block file, the record of its undo group, the group in the undo file, its
+spenders in `spenders.dat`, and their ids in `ids.dat`. In Haskell each read
+took a buffer, a value for each record and a call. Now two calls of a
+kernel (`Haskoin.Indexer.Kernel.Fetch`) make them, and write the JSON or the
+raw bytes into the buffer of the answer
+(`Haskoin.Indexer.Settled.CachedTxs`). Haskell opens the files of the node
+between the two calls, so a file that was deleted or replaced is noticed as
+before.
+
+The kernel reads from memory only and makes every check of the path in
+Haskell. It leaves to that path a page that is not in memory, damage, a
+transaction that the tip layer or the mempool may hold or spend from, one
+that the writer of the JSON leaves, and one of more than 16 KiB, of a group
+of undo entries of more than 16 KiB, or of more than 128 outputs: 1 in 200
+on testnet4. On testnet4, through HTTP, the server on 4 cores, before and
+after:
+
+| Requests | Clients | Answers a second | Processor time of one | Allocated for one |
+|---|---|---|---|---|
+| One transaction | 1 | 33,618; 44,444 | 23.5 µs; 16.9 µs | 50 KiB; 34 KiB |
+| One transaction | 4 | 141,846; 181,407 | 23.8 µs; 17.7 µs | 50 KiB; 34 KiB |
+| One transaction | 64 | 191,760; 254,356 | 20.1 µs; 14.7 µs | 48 KiB; 32 KiB |
+| 100 transactions | 4 | 3,006; 4,257 | 1,150 µs; 825 µs | 3.0 MiB; 1.4 MiB |
+| 100 transactions | 64 | 2,582; 3,710 | 1,213 µs; 879 µs | 3.0 MiB; 1.4 MiB |
+| 100 raw transactions | 4 | 7,900; 8,832 | 452 µs; 397 µs | 945 KiB; 721 KiB |
+| The sync of a wallet | 4 | 13,234; 15,561 | 238 µs; 204 µs | 675 KiB; 555 KiB |
+
+With the pages dropped before, 100 transactions with one client take 2.0 ms
+at the median instead of 2.3, and one transaction the same 0.3 ms.
+
+Of the 825 µs of 100 transactions, 433 are the system's, for 740 reads and
+the size of each file of the node: a smaller cost needs fewer reads.

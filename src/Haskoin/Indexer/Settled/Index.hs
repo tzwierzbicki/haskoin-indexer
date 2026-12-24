@@ -93,6 +93,7 @@ module Haskoin.Indexer.Settled.Index
     SortedPair (..),
     Direct (..),
     DirectPair (..),
+    withNodeFileOf,
     NodeReads (..),
     OpenFailure (..),
     openIndex,
@@ -142,9 +143,11 @@ import Haskoin.Indexer.Files.Spenders (spenderSize)
 import Haskoin.Indexer.Files.Txids (txidKeySize)
 import Haskoin.Indexer.Files.Txs (txPlaceSize)
 import Haskoin.Indexer.Files.UndoGroups (firstGroups, undoGroupSize)
+import Haskoin.Indexer.Kernel.Fetch (FetchFiles (..), FetchIndex, fetchIndex)
+import Haskoin.Indexer.Kernel.Json (addressRules)
 import Haskoin.Indexer.Kernel.Lookup (DirectFile, directFile)
 import Haskoin.Indexer.Node.BlockFiles (File (..), Place (..), headerSize)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), readBlock, readUndo, readUndoPart)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind, readBlock, readUndo, readUndoPart, withKeptFile)
 import Haskoin.Indexer.Node.UndoFiles (checkUndo)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (Net, Network)
@@ -208,14 +211,23 @@ data Index (n :: Net) = Index
     readsAtOnce :: !Int
   }
 
--- | The sorted files of an index as "Haskoin.Indexer.Kernel.Lookup" reads
--- them itself, past the t'File' of each. An index without them looks up
--- through the files alone, with the same answers: a test that counts the
--- reads of a question opens such an index.
+-- | The files of an index as the kernels read them themselves, past the
+-- t'File' of each: the sorted files for "Haskoin.Indexer.Kernel.Lookup",
+-- and all that a transaction needs for "Haskoin.Indexer.Kernel.Fetch". An
+-- index without them reads through the files alone, with the same answers:
+-- a test that counts the reads of a question opens such an index.
 data Direct = Direct
   { txids :: !DirectPair,
-    addresses :: !DirectPair
+    addresses :: !DirectPair,
+    fetch :: !FetchIndex,
+    -- | runs an action on a file of the node: 'withNodeFileOf'
+    nodeFile :: forall a. Kind -> Int -> (Fd -> IO a) -> IO a
   }
+
+-- | Runs an action on a file of the node, by its kind and its number, which
+-- is kept open ('withKeptFile').
+withNodeFileOf :: Direct -> Kind -> Int -> (Fd -> IO a) -> IO a
+withNodeFileOf Direct {nodeFile} = nodeFile
 
 -- | The base file and the recent file of a kind.
 data DirectPair = DirectPair
@@ -332,8 +344,22 @@ openWith settings node before = runExceptT $ do
       ]
         <> concatMap sortedParts [manifest.txids, manifest.addresses]
   case (opened, pair txidKeys (drop 4 opened)) of
-    ((_, txs) : (_, ids) : (_, spenders) : (_, undoGroups) : _, Just (txids, directTxids, rest))
-      | Just (addresses, directAddresses, []) <- pair addressKeys rest ->
+    ((txsFd, txs) : (idsFd, ids) : (spendersFd, spenders) : (groupsFd, undoGroups) : _, Just (txids, directTxids, rest))
+      | Just (addresses, directAddresses, []) <- pair addressKeys rest -> do
+          fetch <-
+            lift . fetchIndex $
+              FetchFiles
+                { txids = (directTxids.base, directTxids.recent),
+                  blocks,
+                  firstGroups = groups,
+                  groupSize = manifest.undoGroups.groupSize,
+                  txs = txsFd,
+                  ids = idsFd,
+                  spenders = spendersFd,
+                  undoGroups = groupsFd,
+                  key = node.key,
+                  rules = addressRules node.network
+                }
           pure
             ( Index
                 { network = node.network,
@@ -346,7 +372,14 @@ openWith settings node before = runExceptT $ do
                   firstGroups = groups,
                   txids,
                   addresses,
-                  direct = Just Direct {txids = directTxids, addresses = directAddresses},
+                  direct =
+                    Just
+                      Direct
+                        { txids = directTxids,
+                          addresses = directAddresses,
+                          fetch,
+                          nodeFile = \kind number action -> withKeptFile node kind number (\descriptor _ -> action descriptor)
+                        },
                   node = fromNode,
                   readsAtOnce
                 },

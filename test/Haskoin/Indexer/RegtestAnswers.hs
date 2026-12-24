@@ -15,6 +15,7 @@ module Haskoin.Indexer.RegtestAnswers
     latestData,
     addressTxsFrom,
     unspentsFrom,
+    transactionsFrom,
   )
 where
 
@@ -31,9 +32,11 @@ import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeTx (..), b
 import Haskoin.Indexer.Settled.Blocks (storeBlock)
 import Haskoin.Indexer.Settled.Index (Failure, Index (..))
 import Haskoin.Indexer.Web.Answers qualified as Web
-import Haskoin.Network.Constants (KnownNetwork)
+import Haskoin.Indexer.Web.TxsJson (answerTxsJson)
+import Haskoin.Network.Constants (KnownNetwork (..))
 import Haskoin.Network.Data (Net (..))
-import Haskoin.Store.Data (BlockData, TxRef, Unspent)
+import Haskoin.Store.Data (BlockData, Transaction, TxRef, Unspent)
+import Haskoin.Transaction.Common (TxHash)
 
 -- | The answers of the layers to every question about the blocks and the
 -- transactions of the chain and of the stale blocks, and about the
@@ -115,3 +118,10 @@ unspentsFrom :: (KnownNetwork n) => Web.Answers n -> [Address n] -> Limits -> IO
 unspentsFrom answers addresses = fmap (fmap (entriesOf . toLazyByteString)) . answers.unspents addresses
   where
     entriesOf = fromMaybe (error "the unspent outputs are not a list in JSON") . decode
+
+-- | The transactions of ids that the routes give, the same.
+transactionsFrom :: forall n. (KnownNetwork n) => Web.Answers n -> [TxHash] -> IO (Either Failure [Transaction n])
+transactionsFrom answers txids =
+  answers.transactions txids >>= either (pure . Left) (fmap (fmap entriesOf) . answerTxsJson (network @n))
+  where
+    entriesOf = fromMaybe (error "the transactions are not a list in JSON") . decode

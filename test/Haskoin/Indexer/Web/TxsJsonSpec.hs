@@ -20,7 +20,7 @@ import Data.List (isInfixOf)
 import Data.Maybe (isNothing)
 import Data.Vector.Storable qualified as VS
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Indexer.Answers (foundByIds, foundInBlock)
+import Haskoin.Indexer.Answers (answerByIds, foundByIds, foundInBlock)
 import Haskoin.Indexer.Follow (FollowSettings (..), describeFollowFailure, followChain, withFollower, withLayers)
 import Haskoin.Indexer.Hex (blockHash, txHash)
 import Haskoin.Indexer.Kernel.Json (Run (..))
@@ -32,8 +32,9 @@ import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeTx (..), b
 import Haskoin.Indexer.RegtestIndex (Regtest (..), followerSettings, withCashRegtestIndex, withIndexAt, withRegtestIndex)
 import Haskoin.Indexer.Settled.FullTxs (FoundTxs (..), TxRun (..), foundTransactions)
 import Haskoin.Indexer.Web.Json (transactionsJson)
-import Haskoin.Indexer.Web.TxsJson (foundTxsJson)
+import Haskoin.Indexer.Web.TxsJson (answerTxsJson, foundTxsJson)
 import Haskoin.Network.Constants (KnownNetwork)
+import Haskoin.Transaction.Common (TxHash)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -64,6 +65,7 @@ spec = do
         found <- got (foundByIds pooled [paid, spend.txid, child.txid, sweep.txid])
         body <- got (foundTxsJson bitcoinRegtest.network found)
         encoded bitcoinRegtest found >>= (body `shouldBe`)
+        served bitcoinRegtest pooled [paid, spend.txid, child.txid, sweep.txid] `shouldReturn` body
         L.unpack body
           `shouldSatisfy` isInfixOf (L.unpack "\"spent\":true,\"spender\":{\"txid\":\"be28e8b9b9db41699fdda56e3dc392c52d753daea2161b61d8798022810f4f9b\",\"input\":0}")
 
@@ -99,6 +101,11 @@ everyTransaction fixture left = do
     found <- idsOf fixture >>= got . foundByIds layers
     body <- got (foundTxsJson fixture.network found)
     encoded fixture found >>= (body `shouldBe`)
+  it "answers each transaction asked alone, and all of them in one answer, as the encoder writes them" $ \layers -> do
+    txids <- idsOf fixture
+    forM_ (txids : map pure txids) $ \asked -> do
+      body <- served fixture layers asked
+      got (foundByIds layers asked) >>= encoded fixture >>= (body `shouldBe`)
   it "has the kernel write every transaction but those with tokens and those that spend an uncompressed public key" $ \layers -> do
     chain <- loadChainFrom fixture
     leftOut <- forM (zip [0 ..] chain) $ \(height, block) -> do
@@ -114,6 +121,10 @@ everyTransaction fixture left = do
   where
     inBlock layers block = got (foundInBlock layers (blockHash block.hash)) >>= maybe (fail ("no block " <> show block.hash)) pure
     idsOf one = (\chain -> [txHash tx.txid | block <- chain, tx <- block.transactions]) <$> loadChainFrom one
+
+-- | The body of the answer of the server for ids.
+served :: (KnownNetwork n) => Fixture n -> Layers n -> [TxHash] -> IO L.ByteString
+served fixture layers txids = got (answerByIds layers txids) >>= got . answerTxsJson fixture.network
 
 -- | What the encoder in Haskell writes for the values of transactions.
 encoded :: (KnownNetwork n) => Fixture n -> [FoundTxs n] -> IO L.ByteString

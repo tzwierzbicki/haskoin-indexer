@@ -95,7 +95,7 @@ import Data.Bytewise.Json (ToJSON (..), encodingToLazyByteString, fromEncoding)
 import Data.Bytewise.Json qualified as Json
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
-import Haskoin.Indexer.Answers (Limits (..))
+import Haskoin.Indexer.Answers (AnswerTxs (..), Limits (..))
 import Haskoin.Indexer.Settled.Index (Failure (..), describeFailure)
 import Haskoin.Indexer.Web.AddressText (Named (..))
 import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Report (..), Source (..), reported, sourceHealth, withAnswers)
@@ -103,7 +103,7 @@ import Haskoin.Indexer.Web.Gate (Gate, inTurn, weightOf)
 import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, rawTxsJson, rendered)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), RouteTable, askedOf, isForm, isPublish, question, routeTable)
-import Haskoin.Indexer.Web.TxsJson (foundTxsJson)
+import Haskoin.Indexer.Web.TxsJson (answerTxsJson)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Net (..), Network)
 import Haskoin.Store.Api.Errors (ApiError (..), encodeError)
@@ -194,7 +194,7 @@ reply network answers = \case
     answers.blockTransactions hash >>= \case
       Left failure -> pure (Left failure)
       Right Nothing -> pure (Right (refusal ThingNotFound, Nothing))
-      Right (Just txs) -> written txs
+      Right (Just txs) -> written (map Found txs)
   Transactions txids -> either (pure . Left) written =<< answers.transactions txids
   RawTransactions txids -> traverse (ok . rawTxsJson) =<< answers.rawTransactions txids
   Balances named -> traverse (ok . balancesJson . zip (map (.text) named)) =<< answers.balances (map (.address) named)
@@ -222,7 +222,7 @@ reply network answers = \case
     -- The same for whole transactions, which are written from the bytes of
     -- the node's files: what they do not hold is a failure of the
     -- question too
-    written txs = fmap ((,Nothing) . jsonResponse status200 []) <$> foundTxsJson network txs
+    written txs = fmap ((,Nothing) . jsonResponse status200 []) <$> answerTxsJson network txs
     withLimits paging answerFrom =
       maybe (pure (Right Nothing)) answers.startOf paging.start >>= \case
         Left failure -> pure (Left failure)

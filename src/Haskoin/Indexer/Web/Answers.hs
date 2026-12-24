@@ -90,7 +90,7 @@ import Data.Text qualified as T
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..), BlockHeight)
-import Haskoin.Indexer.Answers (Limits, Start (..), TxList)
+import Haskoin.Indexer.Answers (AnswerTxs, Limits, Start (..), TxList)
 import Haskoin.Indexer.Answers qualified as Layered
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Follow (Follower, readLayers, withLayers)
@@ -129,8 +129,9 @@ data Answers (n :: Net) = Answers
     -- indexer does not have. The transactions of the chain are bytes that
     -- "Haskoin.Indexer.Web.TxsJson" writes the JSON from.
     blockTransactions :: BlockHash -> IO (Either Failure (Maybe [FoundTxs n])),
-    -- | @GET \/transactions@, the same
-    transactions :: [TxHash] -> IO (Either Failure [FoundTxs n]),
+    -- | @GET \/transactions@, the same, of which a part may be JSON
+    -- already
+    transactions :: [TxHash] -> IO (Either Failure [AnswerTxs n]),
     -- | @GET \/transactions\/raw@: the bytes of each transaction
     rawTransactions :: [TxHash] -> IO (Either Failure [ByteString]),
     -- | @GET \/address\/balances@
@@ -225,7 +226,7 @@ layerAnswers node layers =
       blocksAtHeights = Layered.blocksAtHeights layers,
       latestBlocks = Layered.latestBlocks layers,
       blockTransactions = Layered.foundInBlock layers,
-      transactions = Layered.foundByIds layers,
+      transactions = Layered.answerByIds layers,
       rawTransactions = Layered.rawTransactions layers,
       balances = Layered.balances layers,
       addressTxs = \address -> fmap (fmap txRefsPage) . Layered.addressTxsBy txRowsJson layers address,

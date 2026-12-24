@@ -37,6 +37,11 @@
 -- in Haskell, and for a program that reads values. Both forms come from
 -- the same reads and the same checks.
 --
+-- The server asks "Haskoin.Indexer.Settled.CachedTxs" first for settled
+-- transactions asked by their ids, which does all this in C when the bytes
+-- are in memory. What it leaves comes here: these readers wait for the
+-- drive, join the tip layer and the mempool, and name each defect.
+--
 -- What is read, and how it is checked:
 --
 -- * a transaction alone: its bytes are found and checked by its id

@@ -131,7 +131,15 @@ data Confirmed (n :: Net) = Confirmed
     txids :: IdPrefix -> Lookup [Word32],
     -- | The same, in the block at this height only, from the one place
     -- that holds the block.
-    txidsAt :: IdPrefix -> BlockHeight -> Lookup [Word32]
+    txidsAt :: IdPrefix -> BlockHeight -> Lookup [Word32],
+    -- | Whether the blocks above the settled ones have a transaction whose
+    -- id starts with these 8 bytes.
+    heldAbove :: IdPrefix -> Bool,
+    -- | Whether those blocks spend one of so many outputs, from the one of
+    -- this output number. With the field before, it says whether the settled
+    -- files alone know a transaction
+    -- ("Haskoin.Indexer.Settled.CachedTxs").
+    spentAbove :: Word64 -> Int -> Bool
   }
 
 -- | The confirmed chain of the settled files alone.
@@ -153,7 +161,9 @@ settledOnly index =
       idBytes = settledIdBytes index,
       spenders = \first count -> orDefect SpendersFile =<< lift (readSpenders index.spenders index.manifest.txCount first count),
       txids = settledTxids index,
-      txidsAt = settledTxidsAt index
+      txidsAt = settledTxidsAt index,
+      heldAbove = const False,
+      spentAbove = \_ _ -> False
     }
 
 -- | Where a chain whose blocks are in memory switched to one-minute

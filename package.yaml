@@ -160,6 +160,7 @@ library:
   c-sources:
     - cbits/haskoin_indexer_bytes_hex.c
     - cbits/haskoin_indexer_crc32c.c
+    - cbits/haskoin_indexer_fetch.c
     - cbits/haskoin_indexer_hex.c
     - cbits/haskoin_indexer_gzip.c
     - cbits/haskoin_indexer_ids.c

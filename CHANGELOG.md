@@ -33,7 +33,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   of the node, in half the processor time.
 - Full transactions, asked by their ids or as those of a block, are written
   from the bytes of the node's files by a kernel in C. Those of a block take
-  a third of the processor time and of the memory.
+  a third of the processor time and of the memory. Those asked by their ids
+  are read by a kernel too, and take 40 to 50 % less processor time.
 - Balances, raw transactions and the other questions that look a key up take
   a quarter to 40 % less processor time.
 - Pages of the transactions and of the unspent outputs of addresses are

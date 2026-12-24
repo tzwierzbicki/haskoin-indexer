@@ -144,6 +144,9 @@ module Haskoin.Indexer.Files.Blocks
     settledTxCount,
     settledOutputCount,
     firstTxs,
+    HeightSearch (..),
+    heightSearch,
+    tableBytes,
     txCounts,
     firstOutputs,
   )
@@ -538,6 +541,25 @@ heightOfTx blocks number = do
       | otherwise = search low middle
       where
         middle = (low + high) `div` 2
+
+-- | What 'heightOfTx' searches, for a kernel that makes the same search
+-- ("Haskoin.Indexer.Kernel.Fetch"): see the head of the module.
+data HeightSearch = HeightSearch
+  { -- | the number of the first transaction of each block, by height
+    firstTxs :: !(VS.Vector Word32),
+    -- | the height of the block of the first number of each run of
+    -- @2^runBits@ numbers, then the height of the last block
+    runs :: !(VS.Vector Word32),
+    runBits :: !Int
+  }
+
+-- | The arrays that find the block of a transaction of a table.
+heightSearch :: Blocks -> HeightSearch
+heightSearch blocks = HeightSearch {firstTxs = blocks.firstTxs, runs = blocks.runs, runBits = blocks.runBits}
+
+-- | The records of a table, one after the other, for the same kernel.
+tableBytes :: Blocks -> ByteString
+tableBytes blocks = blocks.entries
 
 -- | The number of an output: the number of the first output of the block
 -- of its transaction, plus its position among the outputs of that block.

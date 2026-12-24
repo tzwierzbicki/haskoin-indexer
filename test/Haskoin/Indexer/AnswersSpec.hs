@@ -12,6 +12,7 @@
 module Haskoin.Indexer.AnswersSpec (spec) where
 
 import Control.Concurrent.Async (mapConcurrently)
+import Control.Monad (void)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.Bytewise (encode, getLE, putLE, runGet, runPut)
@@ -402,12 +403,12 @@ defectSpec :: SpecWith (Regtest 'BtcRegTest)
 defectSpec = describe "a damaged file" $ do
   it "ends with a defect of the node's files, and gives no answer, when the record of a transaction is one byte off" $ \regtest -> do
     -- The record of tx 1 of block 121, transaction 122, at byte 8 × 122
-    answer <- damaged regtest (\index -> plusOne (index </> "txs.dat") 976) noChange (\index -> transactions (settledLayers index) [tx97f6])
+    answer <- damaged regtest (\index -> plusOne (index </> "txs.dat") 976) noChange (\index -> askedBoth index tx97f6)
     answer `shouldSatisfy` \case
       Right (Left (NodeDefect _ _)) -> True
       _ -> False
   it "ends with a defect of the file of ids when it gives a transaction whose id starts with other bytes" $ \regtest -> do
-    answer <- damaged regtest (\index -> pointToGenesis (index </> "txids") tx97f6) noChange (\index -> transactions (settledLayers index) [tx97f6])
+    answer <- damaged regtest (\index -> pointToGenesis (index </> "txids") tx97f6) noChange (\index -> askedBoth index tx97f6)
     answer `shouldSatisfy` \case
       Right (Left (IndexDefect TxidsFile _)) -> True
       _ -> False
@@ -416,7 +417,7 @@ defectSpec = describe "a damaged file" $ do
     -- count of entries is the byte at 5,192, and the entry of
     -- transaction 1 starts at 5,193.
     answer <- damaged regtest noChange (\node -> changeByte (node </> "rev00000.dat") 5193) $ \index ->
-      transactions (settledLayers index) [tx6526]
+      askedBoth index tx6526
     answer `shouldSatisfy` \case
       Right (Left (NodeDefect _ _)) -> True
       _ -> False
@@ -424,7 +425,7 @@ defectSpec = describe "a damaged file" $ do
     -- Blocks 121 and 122 have the groups 0 and 1, and block 123 the
     -- group 2, whose record is at byte 2 × 8 = 16, and its CRC at 20
     answer <- damaged regtest (\index -> changeByte (index </> "undo-groups.dat") 20) noChange $ \index ->
-      transactions (settledLayers index) [tx6526]
+      askedBoth index tx6526
     answer `shouldSatisfy` \case
       Right (Left (NodeDefect _ _)) -> True
       _ -> False
@@ -432,7 +433,7 @@ defectSpec = describe "a damaged file" $ do
     -- The offset of group 2 is 1, at byte 16: one bit less is 0, the
     -- place of the count of entries
     answer <- damaged regtest (\index -> changeByte (index </> "undo-groups.dat") 16) noChange $ \index ->
-      transactions (settledLayers index) [tx6526]
+      askedBoth index tx6526
     answer `shouldSatisfy` \case
       Right (Left (IndexDefect UndoGroupsFile _)) -> True
       _ -> False
@@ -455,6 +456,13 @@ defectSpec = describe "a damaged file" $ do
   where
     damaged regtest = withChangedCopy regtest.folder
     noChange _ = pure ()
+    -- The transaction by the readers in Haskell, once the answer of the
+    -- server, which the kernel starts, ends in the same way
+    askedBoth index txid = do
+      answer <- transactions (settledLayers index) [txid]
+      served <- answerByIds (settledLayers index) [txid]
+      void served `shouldBe` void answer
+      pure answer
     tx97f6 = txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"
     -- Transaction 1 of block 123, the first of its 3 undo entries
     tx6526 = txHash "6526c3211ff679e93643f066f9d42acc7d661c2b3a0378773231cc5403881d1f"

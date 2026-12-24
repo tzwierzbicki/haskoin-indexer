@@ -29,7 +29,7 @@ module Haskoin.Indexer.Kernel.Json
   ( -- * What is written
     Run (..),
     RunSpender (..),
-    AddressRules,
+    AddressRules (..),
     addressRules,
 
     -- * The writer
@@ -38,6 +38,7 @@ module Haskoin.Indexer.Kernel.Json
     writeTxs,
     Written (..),
     Stop (..),
+    bufferSize,
 
     -- * An address alone
     addressJson,
@@ -186,6 +187,11 @@ data Stop
   | -- | The next transaction is for the encoder in Haskell: see
     -- @HASKOIN_INDEXER_JSON_OTHER@ of the C header.
     ForEncoder
+
+-- | The most bytes of a buffer of an answer, but for one that a larger
+-- transaction has alone.
+bufferSize :: Int
+bufferSize = 65536
 
 -- | Writes the JSON of the transactions of a run from a rank to another,
 -- the last one left out, each after a comma, in a buffer of a size of

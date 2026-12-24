@@ -43,6 +43,7 @@ src/Haskoin/Indexer/
     Hex          hashes in hex as the answers print them, reversed
     Gzip         the gzip of the answers
     Lookup       the record of a key in a sorted file, for a question
+    Fetch        a settled transaction from its id to the raw bytes or the JSON of an answer
     SegWit       the witness program of an address from its text
     BytesHex     bytes in hex, for the raw transactions and the witnesses of the answers
     Rows         the rows of a page of an address: their order, and their JSON
@@ -88,6 +89,7 @@ src/Haskoin/Indexer/
   Settled/     the answers of the settled files: what the tip and the mempool join
     Index        input/output: the open index, its checks, its reads at a place, its failures
     Confirmed    the facts of the chain that the readers take, from one layer or two
+    CachedTxs    the settled transactions of an answer whose bytes are all in memory, through one kernel
     Txs          a transaction by number or by id, the outputs it spends, its spenders
     Blocks       a block as haskoin-store gives it, and its transactions
     Addresses    the record of an address, its history, its unspent outputs
@@ -275,7 +277,7 @@ haskoin-store does for its own.
   knows the first transaction number and the first output number of each
   block, and no format of the index.
 
-Three kernels read for the questions, not for the first build:
+Five kernels work for the questions, not for the first build:
 
 - **The JSON of transactions.** The answers of `/transactions` and
   `/transactions/block/HASH` write the confirmed transactions from the
@@ -296,6 +298,12 @@ Three kernels read for the questions, not for the first build:
   0.46 on one of a million. The kernel answers only when the page is in
   memory and all is well. Else the path in Haskell runs: it waits for the
   drive, and names each defect.
+- **The fetch of a transaction.** It takes the id of a settled transaction
+  to its raw bytes or to its JSON in the buffer of the answer, in two
+  calls, when all that it reads is in memory ("A transaction read by the
+  kernel", in [The cost of each question](cost-of-questions.md)). It is
+  made of the other kernels: the lookup, the scan of one transaction, the
+  CRC-32C and the JSON. What it leaves goes to the path in Haskell.
 - **The reader of SegWit addresses.** It reads the witness program of an
   address in one pass over its text, in the form that haskoin-core writes.
   haskoin-core reads any other text.
@@ -311,15 +319,17 @@ Four rules keep the C small and safe:
    has a call of its own, `unsafe` when it writes 128 kB at most.
 2. **A kernel knows no format of the index.** It reads the node's formats
    and writes plain fixed-size records. Haskell alone reads and writes the
-   settled files, so each format has one implementation. The lookup is the
-   exception: it reads the start of an address record, and a test compares
-   it with the Haskell on every address and every id of the regtest chains
+   settled files, so each format has one implementation. The lookup and the
+   fetch are the exceptions: the first reads the start of an address
+   record, the second the records of the flat files, whose layouts are in
+   one small header (`haskoin_indexer_files.h`). A test compares each with
+   the Haskell on every address and every transaction of the regtest chains
    of both nodes.
 3. **A kernel does no input or output and keeps no state.** It works on the
    buffers it is given. Haskell opens the files, runs the threads and
-   decides the order of the work. The lookup is the exception here too: it
-   reads one page with a function that it is given, and never waits for a
-   drive.
+   decides the order of the work. The lookup and the fetch are the
+   exceptions here too: they read small parts of files that Haskell opened,
+   with a function that they are given, and never wait for a drive.
 4. **Haskell says what each kernel must do.** A slow, pure Haskell function
    does the same work with the decoder of haskoin-core. A test compares both
    on the same blocks, and the C is also run under the address and

@@ -30,7 +30,8 @@
 -- A buffer has room for what is left to write, as @roomOf@ guesses it, up
 -- to @bufferSize@. A guess that is too low costs one more buffer.
 module Haskoin.Indexer.Web.TxsJson
-  ( foundTxsJson,
+  ( answerTxsJson,
+    foundTxsJson,
   )
 where
 
@@ -44,7 +45,8 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word8)
 import Foreign.ForeignPtr (ForeignPtr, withForeignPtr)
 import Foreign.Ptr (Ptr)
-import Haskoin.Indexer.Kernel.Json (AddressRules, KernelRun, Run (..), Stop (..), Written (..), addressRules, withRun, writeTxs)
+import Haskoin.Indexer.Answers (AnswerTxs (..))
+import Haskoin.Indexer.Kernel.Json (AddressRules, KernelRun, Run (..), Stop (..), Written (..), addressRules, bufferSize, withRun, writeTxs)
 import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Indexer.Settled.FullTxs (FoundTxs (..), TxRun (..), transactionOf)
 import Haskoin.Indexer.Settled.Index (Failure)
@@ -57,7 +59,11 @@ import Sediment.Parallel (pooled)
 -- | The JSON of a list of transactions, or why one of them cannot be
 -- written: its bytes do not hold what the index says.
 foundTxsJson :: (KnownNetwork n) => Network n -> [FoundTxs n] -> IO (Either Failure L.ByteString)
-foundTxsJson network found = case partsOf found of
+foundTxsJson network = answerTxsJson network . map Found
+
+-- | 'foundTxsJson' for a list of which a part is JSON already.
+answerTxsJson :: (KnownNetwork n) => Network n -> [AnswerTxs n] -> IO (Either Failure L.ByteString)
+answerTxsJson network found = case partsOf found of
   [] -> pure (Right "[]")
   parts -> do
     cores <- getNumCapabilities
@@ -76,34 +82,32 @@ data Piece n
   = -- | those of a run from a rank to another, the last one left out
     Stored !TxRun !Int !Int
   | Values ![Transaction n]
+  | -- | JSON as it is
+    Text !ByteString
 
 -- | The parts of an answer: see the head of the module.
-partsOf :: [FoundTxs n] -> [[Piece n]]
+partsOf :: [AnswerTxs n] -> [[Piece n]]
 partsOf = go []
   where
     go small = \case
       [] -> [reverse small | not (null small)]
-      OfBlock txs : rest
+      InJson json : rest -> go (Text json : small) rest
+      Found (OfBlock txs) : rest
         | count <= txsOfPart -> go (Stored txs 0 count : small) rest
         | otherwise -> go small [] <> [[Stored txs from (min count (from + txsOfPart))] | from <- [0, txsOfPart .. count - 1]] <> go [] rest
         where
           count = VS.length txs.run.txs
-      Decoded tx : rest ->
+      Found (Decoded tx) : rest ->
         let (others, after) = values rest
          in go (Values (tx : others) : small) after
     values = \case
-      Decoded tx : rest -> let (others, after) = values rest in (tx : others, after)
+      Found (Decoded tx) : rest -> let (others, after) = values rest in (tx : others, after)
       rest -> ([], rest)
 
 -- | The most transactions of a block in one part: some 200 kB of JSON in
 -- the blocks of testnet4.
 txsOfPart :: Int
 txsOfPart = 256
-
--- | The most bytes of a buffer, but for one that a larger transaction has
--- alone.
-bufferSize :: Int
-bufferSize = 65536
 
 -- | What is written of a part: the buffers that are full, newest first,
 -- and the one that is not.
@@ -135,16 +139,19 @@ partJson network rules part = go part =<< withBuffer (roomOf part) []
   where
     go pieces body = case pieces of
       [] -> pure (Right (reverse (buffersOf body)))
-      Values txs : rest ->
-        go rest =<< withBuffer (roomOf rest) (reverse (L.toChunks (rendered (foldMap afterComma txs))) <> buffersOf body)
+      Values txs : rest -> go rest =<< after rest (reverse (L.toChunks (rendered (foldMap afterComma txs))))
+      Text json : rest -> go rest =<< after rest [json]
       Stored txs from to : rest -> do
-        (after, next) <- withRun txs.run (maybe (pure (body, from)) (\run -> writeFrom rules run (roomOf pieces) to from body))
+        (written, next) <- withRun txs.run (maybe (pure (body, from)) (\run -> writeFrom rules run (roomOf pieces) to from body))
         if next >= to
-          then go rest after
+          then go rest written
           else -- A transaction that the kernel leaves to the encoder
             case transactionOf txs next of
               Left failure -> pure (Left failure)
-              Right tx -> go (Values [tx] : Stored txs (next + 1) to : rest) after
+              Right tx -> go (Values [tx] : Stored txs (next + 1) to : rest) written
+      where
+        -- A new buffer for the rest, after these ones
+        after rest ready = withBuffer (roomOf rest) (ready <> buffersOf body)
     afterComma tx = char7 ',' <> transactionJson network tx
 
 -- | Writes the transactions of a run from a rank to another with the
@@ -172,6 +179,7 @@ roomOf = go 1
       | otherwise = case pieces of
           [] -> room
           Values _ : rest -> go room rest
+          Text _ : rest -> go room rest
           Stored txs 0 1 : rest | VS.length txs.run.txs == 1 -> go (room + roomOfTx (VS.head txs.run.txs)) rest
           Stored _ from to : rest -> go (if from < to then bufferSize else room) rest
     roomOfTx tx = 512 + 480 * tx.inputCount + 384 * tx.outputCount + 3 * tx.size
