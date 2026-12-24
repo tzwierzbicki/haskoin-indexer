@@ -56,6 +56,8 @@ data NodeAddress = NodeAddress
     -- transaction, the position of the output among the outputs of its
     -- block, and the amount.
     unspent :: [(Word32, Word32, Word64)],
+    -- | the index of each of these outputs in its transaction
+    unspentIndexes :: [Word32],
     -- | The numbers of the transactions that pay it or spend from it,
     -- each once, newest first.
     history :: [Word32]
@@ -70,12 +72,14 @@ nodeAddresses nodes =
       { key,
         name,
         received = sum [amount | (_, _, amount, _) <- paid],
-        unspent = sortOn (\(tx, position, _) -> (Down tx, position)) [(tx, position, amount) | (tx, position, amount, outpoint) <- paid, Set.notMember outpoint spent],
+        unspent = [(tx, position, amount) | (tx, position, amount, _) <- unspentOf paid],
+        unspentIndexes = [fromIntegral index | (_, _, _, (_, index)) <- unspentOf paid],
         history = Set.toDescList (Set.fromList ([tx | (tx, _, _, _) <- paid] <> Map.findWithDefault [] key spenders))
       }
   | (key, (name, paid)) <- Map.toAscList funded
   ]
   where
+    unspentOf paid = sortOn (\(tx, position, _, _) -> (Down tx, position)) [output | output@(_, _, _, outpoint) <- paid, Set.notMember outpoint spent]
     txs = zip [0 ..] (concatMap (.transactions) nodes)
     -- The position of the first output of each transaction among the
     -- outputs of its block

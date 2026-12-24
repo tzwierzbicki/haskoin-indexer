@@ -67,18 +67,19 @@ address that was paid once and spent once takes about 26 bytes.
 An unspent output is named by its position in its block, as in the funding
 record of step 2 of the first build. Its index in its transaction is that
 position less the position of the first output of the transaction, which
-`txs.dat` holds. A listing reads `txs.dat` for each output anyway, to find
-the transaction.
+`txs.dat` holds. So that a listing does not read `txs.dat` for that alone,
+bits 51 to 61 of the amount hold the index plus one since 2026-12-24
+(`Haskoin.Indexer.Scan.OutputIndex`). An output past the first 2,047 of its
+transaction has 0 there, and its listing reads `txs.dat`. No amount reaches
+bit 51: 21 million coins are less than 2^51 satoshis.
 
 On Bitcoin Cash, the amount of an unspent output that holds tokens has
-bit 62 set, the mark of the tokens. No amount reaches bit 51 (21 million
-coins are less than 2^51 satoshis), so the mark leaves the amount whole,
-and the record keeps its size and its format, version 1. Every sum of the
+bit 62 set, the mark of the tokens. The mark and the index leave the
+amount whole, and the record keeps its size. Every sum of the
 record (received, balance, the sum of the spent outputs of the base) and
-every answer leaves the mark out. The mark tells a listing which outputs
+every answer leaves both out. The mark tells a listing which outputs
 need their whole script field, token prefix and locking script, which
-only the node's block holds (edge case 11). A Bitcoin index has no mark:
-its files keep their bytes.
+only the node's block holds (edge case 11). A Bitcoin index has no mark.
 
 **Base and recent.** Each sorted file exists twice: a large base, and a small
 recent file that holds what changed since the base was written. A record of

@@ -397,6 +397,15 @@ enum haskoin_indexer_scan_address_found {
 #define HASKOIN_INDEXER_SCAN_TOKEN_MARK 0x4000000000000000u
 
 /*
+ * The index of an output in its transaction, plus one, in bits 51 to 61 of
+ * the amount of its funding record, for an index below 2,047, and 0 there
+ * for the others. The address file keeps it, so that an answer needs no
+ * read for the index of an unspent output (Haskoin.Indexer.Scan.OutputIndex).
+ */
+#define HASKOIN_INDEXER_SCAN_INDEX_SHIFT 51
+#define HASKOIN_INDEXER_SCAN_INDEXES 2047u
+
+/*
  * The address key of the script field of an output: the first 12 bytes
  * of the SHA-256 of the script of its address, when it has an address on
  * a network with these kinds. Writes the key and gives
@@ -542,7 +551,8 @@ struct haskoin_indexer_scan_funding {
      * it is the number of the output in the chain. */
     uint8_t position[HASKOIN_INDEXER_SCAN_NUMBER];
     /* the amount in satoshis, a number of 64 bits, with
-     * HASKOIN_INDEXER_SCAN_TOKEN_MARK when the output holds tokens */
+     * HASKOIN_INDEXER_SCAN_TOKEN_MARK when the output holds tokens, and
+     * its index at HASKOIN_INDEXER_SCAN_INDEX_SHIFT */
     uint8_t amount[8];
 };
 

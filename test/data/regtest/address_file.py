@@ -73,6 +73,12 @@ def read_chain(chain):
     return funded, history, spends, spent, len(owner), number
 
 
+def amount_field(amount, vout):
+    """The amount of an output with its index in its transaction plus one in
+    bits 51 to 61, or 0 there past the first 2,047 outputs."""
+    return amount | (vout + 1 if vout < 2047 else 0) << 51
+
+
 def record(key, fundings, txs, spent):
     """The record of an address: its start, its unspent outputs, its history."""
     unspent = sorted((f for f in fundings if f[3] not in spent), key=lambda f: (-f[0], f[1]))
@@ -80,8 +86,8 @@ def record(key, fundings, txs, spent):
     body = vlq(len(txs)) + vlq(len(unspent)) + vlq(sum(f[2] for f in fundings))
     if unspent:
         body += vlq(sum(f[2] for f in unspent))
-    for tx, position, amount, _ in unspent:
-        body += tx.to_bytes(4, "big") + position.to_bytes(4, "big") + amount.to_bytes(8, "big")
+    for tx, position, amount, (_, vout) in unspent:
+        body += tx.to_bytes(4, "big") + position.to_bytes(4, "big") + amount_field(amount, vout).to_bytes(8, "big")
     # Blocks of 1,024 numbers counted from the oldest: the newest block is
     # the one that can have fewer
     first = (len(txs) - 1) % HISTORY_BLOCK + 1

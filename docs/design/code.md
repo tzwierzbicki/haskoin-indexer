@@ -56,6 +56,7 @@ src/Haskoin/Indexer/
     Chain        input/output: every file of the chain, several at once
     Summary      pure: what one block changes
     Tokens       pure: the outputs that hold tokens on Bitcoin Cash, marked in an address record
+    OutputIndex  pure: the index of an output in its transaction, in the amount of an address record
   Build/       the first build
     ScanPlan     pure: tasks, buckets and ranges from the machine and the map
     ScanFiles    the files of step 2, their records and the marker

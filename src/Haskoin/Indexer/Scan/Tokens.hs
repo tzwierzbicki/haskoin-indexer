@@ -33,8 +33,9 @@
 -- The record of an output holds a bit that says that the output holds
 -- tokens: bit 62 of its amount, 'tokenMark'. No amount of a chain has
 -- that bit, as all the coins of Bitcoin and of Bitcoin Cash are below
--- 2^51 satoshis, and a Bitcoin index never has it: its bytes are those
--- of an index built before the mark. Bit 63 is the mark of an unspent
+-- 2^51 satoshis, and a Bitcoin index never has it. Bits 51 to 61 are the
+-- index of the output in its transaction
+-- ("Haskoin.Indexer.Scan.OutputIndex"). Bit 63 is the mark of an unspent
 -- output that step 4 of the first build sets and takes away
 -- ('Haskoin.Indexer.Files.Address.Build.unspentMark').
 --
@@ -74,7 +75,7 @@ module Haskoin.Indexer.Scan.Tokens
   )
 where
 
-import Data.Bits (complement, testBit, (.&.), (.|.))
+import Data.Bits (testBit, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.Maybe (isJust)
 import Data.Word (Word64)
@@ -97,10 +98,11 @@ marked tokens amount = if tokens then amount .|. tokenMark else amount
 holdsTokens :: Word64 -> Bool
 holdsTokens amount = testBit amount 62
 
--- | The amount in satoshis of a record of an output: without
--- 'tokenMark'.
+-- | The amount in satoshis of a record of an output: its low 51 bits,
+-- without 'tokenMark' and without the index of the output
+-- ("Haskoin.Indexer.Scan.OutputIndex").
 withoutMark :: Word64 -> Word64
-withoutMark amount = amount .&. complement tokenMark
+withoutMark amount = amount .&. 0x7ffffffffffff
 
 -- | Whether the script field of an output holds tokens on a network, as
 -- haskoin-core reads it: on Bitcoin Cash, a field that starts with a

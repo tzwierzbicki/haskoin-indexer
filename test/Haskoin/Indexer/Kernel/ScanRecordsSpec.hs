@@ -13,6 +13,7 @@ import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Either (isLeft, isRight)
+import Data.Function ((&))
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -28,7 +29,7 @@ import Haskoin.Indexer.RegtestReads (chainOf, filesOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Scan.AddressKey qualified as AddressKey
 import Haskoin.Indexer.Scan.BuildRecord
-import Haskoin.Indexer.Scan.ByHand (block, plainTx, txWith)
+import Haskoin.Indexer.Scan.ByHand (block, input, plainTx, txWith)
 import Haskoin.Indexer.Scan.KeyCases
 import Haskoin.Indexer.Scan.MadeBlocks
 import Haskoin.Indexer.Scan.Plan (FileBlocks (..), fileJobs, firstTxNumbers)
@@ -82,7 +83,7 @@ spec = do
                 -- The SHA-256 of a914 bb...bb 87. The first transaction
                 -- has the output at position 0 of the block, so this one
                 -- is at position 1.
-                fundings = VS.fromList [FundingRecord "bf6a7cd8fa4429337460836d" 11 1 3000000000],
+                fundings = VS.fromList [FundingRecord "bf6a7cd8fa4429337460836d" 11 1 (3000000000 & atIndex 0)],
                 -- The SHA-256 of 76a914 aa...aa 88ac, which the undo data
                 -- has as form 0 and 20 bytes
                 histories = VS.fromList [HistoryRecord "0ea5aa996d9cffea9ddd4202" 11],
@@ -105,11 +106,16 @@ spec = do
         -- input 0
         fmap (bytesOf . (.spends)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("00000003" <> "1122334455667788" <> "00000002" <> "0000000b" <> "0000"))
-      it "writes a funding record as 28 bytes: the address key, the transaction, the position in the block and the amount, each number most significant byte first" $
+      it "writes a funding record as 28 bytes: the address key, the transaction, the position in the block and the amount with the index of the output, each number most significant byte first" $
         -- Transaction 11, position 1, and 3,000,000,000 satoshis, which
-        -- is b2d05e00 in hex
+        -- is b2d05e00 in hex. Its index is 0, so bit 51 is set, for 1:
+        -- 2^51 is 0008000000000000 in hex
         fmap (bytesOf . (.fundings)) (kernelRecords btc (spending spentOutput))
-          `shouldBe` Right (hex ("bf6a7cd8fa4429337460836d" <> "0000000b" <> "00000001" <> "00000000b2d05e00"))
+          `shouldBe` Right (hex ("bf6a7cd8fa4429337460836d" <> "0000000b" <> "00000001" <> "00080000b2d05e00"))
+      it "gives the amount of output 2,046 of a transaction its index, the last that 11 bits hold, and that of output 2,047 none" $
+        -- 3,000,000,000 + 2,047 × 2^51, and 3,000,000,000
+        fmap (map (\funding -> (funding.position, funding.amount)) . drop 2046 . VS.toList . (.fundings)) (kernelRecords btc manyPayments)
+          `shouldBe` Right [(2046, 4609434221613702656), (2047, 3000000000)]
       it "writes a history record as 16 bytes: the address key, then the transaction, most significant byte first" $
         fmap (bytesOf . (.histories)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("0ea5aa996d9cffea9ddd4202" <> "0000000b"))
@@ -364,6 +370,15 @@ coinbaseOnly =
     { expectedTxs = 1,
       headerRoot = "eb12242ee6d807b6e54219b77158edb4628886571373681cef94d4570a67d912",
       blockBytes = block [plainTx "00000000"]
+    }
+
+-- | A block of one transaction with 2,048 outputs, a count of fd0008.
+-- The root is its id, from Python's hashlib.
+manyPayments :: Asked
+manyPayments =
+  coinbaseOnly
+    { headerRoot = "f443f5ca72ecd25a957561a69ff9d03d74183ba41cd00da9fb4a4411d40b4f8d",
+      blockBytes = block [txWith ("01" <> input) ("fd0008" <> T.replicate 2048 payment) "00000000"]
     }
 
 -- | The job of the block of these tests, alone in its bytes, with undo

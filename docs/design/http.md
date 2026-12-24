@@ -533,6 +533,17 @@ A page of 100 transactions in one part took less processor time still
 core: a single client got 12 % fewer answers than before the change. So a
 small page is cut into about 12 parts, and a single client gets 27 % more.
 
+**The index of an output in its record, since 2026-12-24.** Half of the
+reads of the unspent outputs were those of `txs.dat`, for the index of each
+output in its transaction alone. The amount of an output in the address
+file now holds that index in bits that no amount reaches ("The settled
+files"). The unspent outputs of 100 addresses then took 2.0 ms of processor
+time instead of 2.8, with 1,408 reads instead of 2,711 and 1,730 answers a
+second instead of 1,300; 200,000 unspent outputs took 30 ms instead of 32.
+A position outside its transaction was refused by those reads. A record
+with the index is refused when the position is outside the block, or below
+the index.
+
 **The turns of the questions, since 2026-12-04.** The gate of the
 server admitted 100 questions, and all of them ran at once. A timer for
 each question queued them in the timer queue of the runtime, and so ran

@@ -254,9 +254,11 @@ data FundingRecord = FundingRecord
     -- which the table of blocks holds, it gives the number of the output
     -- in the chain with no read of the file of transactions. The index of
     -- the output is this position less the one of the first output of its
-    -- transaction, which its t'TxPlace' holds.
+    -- transaction, which its t'TxPlace' holds: the amount has it too, for
+    -- the first 2,047 outputs of a transaction.
     position :: !Word32,
-    -- | the amount, in satoshis, with the mark of
+    -- | the amount, in satoshis, with the index of the output
+    -- ("Haskoin.Indexer.Scan.OutputIndex"), and the mark of
     -- 'Haskoin.Indexer.Scan.Tokens.tokenMark' when the output holds
     -- tokens
     amount :: !Word64

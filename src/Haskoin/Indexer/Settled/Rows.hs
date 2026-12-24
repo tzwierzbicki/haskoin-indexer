@@ -25,8 +25,9 @@
 --
 -- The id of a transaction comes from the table of ids, its place in the
 -- chain from the table of blocks, in memory, and the index of an output
--- from where the outputs of its transaction start, in the file of
--- transactions. No transaction is read from the node's files: an address
+-- from its record ("Haskoin.Indexer.Scan.OutputIndex"). An output past the
+-- first 2,047 of its transaction has no index there: it comes from where
+-- the outputs of the transaction start, in the file of transactions. No transaction is read from the node's files: an address
 -- can have millions of unspent outputs, and the transactions of a page of
 -- 200,000 of them took most of its time.
 --
@@ -36,7 +37,7 @@
 -- near each other share their reads.
 --
 -- The transactions of a page are taken by runs of numbers near each
--- other ('nearRunsIn'), with one read of each file for a run, and the runs
+-- other ('nearRunsIn'), with one read of the ids for a run, and the runs
 -- by parts of some hundred rows, several parts at once. A part reads its
 -- runs, fills one array of rows ("Haskoin.Indexer.Kernel.Rows"), and makes
 -- of it what the caller asks, on its own thread: the JSON of the rows, or
@@ -92,6 +93,7 @@ import Data.ByteString.Short (fromShort)
 import Data.ByteString.Unsafe (unsafeIndex, unsafeUseAsCString)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
+import Data.Maybe (isJust)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
@@ -106,6 +108,7 @@ import Haskoin.Indexer.Files.Txs (txPlaceSize)
 import Haskoin.Indexer.Kernel.Rows
 import Haskoin.Indexer.Networks (hasTokens)
 import Haskoin.Indexer.Scan.BuildRecord (WholeId (..))
+import Haskoin.Indexer.Scan.OutputIndex (indexOf)
 import Haskoin.Indexer.Scan.Tokens (holdsTokens, withoutMark)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
@@ -167,8 +170,9 @@ data OutputRows = OutputRows
 -- bytes of their index, which the records do not give: so the page is cut
 -- to whole transactions first, and to its rows once they are ordered.
 --
--- An output whose position falls outside the outputs of its transaction
--- is a defect of the address file. Nothing else of its record is checked.
+-- An output whose position falls outside the outputs of its transaction,
+-- or of its block when its record gives its index, is a defect of the
+-- address file. Nothing else of its record is checked.
 unspentParts :: (KnownChain n) => Confirmed n -> V.Vector (Owner n) -> (OutputRows -> a) -> Int -> Int -> [VU.Vector Output] -> Lookup [a]
 unspentParts confirmed owners make offset limit lists = do
   allInChain confirmed numbers
@@ -187,12 +191,16 @@ unspentParts confirmed owners make offset limit lists = do
     page = if pageStart >= min pageEnd count then VU.empty else VU.unsafeSlice wholeStart (wholeEnd - wholeStart) outputs
     numbers = VU.map (\output -> output.tx) page
     tokens = hasTokens confirmed.index.network
+    -- Read only for an output whose record does not give its index
+    placesOfRun run
+      | VU.all (isJust . indexOf . (.amount)) (VU.unsafeSlice run.from run.size page) = pure BS.empty
+      | otherwise = confirmed.placeRecords run.low (recordsOf run + 1)
     part runs = do
-      ids <- readRuns confirmed.index (\run -> (,) <$> idsOfRun confirmed run <*> confirmed.placeRecords run.low (recordsOf run + 1)) runs
+      ids <- readRuns confirmed.index (\run -> (,) <$> idsOfRun confirmed run <*> placesOfRun run) runs
       let from = wholeStart + sum (map (\run -> run.from) (take 1 runs))
       filled <- fillRows confirmed numbers (zip runs ids) $ \run (ofRun, places) rank number block at -> do
         let output = VU.unsafeIndex page rank
-        case indexIn run places number block output.position of
+        case maybe (indexIn run places number block output.position) (indexGiven number block output.position) (indexOf output.amount) of
           Left failure -> pure (Just failure)
           Right index -> do
             withRecord ofRun run number $ \txid ->
@@ -224,6 +232,14 @@ unspentValues owners part = zipWith valueOf [0 ..] (VS.toList part.rows)
               script = IntMap.findWithDefault owner.script rank part.fields,
               address = owner.address
             }
+
+-- | The index of an output that its record gives, if the outputs of the
+-- block can have its position and that index together.
+indexGiven :: Word32 -> TxSpan -> Word32 -> Word32 -> Either Failure Word32
+indexGiven number block position index
+  | index <= position && position < block.outputCount = Right index
+  | otherwise = Left (IndexDefect AddressFile (printf "it gives output %d of the block to transaction %d, which does not have it" position number))
+{-# INLINE indexGiven #-}
 
 -- | The index of an output in its transaction, from its position among
 -- the outputs of its block and the records of its run in the file of

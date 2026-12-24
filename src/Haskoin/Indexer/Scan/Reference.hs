@@ -98,6 +98,7 @@ import Haskoin.Indexer.Node.UndoFiles (StoredOutput (..), StoredScript (..), che
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Indexer.Scan.BuildRecord
 import Haskoin.Indexer.Scan.Record
+import Haskoin.Indexer.Scan.OutputIndex (withIndex)
 import Haskoin.Indexer.Scan.Tokens (marked, scriptHoldsTokens)
 import Haskoin.Network.Common (VarInt (..), maxListSize)
 import Haskoin.Network.Constants (KnownNetwork)
@@ -252,8 +253,8 @@ scanRecords network groupSize expected height firstTx previous root bytes undoRe
       -- The position of an output is its rank among the outputs of the
       -- block
       fundings =
-        [ FundingRecord key number position (marked (scriptHoldsTokens network output.script) output.value.get)
-        | (position, (number, output)) <- zip [0 ..] [(number, output) | (number, tx) <- zip numbers block.txs, output <- tx.outputs],
+        [ FundingRecord key number position (withIndex index (marked (scriptHoldsTokens network output.script) output.value.get))
+        | (position, (number, index, output)) <- zip [0 ..] [(number, index, output) | (number, tx) <- zip numbers block.txs, (index, output) <- zip [0 ..] tx.outputs],
           Just key <- [addressKey network output.script]
         ]
   pure

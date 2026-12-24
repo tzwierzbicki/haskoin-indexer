@@ -61,15 +61,13 @@
 -- An __unspent output__ is 16 bytes: the number of its transaction (4),
 -- its position among the outputs of its block (4), and its amount (8).
 -- These are the last 16 bytes of the funding record of the first build.
--- On Bitcoin Cash, the amount of an output that holds tokens has bit 62
--- set, the mark of "Haskoin.Indexer.Scan.Tokens"; every sum of the
--- record, the balance and the total received among them, is in satoshis,
--- without the mark.
+-- Bits 51 to 61 of the amount are the index of the output in its
+-- transaction ("Haskoin.Indexer.Scan.OutputIndex"), and on Bitcoin Cash
+-- bit 62 is the mark of an output that holds tokens
+-- ("Haskoin.Indexer.Scan.Tokens"); every sum of the record, the balance
+-- and the total received among them, is in satoshis, without them.
 -- The position gives the output number, for the file of spenders, with
--- the table of blocks alone, and the index of the output in its
--- transaction with the record of the transaction
--- ('Haskoin.Indexer.Files.Txs.outputIndex'), which a listing reads
--- anyway. The outputs are by falling transaction number, and those of one
+-- the table of blocks alone. The outputs are by falling transaction number, and those of one
 -- transaction by rising position. Their size is fixed so that the place
 -- of each list, and of output N, is arithmetic.
 --

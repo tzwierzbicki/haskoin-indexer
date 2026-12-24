@@ -342,8 +342,8 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint, uint32_t inpu
 }
 
 /* Writes the funding record of output "index" of the transaction at the
- * cursor, when its script has an address, with the mark of the tokens in
- * its amount when it holds tokens. The position of the output in its
+ * cursor, when its script has an address, with its index and the mark of
+ * the tokens in its amount. The position of the output in its
  * block fits in 32 bits, as the count of the outputs of a block does. */
 static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
                          uint64_t amount, const uint8_t *script, uint32_t size)
@@ -356,6 +356,8 @@ static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
         return;
     if (found == HASKOIN_INDEXER_SCAN_TOKEN_ADDRESS)
         amount |= HASKOIN_INDEXER_SCAN_TOKEN_MARK;
+    if (index < HASKOIN_INDEXER_SCAN_INDEXES)
+        amount |= (uint64_t)(index + 1) << HASKOIN_INDEXER_SCAN_INDEX_SHIFT;
     struct haskoin_indexer_scan_funding *funding =
         &out->fundings[out->count.fundings++];
     memcpy(funding->key, key, ADDRESS_KEY);

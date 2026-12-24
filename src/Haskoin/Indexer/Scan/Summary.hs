@@ -109,6 +109,7 @@ import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Node.UndoFiles (StoredOutput (..), StoredScript (..), checksumSize, decodeStored, restoreScript)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), HistoryRecord (..), SpendRecord (..), TxPlace (..), UndoGroup, WholeId)
+import Haskoin.Indexer.Scan.OutputIndex (withIndex)
 import Haskoin.Indexer.Scan.Tokens (marked)
 import Text.Printf (printf)
 
@@ -151,7 +152,8 @@ data Scanned = Scanned
 data SpentOutput = SpentOutput
   { -- | its amount, in satoshis, with the mark of
     -- 'Haskoin.Indexer.Scan.Tokens.tokenMark' when it holds tokens and
-    -- has an address: the amount of its funding record
+    -- has an address, and with its index: the amount of its funding
+    -- record
     amount :: !Word64,
     -- | its address key, or 'Nothing' for a script that has no address
     key :: !(Maybe AddressKey)
@@ -168,9 +170,9 @@ scanSummary kinds groupSize at bytes undo = do
   stored <- case at.undo of
     Nothing -> pure []
     Just _ -> concat <$> decodeStored (BS.take (BS.length undo - checksumSize) undo)
-  let spent = map spentOutput stored
-  unless (length spent == VS.length records.spends) $
-    Left (printf "the undo data has %d spent outputs, and the block %d inputs that spend" (length spent) (VS.length records.spends))
+  let spent = zipWith spentOutput stored (VS.toList records.spends)
+  unless (length stored == VS.length records.spends) $
+    Left (printf "the undo data has %d spent outputs, and the block %d inputs that spend" (length stored) (VS.length records.spends))
   -- The keys of the kernel are those of the address file: each spent
   -- output with a key here has the history record of its input there
   unless ([(key, spend.spender) | (SpentOutput {key = Just key}, spend) <- zip spent (VS.toList records.spends)] == [(history.key, history.tx) | history <- VS.toList records.histories]) $
@@ -187,8 +189,8 @@ scanSummary kinds groupSize at bytes undo = do
           merkleRoot = at.header.merkle
         }
     refused failure = printf "the scan refuses the block: %s at byte %d" (show failure.refusal) failure.offset
-    spentOutput output = case keyOf output.script of
-      Just (key, tokens) -> SpentOutput {amount = marked tokens output.amount, key = Just key}
+    spentOutput output spend = case keyOf output.script of
+      Just (key, tokens) -> SpentOutput {amount = withIndex spend.output (marked tokens output.amount), key = Just key}
       Nothing -> SpentOutput {amount = output.amount, key = Nothing}
     -- A script in the form of a public key has no address, and is not
     -- built again: that costs a square root on the curve

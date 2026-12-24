@@ -12,7 +12,10 @@
  *                                no input spends output number N
  *   BUILD/scan/fundings/B.dat    28 bytes: key 12, transaction 4, position
  *                                in the block 4, amount 8, most
- *                                significant byte first; on Bitcoin Cash
+ *                                significant byte first; bits 51 to 61
+ *                                of the amount are the index of the
+ *                                output in its transaction plus one, or 0
+ *                                past the first 2,047; on Bitcoin Cash
  *                                bit 62 of the amount marks an output
  *                                that holds tokens, and stays in the
  *                                unspent outputs of the address file
@@ -432,6 +435,10 @@ static struct totals pass_file(void)
  * record: bit 62. Every sum is without it. */
 #define TOKEN_MARK (UINT64_C(1) << 62)
 
+/* The index of an output in its transaction plus one, or 0 past the first
+ * 2,047 outputs: bits 51 to 61. Every sum is without it. */
+#define INDEX_BITS (UINT64_C(2047) << 51)
+
 struct plain {
     uint64_t fundings, histories, amounts, unspent, balance, tokens;
     uint64_t replaced_records, replaced_unspent, replaced_amounts;
@@ -477,7 +484,7 @@ static void check_bucket(const char *build, size_t bucket, struct plain *p)
     /* Pass 2: plain, in the order of the file */
     for (size_t i = 0; i < nf; i++) {
         const uint8_t *r = fundings + 28 * i;
-        uint64_t marked = be64(r + 20), amount = marked & ~TOKEN_MARK;
+        uint64_t marked = be64(r + 20), amount = marked & ~(TOKEN_MARK | INDEX_BITS);
         uint64_t output = output_number(be32(r + 12), be32(r + 16));
         if (bucket_of(r) != bucket)
             FAIL("a funding record of bucket %zu has a key of another bucket", bucket);
@@ -486,7 +493,7 @@ static void check_bucket(const char *build, size_t bucket, struct plain *p)
             continue;
         }
         if (amount >> 51)
-            FAIL("funding record %zu of bucket %zu has an amount of 2^51 or more besides the mark of the tokens", i, bucket);
+            FAIL("funding record %zu of bucket %zu has an amount of 2^51 or more besides its marks", i, bucket);
         p->amounts += amount;
         p->tokens += (marked & TOKEN_MARK) != 0;
         int unspent = bit_of(output);
@@ -555,7 +562,7 @@ static void check_bucket(const char *build, size_t bucket, struct plain *p)
             const uint8_t *f = fundings + 28 * fj;
             if (fj > fi && memcmp(f + 12, f - 28 + 12, 8) == 0)
                 FAIL("bucket %zu: two funding records of one output of key %s", bucket, name);
-            uint64_t amount = be64(f + 20) & ~TOKEN_MARK;
+            uint64_t amount = be64(f + 20) & ~(TOKEN_MARK | INDEX_BITS);
             uint64_t output = output_number(be32(f + 12), be32(f + 16));
             received += amount;
             if (output == UINT64_MAX || !bit_of(output) || is_replaced(output))

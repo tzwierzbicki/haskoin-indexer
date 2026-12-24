@@ -21,7 +21,8 @@ What to know before work on a file of the index or on the modules of
 - An unspent output holds its position in its block. `Txs.outputIndex`
   gives its index in the transaction, and `Blocks.outputNumber` its output
   number. Bit 63 of a funding amount is the unspent mark of step 4, bit 62
-  the token mark (`Scan.Tokens`): `Record.sumOf` drops it, `Output` keeps it.
+  the token mark, bits 51 to 61 the index plus one (`Scan.OutputIndex`):
+  `Tokens.withoutMark` drops them in every sum, `Output` keeps them.
 - The table of first keys of a sorted file: `Sorted.fixedKeys` takes one
   sorted part in memory, and `concatKeys` joins the tables of the parts.
 - The records of one key are never in two blocks of a sorted file.

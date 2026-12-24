@@ -259,6 +259,7 @@ library
       Haskoin.Indexer.Scan.AddressKey
       Haskoin.Indexer.Scan.BuildRecord
       Haskoin.Indexer.Scan.Chain
+      Haskoin.Indexer.Scan.OutputIndex
       Haskoin.Indexer.Scan.Plan
       Haskoin.Indexer.Scan.Record
       Haskoin.Indexer.Scan.Reference

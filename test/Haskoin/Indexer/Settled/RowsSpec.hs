@@ -52,6 +52,20 @@ unspentSpec = aroundAll withRegtestIndex . describe "unspentsOf" $ do
   it "gives an output its index in its transaction: output 6 of the block is output 5 of a transaction whose outputs start at 1" $ \regtest ->
     fmap (map (\unspent -> unspent.outpoint.index)) <$> runLookup (unspentsOf (settledOnly regtest.index) mnG2Script [Output {tx = 122, position = 6, amount = 3549990000}])
       `shouldReturn` Right [5]
+  it "takes the index of an output from its record, with no read of the file of transactions" $ \regtest -> do
+    (index, readsSoFar) <- countedIndex regtest.index
+    -- Output 5: 3,549,990,000 + 6 × 2^51
+    found <- runLookup (unspentsOf (settledOnly index) mnG2Script [Output {tx = 122, position = 6, amount = 13510802432101488}])
+    reads' <- readsSoFar
+    (map (\unspent -> (unspent.outpoint.index, unspent.value)) <$> found, reads'.txs) `shouldBe` (Right [(5, Satoshi 3549990000)], [])
+  it "refuses an index above the position of the output in its block" $ \regtest -> do
+    -- Index 4 at position 3: 5 × 2^51
+    found <- runLookup (unspentsOf (settledOnly regtest.index) mqxiScript [Output {tx = 122, position = 3, amount = 11258999068426240}])
+    addressDefect found `shouldBe` True
+  it "refuses a position after the outputs of its block, whatever the index of its record" $ \regtest -> do
+    -- Block 121 has 7 outputs, 0 to 6. Index 0: 2^51
+    found <- runLookup (unspentsOf (settledOnly regtest.index) mqxiScript [Output {tx = 122, position = 7, amount = 2251799813685248}])
+    addressDefect found `shouldBe` True
   it "refuses a position of the block before the outputs of the transaction" $ \regtest -> do
     -- Output 0 of the block is the output of its coinbase
     found <- runLookup (unspentsOf (settledOnly regtest.index) mqxiScript [Output {tx = 122, position = 0, amount = 5000000000}])

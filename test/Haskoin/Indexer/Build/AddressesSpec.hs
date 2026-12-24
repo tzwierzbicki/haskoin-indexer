@@ -21,6 +21,7 @@ import Control.Monad (forM_)
 import Crypto.Hash (SHA256 (..), hashWith)
 import Data.ByteString qualified as BS
 import Data.Either (isRight)
+import Data.Function ((&))
 import Data.Functor.Identity (Identity (..))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isSuffixOf, sort)
@@ -41,6 +42,7 @@ import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.RegtestAddresses
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressKeySize)
+import Haskoin.Indexer.Scan.RecordCases (atIndex)
 import Haskoin.Network.Constants (btcRegTest)
 import Sediment.Checksum (Checksum (..))
 import Sediment.Run (FirstKeys, loadKeys)
@@ -68,7 +70,7 @@ fileSpec = describe "addressesToFiles, on the regtest chain" $ do
   it "writes the 4,647 bytes that a program in Python writes from chain.json: the records of 13 addresses" $
     addressed inOrder 1 ample $ \out _ -> do
       bytes <- BS.readFile (addressesFile (foldersIn out))
-      (BS.length bytes, show (hashWith SHA256 bytes)) `shouldBe` (4647, "12c24194cede057760376dc7f2dae1be0bc97e3a1162f4268fc63ee99e301090")
+      (BS.length bytes, show (hashWith SHA256 bytes)) `shouldBe` (4647, "239a41210c85a12d37c05780509c55385ee2d2e0cddfd8b8b873823fd94df0e7")
   it "writes a table of two blocks: the first keys 046351c919a81ecf8b96ffc8 at byte 0 and d348adb1a5aab5aa8c20b815 at byte 3,965" $
     addressed inOrder 1 ample $ \out _ ->
       -- The record of the second key would end its block at byte 4,468.
@@ -90,7 +92,7 @@ fileSpec = describe "addressesToFiles, on the regtest chain" $ do
             received = 989755030360,
             balance = 818748409273,
             replaced = 0,
-            checksum = Checksum 0x3a6a2f2789d578cd,
+            checksum = Checksum 0x23ec76f87f327d75,
             keysChecksum = Checksum 0x1bf5612aae2bc726
           }
       readAddressesMarker (foldersIn out) `shouldReturn` Just written.marker
@@ -130,7 +132,7 @@ addressesSpec = describe "the address file of the regtest chain, read through Fi
       (found.start.txCount, found.start.unspentCount, found.start.received, found.start.balance)
         `shouldBe` (9, 1, 20527142640, 1999990000)
       -- Output 5 of the block of transaction 143
-      runIdentity (unspentOutputs file found (newest 10)) `shouldBe` Right [Output 143 5 1999990000]
+      runIdentity (unspentOutputs file found (newest 10)) `shouldBe` Right [Output 143 5 (1999990000 & atIndex 1)]
       runIdentity (historyNumbers file found (newest 10)) `shouldBe` Right [505, 489, 487, 409, 408, 407, 149, 143, 126]
   it "has the record of 2NEmLj56cm7ftGwxkG1TAGtgr5j5TSHE1j5, which one transaction paid 15 times: 3 transactions and 2 unspent outputs" $ \_ ->
     addressed inOrder 1 ample $ \out _ -> do
@@ -138,7 +140,7 @@ addressesSpec = describe "the address file of the regtest chain, read through Fi
       Right (Just found) <- pure (findIn keys file "4a2b680cbe48804e84277348")
       -- 6,999,990,000 + 45,102
       (found.start.txCount, found.start.unspentCount, found.start.balance) `shouldBe` (3, 2, 7000035102)
-      runIdentity (unspentOutputs file found (newest 10)) `shouldBe` Right [Output 490 3 6999990000, Output 140 286 45102]
+      runIdentity (unspentOutputs file found (newest 10)) `shouldBe` Right [Output 490 3 (6999990000 & atIndex 0), Output 140 286 (45102 & atIndex 284)]
       runIdentity (historyNumbers file found (newest 10)) `shouldBe` Right [490, 149, 140]
   it "has a record for each of the 13 addresses of chain.json, with its counts, what it received and its balance" $ \described ->
     addressed plain 2 ample $ \out _ -> do
@@ -154,7 +156,7 @@ addressesSpec = describe "the address file of the regtest chain, read through Fi
       forM_ described $ \address -> do
         Right (Just found) <- pure (findIn keys file address.key)
         (address.name, runIdentity (unspentOutputs file found (newest 1000)))
-          `shouldBe` (address.name, Right [Output tx position amount | (tx, position, amount) <- address.unspent])
+          `shouldBe` (address.name, Right [Output tx position (amount & atIndex index) | ((tx, position, amount), index) <- zip address.unspent address.unspentIndexes])
   it "has the history of each address of chain.json: each transaction that pays it or spends from it once, newest first" $ \described ->
     addressed plain 2 ample $ \out _ -> do
       (keys, file) <- lookupsIn out
@@ -254,7 +256,7 @@ replacedSpec = describe "addressesToFiles, when two transactions share the first
       (keys, file) <- lookupsIn out
       -- bcrt1pnzjxxazf6l3u6ufjf4utdq3jgxu5avt8mrasdu6v5r48uz2r93zqpzp56v
       Right (Just found) <- pure (findIn keys file "5d323a2d04f7e73e5df2df98")
-      fmap (elem (Output 144 6 2999980000)) (runIdentity (unspentOutputs file found (newest 1000))) `shouldBe` Right True
+      fmap (elem (Output 144 6 (2999980000 & atIndex 0))) (runIdentity (unspentOutputs file found (newest 1000))) `shouldBe` Right True
   it "stops when a whole id cannot be read" $
     withPair $ \out ->
       fmap (.marker) <$> Runs.addressesWith (\custom -> custom {wholeId = \_ _ -> pure (Left "no such file")}) out 2 ample blocksFolder

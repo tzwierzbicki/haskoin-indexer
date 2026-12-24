@@ -21,6 +21,7 @@ import Control.Monad (replicateM, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.Bytewise (decode, encode)
+import Data.Function ((&))
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
@@ -35,7 +36,7 @@ import Haskoin.Indexer.Node.Rest.Client (Failure (..), closeConnection, defaultS
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), bitcoinRegtest, cashRegtest)
 import Haskoin.Indexer.RestNode
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), FundingRecord (..), IdPrefix (..), SpendRecord (..), WholeId (..))
-import Haskoin.Indexer.Scan.RecordCases (Asked (..), loadAskedFrom, recordGroupSize)
+import Haskoin.Indexer.Scan.RecordCases (Asked (..), atIndex, loadAskedFrom, recordGroupSize)
 import Haskoin.Indexer.Scan.Summary (BlockAt (..), Scanned (..), SpentOutput (..), scanSummary)
 import Haskoin.Indexer.Scan.Tokens (marked)
 import Haskoin.Indexer.Wallet.Rest.Block
@@ -294,20 +295,20 @@ wholeFacts fixture asked =
         }
 
 -- | The facts of a block read through REST, in the records of the whole
--- index: the amount of an output with an address and tokens has the mark
--- of the tokens there.
+-- index: the amount of an output with an address has the index of the
+-- output there, and the mark of the tokens when it holds some.
 restFacts :: CheckedBlock -> Facts
 restFacts block =
   Facts
     { ids = [WholeId (toShort (encode txid)) | txid <- txIds block],
       fundings =
-        [ FundingRecord {key, tx = fromIntegral tx, position, amount = marked output.tokens output.value}
-        | (position, (tx, output)) <- zip [0 ..] [(tx, output) | tx <- [0 .. txCount block - 1], output <- VS.toList (outputsOf block tx)],
+        [ FundingRecord {key, tx = fromIntegral tx, position, amount = marked output.tokens output.value & atIndex index}
+        | (position, (tx, index, output)) <- zip [0 ..] [(tx, index, output) | tx <- [0 .. txCount block - 1], (index, output) <- zip [0 ..] (VS.toList (outputsOf block tx))],
           Just key <- [output.key]
         ],
       outputCount = VS.length block.outputs,
       amount = sum [output.value | output <- VS.toList block.outputs],
-      spent = [SpentOutput {amount = if isJust input.spent.key then marked input.spent.tokens input.spent.value else input.spent.value, key = input.spent.key} | input <- VS.toList block.inputs],
+      spent = [SpentOutput {amount = if isJust input.spent.key then marked input.spent.tokens input.spent.value & atIndex (outpointOf block input).index else input.spent.value, key = input.spent.key} | input <- VS.toList block.inputs],
       outpoints =
         [ (IdPrefix (toShort (BS.take 8 (encode outpoint.hash))), outpoint.index, fromIntegral tx, index)
         | tx <- [1 .. txCount block - 1],

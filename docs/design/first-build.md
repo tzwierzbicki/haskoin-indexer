@@ -55,8 +55,9 @@ a value for it, and computes its id. It writes:
   range of height;
 - for each output with an address, a funding record of 28 bytes: address
   key, transaction number, position of the output among the outputs of its
-  block, amount. On Bitcoin Cash, the amount of an output that holds
-  tokens has bit 62 set (edge case 11). For each input that spends an
+  block, amount. Bits 51 to 61 of the amount hold the index of the output
+  in its transaction plus one, for the first 2,047 outputs. On Bitcoin Cash,
+  the amount of an output that holds tokens has bit 62 set (edge case 11). For each input that spends an
   output with an address, a history record of 16 bytes: address key and
   transaction number. Both go to bucket files by the first bits of the
   address key;
