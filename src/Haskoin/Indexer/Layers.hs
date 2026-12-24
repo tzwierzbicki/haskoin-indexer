@@ -86,12 +86,12 @@ import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader, BlockHeight)
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, blockHashAt, heightOfHash, heightOfTx, holdsTx)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, blockHashAt, heightOfHash, heightOfTx, holdsTx, spanOfTx, txSpan)
 import Haskoin.Indexer.Files.IdTable (decodeIdRecord)
 import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
 import Haskoin.Indexer.Files.Txids (idPrefix)
-import Haskoin.Indexer.Files.Txs (readTxPlaces)
+import Haskoin.Indexer.Files.Txs (encodeTxPlace, readTxPlaces)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Layers.Mempool (Coin (..), Mempool, emptyMempool)
 import Haskoin.Indexer.Layers.Mempool qualified as Mempool
@@ -100,7 +100,7 @@ import Haskoin.Indexer.Node.BlockFiles (Place)
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), IdPrefix (..), SpendRecord (..), TxPlace (..), WholeId (..))
 import Haskoin.Indexer.Scan.Summary
-import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledIdBytes, settledIds, settledTxids, settledTxidsAt, switchOfBlocks)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledIdBytes, settledIds, settledPlaceRecords, settledTxids, settledTxidsAt, switchOfBlocks)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (Located (..), SettledTx (..), decodeSettledTx, findTx, idsOf, locateTx, txidOf)
 import Haskoin.Network.Data (KnownChain, Net)
@@ -183,6 +183,12 @@ confirmed layers =
       heightOfHash = \hash -> tipHeightOfHash tip hash <|> heightOfHash index.blocks hash,
       hashAt = \height -> if height <= below.height then blockHashAt index.blocks height else tipHashAt tip height,
       heightOfTx = \number -> if number < below.txCount then heightOfTx index.blocks number else tipHeightOfTx tip number,
+      blockOfTx = \number ->
+        if number < below.txCount
+          then spanOfTx index.blocks number
+          else (\height -> txSpan height <$> tipEntry tip height) =<< tipHeightOfTx tip number,
+      idBytes = joined below.txCount (settledIdBytes index) (idBytesAtTip tip),
+      placeRecords = joined below.txCount (settledPlaceRecords index) (\first count -> pure (tipPlaceRecords tip first count)),
       txPlaces = \number count ->
         if number < below.txCount
           then orDefect TxsFile =<< lift (readTxPlaces index.txs below.txCount number count)
@@ -198,7 +204,6 @@ confirmed layers =
             settled <- if null low then pure [] else settledIds index low
             atTip <- zipWithM tipId high (tipIds tip high)
             pure (inTurn (< below.txCount) numbers settled atTip),
-      idBytes = \first count -> if first < below.txCount then settledIdBytes index first count else pure (tipIdBytes tip first count),
       spenders = \first count -> do
         settled <-
           if first < below.outputCount
@@ -216,11 +221,50 @@ confirmed layers =
     tip = layers.tip
     below = tipBelow tip
 
+-- | Records of transactions that follow each other, from the one of a
+-- number, so many of them: those of the settled ones, whose count is
+-- given, from their file, and the others from the tip layer.
+joined :: Word32 -> (Word32 -> Int -> Lookup ByteString) -> (Word32 -> Int -> Lookup ByteString) -> Word32 -> Int -> Lookup ByteString
+joined settledCount settled atTip first count
+  | count <= low = settled first count
+  | low <= 0 = atTip first count
+  | otherwise = (<>) <$> settled first low <*> atTip settledCount (count - low)
+  where
+    low = fromIntegral settledCount - fromIntegral first
+
+-- | The ids of transactions of the tip layer that follow each other, as
+-- the table of ids would hold them.
+idBytesAtTip :: Tip -> Word32 -> Int -> Lookup ByteString
+idBytesAtTip tip first count = BS.concat <$> from first count
+  where
+    -- The layer gives those of one block at a time, in its own memory
+    from number left
+      | left <= 0 = pure []
+      | BS.null ids = noTipRecord number
+      | otherwise = (ids :) <$> from (number + fromIntegral got) (left - got)
+      where
+        ids = tipIdBytes tip number left
+        got = BS.length ids `div` 32
+
+-- | The places of transactions of the tip layer that follow each other, as
+-- the file of transactions would hold them: fewer at the end of the chain.
+tipPlaceRecords :: Tip -> Word32 -> Int -> ByteString
+tipPlaceRecords tip first count = BS.concat (map encodeTxPlace (from first count))
+  where
+    -- The layer gives those of one block at a time
+    from number left = case tipTxPlaces tip number left of
+      [] -> []
+      places -> places <> from (number + fromIntegral (length places)) (left - length places)
+
+-- | The defect of a transaction of the chain that the tip layer lacks.
+noTipRecord :: Word32 -> Lookup a
+noTipRecord number = defect TableOfIds (printf "the tip layer has no record for transaction %d" number)
+
 -- | The id of a transaction of the tip layer, from its record in memory.
 tipId :: Word32 -> Maybe WholeId -> Lookup TxHash
 tipId number = \case
   Just (WholeId bytes) -> orDefect TableOfIds (decodeIdRecord (fromShort bytes))
-  Nothing -> defect TableOfIds (printf "the tip layer has no record for transaction %d" number)
+  Nothing -> noTipRecord number
 
 -- | The values of numbers, in the order of the numbers, from the values
 -- of the numbers that pass a test and those of the others, each list in

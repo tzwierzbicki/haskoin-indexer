@@ -67,7 +67,7 @@ hashes and their index, and the two tables of first keys. It is 556 MB
 resident. The warm runs of the questions of a sync stayed under 0.75 GB,
 and the pages of 200,000 items under 0.95 GB. All the unspent outputs of
 the largest record took 1.9 to 2.0 GB, with 0.82 GB of live data, as they
-are taken a run of transactions at a time (`unspentsOf`). Its newest
+are taken a run of transactions at a time (`unspentParts`). Its newest
 200,000 unspent outputs reached 1.09 to 1.10 GB, with 0.55 to 0.56 GB of
 live data: the answer itself is most of what the page adds to the open
 index. The estimate of 10,000 reads in well under a second for the

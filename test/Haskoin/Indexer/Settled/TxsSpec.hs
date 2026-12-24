@@ -6,11 +6,12 @@
 -- of the table of ids, and the ids of the settled files.
 module Haskoin.Indexer.Settled.TxsSpec (spec) where
 
+import Data.Vector.Unboxed qualified as VU
 import Haskoin.Indexer.Hex (txHash)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Settled.Confirmed (settledOnly)
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), runLookup)
-import Haskoin.Indexer.Settled.Txs (idsOf, nearRuns)
+import Haskoin.Indexer.Settled.Txs (NearRun (..), idsOf, nearRuns, nearRunsIn)
 import Test.Hspec
 
 spec :: Spec
@@ -38,6 +39,10 @@ runsSpec = describe "nearRuns" $ do
     nearRuns [7, 7] `shouldBe` [[7, 7]]
   it "gives no run for no number" $
     nearRuns [] `shouldBe` []
+  it "gives the same runs of an array, each by its first rank, its count, its lowest and its highest number" $
+    -- 650 and 500 are 150 apart, and 500 to 400 near each other
+    nearRunsIn (VU.fromList [650, 500, 400, 450, 1, 1])
+      `shouldBe` [NearRun {from = 0, size = 1, low = 650, high = 650}, NearRun {from = 1, size = 3, low = 400, high = 500}, NearRun {from = 4, size = 2, low = 1, high = 1}]
 
 idsSpec :: Spec
 idsSpec = aroundAll withRegtestIndex . describe "idsOf" $ do

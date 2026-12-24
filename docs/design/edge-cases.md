@@ -112,8 +112,8 @@
     output in the summary of a block of the tip layer ("The settled
     files"). `/address/unspent` gives the whole script field of an output,
     as haskoin-store does. For an output with no mark, that is the script
-    of the address, with no read. For a marked output, `unspentsOf` of
-    `Haskoin.Indexer.Settled.Addresses` reads its transaction from the
+    of the address, with no read. For a marked output, `unspentParts` of
+    `Haskoin.Indexer.Settled.Rows` reads its transaction from the
     node's block, one read for the outputs of one transaction, and checks
     that the field holds tokens and the script of the address. A page of
     200,000 outputs with no tokens reads no block. The JSON of an output

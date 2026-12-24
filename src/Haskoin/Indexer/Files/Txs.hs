@@ -55,6 +55,7 @@ module Haskoin.Indexer.Files.Txs
     encodeTxPlace,
     decodeTxPlace,
     readTxPlace,
+    readTxRecords,
     readTxPlaces,
     outputIndex,
   )
@@ -119,14 +120,20 @@ readTxPlaces ::
   -- | how many records at most
   Int ->
   m (Either String [TxPlace])
-readTxPlaces file count first wanted
-  | records <= 0 = pure (Right [])
-  | otherwise = decodeAll <$> file.range (txPlaceOffset first) (txPlaceSize * records)
+readTxPlaces file count first wanted = (decodeAll =<<) <$> readTxRecords file count first wanted
+  where
+    decodeAll bytes = traverse (\at -> decodeTxPlace (BS.drop at bytes)) [0, txPlaceSize .. BS.length bytes - txPlaceSize]
+
+-- | The bytes of the records that 'readTxPlaces' decodes, 8 for each.
+readTxRecords :: (Monad m) => File m -> Word32 -> Word32 -> Int -> m (Either String ByteString)
+readTxRecords file count first wanted
+  | records <= 0 = pure (Right BS.empty)
+  | otherwise = whole <$> file.range (txPlaceOffset first) (txPlaceSize * records)
   where
     records = min (max 0 wanted) (fromIntegral (count - min count first))
-    decodeAll bytes
+    whole bytes
       | BS.length bytes < txPlaceSize * records = Left "the file of transactions ends before the record of a settled transaction"
-      | otherwise = traverse (\at -> decodeTxPlace (BS.drop (txPlaceSize * at) bytes)) [0 .. records - 1]
+      | otherwise = Right bytes
 
 -- | The index of an output in its transaction, from the position of the
 -- output among the outputs of its block and the record of the

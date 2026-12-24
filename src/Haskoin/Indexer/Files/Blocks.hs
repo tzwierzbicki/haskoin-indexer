@@ -122,6 +122,8 @@ module Haskoin.Indexer.Files.Blocks
     BlockEntry (..),
     blockEntry,
     holdsTx,
+    TxSpan (..),
+    txSpan,
     entrySize,
     encodeEntry,
     decodeEntry,
@@ -137,6 +139,7 @@ module Haskoin.Indexer.Files.Blocks
     placesDigest,
     heightOfHash,
     heightOfTx,
+    spanOfTx,
     outputNumber,
     settledTxCount,
     settledOutputCount,
@@ -208,6 +211,25 @@ data BlockEntry = BlockEntry
 -- | Whether a transaction, by its number, is one of the block's.
 holdsTx :: BlockEntry -> Word32 -> Bool
 holdsTx entry number = number >= entry.firstTx && number - entry.firstTx < entry.txCount
+
+-- | What a row of a list needs of the block of its transaction: its
+-- height, which transactions it has, and how many outputs they have. A
+-- page can have as many blocks as rows, and a whole t'BlockEntry' for each
+-- would build two places and the work of the chain for nothing.
+data TxSpan = TxSpan
+  { height :: !BlockHeight,
+    -- | the number of its first transaction
+    firstTx :: !Word32,
+    -- | the count of its transactions
+    txCount :: !Word32,
+    -- | the count of their outputs
+    outputCount :: !Word32
+  }
+  deriving (Eq, Show)
+
+-- | The transactions of the block at a height, from its entry.
+txSpan :: BlockHeight -> BlockEntry -> TxSpan
+txSpan height entry = TxSpan {height, firstTx = entry.firstTx, txCount = entry.txCount, outputCount = entry.outputCount}
 
 -- | The entry of one block in the table of blocks, from the totals of its
 -- scan: the first build makes one for each block of the chain, and a fold
@@ -487,6 +509,15 @@ placesDigest blocks count
 -- there is one. A block that left the main chain is not in the table.
 heightOfHash :: Blocks -> BlockHash -> Maybe BlockHeight
 heightOfHash blocks hash = fromIntegral <$> firstRow blocks.hashes (fromShort hash.get.get)
+
+-- | The transactions of the block of a transaction number, if the
+-- transaction is settled, read from the bytes of the record of the block.
+spanOfTx :: Blocks -> Word32 -> Maybe TxSpan
+spanOfTx blocks number = spanAt <$> heightOfTx blocks number
+  where
+    spanAt height = TxSpan {height, firstTx = field firstTxAt, txCount = field txCountAt, outputCount = field (txCountAt + 4)}
+      where
+        field = fromIntegral . numberAt blocks (fromIntegral height)
 
 -- | The height of the block of a transaction number, if the transaction
 -- is settled. The index of the transaction in its block is its number,

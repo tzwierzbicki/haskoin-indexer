@@ -43,10 +43,8 @@
 -- of ids, with no read of the node's files and no hash: one read for
 -- each run of numbers near each other. A history of an address, the ids
 -- of a block and the spenders of a transaction need only the id of a
--- transaction they list. 'placesOf' gives the records of the file of
--- transactions of a run of numbers with one read, which say where the
--- outputs of each are among the outputs of its block: an unspent output
--- of an address needs only these two and the record of the address file.
+-- transaction they list. The rows of a page of an address take their ids
+-- from the bytes of the same table ("Haskoin.Indexer.Settled.Rows").
 --
 -- The two other places are for "Haskoin.Indexer.Settled.FullTxs", which
 -- reads a whole transaction for an answer; 'spendersFrom' gives it the
@@ -90,12 +88,12 @@ module Haskoin.Indexer.Settled.Txs
     locateTx,
     settledTx,
 
-    -- * Ids and places by number
+    -- * Ids by number
     idsOf,
-    inChain,
-    placesOf,
+    pastChain,
     nearRuns,
-    nearSlices,
+    NearRun (..),
+    nearRunsIn,
 
     -- * What an answer adds to it
     settledTxData,
@@ -105,13 +103,14 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Monad (forM, unless, when)
+import Control.Monad.Trans.Except (throwE)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
+import Data.List (find)
 import Data.Maybe (isNothing)
-import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
@@ -177,7 +176,7 @@ data Located = Located
 -- says where it ends. See 'readTx'.
 locateTx :: Confirmed n -> IndexFile -> Word32 -> Lookup Located
 locateTx confirmed source number = do
-  height <- maybe (defect source (printf "it names transaction %d, and the chain has %d" number confirmed.txCount)) pure (confirmed.heightOfTx number)
+  height <- maybe (throwE (pastChain confirmed source number)) pure (confirmed.heightOfTx number)
   entry <- maybe (defect TableOfBlocks (printf "it has no block at height %d" height)) pure (confirmed.entryAt height)
   let position = number - entry.firstTx
       isLast = position + 1 == entry.txCount
@@ -308,15 +307,13 @@ findWith readAt idOf confirmed txid = firstOf =<< confirmed.txids (idPrefix txid
 -- the reads run several at once.
 idsOf :: Confirmed n -> IndexFile -> [Word32] -> Lookup [TxHash]
 idsOf confirmed source numbers = do
-  inChain confirmed source numbers
+  mapM_ (throwE . pastChain confirmed source) (find (>= confirmed.txCount) numbers)
   concat <$> inParallel confirmed.index confirmed.ids (nearRuns numbers)
 
--- | Nothing when every number is one of a transaction of the chain, and
--- else a defect of the file that gave the numbers.
-inChain :: Confirmed n -> IndexFile -> [Word32] -> Lookup ()
-inChain confirmed source numbers = case filter (>= confirmed.txCount) numbers of
-  beyond : _ -> defect source (printf "it names transaction %d, and the chain has %d" beyond confirmed.txCount)
-  [] -> pure ()
+-- | The defect of a file of the index that names a transaction past those
+-- of the chain, by its number.
+pastChain :: Confirmed n -> IndexFile -> Word32 -> Failure
+pastChain confirmed source number = IndexDefect source (printf "it names transaction %d, and the chain has %d" number confirmed.txCount)
 
 -- | The numbers of a list cut into runs, each read with one read of the
 -- table of ids, in the order of the list: a number joins the run of the
@@ -342,22 +339,30 @@ nearRuns = \case
         | joinsRun low high number -> grow (min low number) (max high number) (number : taken) rest
       rest -> reverse taken : nearRuns rest
 
--- | 'nearRuns' of an array of numbers, each run a slice of the array: no
--- list of each run, which lived until the run was read.
-nearSlices :: VU.Vector Word32 -> [VU.Vector Word32]
-nearSlices numbers
-  | VU.null numbers = []
-  | otherwise =
-      let first = VU.unsafeHead numbers
-          !count = grow first first 1
-       in VU.unsafeTake count numbers : nearSlices (VU.unsafeDrop count numbers)
+-- | A run of near numbers of an array: the rank of its first number, how
+-- many it has, and the lowest and the highest of them.
+data NearRun = NearRun
+  { from :: !Int,
+    size :: !Int,
+    low :: !Word32,
+    high :: !Word32
+  }
+  deriving (Eq, Show)
+
+-- | 'nearRuns' of an array of numbers: no list of each run, which lived
+-- until the run was read.
+nearRunsIn :: VU.Vector Word32 -> [NearRun]
+nearRunsIn numbers = runsFrom 0
   where
-    grow !low !high !count
-      | count < VU.length numbers,
-        number <- VU.unsafeIndex numbers count,
+    runsFrom from
+      | from >= VU.length numbers = []
+      | otherwise = let first = VU.unsafeIndex numbers from; !run = grow from first first (from + 1) in run : runsFrom (from + run.size)
+    grow from !low !high !next
+      | next < VU.length numbers,
+        number <- VU.unsafeIndex numbers next,
         joinsRun low high number =
-          grow (min low number) (max high number) (count + 1)
-      | otherwise = count
+          grow from (min low number) (max high number) (next + 1)
+      | otherwise = NearRun {from, size = next - from, low, high}
 
 -- | Whether a number joins a run of numbers from the lowest to the
 -- highest ('nearRuns').
@@ -373,41 +378,6 @@ joinsRun low high number = near high number && near number low && records (min l
     records a b = fromIntegral b - fromIntegral a + 1
 {-# INLINE joinsRun #-}
 
--- | The records of the file of transactions of a run of transaction
--- numbers ('nearRuns'), in the order of the numbers, each with the record
--- of the number after it: where its outputs start among the outputs of
--- its block, and where the outputs of the next transaction of the block
--- start. The next record is 'Nothing' after the last transaction of the
--- chain.
---
--- One read of one record more than the numbers span; the records of the
--- tip layer come from memory. The numbers come from a file of the index,
--- which the failure names when a number is past the transactions of the
--- chain.
-placesOf :: Confirmed n -> IndexFile -> [Word32] -> Lookup [(TxPlace, Maybe TxPlace)]
-placesOf _ _ [] = pure []
-placesOf confirmed source run = do
-  records <- V.fromList <$> from low (fromIntegral (maximum run - low) + 2)
-  -- Each record evaluated out of the records of the run, which are then
-  -- not kept: a run reads up to 129 records for each number asked
-  let taken at = case records V.!? at of
-        Just !place -> Just place
-        Nothing -> Nothing
-  forM run $ \number -> do
-    let at = fromIntegral (number - low)
-        !next = taken (at + 1)
-    place <- maybe (defect source (printf "it names transaction %d, and the chain has %d" number confirmed.txCount)) pure (taken at)
-    pure (place, next)
-  where
-    low = minimum run
-    -- So many records from a number, or fewer past the last transaction
-    -- of the chain: the settled ones and each block of the tip layer come
-    -- apart
-    from first count
-      | count <= 0 = pure []
-      | otherwise = do
-          got <- confirmed.txPlaces first count
-          if null got then pure [] else (got <>) <$> from (first + fromIntegral (length got)) (count - length got)
 
 -- | What haskoin-store keeps of a transaction of a block: at its place in
 -- the main chain, never deleted nor replaceable, with the time of its

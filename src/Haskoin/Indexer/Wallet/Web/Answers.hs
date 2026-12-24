@@ -143,6 +143,7 @@ import Haskoin.Indexer.Wallet.Web.Published (Published (..), Serving (..), walle
 import Haskoin.Indexer.Wallet.Web.Refusals
 import Haskoin.Indexer.Wallet.Window (isWatchedScript)
 import Haskoin.Indexer.Web.Answers (Answers (..), NodeAnswers (..), Publication (..), Source (..), reported, searchLastAtOrBefore)
+import Haskoin.Indexer.Web.Json (txRefsJson, unspentsJson)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Network)
 import Haskoin.Network.Ticks (blockSubsidy)
@@ -161,8 +162,8 @@ walletAnswers serving published =
       transactions = fmap (fmap (map Decoded)) . runLookup . synced . transactionsOf network published,
       rawTransactions = runLookup . synced . rawOf published,
       balances = runLookup . synced . balancesOf serving published,
-      addressTxs = \address -> runLookup . synced . addressTxsOf serving published address,
-      unspents = \addresses -> runLookup . synced . unspentsOf serving published addresses,
+      addressTxs = \address -> runLookup . synced . fmap txRefsJson . addressTxsOf serving published address,
+      unspents = \addresses -> runLookup . synced . fmap (unspentsJson network) . unspentsOf serving published addresses,
       startOf = runLookup . synced . startOf published,
       health = walletHealth serving published,
       publish = publishOf serving published

@@ -274,9 +274,9 @@ inside 4 cores, with the same bytes from both: the raw transaction of
 first 50,000 took 13 ms, against 309 ms before and 27 ms on
 haskoin-store. A first version made the pages of 200,000 slower: it
 tagged each output with its address, sorted all of them again, grouped
-them by transaction, and grouped the page again by address. The code of
-now keeps the list of each address in the order of its records and cuts
-it at the transaction numbers of the page (`pageOutputs`): in one
+them by transaction, and grouped the page again by address. The second
+kept the list of each address in the order of its records and cut
+it at the transaction numbers of the page: in one
 process, the page of 200,000 outputs allocates 15 MB more than before the
 change, against 217 MB for the first version, and 100 outputs after
 50,000 take 5.2 ms, against 289 ms before.
@@ -448,8 +448,8 @@ free the light requests of the mix: a page read its ids on every core
 while it worked out its places on one more thread, at once
 (`togetherFor`). Now a page cuts its numbers into runs of near
 numbers, as the reads of its ids did, and each run reads its ids and
-works out its places on the threads of `inParallel` (`txRefs` of
-`Haskoin.Indexer.Settled.Addresses`): the threads of a page share all
+works out its places on the threads of `inParallel` (now `txParts` of
+`Haskoin.Indexer.Settled.Rows`): the threads of a page share all
 its work, from one counter, and end together. Why the light requests then
 wait less was not measured. In the mix, their median fell from 3.2 to 3.4
 ms to 1.2 to 1.5 ms with 2 clients of pages, and a page of 200,000
@@ -488,7 +488,7 @@ the record. The record gives the transaction, the place in the block
 and the amount of each output. The table of ids gives the id, and
 `txs.dat` where the outputs of the transaction start, with one read of
 each for a run of numbers near each other, a run at a time
-(`unspentsOf` of `Haskoin.Indexer.Settled.Addresses`); the script is
+(now `unspentParts` of `Haskoin.Indexer.Settled.Rows`); the script is
 the one of the address asked ("Why these choices"). On testnet4 inside
 4 cores and 8 GiB, all the unspent outputs of 100 used addresses took 3.7
 ms instead of 11.1 (haskoin-store: 11), and 200,000 unspent outputs of
@@ -502,6 +502,36 @@ P2PKH), and those of the comparison with haskoin-store on regtest. On
 mainnet, the newest 200,000 unspent outputs of the largest record take
 0.23 to 0.24 s instead of 0.76 to 0.82, and all its 1.5 million 1.2 to
 1.5 s instead of 6.1 to 9.9 ("Measured").
+
+**The rows of a page in arrays, since 2026-12-24.** Each row of a page of
+an address went through values of the heap: tuples, a `TxRef` or an
+`Unspent`, then the steps of a `Builder`. That was 0.8 kB of garbage for a
+transaction, 3 kB for an unspent output, and a third of the time of a page
+of 200,000 outputs in the collector. A row is now 64 bytes of an array,
+filled from the bytes that the reads give, by parts of some hundred rows,
+and a kernel in C writes the JSON of a part on the thread that read it
+(`Haskoin.Indexer.Settled.Rows`, `cbits/haskoin_indexer_rows.h`). The
+address and the script of the unspent outputs of an address are written
+once for the question. The outputs of several addresses are merged by the
+kernel before the offset and the limit cut them, so near transactions of
+two addresses share a read. With the standard benchmark's index of
+testnet4 (4 cores, 4 clients), an answer cost:
+
+| Answer | Processor time | Allocated | Answers a second |
+|---|---|---|---|
+| 100 transactions of an address (12 kB) | 73 to 59 µs | 194 to 146 KiB | 45,500 to 56,600 |
+| Unspent outputs of 100 addresses (557 kB) | 5.1 to 2.7 ms | 19.8 to 7.0 MiB | 700 to 1,300 |
+| 200,000 transactions (23 MB) | 36.9 to 15.3 ms | 165 to 66 MiB | 66 to 224 |
+| 200,000 unspent outputs (59 MB) | 116 to 32 ms | 618 to 133 MiB | 21 to 101 |
+
+The reads are the same: they are now most of the time of the unspent
+outputs of 100 addresses. A part of a page tries its reads from memory on
+its own thread first, one after the other, and several at once only when
+one waits for the drive.
+A page of 100 transactions in one part took less processor time still
+(51 µs) and gave 70,300 answers a second to 4 clients, but it kept one
+core: a single client got 12 % fewer answers than before the change. So a
+small page is cut into about 12 parts, and a single client gets 27 % more.
 
 **The turns of the questions, since 2026-12-04.** The gate of the
 server admitted 100 questions, and all of them ran at once. A timer for

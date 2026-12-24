@@ -45,6 +45,7 @@ src/Haskoin/Indexer/
     Lookup       the record of a key in a sorted file, for a question
     SegWit       the witness program of an address from its text
     BytesHex     bytes in hex, for the raw transactions and the witnesses of the answers
+    Rows         the rows of a page of an address: their order, and their JSON
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -89,6 +90,7 @@ src/Haskoin/Indexer/
     Txs          a transaction by number or by id, the outputs it spends, its spenders
     Blocks       a block as haskoin-store gives it, and its transactions
     Addresses    the record of an address, its history, its unspent outputs
+    Rows         the rows of a page of an address, read and made JSON by parts
   Answers      the questions of the wallet, as values of Haskoin.Store.Data
   Networks     pure: the facts of each network, its files, its node and the blocks that prove its chain
   Options      the command line of the program

@@ -50,6 +50,7 @@ module Haskoin.Indexer.Settled.Confirmed
     switchOfBlocks,
     settledIds,
     settledIdBytes,
+    settledPlaceRecords,
     settledTxids,
     settledTxidsAt,
   )
@@ -62,12 +63,12 @@ import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight)
 import Haskoin.Indexer.FasterBlocks (switchAfter)
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, blockHashAt, heightOfHash, heightOfTx, holdsTx)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), TxSpan, blockAt, blockHashAt, heightOfHash, heightOfTx, holdsTx, spanOfTx)
 import Haskoin.Indexer.Files.IdTable (readIdBytes, readIds)
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
 import Haskoin.Indexer.Files.Spenders (SpendingInput, readSpenders)
 import Haskoin.Indexer.Files.Txids (candidates, txidSize)
-import Haskoin.Indexer.Files.Txs (readTxPlaces)
+import Haskoin.Indexer.Files.Txs (readTxPlaces, readTxRecords)
 import Haskoin.Indexer.Kernel.Lookup (DirectFile, numbersIn)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix, TxPlace)
 import Haskoin.Indexer.Settled.Index
@@ -100,6 +101,13 @@ data Confirmed (n :: Net) = Confirmed
     hashAt :: BlockHeight -> Maybe BlockHash,
     -- | the height of the block of a transaction, by its number
     heightOfTx :: Word32 -> Maybe BlockHeight,
+    -- | The block of a transaction, by its number: its height, and which
+    -- transactions and how many outputs it has.
+    blockOfTx :: Word32 -> Maybe TxSpan,
+    -- | The records of the file of transactions, 8 bytes each, of
+    -- transactions of the chain that follow each other, from the one of
+    -- this number, so many of them: fewer at the end of the chain.
+    placeRecords :: Word32 -> Int -> Lookup ByteString,
     -- | The places of transactions, from the one of this number, so many
     -- of them at most, in one block: the two fields of @txs.dat@.
     txPlaces :: Word32 -> Int -> Lookup [TxPlace],
@@ -108,10 +116,10 @@ data Confirmed (n :: Net) = Confirmed
     -- read of the settled ones ("Haskoin.Indexer.Files.IdTable"). The
     -- caller gives numbers of the chain only.
     ids :: [Word32] -> Lookup [TxHash],
-    -- | The ids of so many transactions of one block, from the one of
-    -- this number: 32 bytes each, one after the other, in the order of
-    -- the hash. For an answer that lists the ids of a block, which writes
-    -- them from these bytes.
+    -- | The ids of so many transactions that follow each other, from the
+    -- one of this number: 32 bytes each, in the order of the hash, with one
+    -- read of the settled ones. The ids of a block and those of the rows of
+    -- a list ("Haskoin.Indexer.Settled.Rows") are written from these bytes.
     idBytes :: Word32 -> Int -> Lookup ByteString,
     -- | The spenders of outputs, from the one of this output number, so
     -- many of them: the number of the transaction and the index of its
@@ -139,6 +147,8 @@ settledOnly index =
       hashAt = blockHashAt index.blocks,
       heightOfTx = heightOfTx index.blocks,
       txPlaces = \first count -> orDefect TxsFile =<< lift (readTxPlaces index.txs index.manifest.txCount first count),
+      blockOfTx = spanOfTx index.blocks,
+      placeRecords = settledPlaceRecords index,
       ids = settledIds index,
       idBytes = settledIdBytes index,
       spenders = \first count -> orDefect SpendersFile =<< lift (readSpenders index.spenders index.manifest.txCount first count),
@@ -173,6 +183,11 @@ settledIds index numbers = orDefect TableOfIds =<< lift (readIds index.ids index
 -- a number, as the records of the table of ids, with one read.
 settledIdBytes :: Index n -> Word32 -> Int -> Lookup ByteString
 settledIdBytes index first count = orDefect TableOfIds =<< lift (readIdBytes index.ids index.manifest.txCount first count)
+
+-- | The records of the file of transactions of settled transactions that
+-- follow each other, with one read: fewer past the last one.
+settledPlaceRecords :: Index n -> Word32 -> Int -> Lookup ByteString
+settledPlaceRecords index first count = orDefect TxsFile =<< lift (readTxRecords index.txs index.manifest.txCount first count)
 
 -- | The settled transactions whose id starts with these 8 bytes, newest
 -- first: those of the recent file, then those of the base file. The two

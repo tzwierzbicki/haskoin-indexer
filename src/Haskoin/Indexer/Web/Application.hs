@@ -100,7 +100,7 @@ import Haskoin.Indexer.Settled.Index (Failure (..), describeFailure)
 import Haskoin.Indexer.Web.AddressText (Named (..))
 import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Report (..), Source (..), reported, sourceHealth, withAnswers)
 import Haskoin.Indexer.Web.Gate (Gate, inTurn, weightOf)
-import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, rawTxsJson, rendered, txRefsJson, unspentsJson)
+import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, rawTxsJson, rendered)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), RouteTable, askedOf, isForm, isPublish, question, routeTable)
 import Haskoin.Indexer.Web.TxsJson (foundTxsJson)
@@ -198,8 +198,8 @@ reply network answers = \case
   Transactions txids -> either (pure . Left) written =<< answers.transactions txids
   RawTransactions txids -> traverse (ok . rawTxsJson) =<< answers.rawTransactions txids
   Balances named -> traverse (ok . balancesJson . zip (map (.text) named)) =<< answers.balances (map (.address) named)
-  AddressTxs address paging -> withLimits paging (traverse (ok . txRefsJson) <=< answers.addressTxs address)
-  Unspents addresses paging -> withLimits paging (traverse (ok . unspentsJson network) <=< answers.unspents addresses)
+  AddressTxs address paging -> withLimits paging (traverse ok <=< answers.addressTxs address)
+  Unspents addresses paging -> withLimits paging (traverse ok <=< answers.unspents addresses)
   Publish tx -> traverse (published tx) =<< answers.publish tx
   Health -> Right . (,Nothing) . healthResponse . reported <$> answers.health
   where

@@ -17,15 +17,15 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 - Unspent outputs are ordered by `(block, Down (encode outpoint))`,
   newest first: in one transaction by the bytes of the index, 256 before
   1. `(height, position)` is the order of the transaction numbers, so an
-  offset needs no fact of a transaction: `unspents` passes it by counts
-  of whole transactions (`pageOutputs`), then `unspentOrder` sorts.
+  offset needs no fact of a transaction: `unspentParts` cuts the merged
+  outputs by rank to whole transactions, and `orderRows` orders each.
 - What `hw` does with unspent outputs: it keeps those of its own
   addresses (`syncCoins` of `Wallet/Sync.hs`) and refuses the answer if a
   coin's script or value differs from its raw transaction
   (`checkListedCoins` of `Wallet/Database/Coin.hs`).
 - `Limits`: limit 0 is all; `AtTx` starts at that transaction, and an
   unknown one gives nothing; `AtBlock h` starts at height h.
-- An unspent output needs no read of the node's files (`unspentsOf`): its
+- An unspent output needs no read of the node's files (`unspentParts`): its
   script is the script of the address asked. Only one with the token
   mark (bit 62 of its amount, `Scan.Tokens`) reads its transaction.
 
@@ -70,7 +70,7 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   7 ms more). A spec makes a read cold with `fromDrive`; tmpfs counts as
   memory, so a cold file needs a drive and DONTNEED.
 - A page's long parts at once (`togetherFor`) tripled light waits in a mix,
-  fewer threads did not help; one item of `inParallel` a run (`txRefs`) did.
+  fewer threads did not help; one item of `inParallel` a part (`txParts`) did.
 - A probe that times a pure computation in rounds: pass the round in and
   build with `-fno-full-laziness`, or GHC computes it once. A copy in a
   probe builds at `-O2`, the library at `-O1`: a `foldr` over `[0 .. 3]`
@@ -79,10 +79,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   and keeps the block of memory it shares with the reads: 4 GB of live
   data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
   `+RTS -s` gives the most live data; the census of `-hT` misses pins.
-- Facts of a page read for all its transactions first (ids, places,
-  blocks) are all held at once. Run by run (`unspentsOf`): 1.5 million
-  outputs 0.82 GB live, not 1.0, and 1.2 s, not 1.9; 10,000 outputs 15 to
-  22 ms, not 13. A `together` inside each run made 10,000 take 39 ms.
+- The rows of a page of an address never become values: `addressTxsBy` and
+  `unspentsBy` of `Answers` give each part to a writer, on its thread, and
+  `Web.Answers` has the JSON. `addressTxs` and `unspents` are the values, for
+  tests and benches; a spec reads the JSON with `RegtestAnswers.unspentsFrom`.
 
 ## The benchmark and the mainnet check
 

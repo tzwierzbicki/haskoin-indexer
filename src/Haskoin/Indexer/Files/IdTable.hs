@@ -127,15 +127,9 @@ readIds ::
 readIds file count numbers = case numbers of
   [] -> pure (Right [])
   _
-    | highest >= count -> pure (Left (printf "it has no record for transaction %d, and the index settles %d" highest count))
-    | otherwise -> decodeEach <$> file.range (idRecordOffset lowest) (idRecordSize * records)
+    | otherwise -> (idsIn =<<) <$> readIdBytes file count lowest (fromIntegral (maximum numbers - lowest) + 1)
   where
     lowest = minimum numbers
-    highest = maximum numbers
-    records = fromIntegral (highest - lowest) + 1
-    decodeEach bytes
-      | BS.length bytes < idRecordSize * records = Left "the table of ids ends before the record of a settled transaction"
-      | otherwise = idsIn bytes
     -- Every record is in the bytes now, so each id decodes, and the ids
     -- decode as they are used: a page of 200,000 transactions so holds
     -- the bytes of its runs and an array of its numbers until its answer

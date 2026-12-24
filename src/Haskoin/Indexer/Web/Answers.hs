@@ -80,7 +80,7 @@ module Haskoin.Indexer.Web.Answers
 where
 
 import Data.ByteString (ByteString)
-import Data.ByteString.Builder (toLazyByteString)
+import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Lazy qualified as L
 import Data.Functor.Identity (Identity (..))
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -95,19 +95,20 @@ import Haskoin.Indexer.Answers qualified as Layered
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Follow (Follower, readLayers, withLayers)
 import Haskoin.Indexer.Follow.Node (BlocksFrom (..), Node, NodeState (..), Stage (..), nodeBlocksFrom, nodeNetwork, nodeRpc, readNodeState)
+import Haskoin.Indexer.Kernel.Rows (txRowsJson)
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Layers.Mempool (hasTx, newestTime)
 import Haskoin.Indexer.Node.Rpc (Sent (..), describeRpcFailure, sendTransaction)
 import Haskoin.Indexer.Settled.Blocks (ChainBlock)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.FullTxs (FoundTxs)
-import Haskoin.Indexer.Settled.Index (Failure, runLookup)
+import Haskoin.Indexer.Settled.Index (Failure, Index (..), runLookup)
 import Haskoin.Indexer.Settled.Txs (findTx)
 import Haskoin.Indexer.Web.Health (HealthLimits, Moment (..), Tips (..), healthOf)
-import Haskoin.Indexer.Web.Json (healthJson)
+import Haskoin.Indexer.Web.Json (healthJson, txRefsPage, unspentsPage, unspentsPart)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain, Net, Network)
-import Haskoin.Store.Data (Balance, Health (..), TxRef, Unspent)
+import Haskoin.Store.Data (Balance, Health (..))
 import Haskoin.Store.WebCommon (StartParam (..))
 import Haskoin.Transaction.Common (Tx, TxHash (..), txHash)
 import System.Posix.Time (epochTime)
@@ -135,10 +136,13 @@ data Answers (n :: Net) = Answers
     -- | @GET \/address\/balances@
     balances :: [Address n] -> IO (Either Failure [Balance n]),
     -- | @GET \/address\/ADDRESS\/transactions@, with limits that the
-    -- routes bounded: a limit of 0 is never asked
-    addressTxs :: Address n -> Limits -> IO (Either Failure [TxRef]),
+    -- routes bounded: a limit of 0 is never asked. The answer is its JSON,
+    -- not values as the others: a page has up to 200,000 rows, which the
+    -- whole index writes on the threads that read them
+    -- ("Haskoin.Indexer.Settled.Rows").
+    addressTxs :: Address n -> Limits -> IO (Either Failure Builder),
     -- | @GET \/address\/unspent@, the same
-    unspents :: [Address n] -> Limits -> IO (Either Failure [Unspent n]),
+    unspents :: [Address n] -> Limits -> IO (Either Failure Builder),
     -- | Where a list starts, from the parameter @height@ of a request:
     -- 'Nothing' for a list from its newest entry.
     startOf :: StartParam -> IO (Either Failure (Maybe Start)),
@@ -224,8 +228,8 @@ layerAnswers node layers =
       transactions = Layered.foundByIds layers,
       rawTransactions = Layered.rawTransactions layers,
       balances = Layered.balances layers,
-      addressTxs = Layered.addressTxs layers,
-      unspents = Layered.unspents layers,
+      addressTxs = \address -> fmap (fmap txRefsPage) . Layered.addressTxsBy txRowsJson layers address,
+      unspents = \addresses -> fmap (fmap (unspentsPage network)) . Layered.unspentsBy (unspentsPart network) layers addresses,
       startOf = layerStart layers,
       health = (`healthOf` tips) <$> node.moment,
       publish = \tx ->
@@ -236,6 +240,7 @@ layerAnswers node layers =
     }
   where
     chain = confirmed layers
+    network = layers.settled.network
     tips = layerTips layers
 
 -- | The tips that the report of health reads in one value of the layers.

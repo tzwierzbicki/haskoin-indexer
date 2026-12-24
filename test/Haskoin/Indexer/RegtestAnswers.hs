@@ -13,9 +13,15 @@ module Haskoin.Indexer.RegtestAnswers
     bestData,
     dataAtHeights,
     latestData,
+    addressTxsFrom,
+    unspentsFrom,
   )
 where
 
+import Data.ByteString.Builder (toLazyByteString)
+import Data.Bytewise.Json (decode)
+import Data.Maybe (fromMaybe)
+import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Hex (blockHash, txHash)
@@ -24,9 +30,10 @@ import Haskoin.Indexer.RegtestAddresses (addressAs, nodeAddresses)
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeTx (..), bitcoinRegtest, loadChainFrom, loadStaleFrom)
 import Haskoin.Indexer.Settled.Blocks (storeBlock)
 import Haskoin.Indexer.Settled.Index (Failure, Index (..))
+import Haskoin.Indexer.Web.Answers qualified as Web
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Net (..))
-import Haskoin.Store.Data (BlockData)
+import Haskoin.Store.Data (BlockData, TxRef, Unspent)
 
 -- | The answers of the layers to every question about the blocks and the
 -- transactions of the chain and of the stale blocks, and about the
@@ -94,3 +101,17 @@ differences :: [(String, String)] -> [(String, String)] -> [(String, String, Str
 differences ours theirs =
   [(question, answer, other) | ((question, answer), (_, other)) <- zip ours theirs, answer /= other]
     <> [("the questions of the lists differ", show (map fst ours), show (map fst theirs)) | map fst ours /= map fst theirs]
+
+-- | The transactions of an address that the routes give, read from their
+-- JSON as a client reads them.
+addressTxsFrom :: Web.Answers n -> Address n -> Limits -> IO (Either Failure [TxRef])
+addressTxsFrom answers address = fmap (fmap (entriesOf . toLazyByteString)) . answers.addressTxs address
+  where
+    entriesOf = fromMaybe (error "the transactions of an address are not a list in JSON") . decode
+
+-- | The unspent outputs of addresses that the routes give, read from their
+-- JSON as a client reads them.
+unspentsFrom :: (KnownNetwork n) => Web.Answers n -> [Address n] -> Limits -> IO (Either Failure [Unspent n])
+unspentsFrom answers addresses = fmap (fmap (entriesOf . toLazyByteString)) . answers.unspents addresses
+  where
+    entriesOf = fromMaybe (error "the unspent outputs are not a list in JSON") . decode

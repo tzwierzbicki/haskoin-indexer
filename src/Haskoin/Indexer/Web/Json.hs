@@ -41,6 +41,12 @@
 -- in hex as bytestring writes it. The unspent outputs of one address in
 -- a row share the string of their address, made once ('unspentsJson').
 --
+-- The transactions and the unspent outputs of an address, up to 200,000
+-- rows, are written by a kernel in C, from the bytes of the files and not
+-- from values ('txRefsPage', 'unspentsPage', "Haskoin.Indexer.Kernel.Rows").
+-- The encoders of lists here write the same rows of the mempool, of
+-- wallet mode, and of the outputs that hold tokens.
+--
 -- Each field is a step of the 'Builder', which checks the room left in
 -- the buffer. The fields of an object written as one step instead, after
 -- one check of the room for them all, were tried for the transactions
@@ -97,7 +103,10 @@ module Haskoin.Indexer.Web.Json
     transactionsJson,
     balancesJson,
     txRefsJson,
+    txRefsPage,
     unspentsJson,
+    unspentsPart,
+    unspentsPage,
     rawTxsJson,
     healthJson,
 
@@ -118,12 +127,15 @@ import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Lazy qualified as L
 import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as SBS
+import Data.ByteString.Unsafe qualified as BU
 import Data.Bytewise.Json (ToJSON, fromEncoding, toEncoding)
 import Data.Bytewise.Json qualified as Json (text)
+import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time.Calendar (Day (ModifiedJulianDay), toGregorian)
+import Data.Vector qualified as V
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, plusPtr)
@@ -131,11 +143,14 @@ import Foreign.Storable (pokeByteOff)
 import GHC.ForeignPtr (unsafeWithForeignPtr)
 import Haskoin.Address (Address, addrJson, addrJsonBytes)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..))
+import Haskoin.Indexer.Answers (Listed (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Kernel.BytesHex (bytesHex)
 import Haskoin.Indexer.Kernel.Hex (hashesHexSize, pokeHashHex, pokeHashesHex)
+import Haskoin.Indexer.Kernel.Rows (ownerTexts, unspentRowsJson)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
+import Haskoin.Indexer.Settled.Rows (OutputRows (..), Owner (..), unspentValues)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Data (Balance (..), BlockRef (..), BlocksHealth (..), Check (..), Detail (..), Health (..), MempoolHealth (..), NodeHealth (..), PreparationHealth (..), PreparePhase (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..), blocksLag, checkType, following, scriptTokens)
@@ -365,6 +380,47 @@ unspentsJson network = listJson id . outputs
       others -> outputs others
     madeOnce = maybeJson (\a -> let bytes = addrJsonBytes a in byteString bytes)
 {-# INLINEABLE unspentsJson #-}
+
+-- | A page of the transactions of an address: those of the mempool, then
+-- the parts of the chain, which the row kernel wrote
+-- ('Haskoin.Indexer.Kernel.Rows.txRowsJson').
+txRefsPage :: Listed TxRef ByteString -> Builder
+txRefsPage = pageJson (P.primBounded txRefPrim)
+
+-- | A page of unspent outputs: those of the mempool, then the parts of the
+-- chain, each written by 'unspentsPart'.
+unspentsPage :: (KnownNetwork n) => Network n -> Listed (Unspent n) ByteString -> Builder
+unspentsPage network = pageJson (\u -> unspentJson network (maybeAddressJson u.address) u)
+{-# INLINEABLE unspentsPage #-}
+
+-- | A page whose parts are written, each entry of a part with a comma
+-- before it: the first comma of the page is left out.
+pageJson :: (a -> Builder) -> Listed a ByteString -> Builder
+pageJson item page = case page.pooled of
+  first : rest -> lit "[" <> item first <> foldMap (\x -> lit "," <> item x) rest <> foldMap byteString page.chain <> lit "]"
+  [] -> case page.chain of
+    first : rest -> lit "[" <> byteString (BU.unsafeDrop 1 first) <> foldMap byteString rest <> lit "]"
+    [] -> lit "[]"
+
+-- | The unspent outputs of the chain of a part of a page, each with a
+-- comma before it, given the owners of the outputs: the bytes that
+-- 'unspentsJson' writes for the same outputs, by the row kernel.
+--
+-- The address and the hex of the script of each owner, and what follows
+-- an amount, are written once for the question. A part with an output that
+-- holds tokens, on Bitcoin Cash, has a script field and a token member
+-- that no other output has: it is written by the encoder of a list.
+unspentsPart :: (KnownNetwork n) => Network n -> V.Vector (Owner n) -> OutputRows -> ByteString
+unspentsPart network owners = \part ->
+  if IntMap.null part.fields
+    then unspentRowsJson texts part.rows
+    else strict (foldMap (\u -> lit "," <> unspentJson network (maybeAddressJson u.address) u) (unspentValues owners part))
+  where
+    texts = ownerTexts [(strict (beforeHeight owner), strict (afterIndex owner)) | owner <- V.toList owners] (strict (tokenJson network mempty <> lit "}"))
+    beforeHeight owner = lit "{\"address\":" <> maybeAddressJson owner.address <> lit ",\"block\":{\"height\":"
+    afterIndex owner = lit ",\"pkscript\":\"" <> byteStringHex owner.script <> lit "\",\"value\":"
+    strict = L.toStrict . rendered
+{-# INLINEABLE unspentsPart #-}
 
 -- | An unspent output, with the JSON of its address.
 unspentJson :: (KnownNetwork n) => Network n -> Builder -> Unspent n -> Builder

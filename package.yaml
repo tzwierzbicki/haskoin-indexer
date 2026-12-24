@@ -169,6 +169,7 @@ library:
     - cbits/haskoin_indexer_match.c
     - cbits/haskoin_indexer_memory.c
     - cbits/haskoin_indexer_route.c
+    - cbits/haskoin_indexer_rows.c
     - cbits/haskoin_indexer_scan.c
     - cbits/haskoin_indexer_seen.c
     - cbits/haskoin_indexer_segwit.c

@@ -36,6 +36,7 @@ extra-source-files:
     cbits/haskoin_indexer_memory.h
     cbits/haskoin_indexer_parse.h
     cbits/haskoin_indexer_route.h
+    cbits/haskoin_indexer_rows.h
     cbits/haskoin_indexer_scan.h
     cbits/haskoin_indexer_seen.h
     cbits/haskoin_indexer_segwit.h
@@ -203,6 +204,7 @@ library
       Haskoin.Indexer.Kernel.Lookup
       Haskoin.Indexer.Kernel.Mark
       Haskoin.Indexer.Kernel.Route
+      Haskoin.Indexer.Kernel.Rows
       Haskoin.Indexer.Kernel.Scan
       Haskoin.Indexer.Kernel.ScanRecords
       Haskoin.Indexer.Kernel.SegWit
@@ -268,6 +270,7 @@ library
       Haskoin.Indexer.Settled.Confirmed
       Haskoin.Indexer.Settled.FullTxs
       Haskoin.Indexer.Settled.Index
+      Haskoin.Indexer.Settled.Rows
       Haskoin.Indexer.Settled.Txs
       Haskoin.Indexer.Wallet.Account
       Haskoin.Indexer.Wallet.Added
@@ -353,6 +356,7 @@ library
       cbits/haskoin_indexer_match.c
       cbits/haskoin_indexer_memory.c
       cbits/haskoin_indexer_route.c
+      cbits/haskoin_indexer_rows.c
       cbits/haskoin_indexer_scan.c
       cbits/haskoin_indexer_seen.c
       cbits/haskoin_indexer_segwit.c
@@ -507,6 +511,7 @@ test-suite spec
       Haskoin.Indexer.Kernel.LookupSpec
       Haskoin.Indexer.Kernel.MarkSpec
       Haskoin.Indexer.Kernel.RouteSpec
+      Haskoin.Indexer.Kernel.RowsSpec
       Haskoin.Indexer.Kernel.ScanRecordsSpec
       Haskoin.Indexer.Kernel.ScanSpec
       Haskoin.Indexer.Kernel.Sha256Spec
@@ -578,6 +583,7 @@ test-suite spec
       Haskoin.Indexer.Settled.BlocksSpec
       Haskoin.Indexer.Settled.ConfirmedSpec
       Haskoin.Indexer.Settled.IndexSpec
+      Haskoin.Indexer.Settled.RowsSpec
       Haskoin.Indexer.Settled.TxsSpec
       Haskoin.Indexer.Started
       Haskoin.Indexer.StopSpec

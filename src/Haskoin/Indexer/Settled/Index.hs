@@ -570,7 +570,7 @@ together one other = ExceptT (Sediment.Parallel.together (runLookup one) (runLoo
 -- memory. Why the thread of the caller is slower for the first part was
 -- not found. Such a page now works out its parts run by run, faster
 -- still, and light questions beside it wait less
--- ('Haskoin.Indexer.Settled.Addresses.txRefs').
+-- ('Haskoin.Indexer.Settled.Rows.txParts').
 togetherFor :: Int -> Lookup a -> Lookup b -> Lookup (a, b)
 togetherFor count one other
   | count > manyTransactions = ExceptT (atOnce (runLookup one) (runLookup other))
