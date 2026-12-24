@@ -267,18 +267,26 @@ on threads of their own did not remove the loss.
 
 The node only appends to its files, also in a reorganisation, whose blocks
 go at the end of the last files: a file kept open reads the bytes that a
-file opened again would read, and the size asked at each read covers a
-file that grew. A name that names another file, or none, is the one change
-that an open file would not see: a node that prunes deletes files, which
-the indexer refuses at its start but cannot stop later. So each read asks
-the count of names of its file with its size; a file that has none is let
-go, and its name is opened again, which fails as before when the file is
-gone. A sweep looks at the next 32 files kept, 16 times a second at most,
-at a read, and lets go those that have no name, so that no file that the
-node deleted stays held on the drive: the 11,800 files of mainnet within
-23 seconds of reads. A sweep of a sixteenth of the files once a second
-cost the read that made it 0.6 to 1.8 ms on mainnet; 32 files cost nothing
-that shows.
+file opened again would read. A name that names another file, or none, is
+the one change that an open file would not see: a node that prunes deletes
+files, which the indexer refuses at its start but cannot stop later. So
+each reader in Haskell asks the count of names of its file with its size;
+a file that has none is let go, and its name is opened again, which fails
+as before when the file is gone. The fetch kernel, which answers the
+settled transactions in memory, does not ask since 2026-12-24: it gives a
+transaction only when its bytes hash to the id asked and its undo entries
+have the checksum of the index, so the bytes of a file deleted since give
+the right answer or none. The witness of a transaction is under neither
+check, and is then that of the old file. 100 transactions ask the state of
+2 files instead of 202, all of them in the sweep, and on testnet4, warm,
+with 4 clients, take 4.4 % less processor time, 100 raw ones 4.6 %, the
+sync of a wallet 1.9 % and one transaction 0.9 % (medians of 8 runs, in
+turn A B B A). A sweep looks at the next 32 files kept, 16 times a second
+at most, at a read, and lets go those that have no name, so that no file
+that the node deleted stays held on the drive: the 11,800 files of mainnet
+within 23 seconds of reads. A sweep of a sixteenth of the files once a
+second cost the read that made it 0.6 to 1.8 ms on mainnet; 32 files cost
+nothing that shows.
 
 The system holds the descriptors of a process in a table that it makes
 twice as large when a descriptor gets a number past its end, at 64, 128,

@@ -6,17 +6,24 @@
 module Haskoin.Indexer.Node.OpenFilesSpec (spec) where
 
 import Control.Concurrent.Async (forConcurrently)
+import Control.Exception (try)
 import Control.Monad (forM, forM_)
+import Data.Bifunctor (first)
+import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Internal (createAndTrim)
 import Data.List (isPrefixOf, mapAccumL, stripPrefix, uncons)
 import Data.Maybe (fromMaybe)
 import Haskoin.Indexer.Backoff (waitFor)
 import Haskoin.Indexer.Node.OpenFiles
 import Haskoin.Indexer.OpenedFiles (openedPaths)
 import Haskoin.Indexer.RegtestData (withFolderOf)
+import Sediment.CacheFirst (readAt)
 import System.Directory (removeFile)
 import System.FilePath ((</>))
+import System.IO.Error (isDoesNotExistError)
 import System.Posix.Files (fileSize, getFdStatus)
+import System.Posix.Types (Fd)
 import Test.Hspec
 import Test.QuickCheck (chooseInt, forAll, listOf, (===))
 
@@ -82,6 +89,30 @@ spec = do
         -- names a descriptor of a deleted file "PATH (deleted)"
         let readB = withOpenFile files 2 (folder </> "b") (\_ size -> pure size) >> (filter ((folder </> "a") `isPrefixOf`) <$> openedPaths)
         waitFor "a read to close the deleted file" null readB `shouldReturn` []
+
+  describe "withOpenFileUnasked" $ do
+    it "reads the old bytes of a deleted file until a sweep lets it go, then fails as for a missing file, and the file is closed" $
+      withFolderOf [] $ \folder -> do
+        BS.writeFile (folder </> "a") "aaaa"
+        files <- newOpenFiles 4
+        let readA = try (withOpenFileUnasked files 1 (folder </> "a") firstFour)
+        readA `shouldReturn` Right "aaaa"
+        removeFile (folder </> "a")
+        end <- waitFor "a sweep to let the deleted file go" (/= Right "aaaa") readA
+        first isDoesNotExistError end `shouldBe` Left True
+        filter ((folder </> "a") `isPrefixOf`) <$> openedPaths `shouldReturn` []
+    it "fails too once a read that asks the system has found the name of the file gone" $
+      withFolderOf [] $ \folder -> do
+        BS.writeFile (folder </> "a") "aaaa"
+        files <- newOpenFiles 4
+        withOpenFileUnasked files 1 (folder </> "a") firstFour `shouldReturn` "aaaa"
+        removeFile (folder </> "a")
+        withOpenFile files 1 (folder </> "a") (\_ size -> pure size) `shouldThrow` isDoesNotExistError
+        withOpenFileUnasked files 1 (folder </> "a") firstFour `shouldThrow` isDoesNotExistError
+
+-- | The first four bytes of an open file.
+firstFour :: Fd -> IO ByteString
+firstFour descriptor = createAndTrim 4 $ \buffer -> readAt "a" descriptor buffer 4 0
 
 -- | The count of descriptors that the table of the process holds room
 -- for, which the system gives as "FDSize:" in @/proc/self/status@.

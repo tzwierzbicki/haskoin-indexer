@@ -368,7 +368,8 @@ embeds the indexer puts GHC's handler of SIGINT back as the runtime
 installed it ("The program in wallet mode"). Nor is
 `haskoin_indexer_open_file.c`, which asks the system the size of an open
 file of the node and whether a name still names it (`fstat`), at each read
-of one: the `unix` package gives both at more than twice the cost.
+of one by a reader in Haskell: the `unix` package gives both at more than
+twice the cost.
 
 The encoding of the address records in step 4 is Haskell, as rule 2 asks.
 It was measured: 13 to 18% of the time of the threads of step 4, once it

@@ -3,8 +3,9 @@
  * but one call of the system without what the Haskell library puts around
  * it.
  *
- * Why: each read of a file of the node that is kept open asks its size and
- * whether a name still names it (Haskoin.Indexer.Node.OpenFiles). The
+ * Why: a reader in Haskell of a file of the node that is kept open asks its
+ * size and whether a name still names it (Haskoin.Indexer.Node.OpenFiles,
+ * which says why the fetch kernel does not). The
  * package unix gives both, from a copy of the struct of the system in
  * memory of its own, and guards the read of each field against a second
  * thread that evaluates it (unsafePerformIO), for which the runtime walks

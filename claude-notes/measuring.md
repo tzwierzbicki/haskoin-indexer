@@ -88,4 +88,5 @@ release build is the one to time (`## Build and test` of `CLAUDE.md`).
   benchmark reports, walks it: its `README.md` says how to run it.
 - `fstat` calls counted over a request: `Node.OpenFiles` also sweeps up to 32
   kept files 16 times a second, so the count varies with time and with the
-  files open. The request itself asks one for each record that it reads.
+  files open. Only the readers in Haskell ask one for each record: a settled
+  transaction in memory, read by the fetch kernel, asks none.

@@ -14,10 +14,11 @@
  * answer leaves it.
  *
  * There are two calls, because the files of the node are not the index's:
- * Haskell keeps them open and notices one that was deleted or replaced
- * (Haskoin.Indexer.Node.OpenFiles). The first call finds where the
- * transaction is and names the two files, Haskell opens them, and the
- * second call reads them. Between the two, Haskell also looks whether the
+ * Haskell keeps them open (Haskoin.Indexer.Node.OpenFiles). It does not
+ * look whether one was deleted or replaced since: the checks below prove
+ * the bytes that are read, whichever file they come from. The first call
+ * finds where the transaction is and names the two files, Haskell opens
+ * them, and the second call reads them. Between the two, Haskell also looks whether the
  * tip layer or the mempool spends an output of the transaction.
  *
  * What these functions do not decide. They make every check that the path

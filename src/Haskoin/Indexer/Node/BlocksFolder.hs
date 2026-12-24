@@ -94,7 +94,7 @@ module Haskoin.Indexer.Node.BlocksFolder
     readBlock,
     readUndo,
     readUndoPart,
-    withKeptFile,
+    withKeptFileUnasked,
 
     -- * The survey of all the files
     Survey (..),
@@ -137,7 +137,7 @@ import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf, networksOfMagic)
 import Haskoin.Indexer.Node.BlockFiles hiding (unmask)
 import Haskoin.Indexer.Node.BlockTable (blockTable)
 import Haskoin.Indexer.Node.ChainMap
-import Haskoin.Indexer.Node.OpenFiles (OpenFiles, keptBound, newOpenFiles, withOpenFile)
+import Haskoin.Indexer.Node.OpenFiles (OpenFiles, keptBound, newOpenFiles, withOpenFile, withOpenFileUnasked)
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Network.Constants (SomeNetwork)
 import Haskoin.Network.Data (Net, Network)
@@ -351,9 +351,16 @@ readPlace folder kind more place = do
     path = folder.path </> fileName kind place.file
 
 -- | Runs an action on a file of the folder that is kept open, with its
--- size now ('withOpenFile'): for a read at a place, here and in a kernel.
+-- size now ('withOpenFile'): for a read at a place.
 withKeptFile :: BlocksFolder n -> Kind -> Int -> (Fd -> Int -> IO a) -> IO a
 withKeptFile folder kind number = withOpenFile folder.openFiles (keyOf kind number) (folder.path </> fileName kind number)
+
+-- | Runs an action on a file of the folder that is kept open, without
+-- asking the system for its state ('withOpenFileUnasked'): for a kernel
+-- that proves the bytes that it reads, and leaves to the readers above what
+-- it cannot prove.
+withKeptFileUnasked :: BlocksFolder n -> Kind -> Int -> (Fd -> IO a) -> IO a
+withKeptFileUnasked folder kind number = withOpenFileUnasked folder.openFiles (keyOf kind number) (folder.path </> fileName kind number)
 
 -- | The key of a file of a kind in 'OpenFiles': two keys for each
 -- number, so that a block file and its undo file are kept apart.

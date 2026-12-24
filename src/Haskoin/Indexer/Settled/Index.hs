@@ -151,7 +151,7 @@ import Haskoin.Indexer.Kernel.Lookup (DirectFile, directFile)
 import Haskoin.Indexer.Kernel.Rows (DirectIds, directIds)
 import Haskoin.Indexer.Networks (hasTokens)
 import Haskoin.Indexer.Node.BlockFiles (File (..), Place (..), headerSize)
-import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind, readBlock, readUndo, readUndoPart, withKeptFile)
+import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind, readBlock, readUndo, readUndoPart, withKeptFileUnasked)
 import Haskoin.Indexer.Node.UndoFiles (checkUndo)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (Net, Network)
@@ -232,7 +232,7 @@ data Direct = Direct
   }
 
 -- | Runs an action on a file of the node, by its kind and its number, which
--- is kept open ('withKeptFile').
+-- is kept open ('withKeptFileUnasked').
 withNodeFileOf :: Direct -> Kind -> Int -> (Fd -> IO a) -> IO a
 withNodeFileOf Direct {nodeFile} = nodeFile
 
@@ -391,7 +391,7 @@ openWith settings node before = runExceptT $ do
                           addresses = directAddresses,
                           ids = directRows,
                           fetch,
-                          nodeFile = \kind number action -> withKeptFile node kind number (\descriptor _ -> action descriptor)
+                          nodeFile = withKeptFileUnasked node
                         },
                   node = fromNode,
                   readsAtOnce

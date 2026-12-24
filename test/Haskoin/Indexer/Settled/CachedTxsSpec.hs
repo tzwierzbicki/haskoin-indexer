@@ -10,12 +10,13 @@
 -- the tip layer and the mempool, by "Haskoin.Indexer.Web.TxsJsonSpec".
 module Haskoin.Indexer.Settled.CachedTxsSpec (spec) where
 
-import Control.Monad (forM)
+import Control.Monad (forM, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as L
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Answers (foundByIds, rawTransactions)
+import Haskoin.Indexer.Backoff (waitFor)
 import Haskoin.Indexer.Hex (txHash)
 import Haskoin.Indexer.Layers (settledLayers)
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeTx (..), bitcoinRegtest, cashRegtest)
@@ -73,14 +74,20 @@ otherIds = do
   it "leaves the JSON of a transaction of which the tip layer spends an output, and gives its raw bytes, which no spender changes" $ \regtest -> do
     (json, raw) <- bothOf (settledOnly regtest.index) {spentAbove = \_ _ -> True} (const False) tx97f6
     (json, length raw, [() | Left _ <- raw]) `shouldBe` ([Left tx97f6], 1, [])
-  it "leaves a transaction once the node deleted its block file, though the file was open" $ \regtest -> do
+  it "gives the same transaction after the node deleted its block file, which is open, until the file is let go, and then leaves it" $ \regtest -> do
     folder <- newIORef ""
     answer <- withChangedCopy regtest.folder (const (pure ())) (writeIORef folder) $ \index -> do
-      (whole, _) <- bothOf (settledOnly index) (const False) tx97f6
+      let asked = bothOf (settledOnly index) (const False) tx97f6
+          left = ([Left tx97f6], [Left tx97f6])
+      whole <- asked
       readIORef folder >>= mapM_ removeFile . (\node -> [node </> "blk0000" <> show number <> ".dat" | number <- [0 .. 2 :: Int]])
-      deleted <- bothOf (settledOnly index) (const False) tx97f6
-      pure ([() | Left _ <- whole], deleted)
-    either (fail . show) pure answer `shouldReturn` ([], ([Left tx97f6], [Left tx97f6]))
+      wrong <- newIORef []
+      -- The two answers are two reads: the file may be let go between them
+      _ <- waitFor "the deleted file to be let go" (== left) $ do
+        now <- asked
+        now <$ unless (now `elem` [whole, left, (fst whole, snd left)]) (modifyIORef wrong (now :))
+      (,) (whole == left) <$> readIORef wrong
+    either (fail . show) pure answer `shouldReturn` (False, [])
   where
     -- Transaction 1 of block 121
     tx97f6 = txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"
