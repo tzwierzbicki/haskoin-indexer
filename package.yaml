@@ -163,12 +163,14 @@ library:
     - cbits/haskoin_indexer_gzip.c
     - cbits/haskoin_indexer_ids.c
     - cbits/haskoin_indexer_json.c
+    - cbits/haskoin_indexer_lookup.c
     - cbits/haskoin_indexer_mark.c
     - cbits/haskoin_indexer_match.c
     - cbits/haskoin_indexer_memory.c
     - cbits/haskoin_indexer_route.c
     - cbits/haskoin_indexer_scan.c
     - cbits/haskoin_indexer_seen.c
+    - cbits/haskoin_indexer_segwit.c
     - cbits/haskoin_indexer_signal.c
     - cbits/haskoin_indexer_sha256.c
     - cbits/haskoin_indexer_spawn.c

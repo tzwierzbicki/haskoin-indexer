@@ -3,6 +3,9 @@
  * use it.
  */
 
+/* sigaction, under -std=c11 too, which cbits/check/run.sh compiles with */
+#define _XOPEN_SOURCE 700
+
 #include <signal.h>
 #include <stddef.h>
 

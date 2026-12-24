@@ -68,6 +68,7 @@ import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFil
 import Haskoin.Indexer.Files.Spenders (SpendingInput, readSpenders)
 import Haskoin.Indexer.Files.Txids (candidates, txidSize)
 import Haskoin.Indexer.Files.Txs (readTxPlaces)
+import Haskoin.Indexer.Kernel.Lookup (DirectFile, numbersIn)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix, TxPlace)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Data (Net, Network)
@@ -180,8 +181,8 @@ settledIdBytes index first count = orDefect TableOfIds =<< lift (readIdBytes ind
 -- 0.7 ms more, as these reads already run side by side.
 settledTxids :: Index n -> IdPrefix -> Lookup [Word32]
 settledTxids index prefix = do
-  recent <- maybe (pure []) (inTxidFile prefix) index.txids.recent
-  (recent <>) <$> inTxidFile prefix index.txids.base
+  recent <- inRecentTxids index prefix
+  (recent <>) <$> inBaseTxids index prefix
 
 -- | The settled transactions of the block at a height whose id starts
 -- with these 8 bytes, newest first, from the one file of ids that holds
@@ -191,14 +192,19 @@ settledTxids index prefix = do
 settledTxidsAt :: Index n -> IdPrefix -> BlockHeight -> Lookup [Word32]
 settledTxidsAt index prefix height = case blockAt index.blocks height of
   Nothing -> pure []
-  Just entry -> filter (holdsTx entry) <$> maybe (pure []) (inTxidFile prefix) (fileOf entry)
+  Just entry -> filter (holdsTx entry) <$> (if entry.firstTx < baseTxCount then inBaseTxids else inRecentTxids) index prefix
   where
-    fileOf entry
-      | entry.firstTx < baseTxCount = Just index.txids.base
-      | otherwise = index.txids.recent
     baseTxCount = fromIntegral (index.manifest.txids.base.size `div` txidSize)
 
+-- | The transactions of the base file of ids, and of the recent file,
+-- whose id starts with these 8 bytes, newest first.
+inBaseTxids, inRecentTxids :: Index n -> IdPrefix -> Lookup [Word32]
+inBaseTxids index = inTxidFile ((\direct -> direct.txids.base) <$> index.direct) index.txids.base
+inRecentTxids index prefix = maybe (pure []) (\sorted -> inTxidFile ((\direct -> direct.txids.recent) =<< index.direct) sorted prefix) index.txids.recent
+
 -- | The transactions of one file of ids whose id starts with these 8
--- bytes, newest first.
-inTxidFile :: IdPrefix -> Sorted -> Lookup [Word32]
-inTxidFile prefix sorted = orDefect TxidsFile =<< lift (candidates sorted.keys sorted.file prefix)
+-- bytes, newest first: from the kernel, or through the file.
+inTxidFile :: Maybe DirectFile -> Sorted -> IdPrefix -> Lookup [Word32]
+inTxidFile direct sorted prefix =
+  kernelOr direct (`numbersIn` prefix) $
+    orDefect TxidsFile =<< lift (candidates sorted.keys sorted.file prefix)

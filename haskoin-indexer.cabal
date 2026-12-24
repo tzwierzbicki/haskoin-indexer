@@ -29,6 +29,7 @@ extra-source-files:
     cbits/haskoin_indexer_hex.h
     cbits/haskoin_indexer_ids.h
     cbits/haskoin_indexer_json.h
+    cbits/haskoin_indexer_lookup.h
     cbits/haskoin_indexer_mark.h
     cbits/haskoin_indexer_match.h
     cbits/haskoin_indexer_memory.h
@@ -36,6 +37,7 @@ extra-source-files:
     cbits/haskoin_indexer_route.h
     cbits/haskoin_indexer_scan.h
     cbits/haskoin_indexer_seen.h
+    cbits/haskoin_indexer_segwit.h
     cbits/haskoin_indexer_sha256.h
     cbits/haskoin_indexer_signal.h
     cbits/haskoin_indexer_spawn.h
@@ -196,10 +198,12 @@ library
       Haskoin.Indexer.Kernel.Hex
       Haskoin.Indexer.Kernel.Ids
       Haskoin.Indexer.Kernel.Json
+      Haskoin.Indexer.Kernel.Lookup
       Haskoin.Indexer.Kernel.Mark
       Haskoin.Indexer.Kernel.Route
       Haskoin.Indexer.Kernel.Scan
       Haskoin.Indexer.Kernel.ScanRecords
+      Haskoin.Indexer.Kernel.SegWit
       Haskoin.Indexer.Kernel.Sha256
       Haskoin.Indexer.Kernel.Spend
       Haskoin.Indexer.Layers
@@ -316,6 +320,7 @@ library
       Haskoin.Indexer.Wallet.Web.Published
       Haskoin.Indexer.Wallet.Web.Refusals
       Haskoin.Indexer.Wallet.Window
+      Haskoin.Indexer.Web.AddressText
       Haskoin.Indexer.Web.Answers
       Haskoin.Indexer.Web.Application
       Haskoin.Indexer.Web.Compress
@@ -340,12 +345,14 @@ library
       cbits/haskoin_indexer_gzip.c
       cbits/haskoin_indexer_ids.c
       cbits/haskoin_indexer_json.c
+      cbits/haskoin_indexer_lookup.c
       cbits/haskoin_indexer_mark.c
       cbits/haskoin_indexer_match.c
       cbits/haskoin_indexer_memory.c
       cbits/haskoin_indexer_route.c
       cbits/haskoin_indexer_scan.c
       cbits/haskoin_indexer_seen.c
+      cbits/haskoin_indexer_segwit.c
       cbits/haskoin_indexer_signal.c
       cbits/haskoin_indexer_sha256.c
       cbits/haskoin_indexer_spawn.c
@@ -493,6 +500,7 @@ test-suite spec
       Haskoin.Indexer.Kernel.HexSpec
       Haskoin.Indexer.Kernel.IdsSpec
       Haskoin.Indexer.Kernel.JsonSpec
+      Haskoin.Indexer.Kernel.LookupSpec
       Haskoin.Indexer.Kernel.MarkSpec
       Haskoin.Indexer.Kernel.RouteSpec
       Haskoin.Indexer.Kernel.ScanRecordsSpec
@@ -625,6 +633,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.WebSpec
       Haskoin.Indexer.Wallet.WindowSpec
       Haskoin.Indexer.WalletModeSpec
+      Haskoin.Indexer.Web.AddressTextSpec
       Haskoin.Indexer.Web.CompressSpec
       Haskoin.Indexer.Web.GateSpec
       Haskoin.Indexer.Web.JsonSpec

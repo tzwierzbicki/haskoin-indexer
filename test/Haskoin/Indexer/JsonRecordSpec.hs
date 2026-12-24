@@ -56,7 +56,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import Data.Word (Word32, Word64)
-import Haskoin.Address (Address, scriptToAddressBS)
+import Haskoin.Address (Address, addrToText, scriptToAddressBS)
 import Haskoin.Block.Common (BlockHeader (..), headerHash)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
@@ -222,7 +222,7 @@ transactionCases :: (KnownNetwork n) => Network n -> [[ByteString]]
 transactionCases network = listCases network.name (transactionsJson network) (map transactionAt [0 .. 5])
 
 balanceCases :: forall n. (KnownNetwork n) => Network n -> [[ByteString]]
-balanceCases network = [wrote (network.name <> " none") (balancesJson ([] :: [Balance n])), wrote (network.name <> " all") (balancesJson (zipWith balance [0 ..] addresses))]
+balanceCases network = [wrote (network.name <> " none") (balancesJson []), wrote (network.name <> " all") (balancesJson [(addrToText address, balance number address) | (number, address) <- zip [0 ..] addresses])]
   where
     addresses = [address | Just address <- map addressOf allScripts] :: [Address n]
     balance number address =

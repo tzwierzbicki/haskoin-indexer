@@ -102,6 +102,7 @@ import Data.Word (Word32)
 import Haskoin.Address (Address)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Answers (TxList (..))
+import Haskoin.Indexer.Web.AddressText (Named (..), readNamed)
 import Haskoin.Indexer.Web.Limits (WebLimits (..))
 import Haskoin.Network.Constants (KnownNetwork, getNetworkTx)
 import Haskoin.Network.Data (Net, Network)
@@ -129,7 +130,7 @@ data Question (n :: Net)
   | -- | @GET \/transactions\/raw@
     RawTransactions ![TxHash]
   | -- | @GET \/address\/balances@
-    Balances ![Address n]
+    Balances ![Named n]
   | -- | @GET \/address\/ADDRESS\/transactions@
     AddressTxs !(Address n) !Paging
   | -- | @GET \/address\/unspent@
@@ -264,8 +265,8 @@ routes =
       [route methodPost "/transactions" [] (Just . publish)],
       get "/transactions" ["txids"] (\p -> Just (Transactions <$> boundedList p (.maxFullItems))),
       withPost (get "/transactions/raw" ["txids"] (\p -> Just (RawTransactions <$> boundedList p (.maxFullItems)))),
-      withPost (get "/address/balances" ["addresses"] (\p -> Just (Balances <$> boundedList p (.maxItems)))),
-      get "/address/:address/transactions" paging (\p -> (\address -> AddressTxs address <$> (pagingOf p =<< pageOf p)) <$> capture p "address"),
+      withPost (get "/address/balances" ["addresses"] (\p -> Just (Balances <$> boundedAddresses p))),
+      get "/address/:address/transactions" paging (\p -> (\address -> AddressTxs address <$> (pagingOf p =<< pageOf p)) . (.address) <$> (readNamed p.network =<< lookup "address" p.captures)),
       withPost (get "/address/unspent" ("addresses" : paging) (Just . unspents)),
       get "/health" [] (const (Just (Right Health)))
     ]
@@ -304,10 +305,20 @@ blockHeights p = do
 -- checks them.
 unspents :: (KnownNetwork n) => Parsing n -> Either Except (Question n)
 unspents p = do
-  addresses <- required p
+  addresses <- addressesOf p
   page <- pageOf p
   bounded "addresses" p.limits.maxItems addresses
-  Unspents addresses <$> pagingOf p page
+  Unspents (map (.address) addresses) <$> pagingOf p page
+
+-- | The addresses that a request must give, each with its text.
+addressesOf :: (KnownNetwork n) => Parsing n -> Either Except [Named n]
+addressesOf p = requiredAs "addresses" (mapM (readNamed p.network)) p
+
+-- | 'addressesOf', bounded as 'boundedList' bounds a list.
+boundedAddresses :: (KnownNetwork n) => Parsing n -> Either Except [Named n]
+boundedAddresses p = do
+  addresses <- addressesOf p
+  addresses <$ bounded "addresses" p.limits.maxItems addresses
 
 -- | A list that a request must give, bounded by a bound of the limits.
 boundedList :: forall n a. (Param n [a]) => Parsing n -> (WebLimits -> Word32) -> Either Except [a]
@@ -330,17 +341,22 @@ capture p name = lookup name p.captures >>= parseParam p.network . T.splitOn ","
 -- | A parameter that a request may leave out, by its name in
 -- haskoin-core.
 optional :: forall n a. (Param n a) => Parsing n -> Either Except (Maybe a)
-optional p = case lookup label p.params of
+optional p = optionalAs (proxyLabel p.network (Proxy :: Proxy a)) (parseParam p.network) p
+
+-- | 'optional' with the name of the parameter and the parser of its parts,
+-- which commas separate.
+optionalAs :: Text -> ([Text] -> Maybe a) -> Parsing n -> Either Except (Maybe a)
+optionalAs label parse p = case lookup label p.params of
   Nothing -> Right Nothing
-  Just value -> maybe (Left (invalid label value)) (Right . Just) (parseParam p.network (T.splitOn "," value))
-  where
-    label = proxyLabel p.network (Proxy :: Proxy a)
+  Just value -> maybe (Left (invalid label value)) (Right . Just) (parse (T.splitOn "," value))
 
 -- | A parameter that a request must give.
 required :: forall n a. (Param n a) => Parsing n -> Either Except a
-required p = maybe (Left (UserError ("Missing parameter " <> T.unpack label))) Right =<< optional p
-  where
-    label = proxyLabel p.network (Proxy :: Proxy a)
+required p = requiredAs (proxyLabel p.network (Proxy :: Proxy a)) (parseParam p.network) p
+
+-- | 'required' as 'optionalAs' is 'optional'.
+requiredAs :: Text -> ([Text] -> Maybe a) -> Parsing n -> Either Except a
+requiredAs label parse p = maybe (Left (UserError ("Missing parameter " <> T.unpack label))) Right =<< optionalAs label parse p
 
 -- | The error of haskoin-store for a value that does not parse.
 invalid :: Text -> Text -> Except

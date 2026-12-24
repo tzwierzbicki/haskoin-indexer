@@ -80,6 +80,12 @@ What to know before work on a file of the index or on the modules of
 - Hand-written address records are in `test/.../Files/Address/Cases.hs`.
 - `test/Haskoin/Indexer/CountedFile.hs` is a file that counts its reads:
   use it to pin the cost of a lookup.
+- A lookup has two paths: the kernel (`Kernel.Lookup`, by `kernelOr` of
+  `Settled.Index`) when the page is in memory, else `findAddress` or
+  `candidates`. A counted index has `direct = Nothing` and takes the second
+  one only.
+- A change of the start of an address record changes `findAddress` and
+  `cbits/haskoin_indexer_lookup.c`: `Kernel.LookupSpec` compares them.
 - The outputs of `addressDatas` (fewer than 100) all fit in the 4,096 bytes
   that `findAddress` reads: a lookup of them never reads the list. A test
   that must reach the reads of `unspentRank` takes `longUnspentDatas` or

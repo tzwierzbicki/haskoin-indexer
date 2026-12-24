@@ -462,3 +462,29 @@ address, which asks a height for each transaction, takes 61.2 µs and not
 73.0. A block answer no longer compares the id of the coinbase in `ids.dat`
 with the bytes of the block, nor finds a node's file that changed: the
 answers that read transactions still do.
+
+**The lookup of a key in one call, since 2026-12-24.** Of the 3.1 µs that
+each address of a question of 100 balances took, the read of its page was
+0.8. The rest was around it: the text of the address read and written
+again, its script made through a list of operations, its key copied to
+pinned memory three times, a buffer of 4 kB allocated, and the page walked
+in Haskell. Now the script is written at once from the bytes of the
+address (`keyOfAddress`), a kernel looks the key up in one call
+(`Haskoin.Indexer.Kernel.Lookup`), and the text of the request is the text
+of the answer (`Haskoin.Indexer.Web.AddressText`). A transaction finds its
+number by the same kernel. On testnet4, through HTTP, the server on 4
+cores, in turn A B B A, before and after:
+
+| Requests | Clients | Answers a second | Processor time of one | Allocated for one |
+|---|---|---|---|---|
+| One balance | 4 | 253,205; 281,690 | 11.9 µs; 10.3 µs | 27.5 kB; 21.5 kB |
+| One balance | 64 | 434,354; 539,213 | 8.8 µs; 7.2 µs | 25.3 kB; 19.4 kB |
+| 100 balances | 4 | 10,684; 16,424 | 328 µs; 213 µs | 1,031 kB; 395 kB |
+| 100 balances | 64 | 9,179; 13,774 | 362 µs; 242 µs | 1,042 kB; 395 kB |
+| 100 raw transactions | 4 | 5,336; 6,174 | 651 µs; 571 µs | 1,508 kB; 1,029 kB |
+| One full transaction | 4 | 116,295; 120,482 | 30.0 µs; 28.9 µs | 72 kB; 68 kB |
+
+A request with no lookup (`/health`) takes 7.1 µs with 4 clients. Kept as
+they were: the layout of the table of first keys, since the guess of the
+place of a key gains with no change of format; and the reader of CashAddr,
+which stays the one of haskoin-core.

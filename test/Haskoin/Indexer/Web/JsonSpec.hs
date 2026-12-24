@@ -21,7 +21,7 @@ import Data.ByteString.Lazy qualified as L
 import Data.Bytewise (decode)
 import Data.Bytewise.Json (Encoding, encodingToLazyByteString, list, toEncoding)
 import Data.Word (Word32)
-import Haskoin.Address (Address, pubKeyAddress)
+import Haskoin.Address (Address, addrToText, pubKeyAddress)
 import Haskoin.Block.Common (BlockHeader (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
@@ -154,18 +154,20 @@ spec = do
     it "writes the address and the amounts of a balance" $
       json
         ( balancesJson @'Btc
-            [ Balance
-                { address = p2pkh,
-                  confirmed = Satoshi 1,
-                  unconfirmed = Satoshi 2,
-                  utxo = 3,
-                  txs = 4,
-                  received = Satoshi 5
-                }
+            [ ( "1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu",
+                Balance
+                  { address = p2pkh,
+                    confirmed = Satoshi 1,
+                    unconfirmed = Satoshi 2,
+                    utxo = 3,
+                    txs = 4,
+                    received = Satoshi 5
+                  }
+              )
             ]
         )
         `shouldBe` "[{\"address\":\"1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu\",\"confirmed\":1,\"unconfirmed\":2,\"utxo\":3,\"txs\":4,\"received\":5}]"
-    sameAsStore "list toEncoding" (\network -> sameBytes (balanceOf network) balancesJson (list toEncoding))
+    sameAsStore "list toEncoding" (\network -> sameBytes (balanceOf network) (balancesJson . map (\balance -> (addrToText balance.address, balance))) (list toEncoding))
 
   describe "blockJson" $ do
     it "writes a block with its weight on a network with SegWit" $

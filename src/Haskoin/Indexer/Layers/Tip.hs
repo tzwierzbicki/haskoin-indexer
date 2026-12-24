@@ -79,7 +79,6 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word64BE)
 import Data.ByteString.Lazy qualified as BL
-import Data.ByteString.Short (fromShort)
 import Data.List (mapAccumL)
 import Data.Maybe (fromMaybe)
 import Data.Vector qualified as V
@@ -91,10 +90,11 @@ import Haskoin.Indexer.Files.Address.Record (Output (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), holdsTx)
 import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Files.Txids (txidSize)
+import Haskoin.Indexer.Kernel.Lookup (recordsOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), TxPlace, UndoGroup, WholeId)
 import Haskoin.Indexer.Scan.Summary (Spent, Summary (..), decodeSpent, sharedBytes, spenderSize, spentSize)
-import Sediment.Packed
+import Sediment.Packed (Packed, joinRecords, keepRecords, noRecords, recordsFrom)
 
 -- | The last settled block, which the first block of the layer extends.
 data Below = Below
@@ -349,14 +349,14 @@ tipSpenders tip first count
 -- | The numbers of the transactions of the layer whose id starts with
 -- these 8 bytes, newest first.
 tipTxids :: Tip -> IdPrefix -> [Word32]
-tipTxids tip (IdPrefix prefix) = reverse [numberAt 8 4 record | record <- startingWith (fromShort prefix) tip.txids]
+tipTxids tip (IdPrefix prefix) = reverse [numberAt 8 4 record | record <- recordsOf prefix tip.txids]
 
 -- | The outputs of the layer that pay an address, oldest first.
 tipFundings :: Tip -> AddressKey -> [Output]
 tipFundings tip (AddressKey key) =
-  [Output {tx = numberAt 12 4 record, position = numberAt 16 4 record, amount = numberAt 20 8 record} | record <- startingWith (fromShort key) tip.fundings]
+  [Output {tx = numberAt 12 4 record, position = numberAt 16 4 record, amount = numberAt 20 8 record} | record <- recordsOf key tip.fundings]
 
 -- | The outputs of an address that the blocks of the layer spend, in the
 -- order of their transactions.
 tipSpent :: Tip -> AddressKey -> [Spent]
-tipSpent tip (AddressKey key) = [spent | Right spent <- map decodeSpent (startingWith (fromShort key) tip.spent)]
+tipSpent tip (AddressKey key) = [spent | Right spent <- map decodeSpent (recordsOf key tip.spent)]

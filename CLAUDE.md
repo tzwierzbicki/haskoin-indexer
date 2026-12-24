@@ -88,7 +88,7 @@ Read a file before any work on what its line names.
 
 - `claude-notes/node-files.md`: the node's block and undo files, their readers in `Node`.
 - `claude-notes/scanner.md`: scanning blocks, the scanner kernel in C and its binding.
-- `claude-notes/files.md`: a file of the index, `Haskoin.Indexer.Files`.
+- `claude-notes/files.md`: a file of the index, `Haskoin.Indexer.Files`, `Kernel.Lookup`.
 - `claude-notes/first-build.md`: the first build, `Build`, the router kernel, benchmark `first-build`.
 - `claude-notes/answers.md`: the answers, `Settled`, benchmark `answers`.
 - `claude-notes/tip.md`: the tip layer, folds, base and recent joined, `Layers`, `Follow`, benchmark `follow`.

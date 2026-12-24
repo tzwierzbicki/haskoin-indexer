@@ -62,6 +62,11 @@ processor: 0.36 µs for an address in Base58 and 0.23 µs in Bech32, on
 the 20,476 addresses of the 6 latest blocks. haskoin-core 5 took that
 encoder (`addrJson`, `addrJsonBytes` of `Haskoin.Address`), and the
 indexer calls it and has none of its own.
+The addresses of `/address/balances` are not written at all, since
+2026-12-24: the text of the request, when it is the one that haskoin-core
+would write, is the text of the answer
+(`Haskoin.Indexer.Web.AddressText`), and a SegWit address in that form is
+read by a kernel in C ("The kernels in C").
 The bytes are those of haskoin-core's encoders (haskoin-store-data
 until haskoin-core 4.0.0): the tests compare them on
 generated values of every network, the trial `store-compare`
@@ -466,9 +471,9 @@ outputs of the busiest address of testnet4, whose 100 outputs from a
 height took 27 ms, where haskoin-store took 1.1 ms. The record keeps
 the unspent outputs by falling transaction number, so a search finds
 the start (`unspentRank` of `Haskoin.Indexer.Files.Address.Lookup`):
-no read when the start falls in the 4,096 bytes that the lookup of the
-record read, else one read of 256 outputs, 4,096 bytes, for each step,
-which halves the outputs left. With 1, 4 and 16 clients that asked 100
+no read when the start falls in the first 3,072 bytes, which the lookup
+of the record keeps, else one read of 256 outputs, 4,096 bytes, for each
+step, which halves the outputs left. With 1, 4 and 16 clients that asked 100
 outputs of the two busy addresses from 100 heights each (testnet4,
 4 cores), the indexer answered 1,942, 2,728 and 2,826 requests a
 second instead of 48, 62 and 61. On mainnet, 100 outputs of the largest

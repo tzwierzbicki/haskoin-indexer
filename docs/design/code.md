@@ -42,6 +42,8 @@ src/Haskoin/Indexer/
     Crc32c       the CRC-32C of the groups of undo entries
     Hex          hashes in hex as the answers print them, reversed
     Gzip         the gzip of the answers
+    Lookup       the record of a key in a sorted file, for a question
+    SegWit       the witness program of an address from its text
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -172,7 +174,7 @@ src/Haskoin/Indexer/
 app/           the program: its options, its terminal, its exit code
   Main           the settings of a run from the options and the home folder, the run, its exit code (`exitCodeOf`: 78 for an index that must be built again, else 1)
   Lines          the lines that it says, warns, logs and asks, each written within a second or given up
-cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, memory, signal, spawn (the start of the node)
+cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, lookup, segwit, memory, signal, spawn (the start of the node)
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
   standard.py    the standard benchmark, which compares two builds ("The standard benchmark" of tests.md)
 vendor/        packages with a fix that no release has yet, linked by stack.yaml: recv
@@ -269,6 +271,8 @@ haskoin-store does for its own.
   knows the first transaction number and the first output number of each
   block, and no format of the index.
 
+Three kernels read for the questions, not for the first build:
+
 - **The JSON of transactions.** The answers of `/transactions` and
   `/transactions/block/HASH` write the confirmed transactions from the
   bytes of the node's files ("A transaction written from the bytes of
@@ -276,6 +280,21 @@ haskoin-store does for its own.
   answers that writes text. It walks a transaction with the functions of
   the scanner (`haskoin_indexer_parse.h`, a header of the two C files
   only), so that the format has one reader in C.
+- **The lookup of a key.** It finds an address, or the start of an id, in
+  a sorted file of the index, in one call: it searches the table of first
+  keys, reads the page into its stack and gives the few numbers that the
+  question wants. In Haskell a lookup allocated 4 kB, under the lock of
+  the storage of the runtime, and walked about 39 records. The keys are
+  hashes, evenly spread, so the search guesses the place of a key from its
+  value, and goes by halves only when 8 guesses did not find it: 0.27 µs
+  instead of 0.87 on a table of 12 million keys, the size of the one of
+  the addresses of mainnet, made at random, and 0.07 instead of 0.23 to
+  0.46 on one of a million. The kernel answers only when the page is in
+  memory and all is well. Else the path in Haskell runs: it waits for the
+  drive, and names each defect.
+- **The reader of SegWit addresses.** It reads the witness program of an
+  address in one pass over its text, in the form that haskoin-core writes.
+  haskoin-core reads any other text.
 
 Four rules keep the C small and safe:
 
@@ -286,17 +305,24 @@ Four rules keep the C small and safe:
    has a call of its own, `unsafe` when it writes 128 kB at most.
 2. **A kernel knows no format of the index.** It reads the node's formats
    and writes plain fixed-size records. Haskell alone reads and writes the
-   settled files, so each format has one implementation.
+   settled files, so each format has one implementation. The lookup is the
+   exception: it reads the start of an address record, and a test compares
+   it with the Haskell on every address and every id of the regtest chains
+   of both nodes.
 3. **A kernel does no input or output and keeps no state.** It works on the
    buffers it is given. Haskell opens the files, runs the threads and
-   decides the order of the work.
+   decides the order of the work. The lookup is the exception here too: it
+   reads one page with a function that it is given, and never waits for a
+   drive.
 4. **Haskell says what each kernel must do.** A slow, pure Haskell function
    does the same work with the decoder of haskoin-core. A test compares both
    on the same blocks, and the C is also run under the address and
    undefined-behaviour checkers of the compiler.
 
-The kernels read only the files of the user's own node. The code that reads
-requests from the network is Haskell.
+The kernels read only the files of the user's own node and of the index.
+The code that reads requests from the network is Haskell, except for the
+text of a SegWit address: that kernel reads at most 90 characters, and its
+check changes and cuts them under the sanitizers.
 
 Wallet mode has two kernels of its own, described with it: the coder of
 the seen set ("The seen set") and the match of a block against the keys

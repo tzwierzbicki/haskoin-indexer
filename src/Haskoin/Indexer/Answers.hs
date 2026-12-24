@@ -124,7 +124,7 @@ import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Layers.Mempool (AddressPool (..), Member (..), Mempool, addressPool, memTxData, memberOf, memberTx, spendersOfTx, summaryOf)
 import Haskoin.Indexer.Layers.Mempool qualified as Mempool
 import Haskoin.Indexer.Layers.Tip (Below (..), Tip, tipBelow, tipFundings, tipSpent)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressScript, scriptKey)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressScript, keyOfAddress, scriptKey)
 import Haskoin.Indexer.Scan.Summary (Spent (..))
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Addresses
@@ -264,14 +264,15 @@ withMempoolSpenders mempool txid data' =
 -- of each address file for each, the tip layer in memory, and the
 -- mempool over them (@withMempool@).
 balances :: Layers n -> [Address n] -> IO (Either Failure [Balance n])
-balances layers = runLookup . inParallel layers.settled (\address -> withMempool (keyOf address >>= addressPool layers.mempool) <$> balanceOf address)
+balances layers = runLookup . inParallel layers.settled balance
   where
-    balanceOf address = do
-      (settled, atTip) <- case keyOf address of
+    balance address = withMempool (addressPool layers.mempool =<< key) <$> balanceOf address key
+      where
+        key = keyOf address
+    balanceOf address maybeKey = do
+      (settled, atTip) <- case maybeKey of
         Nothing -> pure (zero, TipAddress [] [])
-        Just key -> do
-          records <- findRecords layers.settled key
-          (,tipAddress layers.tip key) <$> orDefect AddressFile (settledTotals records)
+        Just key -> (,tipAddress layers.tip key) <$> settledTotals layers.settled key
       let gained = sum [withoutMark output.amount | output <- atTip.funded]
           lost = sum [withoutMark spent.amount | spent <- atTip.spent]
           made = fromIntegral (length atTip.funded)
@@ -331,7 +332,7 @@ tipHistory atTip = Set.toDescList (Set.fromList (map (\output -> output.tx) atTi
 -- | The key of an address in the address file: none for an address that
 -- no output script has ('addressScript').
 keyOf :: Address n -> Maybe AddressKey
-keyOf address = scriptKey <$> addressScript address
+keyOf = keyOfAddress
 
 -- | Which part of a list a question wants, as the limits of haskoin-store
 -- say it. The list is newest first: the start is applied first, then the

@@ -93,6 +93,7 @@ import Haskoin.Indexer.Files.Address.Lookup (Found (..), Page (..), findAddress,
 import Haskoin.Indexer.Files.Address.Record (Kind (..), Output (..), Start (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), holdsTx)
 import Haskoin.Indexer.Files.Txs (outputIndex)
+import Haskoin.Indexer.Kernel.Lookup (DirectFile, foundIn, startIn)
 import Haskoin.Indexer.Networks (hasTokens)
 import Haskoin.Indexer.Node.BlockFiles (File)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
@@ -118,20 +119,31 @@ data Records = Records
 -- | The records of an address in the address files: none for an address
 -- that no settled block pays.
 findRecords :: Index n -> AddressKey -> Lookup Records
-findRecords index key = do
-  base <- findIn Base index.addresses.base
-  recent <- maybe (pure Nothing) (findIn Recent) index.addresses.recent
-  pure Records {base, recent}
-  where
-    findIn kind sorted = orDefect AddressFile =<< lift (findAddress kind sorted.keys sorted.file key)
+findRecords index key = uncurry Records <$> inBothFiles index foundIn id key
 
 -- | The totals of an address in the settled blocks: all zero for an
--- address that none pays.
-settledTotals :: Records -> Either String Totals
-settledTotals records = fromMaybe zero <$> joinTotals (startOf records.base) (startOf records.recent)
+-- address that none pays. They are the start of each of its records, so
+-- the kernel keeps no byte of a record for them.
+settledTotals :: Index n -> AddressKey -> Lookup Totals
+settledTotals index key = do
+  (base, recent) <- inBothFiles index startIn (\found -> found.start) key
+  orDefect AddressFile (fromMaybe zero <$> joinTotals base recent)
   where
-    startOf = fmap (\found -> found.start)
     zero = Totals {txCount = 0, unspentCount = 0, balance = 0, received = 0}
+
+-- | What a question wants of the record of an address in the base file and
+-- in the recent file: from the kernel, or made of the record that
+-- 'findAddress' finds.
+inBothFiles :: Index n -> (Kind -> DirectFile -> AddressKey -> IO (Maybe (Maybe a))) -> (Found -> a) -> AddressKey -> Lookup (Maybe a, Maybe a)
+inBothFiles index fromKernel ofFound key = do
+  base <- findIn Base ((\direct -> direct.addresses.base) <$> index.direct) index.addresses.base
+  recent <- maybe (pure Nothing) (findIn Recent ((\direct -> direct.addresses.recent) =<< index.direct)) index.addresses.recent
+  pure (base, recent)
+  where
+    findIn kind direct sorted =
+      kernelOr direct (\file -> fromKernel kind file key) $
+        orDefect AddressFile . fmap (fmap ofFound) =<< lift (findAddress kind sorted.keys sorted.file key)
+{-# INLINE inBothFiles #-}
 
 -- | The numbers of the transactions of the history of an address that a
 -- page wants, newest first: those of the recent record, then those of the

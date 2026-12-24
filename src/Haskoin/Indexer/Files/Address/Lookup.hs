@@ -79,7 +79,9 @@
 --
 -- Everything here is a function of a t'File' in any monad, as the
 -- readers of the node's files are: the server gives the reads of a file
--- on disk, and a test counts them.
+-- on disk, and a test counts them. 'findAddress' is the path of the server
+-- for a page that is not in memory, and for a damaged one: the kernel of
+-- "Haskoin.Indexer.Kernel.Lookup" answers for the others.
 module Haskoin.Indexer.Files.Address.Lookup
   ( Found (..),
     findAddress,
@@ -117,8 +119,9 @@ data Found = Found
     start :: !Start,
     -- | the offset of the record in the file
     place :: !Int,
-    -- | The bytes of the record that the lookup read, from its first
-    -- byte: the whole record when it fits in a block of the file.
+    -- | The bytes of the record that the lookup kept, from its first
+    -- byte: the whole record when it fits in a block of the file, and at
+    -- most 3,072 bytes from the kernel ("Haskoin.Indexer.Kernel.Lookup").
     loaded :: !ByteString
   }
   deriving (Eq, Show)

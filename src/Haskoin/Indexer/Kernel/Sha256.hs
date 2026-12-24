@@ -1,3 +1,7 @@
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE UnliftedFFITypes #-}
+
 -- |
 -- Module      : Haskoin.Indexer.Kernel.Sha256
 -- Copyright   : (c) Haskoin Developers
@@ -32,6 +36,7 @@ module Haskoin.Indexer.Kernel.Sha256
     doubleSha256,
     sha256Pieces,
     doubleSha256Pieces,
+    sha256Start,
 
     -- * Choosing the implementation, for tests
     -- $choosing
@@ -46,11 +51,15 @@ where
 
 import Data.ByteString (ByteString)
 import Data.ByteString.Internal qualified as BI
+import Data.ByteString.Short (ShortByteString (..))
+import Data.ByteString.Short qualified as SBS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Marshal.Alloc (allocaBytesAligned)
 import Foreign.Ptr (Ptr, castPtr)
+import GHC.Exts (ByteArray#, Int (..), MutableByteArray#, RealWorld, newByteArray#, runRW#, shrinkMutableByteArray#, unsafeFreezeByteArray#)
+import GHC.IO (unIO)
 import System.IO.Unsafe (unsafeDupablePerformIO)
 
 -- $choosing
@@ -79,6 +88,16 @@ sha256Pieces = sha256PiecesWith fastest
 -- | The double SHA-256 of the pieces, one after the other, as one message.
 doubleSha256Pieces :: [ByteString] -> ByteString
 doubleSha256Pieces = doubleSha256PiecesWith fastest
+
+-- | The first bytes of the SHA-256 of a message, this many and 32 at
+-- most, in one call: for a script of some 30 bytes, whose hash costs less
+-- than the pinned memory of a context and of two strings.
+sha256Start :: Int -> ShortByteString -> ShortByteString
+sha256Start (I# size) message@(SBS bytes) =
+  runRW# $ \s -> case newByteArray# 32# s of
+    (# s1, digest #) -> case unIO (c_whole digest bytes (fromIntegral (SBS.length message))) s1 of
+      (# s2, () #) -> case unsafeFreezeByteArray# digest (shrinkMutableByteArray# digest size s2) of
+        (# _, start #) -> SBS start
 
 -- | An implementation of the compression function of SHA-256. 'show'
 -- gives its name.
@@ -162,6 +181,11 @@ type Finish = Ptr Context -> Ptr Word8 -> IO ()
 -- Pure, since the processor does not change while the program runs.
 foreign import ccall unsafe "haskoin_indexer_sha256_available"
   c_available :: CInt -> CInt
+
+-- | @haskoin_indexer_sha256@: the hash of a whole message. The arrays can
+-- be ones that the collector moves, as the call is @unsafe@.
+foreign import ccall unsafe "haskoin_indexer_sha256"
+  c_whole :: MutableByteArray# RealWorld -> ByteArray# -> CSize -> IO ()
 
 -- | @haskoin_indexer_sha256_ctx_size@: the size of a context.
 foreign import ccall unsafe "haskoin_indexer_sha256_ctx_size"

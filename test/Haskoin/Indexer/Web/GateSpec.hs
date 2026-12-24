@@ -17,6 +17,7 @@ import Data.Text qualified as T
 import Haskoin.Indexer.Backoff (backstopSeconds, hang, waitFor)
 import Haskoin.Indexer.Hex (txHash)
 import Haskoin.Indexer.RegtestAddresses (named)
+import Haskoin.Indexer.Web.AddressText (Named (..))
 import Haskoin.Indexer.Web.Gate (Gate, Weight (..), countsOf, inTurn, newGate, weightOf)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), defaultLimits)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..))
@@ -45,7 +46,7 @@ weightSpec = describe "the weight of a question" $ do
   it "weighs the history of an address with no limit, a limit of 0, as huge" $
     weightOf (AddressTxs anAddress (Paging {limit = 0, offset = 0, start = Nothing})) `shouldBe` Huge
   it "weighs the balances of 5,001 addresses as huge" $
-    weightOf (Balances (replicate 5001 anAddress)) `shouldBe` Huge
+    weightOf (Balances (replicate 5001 (Named anAddress (T.pack "mqxifWtrBAqDkQv2eh1jaPCKcqnLapRtGx")))) `shouldBe` Huge
   it "weighs the unspent outputs of two addresses with no limit as heavy, by their count" $
     weightOf (Unspents [anAddress, anAddress] (Paging {limit = 0, offset = 0, start = Nothing})) `shouldBe` Heavy
   where

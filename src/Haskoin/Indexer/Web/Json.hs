@@ -122,6 +122,7 @@ import Data.Bytewise.Json (ToJSON, fromEncoding, toEncoding)
 import Data.Bytewise.Json qualified as Json (text)
 import Data.Maybe (isJust)
 import Data.Text (Text)
+import Data.Text.Encoding (encodeUtf8)
 import Data.Time.Calendar (Day (ModifiedJulianDay), toGregorian)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
@@ -250,23 +251,14 @@ outputJson network o =
       Just sp -> pokeLit "{\"txid\":" >=> pokeHash sp.txid.get.get >=> pokeLit ",\"input\":" >=> pokeW32 sp.index >=> pokeLit "}"
 {-# INLINEABLE outputJson #-}
 
--- | Balances, as @\/address\/balances@ gives them.
-balancesJson :: (KnownNetwork n) => [Balance n] -> Builder
-balancesJson = listJson $ \b ->
-  lit "{\"address\":"
-    <> addrJson b.address
-    <> lit ",\"confirmed\":"
-    <> word64Dec b.confirmed.get
-    <> lit ",\"unconfirmed\":"
-    <> word64Dec b.unconfirmed.get
-    <> lit ",\"utxo\":"
-    <> word64Dec b.utxo
-    <> lit ",\"txs\":"
-    <> word64Dec b.txs
-    <> lit ",\"received\":"
-    <> word64Dec b.received.get
-    <> lit "}"
-{-# INLINEABLE balancesJson #-}
+-- | Balances, as @\/address\/balances@ gives them, each with the text of
+-- its address, which the request gave ("Haskoin.Indexer.Web.AddressText").
+-- The text is one that haskoin-core writes: it needs no escape.
+balancesJson :: [(Text, Balance n)] -> Builder
+balancesJson = listJson $ \(address, b) ->
+  let text = encodeUtf8 address
+   in pokes (192 + BS.length text) $
+        pokeLit "{\"address\":\"" >=> pokeLit text >=> pokeLit "\",\"confirmed\":" >=> pokeW64 b.confirmed.get >=> pokeLit ",\"unconfirmed\":" >=> pokeW64 b.unconfirmed.get >=> pokeLit ",\"utxo\":" >=> pokeW64 b.utxo >=> pokeLit ",\"txs\":" >=> pokeW64 b.txs >=> pokeLit ",\"received\":" >=> pokeW64 b.received.get >=> pokeLit "}"
 
 -- | The transactions of an address, as
 -- @\/address\/ADDRESS\/transactions@ lists them.

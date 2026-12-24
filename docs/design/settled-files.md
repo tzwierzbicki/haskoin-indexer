@@ -22,7 +22,8 @@ of blocks of whole records, of 4 kB at most, and a record that is larger is
 a block alone. A small table holds the first key of each block and its
 offset. It is a file of its own, held in memory: about 0.3 GB for both
 files. A search in that table gives the place to read, so a lookup is one
-disk read. No format depends on the machine.
+disk read, in one call of a kernel when the page is in memory ("The
+kernels in C"). No format depends on the machine.
 
 **The record of a block** ends with the chain work in 24 bytes and what the
 coinbase pays in 8. The answer of a block needs that sum, because

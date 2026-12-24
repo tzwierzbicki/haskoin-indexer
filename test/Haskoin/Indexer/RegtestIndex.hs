@@ -144,7 +144,8 @@ data Reads = Reads
   deriving (Eq, Show)
 
 -- | An index that reads another and notes each of its reads of its base
--- files, and the action that gives them.
+-- files, and the action that gives them. It looks up through its files
+-- alone ('Haskoin.Indexer.Settled.Index.Direct'), where a read is noted.
 countedIndex :: Index n -> IO (Index n, IO Reads)
 countedIndex index = do
   (txs, txsReads) <- countedReads index.txs
@@ -169,6 +170,7 @@ countedIndex index = do
           firstGroups = index.firstGroups,
           txids = SortedPair {base = Sorted {keys = index.txids.base.keys, file = txidFile}, recent = index.txids.recent},
           addresses = SortedPair {base = Sorted {keys = index.addresses.base.keys, file = addressFile}, recent = index.addresses.recent},
+          direct = Nothing,
           node = NodeReads {block, undo, undoPart},
           readsAtOnce = index.readsAtOnce
         },

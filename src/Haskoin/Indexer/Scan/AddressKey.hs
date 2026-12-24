@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- |
 -- Module      : Haskoin.Indexer.Scan.AddressKey
@@ -56,6 +57,7 @@ module Haskoin.Indexer.Scan.AddressKey
     addressKey,
     addressScript,
     scriptKey,
+    keyOfAddress,
   )
 where
 
@@ -64,8 +66,9 @@ import Data.ByteString.Short (ShortByteString, fromShort, toShort)
 import Data.ByteString.Short qualified as SBS
 import Data.Maybe (fromMaybe)
 import Data.String (IsString (..))
-import Haskoin.Address (Address, addressToScriptBS, isCashAddress, scriptToAddressBS)
+import Haskoin.Address (Address (..), addressToScriptBS, isCashAddress, scriptToAddressBS)
 import Haskoin.Crypto.Hash (sha256)
+import Haskoin.Indexer.Kernel.Sha256 (sha256Start)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Network)
 import Haskoin.Util (decodeHex, eitherToMaybe, encodeHex)
@@ -123,3 +126,21 @@ addressScript address
 -- the script has an address. This does not look at the script.
 scriptKey :: ByteString -> AddressKey
 scriptKey = AddressKey . SBS.take addressKeySize . (.get) . sha256
+
+-- | The key of an address: the 'scriptKey' of its 'addressScript', which
+-- a test compares with this.
+--
+-- Every question about an address starts here, so the 22 to 42 bytes of
+-- the script are put together around the bytes that the address holds, and
+-- hashed in one call: through the operations of the script and its encoder,
+-- in haskoin-core, a key took 0.3 µs of the 3.1 of a balance.
+keyOfAddress :: Address n -> Maybe AddressKey
+keyOfAddress = \case
+  PubKeyAddress hash -> keyOf ("\x76\xa9\x14" <> hash.get <> "\x88\xac")
+  ScriptAddress hash -> keyOf ("\xa9\x14" <> hash.get <> "\x87")
+  WitnessPubKeyAddress hash -> keyOf ("\x00\x14" <> hash.get)
+  WitnessScriptAddress hash -> keyOf ("\x00\x20" <> hash.get)
+  Script32Address hash -> keyOf ("\xaa\x20" <> hash.get <> "\x87")
+  address -> scriptKey <$> addressScript address
+  where
+    keyOf = Just . AddressKey . sha256Start addressKeySize

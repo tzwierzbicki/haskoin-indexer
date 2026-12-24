@@ -91,6 +91,8 @@ module Haskoin.Indexer.Settled.Index
     Index (..),
     Sorted (..),
     SortedPair (..),
+    Direct (..),
+    DirectPair (..),
     NodeReads (..),
     OpenFailure (..),
     openIndex,
@@ -103,6 +105,7 @@ module Haskoin.Indexer.Settled.Index
     Failure (..),
     IndexFile (..),
     runLookup,
+    kernelOr,
     describeFailure,
     defect,
     orDefect,
@@ -139,6 +142,7 @@ import Haskoin.Indexer.Files.Spenders (spenderSize)
 import Haskoin.Indexer.Files.Txids (txidKeySize)
 import Haskoin.Indexer.Files.Txs (txPlaceSize)
 import Haskoin.Indexer.Files.UndoGroups (firstGroups, undoGroupSize)
+import Haskoin.Indexer.Kernel.Lookup (DirectFile, directFile)
 import Haskoin.Indexer.Node.BlockFiles (File (..), Place (..), headerSize)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), readBlock, readUndo, readUndoPart)
 import Haskoin.Indexer.Node.UndoFiles (checkUndo)
@@ -196,10 +200,27 @@ data Index (n :: Net) = Index
     txids :: !SortedPair,
     -- | the address files
     addresses :: !SortedPair,
+    -- | the sorted files again, for the lookups of the kernel
+    direct :: !(Maybe Direct),
     -- | the reads of the node's files
     node :: !NodeReads,
     -- | as in t'Settings'
     readsAtOnce :: !Int
+  }
+
+-- | The sorted files of an index as "Haskoin.Indexer.Kernel.Lookup" reads
+-- them itself, past the t'File' of each. An index without them looks up
+-- through the files alone, with the same answers: a test that counts the
+-- reads of a question opens such an index.
+data Direct = Direct
+  { txids :: !DirectPair,
+    addresses :: !DirectPair
+  }
+
+-- | The base file and the recent file of a kind.
+data DirectPair = DirectPair
+  { base :: !DirectFile,
+    recent :: !(Maybe DirectFile)
   }
 
 -- | The reads of the node's files. A test can count them.
@@ -311,8 +332,8 @@ openWith settings node before = runExceptT $ do
       ]
         <> concatMap sortedParts [manifest.txids, manifest.addresses]
   case (opened, pair txidKeys (drop 4 opened)) of
-    ((_, txs) : (_, ids) : (_, spenders) : (_, undoGroups) : _, Just (txids, rest))
-      | Just (addresses, []) <- pair addressKeys rest ->
+    ((_, txs) : (_, ids) : (_, spenders) : (_, undoGroups) : _, Just (txids, directTxids, rest))
+      | Just (addresses, directAddresses, []) <- pair addressKeys rest ->
           pure
             ( Index
                 { network = node.network,
@@ -325,6 +346,7 @@ openWith settings node before = runExceptT $ do
                   firstGroups = groups,
                   txids,
                   addresses,
+                  direct = Just Direct {txids = directTxids, addresses = directAddresses},
                   node = fromNode,
                   readsAtOnce
                 },
@@ -350,8 +372,10 @@ openWith settings node before = runExceptT $ do
     -- The files of a kind, from its tables and the files opened for it,
     -- with the files that are left
     pair (base, recent) files = case (files, recent) of
-      ((_, baseFile) : rest, Nothing) -> Just (SortedPair (Sorted base baseFile) Nothing, rest)
-      ((_, baseFile) : (_, recentFile) : rest, Just keys) -> Just (SortedPair (Sorted base baseFile) (Just (Sorted keys recentFile)), rest)
+      ((fd, baseFile) : rest, Nothing) ->
+        Just (SortedPair (Sorted base baseFile) Nothing, DirectPair (directFile base fd) Nothing, rest)
+      ((fd, baseFile) : (recentFd, recentFile) : rest, Just keys) ->
+        Just (SortedPair (Sorted base baseFile) (Just (Sorted keys recentFile)), DirectPair (directFile base fd) (Just (directFile keys recentFd)), rest)
       _ -> Nothing
 
 -- | An action, or the error of the system that it threw.
@@ -469,6 +493,13 @@ describeFailure = \case
       AddressFile -> "address file"
       UndoGroupsFile -> "file of undo groups"
       TableOfIds -> "table of ids"
+
+-- | What the kernel finds in a sorted file of the index, or, for what it
+-- does not decide and for an index without 'direct', what the path in
+-- Haskell finds: see "Haskoin.Indexer.Kernel.Lookup".
+kernelOr :: Maybe DirectFile -> (DirectFile -> IO (Maybe a)) -> Lookup a -> Lookup a
+kernelOr file ask otherwise' = maybe (pure Nothing) (lift . ask) file >>= maybe otherwise' pure
+{-# INLINE kernelOr #-}
 
 -- | The result of a lookup. A read that the system refused is a
 -- 'Unreadable' failure.

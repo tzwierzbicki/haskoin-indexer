@@ -11,6 +11,7 @@ import Crypto.Hash (SHA256 (..), digestFromByteString, hashWith)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as C
+import Data.ByteString.Short (fromShort)
 import Data.Text (Text)
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.Kernel.Sha256
@@ -45,6 +46,12 @@ spec = do
     it "hashes the genesis block header in three pieces to the genesis block hash" $
       encodeHex (doubleSha256Pieces (inThreePieces genesisHeader))
         `shouldBe` "6fe28c0ab6f1b372c1a6a246ae63f74f931e8365e15a089c68d6190000000000"
+
+  describe "sha256Start" $ do
+    it "gives the first 12 bytes of the hash of \"abc\"" $
+      encodeHex (fromShort (sha256Start 12 "abc")) `shouldBe` "ba7816bf8f01cfea414140de"
+    it "gives the whole hash of the empty message for 32 bytes" $
+      encodeHex (fromShort (sha256Start 32 "")) `shouldBe` "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
   forM_ implementations $ \impl -> describe (show impl) $ do
     describe "sha256With" $ do
