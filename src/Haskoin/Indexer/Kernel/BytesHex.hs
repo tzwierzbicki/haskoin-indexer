@@ -10,13 +10,14 @@
 -- the transactions, the scripts and the witnesses of the answers.
 module Haskoin.Indexer.Kernel.BytesHex
   ( bytesHex,
+    hexOf,
   )
 where
 
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder.Internal (BufferRange (..), BuildStep, bufferFull, builder)
-import Data.ByteString.Internal (ByteString (BS))
+import Data.ByteString.Internal (ByteString (BS), unsafeCreate)
 import Data.Word (Word8)
 import Foreign.C.Types (CSize (..))
 import Foreign.ForeignPtr (ForeignPtr, plusForeignPtr, withForeignPtr)
@@ -41,6 +42,12 @@ from start size next range@(BufferRange place end)
         else pure (bufferFull 2 rest (from (start `plusForeignPtr` fitting) (size - fitting) next))
   where
     fitting = min size ((end `minusPtr` place) `div` 2)
+
+-- | 'bytesHex' as bytes, for a short text that is kept and copied: a builder
+-- of its own would take a buffer of 2 kB.
+hexOf :: ByteString -> ByteString
+hexOf (BS start size) = unsafeCreate (2 * size) $ \place ->
+  withForeignPtr start (\bytes -> c_hex place bytes (fromIntegral size))
 
 foreign import ccall unsafe "haskoin_indexer_bytes_hex"
   c_hex :: Ptr Word8 -> Ptr Word8 -> CSize -> IO ()

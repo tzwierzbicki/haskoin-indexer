@@ -146,7 +146,7 @@ import Haskoin.Address (Address, addrJson, addrJsonBytes)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..))
 import Haskoin.Indexer.Answers (Listed (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
-import Haskoin.Indexer.Kernel.BytesHex (bytesHex)
+import Haskoin.Indexer.Kernel.BytesHex (bytesHex, hexOf)
 import Haskoin.Indexer.Kernel.Hex (hashesHexSize, pokeHashHex, pokeHashesHex)
 import Haskoin.Indexer.Kernel.Rows (ownerTexts, unspentRowsJson)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
@@ -417,9 +417,9 @@ unspentsPart network owners = \part ->
     then unspentRowsJson texts part.rows
     else strict (foldMap (\u -> lit "," <> unspentJson network (maybeAddressJson u.address) u) (unspentValues owners part))
   where
-    texts = ownerTexts [(strict (beforeHeight owner), strict (afterIndex owner)) | owner <- V.toList owners] (strict (tokenJson network mempty <> lit "}"))
-    beforeHeight owner = lit "{\"address\":" <> maybeAddressJson owner.address <> lit ",\"block\":{\"height\":"
-    afterIndex owner = lit ",\"pkscript\":\"" <> byteStringHex owner.script <> lit "\",\"value\":"
+    texts = ownerTexts [(beforeHeight owner, afterIndex owner) | owner <- V.toList owners] (strict (tokenJson network mempty <> lit "}"))
+    beforeHeight owner = BS.concat ["{\"address\":", maybe "null" addrJsonBytes owner.address, ",\"block\":{\"height\":"]
+    afterIndex owner = BS.concat [",\"pkscript\":\"", hexOf owner.script, "\",\"value\":"]
     strict = L.toStrict . rendered
 {-# INLINEABLE unspentsPart #-}
 

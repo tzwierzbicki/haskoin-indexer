@@ -5,7 +5,7 @@
 module Haskoin.Indexer.Scan.AddressKeySpec (spec) where
 
 import Data.ByteString.Short (toShort)
-import Haskoin.Address (Address)
+import Haskoin.Address (Address, scriptToAddressBS)
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.RegtestAddresses (namedAs)
 import Haskoin.Indexer.Scan.AddressKey
@@ -31,6 +31,12 @@ spec = do
       forAll (elements allNets) $ \(SomeNetwork network) ->
         forAll (addressIn network) $ \address ->
           keyOfAddress address === (scriptKey <$> addressScript address)
+  describe "addressScript" $
+    -- The answers name the owner of an output by the address of the question
+    modifyMaxSuccess (const 1000) . prop "gives an address of any network a script whose address is that address" $
+      forAll (elements allNets) $ \(SomeNetwork network) ->
+        forAll (addressIn network) $ \address ->
+          maybe (Right address) scriptToAddressBS (addressScript address) === Right address
   where
     addressIn :: (KnownNetwork n) => Network n -> Gen (Address n)
     addressIn _ = arbitraryAddress

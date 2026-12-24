@@ -67,9 +67,8 @@ import Data.ByteString.Short qualified as SBS
 import Data.ByteString.Unsafe (unsafeDrop, unsafeTake, unsafeUseAsCString)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CInt (..), CSize (..))
-import Foreign.ForeignPtr (withForeignPtr)
-import Foreign.Ptr (FunPtr, Ptr, castPtr, nullPtr)
-import GHC.Exts (ByteArray#, Int (..), MutableByteArray#, RealWorld, newByteArray#, readWord32Array#, readWord64Array#)
+import Foreign.Ptr (FunPtr, castPtr)
+import GHC.Exts (ByteArray#, Int (..), MutableByteArray#, Ptr (..), RealWorld, copyMutableByteArrayToAddr#, newByteArray#, readWord32Array#, readWord64Array#)
 import GHC.IO (IO (..))
 import GHC.Word (Word32 (..), Word64 (..))
 import Haskoin.Indexer.Files.Address.Lookup (Found (..))
@@ -102,29 +101,35 @@ directFile keys descriptor = DirectFile {entries = storedKeys keys, blocks = key
 -- 'Nothing' for an address that the file does not have, and the outer one
 -- when the kernel does not decide.
 startIn :: Kind -> DirectFile -> AddressKey -> IO (Maybe (Maybe Start))
-startIn kind file key = lookupAddress kind file key nullPtr 0 (\start _ -> pure start)
+startIn kind file key = do
+  none <- newNumbers 0
+  lookupAddress kind file key none 0 (\start _ -> pure start)
 
 -- | The record of an address in a file of a kind, for a question of its
 -- lists: 'startIn' with the place of the record and its first 3,072 bytes,
 -- which hold the lists of most addresses. A list past them costs one read
 -- of its own, as past the 4,096 bytes of
--- 'Haskoin.Indexer.Files.Address.Lookup.findAddress'. The runtime
--- allocates 3,277 bytes and more under the lock of its storage.
+-- 'Haskoin.Indexer.Files.Address.Lookup.findAddress'.
+--
+-- The kernel writes these bytes into memory of the young heap, and the few
+-- that it kept are copied. Pinned memory for all of them, as a string of
+-- bytes has it, takes a block of the runtime for each lookup, under the lock
+-- of its storage.
 foundIn :: Kind -> DirectFile -> AddressKey -> IO (Maybe (Maybe Found))
 foundIn kind file key = do
-  memory <- BI.mallocByteString room
-  withForeignPtr memory $ \record ->
-    lookupAddress kind file key record room $ \start numbers -> do
-      place <- numberAt numbers 11
-      held <- numberAt numbers 12
-      pure Found {start, place, loaded = BI.BS memory held}
+  record <- newNumbers room
+  lookupAddress kind file key record room $ \start numbers -> do
+    place <- numberAt numbers 11
+    held <- numberAt numbers 12
+    loaded <- BI.create held (copyFrom record held)
+    pure Found {start, place, loaded}
   where
     room = 3072
 
 -- | Asks the kernel for the record of an address, with room for its first
 -- bytes, and makes a value of its start and of the numbers of the answer.
-lookupAddress :: Kind -> DirectFile -> AddressKey -> Ptr Word8 -> Int -> (Start -> MutableByteArray RealWorld -> IO a) -> IO (Maybe (Maybe a))
-lookupAddress kind file key@(AddressKey (SBS keyBytes)) record room make
+lookupAddress :: Kind -> DirectFile -> AddressKey -> MutableByteArray RealWorld -> Int -> (Start -> MutableByteArray RealWorld -> IO a) -> IO (Maybe (Maybe a))
+lookupAddress kind file key@(AddressKey (SBS keyBytes)) (MutableByteArray record) room make
   | SBS.length (SBS keyBytes) /= addressKeySize = pure Nothing
   | otherwise = do
       numbers@(MutableByteArray answer) <- newNumbers (13 * 8)
@@ -194,6 +199,10 @@ newNumbers :: Int -> IO (MutableByteArray RealWorld)
 newNumbers (I# size) = IO $ \s -> case newByteArray# size s of
   (# s1, bytes #) -> (# s1, MutableByteArray bytes #)
 
+-- | Copies the first bytes of such memory to a place.
+copyFrom :: MutableByteArray RealWorld -> Int -> Ptr Word8 -> IO ()
+copyFrom (MutableByteArray bytes) (I# size) (Ptr to) = IO $ \s -> (# copyMutableByteArrayToAddr# bytes 0# to size s, () #)
+
 -- | The number of 8 bytes at a rank of an answer.
 wordAt :: MutableByteArray RealWorld -> Int -> IO Word64
 wordAt (MutableByteArray bytes) (I# rank) = IO $ \s -> case readWord64Array# bytes rank s of
@@ -219,7 +228,7 @@ foreign import ccall "&sediment_cached_read"
 data CachedRead
 
 foreign import ccall unsafe "haskoin_indexer_lookup_address"
-  c_address :: Ptr Word8 -> CSize -> Word64 -> FunPtr CachedRead -> Fd -> CInt -> ByteArray# -> MutableByteArray# RealWorld -> Ptr Word8 -> CSize -> IO CInt
+  c_address :: Ptr Word8 -> CSize -> Word64 -> FunPtr CachedRead -> Fd -> CInt -> ByteArray# -> MutableByteArray# RealWorld -> MutableByteArray# RealWorld -> CSize -> IO CInt
 
 foreign import ccall unsafe "haskoin_indexer_lookup_ids"
   c_ids :: Ptr Word8 -> CSize -> Word64 -> FunPtr CachedRead -> Fd -> ByteArray# -> MutableByteArray# RealWorld -> CSize -> IO CInt

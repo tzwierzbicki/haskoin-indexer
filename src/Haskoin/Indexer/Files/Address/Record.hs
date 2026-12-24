@@ -186,6 +186,7 @@ module Haskoin.Indexer.Files.Address.Record
     pattern MV_Output,
     pattern V_Output,
     columnsOf,
+    outputsOf,
   )
 where
 
@@ -262,6 +263,10 @@ instance VU.Unbox Output
 -- amounts: the three arrays that hold them, with no copy.
 columnsOf :: VU.Vector Output -> (VU.Vector Word32, VU.Vector Word32, VU.Vector Word64)
 columnsOf (V_Output columns) = VU.unzip3 columns
+
+-- | Outputs from the three arrays that 'columnsOf' gives.
+outputsOf :: VU.Vector Word32 -> VU.Vector Word32 -> VU.Vector Word64 -> VU.Vector Output
+outputsOf txs positions amounts = V_Output (VU.zip3 txs positions amounts)
 
 -- | What the record of an address holds, as values. The count of its
 -- transactions and its balance are not fields: they are the length of

@@ -6,7 +6,7 @@ module Haskoin.Indexer.Kernel.BytesHexSpec (spec) where
 
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (byteString, byteStringHex, toLazyByteString)
-import Haskoin.Indexer.Kernel.BytesHex (bytesHex)
+import Haskoin.Indexer.Kernel.BytesHex (bytesHex, hexOf)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
 import Test.QuickCheck (chooseInt, forAll, (===))
@@ -17,6 +17,9 @@ spec = describe "bytesHex" $ do
     toLazyByteString (bytesHex (B.pack [0x00, 0x09, 0x0a, 0x9f, 0xa0, 0xff])) `shouldBe` "00090a9fa0ff"
   it "writes nothing for no byte" $
     toLazyByteString (bytesHex "") `shouldBe` ""
+  it "gives the same letters as bytes of their own" $ do
+    hexOf (B.pack [0x00, 0x09, 0x0a, 0x9f, 0xa0, 0xff]) `shouldBe` "00090a9fa0ff"
+    hexOf "" `shouldBe` ""
   modifyMaxSuccess (const 300) . prop "gives the hex of bytestring, after other bytes and across the buffers of a builder" $
     forAll ((,) <$> chooseInt (0, 5000) <*> chooseInt (0, 100000)) $ \(earlier, size) ->
       -- Bytes of all values, from a small generator

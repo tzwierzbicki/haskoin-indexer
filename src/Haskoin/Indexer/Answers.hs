@@ -133,7 +133,7 @@ import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Layers.Mempool (AddressPool (..), Member (..), Mempool, addressPool, hasTx, memTxData, memberOf, memberTx, spendersOfTx, summaryOf)
 import Haskoin.Indexer.Layers.Mempool qualified as Mempool
 import Haskoin.Indexer.Layers.Tip (Below (..), Tip, tipBelow, tipFundings, tipSpent)
-import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressScript, keyOfAddress, scriptKey)
+import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressScript, keyOfAddress)
 import Haskoin.Indexer.Scan.Summary (Spent (..))
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Addresses
@@ -142,7 +142,7 @@ import Haskoin.Indexer.Settled.CachedTxs (cachedJson, cachedRaw, withOthers)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.FullTxs (FoundTxs (..), foundTransactions, fullBlock, fullTx)
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Rows (OutputRows, Owner, ownerOf, txParts, txRefsOf, unspentParts, unspentValues)
+import Haskoin.Indexer.Settled.Rows (OutputRows, Owner (..), txParts, txRefsOf, unspentParts, unspentValues)
 import Haskoin.Indexer.Settled.Txs (Located (..), RawTx (..), SettledTx (..), findRaw, findTx)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain)
@@ -521,9 +521,9 @@ unspentsBy make layers addresses limits = runLookup $ do
     Nothing -> pure (Listed [] [])
     Just from -> do
       -- The key of each address, with its script, which is the script of
-      -- each of its outputs of the chain
-      let keyed = nubOrdOn fst [(scriptKey script, script) | address <- addresses, Just script <- [addressScript address]]
-          owners = V.fromList (map (ownerOf . snd) keyed)
+      -- each of its outputs of the chain, and whose address it is
+      let keyed = nubOrdOn fst [(key, Owner {script, address = Just address}) | address <- addresses, Just key <- [keyOf address], Just script <- [addressScript address]]
+          owners = V.fromList (map snd keyed)
       parts <- inParallel layers.settled (partOf from . fst) keyed
       let (pooled, page) = afterPooled from.page (sortBy unspentOrder (concatMap fst parts))
       Listed pooled <$> if page.limit == 0 then pure [] else unspentParts chain owners (make owners) page.skip page.limit (map snd parts)

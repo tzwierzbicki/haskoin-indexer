@@ -668,6 +668,17 @@ copy of 140 ids more. With 32 in place of 128, the pages took 3 to 5 % more
 processor time. Reads handed to the system in groups (io_uring, 64 at once)
 took 287 ns each in place of 315: too little for a second way to read.
 
+**The memory of the unspent outputs of many addresses, since 2026-12-24.**
+Of the 2.8 MiB that this answer still allocated, 0.45 went to memory that
+held little: a pinned block for the first bytes of each record, a buffer of
+2 kB for each of the two texts of an address, and copies of the columns that
+the kernel merges. The bytes of a record are now read into the young heap
+and only the ones kept are copied, a text is joined from its pieces, and the
+kernel reads the columns where they are. The address of an output is the one
+of the question, and is no longer found again from the script. The unspent
+outputs of 100 addresses take 1.27 ms of processor time in place of 1.34,
+and 4 clients get 2,930 a second in place of 2,670.
+
 **The turns of the questions, since 2026-12-04.** The gate of the
 server admitted 100 questions, and all of them ran at once. A timer for
 each question queued them in the timer queue of the runtime, and so ran

@@ -64,12 +64,13 @@ module Haskoin.Indexer.Kernel.Rows
   )
 where
 
-import Data.Array.Byte (ByteArray (..))
+import Data.Array.Byte (ByteArray (..), MutableByteArray (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (unsafeCreateUptoN)
 import Data.ByteString.Unsafe (unsafeUseAsCString)
 import Data.Vector.Primitive qualified as VP
+import Data.Vector.Primitive.Mutable qualified as VPM
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
@@ -81,8 +82,8 @@ import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrBytes, withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (FunPtr, Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable (..))
-import GHC.Exts (ByteArray#)
-import Haskoin.Indexer.Files.Address.Record (Output (..), columnsOf)
+import GHC.Exts (ByteArray#, MutableByteArray#, RealWorld)
+import Haskoin.Indexer.Files.Address.Record (Output (..), columnsOf, outputsOf)
 import Haskoin.Indexer.Files.Blocks (Blocks, HeightSearch (..), blockCount, heightSearch, settledTxCount, tableBytes)
 import Haskoin.Indexer.Kernel.Lookup (CachedRead, c_cachedRead)
 import Haskoin.Indexer.Scan.BuildRecord (WholeId (..))
@@ -215,12 +216,19 @@ outputRows direct outputs owners =
     !(ByteArray txBytes) = column txs
     !(ByteArray positionBytes) = column positions
     !(ByteArray ownerBytes) = column owners
-    !(VP.Vector _ _ (ByteArray amountBytes)) = VP.force amounts
+    !(ByteArray amountBytes) = fromFirst amounts
 
--- | The memory of an array of numbers, from its first one: a copy, for a
--- part of an array, as the kernel takes one offset for all the columns.
+-- | The memory of an array of numbers, from its first one, as the kernel
+-- takes the columns of a page.
 column :: VU.Vector Word32 -> ByteArray
-column (VUB.V_Word32 numbers) = let VP.Vector _ _ bytes = VP.force numbers in bytes
+column (VUB.V_Word32 numbers) = fromFirst numbers
+
+-- | The memory of an array, from its first element: a copy only for a part
+-- of an array that starts after its first element.
+fromFirst :: (VP.Prim a) => VP.Vector a -> ByteArray
+fromFirst = \case
+  VP.Vector 0 _ bytes -> bytes
+  part -> let VP.Vector _ _ bytes = VP.force part in bytes
 
 -- | An array of so many rows that the kernel fills, by calls that are given
 -- the rank of the first row that is left and how many are left. A call that
@@ -243,30 +251,26 @@ filled direct count fill = do
 -- transaction is whole.
 mergeNewest :: Int -> [VU.Vector Output] -> (VU.Vector Output, VU.Vector Word32)
 mergeNewest wanted lists = unsafePerformIO $ do
-  mergedTxs <- VSM.unsafeNew count
-  mergedPositions <- VSM.unsafeNew count
-  mergedAmounts <- VSM.unsafeNew count
-  owners <- VSM.unsafeNew count
+  mergedTxs@(VPM.MVector _ _ (MutableByteArray txsTo)) <- VPM.unsafeNew count
+  mergedPositions@(VPM.MVector _ _ (MutableByteArray positionsTo)) <- VPM.unsafeNew count
+  mergedAmounts@(VPM.MVector _ _ (MutableByteArray amountsTo)) <- VPM.unsafeNew count
+  owners@(VPM.MVector _ _ (MutableByteArray ownersTo)) <- VPM.unsafeNew count
   -- 4 numbers for the cursor of each list
-  cursors <- VSM.unsafeNew (4 * length lists)
-  done <-
-    VS.unsafeWith (column (.tx)) $ \txs -> VS.unsafeWith (column (.position)) $ \positions -> VS.unsafeWith (column (.amount)) $ \amounts ->
-      VS.unsafeWith starts $ \startsAt -> VSM.unsafeWith cursors $ \cursorsAt ->
-        VSM.unsafeWith mergedTxs $ \txsTo -> VSM.unsafeWith mergedPositions $ \positionsTo -> VSM.unsafeWith mergedAmounts $ \amountsTo -> VSM.unsafeWith owners $ \ownersTo ->
-          fromIntegral <$> c_merge txs positions amounts startsAt (fromIntegral (length lists)) (fromIntegral (max 0 wanted)) cursorsAt txsTo positionsTo amountsTo ownersTo
-  let first :: (Storable a) => VSM.IOVector a -> IO (VS.Vector a)
-      first = fmap (VS.unsafeTake done) . VS.unsafeFreeze
-  txs <- first mergedTxs
-  positions <- first mergedPositions
-  amounts <- first mergedAmounts
-  merged <- VU.generateM done (\at -> pure Output {tx = VS.unsafeIndex txs at, position = VS.unsafeIndex positions at, amount = VS.unsafeIndex amounts at})
-  (merged,) . VS.convert <$> first owners
+  VPM.MVector _ _ (MutableByteArray cursors) <- VPM.unsafeNew @_ @Word64 (4 * length lists)
+  done <- fromIntegral <$> c_merge txBytes positionBytes amountBytes startBytes (fromIntegral (length lists)) (fromIntegral (max 0 wanted)) cursors txsTo positionsTo amountsTo ownersTo
+  let first :: (VP.Prim a) => VPM.IOVector a -> IO (VP.Vector a)
+      first = fmap (VP.unsafeTake done) . VP.unsafeFreeze
+      numbers = fmap VUB.V_Word32 . first
+  merged <- outputsOf <$> numbers mergedTxs <*> numbers mergedPositions <*> (VUB.V_Word64 <$> first mergedAmounts)
+  (merged,) <$> numbers owners
   where
     outputs = VU.concat lists
     count = VU.length outputs
-    column :: (Storable a) => (Output -> a) -> VS.Vector a
-    column field = VS.generate count (field . VU.unsafeIndex outputs)
-    starts = VS.fromList (scanl (+) 0 (map (fromIntegral . VU.length) lists)) :: VS.Vector Word64
+    (txs, positions, VUB.V_Word64 amounts) = columnsOf outputs
+    !(ByteArray txBytes) = column txs
+    !(ByteArray positionBytes) = column positions
+    !(ByteArray amountBytes) = fromFirst amounts
+    !(ByteArray startBytes) = fromFirst (VP.fromList (scanl (+) 0 (map (fromIntegral . VU.length) lists)) :: VP.Vector Word64)
 
 -- | Rows as the transactions of an address in JSON, each with a comma
 -- before it.
@@ -344,17 +348,17 @@ foreign import ccall unsafe "haskoin_indexer_rows_fill_outputs"
 -- | @haskoin_indexer_rows_merge@
 foreign import ccall unsafe "haskoin_indexer_rows_merge"
   c_merge ::
-    Ptr Word32 ->
-    Ptr Word32 ->
-    Ptr Word64 ->
-    Ptr Word64 ->
+    ByteArray# ->
+    ByteArray# ->
+    ByteArray# ->
+    ByteArray# ->
     CSize ->
     CSize ->
-    Ptr Word64 ->
-    Ptr Word32 ->
-    Ptr Word32 ->
-    Ptr Word64 ->
-    Ptr Word32 ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
+    MutableByteArray# RealWorld ->
     IO CSize
 
 -- | @haskoin_indexer_rows_txs@
