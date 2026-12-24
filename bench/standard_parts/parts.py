@@ -21,7 +21,7 @@ class Results:
         self.tests, self.raw, self.answers, self.index, self.node = {}, [], {}, None, None
 
     def add(self, name, area, group, unit, scored=True, **measures):
-        test = self.tests.setdefault(name, {"area": area, "group": group, "unit": unit, "scored": scored and (name, "speed") not in design.OWN_LIMITS})
+        test = self.tests.setdefault(name, {"area": area, "group": group, "unit": unit, "scored": scored})
         for measure, value in measures.items():
             if value is not None:
                 test.setdefault(measure, []).append(value)

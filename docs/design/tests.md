@@ -274,7 +274,8 @@ Four choices make two runs comparable:
 - **Scores.** The score of an area is the geometric mean of the changes of
   its tests, and says nothing within 2 %, nor the score of all within 1 %.
   A single test is listed only past 8 % (12 % for a route asked one request
-  at a time), and when the repeats of the two builds do not overlap.
+  at a time; a noisy test, a limit of its own), and when the repeats of the
+  two builds do not overlap.
 - **Frozen inputs.** The requests, the cores of the server and of the
   clients, and the load tool are kept outside the repository, and never
   change from one run to the next.
@@ -294,11 +295,18 @@ data within 0.1 %. The merge of the libraries bytewise and sediment
 less processor time; the benchmark of a whole day had said 1.4 times on the
 same counts of clients. A few measures are noisy by nature: they have a
 wider limit of their own and no part in the scores. Such are the speed of
-whole blocks for 64 clients (51 to 73 a second in repeats of one run), one
-route that takes 0.24 or 0.45 ms for the same work, the processor time of
-the scan (16.5 seconds in most runs, 18 to 28 in a few, such as those after
-a program that filled the page cache), and the resident memory of the
-server, which settles at 210, 260 or 340 MiB when it starts.
+whole blocks for 64 clients (51 to 73 a second in repeats of one run), two
+routes that take 0.19 to 0.61 ms and 0.40 to 1.1 ms for the same work, the
+processor time of the scan (16.5 seconds in most runs, 18 to 28 in a few, such
+as those after a program that filled the page cache), and the resident memory
+of the server, which settles at 210, 260 or 340 MiB when it starts.
+
+The two routes are the 1,000 transactions of one address (`limit=0`) and 100
+unspent outputs of the busiest address, asked one request at a time. Their
+time swings only when the server has several cores. In 96 series of requests
+for each of two builds (`f362aaf` and `11c2da6`), the medians of the series lie
+between 0.20 and 0.48 ms, and 0.42 and 0.74 ms, on 4 cores, and within 4 % on 1
+core. What in the runtime makes them wait is not known.
 
 The cold files came later the same day. Four measures of them on one build
 differ by 0.5 % at most in the score of the area and by 0.3 % in its

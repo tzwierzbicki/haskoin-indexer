@@ -42,10 +42,9 @@ something else: `measuring.md`.
   `machine.warm` reads into memory.
 - `/health` is 200 only for a node that is well and a new best block:
   `ServeIndex.wellNode` makes both up, at a fixed time.
-- A single route that jumps alone: same bytes allocated means the same work.
-  The histories (`limit=0`) and 100 unspent outputs of the busiest address take
-  0.19 to 0.65 and 0.40 to 1.1 ms on 4 cores: a loss of 22 or 12 % is chance. A
-  server on 1 core (`machine.Server`, cores `"1"`) repeats within 4 %.
+- A single route that jumps alone: the same bytes allocated mean the same
+  work. Two routes swing by nature (`design.OWN_LIMITS`), on several cores
+  only: a server on 1 core (`machine.Server`, cores `"1"`) repeats within 4 %.
 - `/proc/PID/stat` counts the processor time in ticks of 10 ms: enough for
   a step of a build, not for a route. The lines of `serve-index` are exact,
   with the bytes allocated, since a collection comes before each.

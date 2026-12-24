@@ -52,6 +52,12 @@ def ratio(old, new, measure):
     return a / b if measure == "speed" and old["unit"] != "/s" else b / a
 
 
+def in_scores(name, test, measure):
+    """Whether a measure of a test counts in the scores: not when it, or the
+    speed of the test, is noisy enough to have a limit of its own."""
+    return test["scored"] and not {(name, "speed"), (name, measure)} & design.OWN_LIMITS.keys()
+
+
 def scores(old, new, measure):
     """The score of each area for a measure, and of all: the geometric mean
     of the ratios of the tests of each group, then of the groups, then of the
@@ -59,7 +65,7 @@ def scores(old, new, measure):
     has no part in the score of all, which is None without another one."""
     areas = {}
     for name, test in old.items():
-        change = ratio(test, new.get(name, {}), measure) if test["scored"] and (name, measure) not in design.OWN_LIMITS else None
+        change = ratio(test, new.get(name, {}), measure) if in_scores(name, test, measure) else None
         if change:
             areas.setdefault(test["area"], {}).setdefault(test["group"], []).append(change)
     found = {area: geometric_mean([geometric_mean(group) for group in areas[area].values()]) for area in design.AREAS + design.APART if area in areas}
@@ -79,14 +85,20 @@ def limit_of(name, test, measure, limit):
     return design.OWN_LIMITS.get((name, measure), design.ROUTE_LIMIT if routes else limit)
 
 
+def has_moved(name, old, new, measure, limit):
+    """Whether a measure of one test changed by more than its limit, up or
+    down alike, and the repeats of the two builds do not overlap."""
+    change = ratio(old, new, measure)
+    return bool(change) and abs(math.log(change)) > math.log(1 + limit_of(name, old, measure, limit)) and apart(old[measure], new[measure])
+
+
 def moved(old, new, measure, limit, least=0):
-    """The tests whose measure changed by more than their limit, up or down
-    alike, and whose repeats do not overlap: (name, old value, new value,
+    """The tests whose measure has moved: (name, old value, new value,
     change), the largest change first."""
     found = []
     for name, test in old.items():
-        change = ratio(test, new.get(name, {}), measure)
-        if change and abs(math.log(change)) > math.log(1 + limit_of(name, test, measure, limit)) and apart(test[measure], new[name][measure]):
+        if has_moved(name, test, new.get(name, {}), measure, limit):
+            change = ratio(test, new[name], measure)
             values = statistics.median(test[measure]), statistics.median(new[name][measure])
             if max(values) >= least:
                 found.append((name, *values, change - 1))
@@ -251,7 +263,7 @@ def compared(old_name, old_runs, new_name, new_runs, answers=(), notes=()):
     apart_lines = [f"- The score of the {area} within {100 * design.APART_LIMIT:.0f} % says nothing. It has no part in ALL." for area in design.APART if area in present]
     parts.append("## How to read this\n\n" + "\n".join(apart_lines + ([] if present <= set(design.APART) else [
         f"- A score is the geometric mean of the changes of its tests. Each area counts the same in ALL. The score of an area within {100 * design.SCORE_LIMIT:.0f} % says nothing, nor does that of ALL within {100 * least_change:.0f} %.",
-        f"- A single test is listed when it moved by more than {100 * design.TEST_LIMIT:.0f} % (a route asked one request at a time, {100 * design.ROUTE_LIMIT:.0f} %), and when the repeats of the two builds do not overlap.",
+        f"- A single test is listed when it moved by more than {100 * design.TEST_LIMIT:.0f} % (a route asked one request at a time, {100 * design.ROUTE_LIMIT:.0f} %; a noisy test, a limit of its own), and when the repeats of the two builds do not overlap.",
         "- The bytes allocated, the read calls and what the drive gives do not depend on the state of the machine: a change of them is real."])))
     return "\n\n".join(parts) + "\n"
 
