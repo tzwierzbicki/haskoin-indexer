@@ -25,8 +25,7 @@ comparison of the trial `store-compare`: `compare.md`.
   coder makes our zstd; our gzip is a kernel of our own (`compression.md`).
 - A built Haskoin Store 3.0.0 is in the pod images of haskoin-store
   (`--entrypoint /bin/haskoin-store`, `compare.md`): it compresses for the
-  loopback too. Store 2.0.0, of the timings below, is in
-  `localhost/hw-regtest-services`; it ignores SIGTERM: `podman kill`.
+  loopback too.
 
 ## Measures
 
@@ -41,9 +40,8 @@ comparison of the trial `store-compare`: `compare.md`.
   of the recv of Hackage, not of `vendor/`, wait for a major collection:
   an `LD_PRELOAD` counter of `malloc(16384)` and `+RTS -S` show it.
 - The program folds into its index once its tip layer holds 244 blocks:
-  to time HTTP on a shared index, serve `application` with `fixedSource`
-  of `layerAnswers (noNode ...)` over `settledLayers` of `withIndex`,
-  under Warp, in a throwaway program: it writes nothing.
+  to time HTTP on a shared index, use `bench/ServeIndex.hs`, which writes
+  nothing (`followedSource` over `noNode`).
 
 ## Timing against haskoin-store
 
@@ -56,7 +54,6 @@ comparison of the trial `store-compare`: `compare.md`.
   bootstrap from the node's files took 2 minutes to 4.2 GB (2026-12-21).
 - Rootless podman has no cpuset controller: `taskset -c CPUS podman run`
   (inherited), limit with `--memory M --memory-swap M`.
-- `store_timing.py` has no time limit and prints a case when it ends.
 
 ## Load against haskoin-store
 
@@ -89,8 +86,11 @@ comparison of the trial `store-compare`: `compare.md`.
 - The p99 of the sync is that of its heavy requests. When the light ones
   run at once, it rises, and the mean, clients / answers a second, stays.
 - A held thread woken on a busy core waits for the slice to end: the question
-  that gives a turn starts the next one (`leaving`). A test of the cores takes
-  a `freeCore` first: the marks of `Cores` are those of the whole process.
+  that gives a turn starts the next heavy one (`leaving`). A test of the cores
+  takes a `freeCore` first: the marks of `Cores` are those of the whole process.
+- After a change of the gate, read `VmHWM` with 256 clients of `heavyunspent`:
+  huge pages started too early wait unsent, up to 3 GB. The standard
+  benchmark misses that: 128 clients at most, and live data only.
 - `killThread` returns before the stopped thread runs its handlers: a
   test that stops a question in the gate then waits for its counts
   (`waitAdmitted` of `GateSpec`).

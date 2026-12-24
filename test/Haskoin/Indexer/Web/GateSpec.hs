@@ -11,7 +11,7 @@ module Haskoin.Indexer.Web.GateSpec (spec) where
 
 import Control.Concurrent (forkIO, forkOn, killThread, myThreadId, newEmptyMVar, putMVar, takeMVar, threadCapability, tryReadMVar)
 import Control.Exception (ErrorCall (..), finally, throwIO, try)
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (listToMaybe)
 import Data.Text qualified as T
@@ -172,12 +172,12 @@ gateSpec = describe "the gate" $ do
     other <- takeMVar seen
     putMVar released ()
     other `shouldSatisfy` maybe False (/= core)
-  it "stops a question that waited for its turn and runs now when its asker is stopped, and frees its turn once it ended" $ do
+  forM_ [("heavy", Heavy), ("huge", Huge)] $ \(name, weight) -> it ("stops a " <> name <> " question that waited for its turn and runs now when its asker is stopped, and frees its turn once it ended") $ do
     gate <- newGate 1
     release <- held gate (admitting 2)
     running <- newEmptyMVar
     ended <- newEmptyMVar
-    asker <- forkIO (void (inTurn (admitting 2) gate Heavy ((putMVar running () >> hang) `finally` putMVar ended ())))
+    asker <- forkIO (void (inTurn (admitting 2) gate weight ((putMVar running () >> hang) `finally` putMVar ended ())))
     waitAdmitted gate 2
     release
     takeMVar running

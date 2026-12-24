@@ -95,12 +95,20 @@
 --   question takes its own core (@docs\/design\/http.md@, \"A huge
 --   question on a thread of its own\").
 --
--- A question that waits for its turns is started by the question that
--- gives them to it, on the core which that one leaves, and not by the
+-- A heavy question that waits for its turn is started by the question that
+-- gives it the turn, on the core which that one leaves, and not by the
 -- thread that asked it: that thread is held on its core, may wait there
 -- behind another question until a slice ends, and the core that came free
 -- did nothing meanwhile (@docs\/design\/http.md@, \"A core for each heavy
 -- question\").
+--
+-- The thread that asked a huge question starts it itself, on purpose. It
+-- waits on its core behind the threads that send the answers made before,
+-- so that pages of many megabytes are made only as fast as they leave.
+-- Started by the question before it, a page was made while earlier ones
+-- still waited to be sent: 256 clients that asked pages of 200,000 items
+-- took 1.3 to 3.3 GB so, in place of 0.3 to 0.6, for a quarter fewer pages
+-- (@docs\/design\/http.md@, \"A huge page starts behind those that leave\").
 --
 -- When the thread of the connection is stopped, as Warp stops it at its
 -- time limit or when the server stops, the thread of the question is
@@ -123,7 +131,7 @@ import Control.Concurrent (newEmptyMVar, putMVar, readMVar)
 import Control.Concurrent.Async (Async)
 import Control.Concurrent.Async qualified as Async
 import Control.Concurrent.STM (STM, TVar, atomically, check, newTVar, newTVarIO, orElse, readTVar, readTVarIO, registerDelay, writeTVar)
-import Control.Exception (finally, mask, onException)
+import Control.Exception (bracket, finally, mask, onException)
 import Control.Monad (when)
 import Data.Foldable (toList)
 import Data.Maybe (listToMaybe)
@@ -215,9 +223,9 @@ data Turns = Turns !Int !Int !(Seq Waiting) !(Seq Waiting)
 data Waiting = Waiting
   { weight :: !Weight,
     place :: !(TVar Place),
-    -- | starts the question, once it has its turns, on a thread of its
-    -- own: whoever gives it the turns runs it. Nothing for a light
-    -- question, which its asker runs.
+    -- | starts a heavy question, once it has its turn, on a thread of its
+    -- own: whoever gives it the turn runs it. Nothing for a light or huge
+    -- question, which its asker starts.
     start :: IO ()
   }
 
@@ -250,50 +258,76 @@ turnsOn cores = cores
 -- gate had no room for it within the wait of the bounds: see the head of
 -- the module.
 inTurn :: WebLimits -> Gate -> Weight -> IO a -> IO (Maybe a)
-inTurn limits gate Light action = mask $ \restore -> do
-  entry <- atomically (enter limits gate Light (pure ()))
-  room <- maybe (pure True) (\place -> waitAtDoor limits place `onException` leaving (giveUp limits gate Light place)) entry
-  if room
-    then do
-      -- The core counts as taken, but the question runs there whoever has it
-      own <- ownCore
-      mine <- claim own
-      Just <$> restore action `finally` (when mine (release own) >> leaving (leave limits gate Light))
+inTurn limits gate = \case
+  Light -> startedByAsker limits gate Light . onOwnCore
+  Heavy -> startedByGiver limits gate
+  Huge -> startedByAsker limits gate Huge . apart
+
+-- | Runs a light or huge question: its asker waits for its turns, and
+-- then runs the action.
+startedByAsker :: WebLimits -> Gate -> Weight -> IO a -> IO (Maybe a)
+startedByAsker limits gate weight action = mask $ \restore -> do
+  entry <- atomically (enter limits gate weight (pure ()))
+  let turns place = do
+        room <- waitAtDoor limits place
+        when room (atomically (readTVar place >>= check . (== Called)))
+        pure room
+  admitted <- maybe (pure True) (\place -> turns place `onException` leaving (giveUp limits gate weight place)) entry
+  if admitted
+    then Just <$> restore action `finally` leaving (leave limits gate weight)
     else pure Nothing
-inTurn limits gate weight action = mask $ \restore -> do
+
+-- | Runs the action of a light question where its asker is. The core
+-- counts as taken, but the question runs there whoever has it.
+onOwnCore :: IO a -> IO a
+onOwnCore action = mask $ \restore -> do
+  own <- ownCore
+  mine <- claim own
+  restore action `finally` when mine (release own)
+
+-- | Runs the action of a huge question on a thread of its own that no core
+-- holds, and waits for it. It claims a core for the count. A stop of the
+-- asker stops the action and waits until it ended, so that its turns are
+-- free only once it ran out.
+apart :: IO a -> IO a
+apart action = Async.withAsync (bracket (claimFree 1) (mapM_ release) (const action)) Async.wait
+
+-- | Runs a heavy question, which the question that gives it its turn
+-- starts when it had to wait.
+startedByGiver :: WebLimits -> Gate -> IO a -> IO (Maybe a)
+startedByGiver limits gate action = mask $ \restore -> do
   -- The thread of the question, once it is started: by this thread, or by
-  -- the question that gives it its turns
+  -- the question that gives it its turn
   started <- newEmptyMVar
-  let start = putMVar started =<< startApart weight action (leaving (leave limits gate weight))
+  let start = putMVar started =<< onFreeCore action (leaving (leave limits gate Heavy))
       answer = readMVar started >>= \running -> restore (Async.wait running) `onException` Async.uninterruptibleCancel running
-  atomically (enter limits gate weight start) >>= \case
+  atomically (enter limits gate Heavy start) >>= \case
     Nothing -> do
       own <- ownCore
-      mine <- if weight == Heavy then claim own else pure False
+      mine <- claim own
       Just
         <$> if mine
-          then restore action `finally` (release own >> leaving (leave limits gate weight))
+          then restore action `finally` (release own >> leaving (leave limits gate Heavy))
           else start >> answer
     Just place -> do
       let stopped = do
-            leaving (giveUp limits gate weight place)
+            leaving (giveUp limits gate Heavy place)
             now <- readTVarIO place
             when (now == Called) (readMVar started >>= Async.uninterruptibleCancel)
       (waitAtDoor limits place >>= \room -> if room then Just <$> answer else pure Nothing) `onException` stopped
 
--- | Starts the action of a heavy or huge question on a thread of its own,
--- which runs a last action when it ends, however it ends. That of a heavy
--- one is held on a core that no other heavy one works on, the core of the
--- caller first; a huge one claims one for the count, and is held on none.
--- See the head of the module.
-startApart :: Weight -> IO a -> IO () -> IO (Async a)
-startApart weight action after = do
+-- | Starts the action of a heavy question on a thread of its own, which
+-- runs a last action when it ends, however it ends. The thread is held on
+-- a core that no other heavy question works on, the core of the caller
+-- first. See the head of the module.
+onFreeCore :: IO a -> IO () -> IO (Async a)
+onFreeCore action after = do
   own <- ownCore
   mine <- claim own
   core <- if mine then pure (Just own) else listToMaybe <$> claimFree 1
   let start = case core of
-        Just free | weight == Heavy -> Async.asyncOnWithUnmask free
-        _ -> Async.asyncWithUnmask
+        Just free -> Async.asyncOnWithUnmask free
+        Nothing -> Async.asyncWithUnmask
   start (\unmask -> unmask action `finally` (mapM_ release core >> after))
 
 -- | Admits a question that runs at once ('Nothing'), or gives its place
@@ -347,13 +381,12 @@ leave limits gate weight = do
   settle limits gate (Turns (admitted - 1) (running - turnsOf gate.runs weight) waiting door)
 
 -- | Takes out of the gate a question that was stopped while it waited. A
--- heavy or huge one that has its turns runs, or will: its own thread
--- takes it out.
+-- heavy one that has its turn runs, or will: its own thread takes it out.
 giveUp :: WebLimits -> Gate -> Weight -> TVar Place -> STM [IO ()]
 giveUp limits gate weight place =
   readTVar place >>= \case
-    Called | weight == Light -> leave limits gate weight
-    Called -> pure []
+    Called | weight == Heavy -> pure []
+    Called -> leave limits gate weight
     Queued -> do
       writeTVar place Gone
       Turns admitted running waiting door <- readTVar gate.turns

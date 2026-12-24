@@ -505,6 +505,27 @@ with 1 and 4 clients. A free core taken by the thread that asked, once it
 was woken, gave 7 % fewer answers of the sync with 64 clients, and 15 %
 fewer with 128.
 
+**A huge page starts behind those that leave, since 2026-12-24.** Only a
+heavy question is started by the one that gives it its turn. A huge
+question, a page of up to 200,000 items and 15 to 50 MB, is started by the
+thread of its own connection, as before that change. This thread waits on
+its core behind the threads that send the answers made before, so pages
+are made only as fast as they leave. When huge questions too were started
+by the question before them, the pages were made faster than the 4 cores
+could send them, and waited in memory. With 256 clients that asked one
+page after another for 3 s, on testnet4 inside 4 cores:
+
+| Pages of 200,000 | | Started by the question before | Started by its own connection |
+|---|---|---|---|
+| Transactions | most memory | 985 MiB | 298 MiB |
+| Transactions | sent a second | 4.2 GB | 6.2 GB |
+| Unspent outputs | most memory | 2,007 MiB | 560 MiB |
+| Unspent outputs | sent a second | 4.8 GB | 7.1 GB |
+
+With 64 clients the memory halves too (524 and 270 MiB, 930 and 540), for 3
+to 6 % fewer bytes a second. This is no bound: pages that wait for clients
+which read slowly stay in memory, as before.
+
 **The items on the free cores only, since 2026-12-24.** A question with
 more than 8 items shared them between a thread for each core, whatever
 the cores did. With many clients every core had work already: the threads
