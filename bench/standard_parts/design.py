@@ -19,22 +19,29 @@ TEST_LIMIT = 0.08
 # A route asked one request at a time, for a fraction of a second (10 %; its
 # processor time, 14 %, but only 11 % with the repeats apart)
 ROUTE_LIMIT = 0.12
+# Two routes whose time swings from one request to the next, for the same work,
+# when the server has several cores: 0.19 to 0.61 ms, and 0.40 to 1.1 ms. The
+# medians of two runs of one build are up to 45 % and 25 % apart, and more
+# repeats help little. The fastest answers of their series are 1 % and 5 %
+# apart at most: they are a test of their own, with the limit of a route and a
+# part in the scores (report.with_fastest). Every run holds them, so a route that
+# joins these needs no new run. The other routes gain nothing from it
+HISTORY = "GET /address/ADDRESS/transactions: 1,000 transactions, 0 unspent: limit=0"
+UNSPENT = "GET /address/unspent: tb1p0nh8s5ap… (2,227,769 transactions, 2,227,769 unspent): 100 after 50,000"
+FASTEST = (HISTORY, UNSPENT)
 # The measures that differ more from one run to the next, by their nature:
 # they have a limit of their own, and no part in the scores. A test whose
 # speed is one of them has no part in the score of the processor time either.
 # With 64 clients, the server gives 51 to 73 answers of blocktxs a second and
-# keeps only 2 of its 4 cores busy. The two routes take 0.19 to 0.61 ms, and
-# 0.40 to 1.1 ms, for the same work, from one request to the next: two runs of
-# one build are up to 45 % and 25 % apart, and 4 % with a server on 1 core. The
-# server settles at 210, 260 or 340 MiB when it starts, for the same live
-# data. A cold balance is one read of the drive, 13 % apart. The scan of the
-# same 60 files takes 16.5 s of the processor in most runs, and 18 to 28 s in
-# 5 of 27
+# keeps only 2 of its 4 cores busy. The server settles at 210, 260 or 340 MiB
+# when it starts, for the same live data. A cold balance is one read of the
+# drive, 13 % apart. The scan of the same 60 files takes 16.5 s of the processor
+# in most runs, and 18 to 28 s in 5 of 27
 SERVER = "the server of the requests"
 OWN_LIMITS = {
     ("blocktxs, 64 clients", "speed"): 0.35,
-    ("GET /address/ADDRESS/transactions: 1,000 transactions, 0 unspent: limit=0", "speed"): 0.5,
-    ("GET /address/unspent: tb1p0nh8s5ap… (2,227,769 transactions, 2,227,769 unspent): 100 after 50,000", "speed"): 0.35,
+    (HISTORY, "speed"): 0.5,
+    (UNSPENT, "speed"): 0.35,
     ("bal1, cold, 1 client", "speed"): 0.25,
     ("scan of recent blocks of mainnet", "cpu"): 0.25,
     (SERVER, "peak"): 0.7}

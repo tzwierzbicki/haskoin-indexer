@@ -27,12 +27,24 @@ def geometric_mean(values):
     return math.exp(statistics.fmean(map(math.log, values)))
 
 
+def with_fastest(run):
+    """The tests of a run, and after each route whose median swings, one more
+    test: the fastest answer of each of its series."""
+    tests = {}
+    for name, test in run["tests"].items():
+        tests[name] = test
+        if name in design.FASTEST:
+            series = [raw["tool"]["latency ms"]["min"] for raw in run["raw"] if raw["test"] == name]
+            tests[f"{name}, fastest answer"] = {"area": test["area"], "group": test["group"], "unit": test["unit"], "scored": True, "speed": series}
+    return tests
+
+
 def merged(runs):
     """The tests of several runs of one build as those of one run, with the
     repeats of all."""
     tests = {}
     for run in runs:
-        for name, test in run["tests"].items():
+        for name, test in with_fastest(run).items():
             into = tests.setdefault(name, {**test, **{m: [] for m in LISTS if m in test}})
             for measure in LISTS:
                 if measure in test:
@@ -272,7 +284,7 @@ def summary(name, run):
     """The report of one run alone: the middle value of each test."""
     every = figures(run["tests"])
     rows = [[test, t["area"], number(statistics.median(t["speed"]), "speed", t["unit"]), number(statistics.median(t["cpu"]), "cpu", t["unit"]) if t.get("cpu") else ""]
-            for test, t in run["tests"].items() if t.get("speed")]
+            for test, t in with_fastest(run).items() if t.get("speed")]
     notes = trust_notes(name, run)
     return "\n\n".join([f"# {name}", *(["**Read this first**\n\n" + "\n".join(f"- {n}" for n in notes)] if notes else []),
                         "A processor time in ms is the one of a request.\n\n" + table(["Test", "Area", "Speed", "Processor time"], rows, left=2),

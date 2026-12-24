@@ -43,10 +43,9 @@ something else: `measuring.md`.
 - `/health` is 200 only for a node that is well and a new best block:
   `ServeIndex.wellNode` makes both up, at a fixed time.
 - A single route that jumps alone: the same bytes allocated mean the same
-  work. Two routes swing by nature (`design.OWN_LIMITS`), on several cores
-  only: a server on 1 core (`machine.Server`, cores `"1"`) repeats within 4 %,
-  `+RTS -N1` on 4 cores does not. More repeats help little; the fastest answer
-  (`min` of `latency ms` in `raw` of `run.json`) moves by 5 % at most.
+  work. Two routes swing by nature on several cores: judge them by their tests
+  "fastest answer" (`design.FASTEST`). A server on 1 core (`machine.Server`,
+  cores `"1"`) repeats within 4 %, `+RTS -N1` on 4 cores does not.
 - `/proc/PID/stat` counts the processor time in ticks of 10 ms: enough for
   a step of a build, not for a route. The lines of `serve-index` are exact,
   with the bytes allocated, since a collection comes before each.
