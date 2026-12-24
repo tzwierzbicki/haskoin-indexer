@@ -208,3 +208,10 @@
   and of 200,000 transactions; areas of 8 MiB gave 1 to 4 % more of the
   large answers and 7 % fewer balances of 100 addresses, for twice the
   memory. So the area stays at 4 MiB.
+
+  The first build pays for it. With pieces of any of these sizes, or of 1
+  MiB, the scan of mainnet to block 300,000 took 6.2 s in place of 5.9 and
+  the step of the spenders 2.3 in place of 2.0; those of testnet4 3.5 in
+  place of 3.3, and 1.2 in place of 1.0. That is 2 to 6 % of a build,
+  which a server runs once: the answers count for more. `+RTS -n4m -RTS`
+  gives a first build the whole area back.
