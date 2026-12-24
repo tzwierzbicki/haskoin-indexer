@@ -67,7 +67,16 @@
       inherit nixpkgs;
       name = "haskoin-indexer";
       root = ./.;
-      library = [ ./src ./app ./cbits ];
+      library = [
+        ./src
+        ./app
+        ./cbits
+        # the extra-doc-files of package.yaml: Cabal's haddock stops when
+        # one of them is missing
+        ./README.md
+        ./CHANGELOG.md
+        ./docs
+      ];
       # and the files of the tests, which they read at run time, from the
       # folder they run in
       tests = [ ./test ];

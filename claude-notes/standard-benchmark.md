@@ -12,6 +12,9 @@ something else: `measuring.md`.
   the run detached, with no agent that waits for it: 10 minutes.
 - An area alone takes 1 to 4 minutes (`--area`). For a change near the
   limits: `versus OLD NEW --area AREA`, which runs A B B A.
+- Before a run: `powerprofilesctl get` must say `performance`. In `power-saver`
+  the laptop is half as fast, and the run says so only in its report, after
+  its 10 minutes. The runs kept so far were made in `performance`.
 - Read the line on the yardstick first: when the pinned program moved, the
   machine did, and the figures of the build say nothing.
 - Under load, look at the processor time, the bytes allocated and the reads

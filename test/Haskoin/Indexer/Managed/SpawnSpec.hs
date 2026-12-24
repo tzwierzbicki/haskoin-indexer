@@ -17,9 +17,9 @@ import Haskoin.Indexer.Backoff (asleep, newChildOf)
 import Haskoin.Indexer.FolderLock (Guarded (..), lockFolder, releaseFolder)
 import Haskoin.Indexer.Managed.Confine (System (..), confinementFor, probeSystem)
 import Haskoin.Indexer.Managed.Spawn hiding (Reach (..))
-import Haskoin.Indexer.Programs (runsNode)
+import Haskoin.Indexer.Programs (onPath, runsNode)
 import Haskoin.Indexer.RegtestData (withFolderOf)
-import System.Directory (canonicalizePath, createDirectory, doesFileExist, findExecutable, listDirectory)
+import System.Directory (canonicalizePath, createDirectory, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import System.IO (readFile')
 import System.Posix.Files (readSymbolicLink)
@@ -51,7 +51,7 @@ confinedSpec = describe "a child that the indexer confines, with the rule of a n
       doesFileExist (folder </> "new") `shouldReturn` False
   it "still ends by SIGTERM when the thread that made it ends, with the death signal" $
     withConfined $ \folder confined -> do
-      sleep <- fromMaybe "/bin/sleep" <$> findExecutable "sleep"
+      sleep <- onPath "sleep"
       confinement <- confined sleep
       made <- newEmptyMVar
       _ <- forkOS (spawnHere Program {path = sleep, arguments = ["600"], errors = folder </> "node" </> "errors", deathSignal = Just sigTERM, confinement = Just confinement} >>= putMVar made)
@@ -77,15 +77,16 @@ startSpec :: Spec
 startSpec = describe "a child that the indexer starts" $ do
   it "has every signal at its default action, and none blocked, although the indexer ignores SIGPIPE" $
     withFolderOf [] $ \folder -> do
+      cat <- onPath "cat"
       -- The runtime of GHC ignores SIGPIPE, which an exec keeps
-      child <- startChild Program {path = "/bin/cat", arguments = ["/proc/self/status"], errors = folder </> "errors", deathSignal = Nothing, confinement = Nothing}
+      child <- startChild Program {path = cat, arguments = ["/proc/self/status"], errors = folder </> "errors", deathSignal = Nothing, confinement = Nothing}
       readMVar child.ended
       status <- lines <$> readFile' (folder </> "errors")
       filter (`elem` ["SigBlk:\t0000000000000000", "SigIgn:\t0000000000000000"]) status
         `shouldBe` ["SigBlk:\t0000000000000000", "SigIgn:\t0000000000000000"]
   it "inherits no descriptor but its three streams, not the lock of a folder nor a descriptor left open across exec" $
     withFolderOf [] $ \folder -> do
-      sleep <- sleepProgram
+      sleep <- onPath "sleep"
       Right locked <- lockFolder (folder </> "home") IndexFolder (folder </> "index")
       -- Open across exec, unlike every descriptor of the indexer
       open <- openFd (folder </> "errors") ReadWrite defaultFileFlags {creat = Just 0o600}
@@ -124,12 +125,10 @@ startSpec = describe "a child that the indexer starts" $ do
       (isJust second, running) `shouldBe` (True, True)
   it "ends by SIGTERM when the thread that made it ends, with the death signal, though the process lives" $
     withFolderOf [] $ \folder -> do
-      sleep <- sleepProgram
+      sleep <- onPath "sleep"
       made <- newEmptyMVar
       -- A thread of its own, which ends at once: the trap that the
       -- indexer avoids with a thread that lives as long as the node
       _ <- forkOS (spawnHere Program {path = sleep, arguments = ["600"], errors = folder </> "errors", deathSignal = Just sigTERM, confinement = Nothing} >>= putMVar made)
       pid <- takeMVar made
       waitHere pid `shouldReturn` Just (Terminated sigTERM False)
-  where
-    sleepProgram = fromMaybe "/bin/sleep" <$> findExecutable "sleep"

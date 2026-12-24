@@ -13,6 +13,7 @@ module Haskoin.Indexer.Programs
     stopNodeIn,
     terminate,
     fakeNode,
+    onPath,
     tellInto,
     lifeOnly,
     freePort,
@@ -61,7 +62,7 @@ import Haskoin.Network.Constants (btcRegTest)
 import Network.HTTP.Client (HttpException, defaultManagerSettings, httpLbs, newManager, parseRequest, responseBody, responseStatus)
 import Network.HTTP.Types (statusCode)
 import Network.Socket qualified as Socket
-import System.Directory (canonicalizePath, doesFileExist, listDirectory)
+import System.Directory (canonicalizePath, doesFileExist, findExecutable, listDirectory)
 import System.Environment (getExecutablePath, lookupEnv)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (Handle, IOMode (..), hClose, hGetLine, openFile, readFile', withFile)
@@ -110,6 +111,11 @@ nodesOn folder = do
 -- (@test\/data\/managed\/README.md@).
 fakeNode :: FilePath
 fakeNode = "test/data/managed/fake-node.sh"
+
+-- | The path of a program that every system has, such as @cat@. It is not
+-- in @\/bin@ everywhere: NixOS and the builds of Nix have only @sh@ there.
+onPath :: (HasCallStack) => String -> IO FilePath
+onPath name = findExecutable name >>= maybe (error ("no " <> name <> " on the PATH")) pure
 
 -- | Keeps what the indexer tells, such as the events of a node, in their
 -- order: the watch of a node tells them from a thread of its own.

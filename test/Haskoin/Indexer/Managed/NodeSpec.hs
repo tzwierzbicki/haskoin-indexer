@@ -19,11 +19,11 @@ import Haskoin.Indexer.Managed.Spawn (Call (Restrict), ConfineFailure (..), How 
 import Haskoin.Indexer.Managed.Sync (readiness)
 import Haskoin.Indexer.Node.Rpc (RpcAddress (..), call, newRpc)
 import Haskoin.Indexer.Options (cookiePath)
-import Haskoin.Indexer.Programs (eventually, lifeOnly, runsNode, tellInto, withBitcoind)
+import Haskoin.Indexer.Programs (eventually, lifeOnly, onPath, runsNode, tellInto, withBitcoind)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Network.Constants (btc, btcRegTest, btcTest4)
 import Haskoin.Network.Data (Net (..))
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute)
 import System.FilePath ((</>))
 import System.Posix.Signals (sigKILL, signalProcess)
 import Test.Hspec
@@ -146,8 +146,9 @@ runSpec = describe "the node of the indexer" $ do
       -- Whatever the kernel: confined, or not with the reason
       _ <- withManagedNode (tellInto events) folder settings (const (pure Ready)) (\_ -> pure ())
       readIORef events >>= (`shouldSatisfy` \case [Starting _, Confining _, Stopping, Stopped] -> True; _ -> False)
-  it "ends the indexer when the program ends before it answers" $
-    withNode "/bin/false" Silent $ \_ _ run ->
+  it "ends the indexer when the program ends before it answers" $ do
+    false <- onPath "false"
+    withNode false Silent $ \_ _ run ->
       run (\_ -> pure ()) `shouldReturn` Left (EndedAtStart Nothing)
   it "ends the indexer when the program cannot be run" $
     withNode "/nowhere/bitcoind" Silent $ \_ _ run ->
@@ -195,7 +196,9 @@ withNode ::
   IO ()
 withNode program ready check = withFolderOf [] $ \scratch -> do
   folder <- canonicalizePath scratch
-  binary <- if program == "/nowhere/bitcoind" then pure program else canonicalizePath program
+  -- With its links kept: @false@ can be a link to one program of many
+  -- names, which does what its name says
+  binary <- makeAbsolute program
   events <- newIORef []
   let settings ports = NodeSettings {binary, folder, network = btcRegTest, ports, audience = ProgramUser}
   check folder events (withManagedNode (lifeOnly (tellInto events)) folder settings (const (pure ready)))
