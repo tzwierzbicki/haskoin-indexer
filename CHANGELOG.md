@@ -25,7 +25,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - Faster answers: balances, unspent outputs and transactions of addresses,
   blocks and `/health` take less processor time and less memory. The JSON
-  and the files of the index keep their bytes.
+  keeps its bytes.
+- Answers about blocks come from the index alone, without the block files
+  of the node, in half the processor time.
 - The package links haskoin-core 5 and haskoin-client, which holds the
   types and the JSON of the answers, and reads and writes its files and all
   its JSON with bytewise. The parts of the index files that know nothing of Bitcoin are

@@ -61,6 +61,8 @@ spec = do
             hex "0a00000000000000",
             -- Spend records of 22 bytes
             hex "1600000000000000",
+            -- Totals of 56 bytes for a block
+            hex "3800000000000000",
             -- 2 parts deleted: the spend records, then txids.dat
             hex "02000000" <> hex "00" <> hex "01"
           ]
@@ -74,13 +76,22 @@ spec = do
       decodeMarker (encodeMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses the marker of a build whose spend records were 20 bytes, with no size of them before the 6 bytes of the parts that are gone" $
       let bytes = encodeMarker marker
-       in decodeMarker (BS.dropEnd 14 bytes <> BS.takeEnd 6 bytes) `shouldSatisfy` isLeft
+       in decodeMarker (BS.dropEnd 22 bytes <> BS.takeEnd 6 bytes) `shouldSatisfy` isLeft
     it "refuses spend records of another size than 22 bytes" $
       -- 20 = 14
       let bytes = encodeMarker marker
-       in decodeMarker (BS.dropEnd 14 bytes <> hex "1400000000000000" <> BS.takeEnd 6 bytes)
+       in decodeMarker (BS.dropEnd 22 bytes <> hex "1400000000000000" <> BS.takeEnd 14 bytes)
             `shouldBe` Left
               "Failed reading: the marker is of spend records of another size (at byte 203)"
+    it "refuses the marker of a build whose totals were 48 bytes for a block, with nothing of what the coinbase pays and no size of them" $
+      let bytes = encodeMarker marker
+       in decodeMarker (BS.dropEnd 14 bytes <> BS.takeEnd 6 bytes) `shouldSatisfy` isLeft
+    it "refuses totals of another size than 56 bytes for a block" $
+      -- 48 = 30
+      let bytes = encodeMarker marker
+       in decodeMarker (BS.dropEnd 14 bytes <> hex "3000000000000000" <> BS.takeEnd 6 bytes)
+            `shouldBe` Left
+              "Failed reading: the marker is of totals of blocks of another size (at byte 211)"
     it "refuses a file of another version" $
       decodeMarker ("haskoin-indexer scan 1\n" <> BS.drop 23 (encodeMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 2 of this version (at byte 23)"
@@ -88,7 +99,7 @@ spec = do
       -- The last byte names the part: 2 is none
       decodeMarker (BS.dropEnd 1 (encodeMarker marker) <> hex "02")
         `shouldBe` Left
-          "Failed reading: the marker names a part of the files that is not one (at byte 209)"
+          "Failed reading: the marker names a part of the files that is not one (at byte 217)"
 
   describe "readMarker" $ do
     it "gives nothing in a folder that has no marker" $
@@ -141,9 +152,9 @@ spec = do
         readSettled (ScanFolders out out) `shouldReturn` Left "not a file of settled undo records of this version"
 
   describe "storedRecords" $ do
-    it "reads the totals of a block from 48 bytes: the amount and the fees in 8 bytes each, then 8 counts of 4 bytes, least significant byte first" $
-      storedRecords (hex "00f2052a01000000" <> hex "1027000000000000" <> hex "3f020000" <> hex "02000000" <> hex "01000000" <> hex "03000000" <> hex "07000000" <> hex "02000000" <> hex "04000000" <> hex "01000000")
-        `shouldBe` Just (VS.fromList [BlockResult {amount = 5000000000, fees = 10000, baseSize = 575, txCount = 2, witnessTxCount = 1, inputCount = 3, outputCount = 7, spendCount = 2, fundingCount = 4, historyCount = 1}])
+    it "reads the totals of a block from 56 bytes: the amount and the fees in 8 bytes each, then 8 counts of 4 bytes, then what the coinbase pays in 8 bytes, least significant byte first" $
+      storedRecords (hex "00f2052a01000000" <> hex "1027000000000000" <> hex "3f020000" <> hex "02000000" <> hex "01000000" <> hex "03000000" <> hex "07000000" <> hex "02000000" <> hex "04000000" <> hex "01000000" <> hex "1027c02901000000")
+        `shouldBe` Just (VS.fromList [BlockResult {amount = 5000000000, fees = 10000, baseSize = 575, txCount = 2, witnessTxCount = 1, inputCount = 3, outputCount = 7, spendCount = 2, fundingCount = 4, historyCount = 1, minted = 4995426064}])
     it "reads two places of transactions from 16 bytes" $
       storedRecords (hex "5100000000000000" <> hex "a800000001000000") `shouldBe` Just (VS.fromList [TxPlace 81 0, TxPlace 168 1])
     it "refuses bytes that are not a whole count of records" $

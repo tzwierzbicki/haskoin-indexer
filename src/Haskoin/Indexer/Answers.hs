@@ -126,13 +126,13 @@ import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressScript, scriptKey)
 import Haskoin.Indexer.Scan.Summary (Spent (..))
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Addresses
-import Haskoin.Indexer.Settled.Blocks (TxList (..), blockData, blockTxs)
+import Haskoin.Indexer.Settled.Blocks (ChainBlock, TxList (..), blockData, blockTxs)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (Located (..), RawTx (..), SettledTx (..), findRaw, findTx, fullTx)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain)
-import Haskoin.Store.Data (Balance (..), BlockData, BlockRef (..), Spender, Transaction, TxData (..), TxRef (..), Unspent (..), toTransactionWithId)
+import Haskoin.Store.Data (Balance (..), BlockRef (..), Spender, Transaction, TxData (..), TxRef (..), Unspent (..), toTransactionWithId)
 import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx, TxHash)
 
 -- $overlay
@@ -143,7 +143,7 @@ import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx, TxHash)
 
 -- | The best block, as haskoin-store gives it: the best block of the
 -- node's files that the layers hold.
-bestBlock :: (KnownNetwork n) => Layers n -> TxList -> IO (Either Failure (BlockData n))
+bestBlock :: (KnownNetwork n) => Layers n -> TxList -> IO (Either Failure ChainBlock)
 bestBlock layers list =
   runLookup $
     maybe (defect TableOfBlocks "it has no block at the height of the best block") pure
@@ -153,13 +153,23 @@ bestBlock layers list =
 
 -- | The blocks at heights, in the order of the heights, each once. A
 -- height above the best block gives none.
-blocksAtHeights :: (KnownNetwork n) => Layers n -> TxList -> [BlockHeight] -> IO (Either Failure [BlockData n])
-blocksAtHeights layers list heights = runLookup (catMaybes <$> inParallel layers.settled (blockData (confirmed layers) list) (nubOrd heights))
+blocksAtHeights :: (KnownNetwork n) => Layers n -> TxList -> [BlockHeight] -> IO (Either Failure [ChainBlock])
+blocksAtHeights layers list = blocksAt layers list . nubOrd
+
+-- | The blocks at different heights, in the order of the heights. Blocks
+-- of the tip layer alone, as the latest ones are, are in memory, and need
+-- no thread.
+blocksAt :: (KnownNetwork n) => Layers n -> TxList -> [BlockHeight] -> IO (Either Failure [ChainBlock])
+blocksAt layers list heights = runLookup (catMaybes <$> each (blockData (confirmed layers) list) heights)
+  where
+    each
+      | all (> (tipBelow layers.tip).height) heights = traverse
+      | otherwise = inParallel layers.settled
 
 -- | The 100 latest blocks, newest first, as @\/block\/latest@ of
 -- haskoin-store: never the first block of the chain, at height 0.
-latestBlocks :: (KnownNetwork n) => Layers n -> TxList -> IO (Either Failure [BlockData n])
-latestBlocks layers list = blocksAtHeights layers list (takeWhile (> 0) (take 100 [top, top - 1 ..]))
+latestBlocks :: (KnownNetwork n) => Layers n -> TxList -> IO (Either Failure [ChainBlock])
+latestBlocks layers list = blocksAt layers list (takeWhile (> 0) (take 100 [top, top - 1 ..]))
   where
     top = (confirmed layers).best
 

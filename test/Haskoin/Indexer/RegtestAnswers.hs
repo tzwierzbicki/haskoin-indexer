@@ -10,17 +10,23 @@ module Haskoin.Indexer.RegtestAnswers
     Starts (..),
     everyAnswerOf,
     differences,
+    bestData,
+    dataAtHeights,
+    latestData,
   )
 where
 
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Hex (blockHash, txHash)
-import Haskoin.Indexer.Layers (Layers)
+import Haskoin.Indexer.Layers (Layers (..))
 import Haskoin.Indexer.RegtestAddresses (addressAs, nodeAddresses)
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeTx (..), bitcoinRegtest, loadChainFrom, loadStaleFrom)
+import Haskoin.Indexer.Settled.Blocks (storeBlock)
+import Haskoin.Indexer.Settled.Index (Failure, Index (..))
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Net (..))
+import Haskoin.Store.Data (BlockData)
 
 -- | The answers of the layers to every question about the blocks and the
 -- transactions of the chain and of the stale blocks, and about the
@@ -55,9 +61,9 @@ everyAnswerOf fixture at layers = do
       starts = Nothing : map (Just . AtBlock) at.heights <> [Just (AtTx (txHash tx.txid)) | height <- at.txsOf, tx <- (chain !! height).transactions]
       limits = [Limits {limit, offset, start} | (limit, offset) <- [(0, 0), (2, 1)], start <- starts]
   sequence $
-    [ask ("best block " <> show list) (bestBlock layers list) | list <- [CoinbaseOnly, EveryTx]]
-      <> [ask "latest blocks" (latestBlocks layers EveryTx)]
-      <> [ask ("blocks at " <> show height) (blocksAtHeights layers EveryTx [height]) | height <- [0 .. fromIntegral (length chain) + 9]]
+    [ask ("best block " <> show list) (bestData layers list) | list <- [CoinbaseOnly, EveryTx]]
+      <> [ask "latest blocks" (latestData layers EveryTx)]
+      <> [ask ("blocks at " <> show height) (dataAtHeights layers EveryTx [height]) | height <- [0 .. fromIntegral (length chain) + 9]]
       <> [ask ("transactions of " <> show block.hash) (blockTransactions layers (blockHash block.hash)) | block <- blocks]
       <> [ask ("transaction " <> show txid) (transactions layers [txid]) | txid <- txids]
       <> [ask ("raw transaction " <> show txid) (rawTransactions layers [txid]) | txid <- txids]
@@ -68,6 +74,18 @@ everyAnswerOf fixture at layers = do
   where
     ask :: (Show a) => String -> IO a -> IO (String, String)
     ask question answer = (question,) . show <$> answer
+
+-- | The best block of the layers, in the type of haskoin-core.
+bestData :: (KnownNetwork n) => Layers n -> TxList -> IO (Either Failure (BlockData n))
+bestData layers list = fmap (storeBlock layers.settled.network) <$> bestBlock layers list
+
+-- | The blocks at heights, the same.
+dataAtHeights :: (KnownNetwork n) => Layers n -> TxList -> [BlockHeight] -> IO (Either Failure [BlockData n])
+dataAtHeights layers list heights = fmap (map (storeBlock layers.settled.network)) <$> blocksAtHeights layers list heights
+
+-- | The latest blocks, the same.
+latestData :: (KnownNetwork n) => Layers n -> TxList -> IO (Either Failure [BlockData n])
+latestData layers list = fmap (map (storeBlock layers.settled.network)) <$> latestBlocks layers list
 
 -- | The questions whose answers differ in two lists of answers to the
 -- same questions, with both answers, and a line for each question that

@@ -1,10 +1,10 @@
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RecordWildCards #-}
 
 -- | A settled block as haskoin-store describes it, from its entry of the
--- table of blocks and its coinbase, and its subsidy from the height at
--- which its chain switched to the one-minute blocks of Bitcoin Cash.
+-- table of blocks, and its subsidy from the height at which its chain switched to the one-minute blocks of Bitcoin Cash.
 --
 -- The subsidies are those of the test vectors of CHIP-2025-03 \"Faster
 -- Blocks\" 1.3.1 (@tests\/subsidy\/subsidy.json@, @blockSpotChecks@ and
@@ -16,34 +16,37 @@
 -- one-minute block.
 module Haskoin.Indexer.Settled.BlocksSpec (spec) where
 
+import Data.ByteString qualified as BS
 import Data.Either (isLeft)
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Indexer.Files.Blocks (BlockEntry, blockAt)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt)
+import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.RegtestIndex
-import Haskoin.Indexer.Settled.Blocks (settledBlockData)
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..), settledBlock, storeBlock)
 import Haskoin.Indexer.Settled.Index (Index (..))
 import Haskoin.Network.Constants (KnownNetwork, bch, bchRegTest, btc, btcRegTest)
 import Haskoin.Network.Data (Net (..), Network)
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Transaction.Common (LockTime (..), Satoshi (..), Tx (..), TxOut (..))
+import Haskoin.Transaction.Common (Satoshi (..))
 import Test.Hspec
 
 spec :: Spec
-spec = aroundAll withRegtestIndex . describe "settledBlockData" $ do
+spec = aroundAll withRegtestIndex . describe "settledBlock" $ do
   it "gives block 132 the weight that the node gives it, 2,826, on a network with SegWit" $ \regtest ->
     withEntry132 regtest $ \entry ->
-      (.weight) <$> settledBlockData btcRegTest Nothing 132 entry coinbase132 [] `shouldBe` Right 2826
+      (.weight) <$> described btcRegTest entry `shouldBe` Right 2826
   it "gives a block the weight 0 on a network without SegWit, as haskoin-store does" $ \regtest ->
     withEntry132 regtest $ \entry ->
-      (.weight) <$> settledBlockData bch Nothing 132 entry coinbase132 [] `shouldBe` Right 0
+      (.weight) <$> described bch entry `shouldBe` Right 0
   it "leaves the outputs of the coinbase out of the sum of the outputs" $ \regtest ->
     withEntry132 regtest $ \entry ->
       -- 11,199,990,000 of all the outputs of block 132, less 5,000,117,345
-      (.outputs.get) <$> settledBlockData btcRegTest Nothing 132 entry coinbase132 [] `shouldBe` Right 6199872655
+      (.outputs.get) <$> described btcRegTest entry `shouldBe` Right 6199872655
   it "refuses a coinbase whose outputs are more than all the outputs of the block" $ \regtest ->
     withEntry132 regtest $ \entry ->
-      settledBlockData btcRegTest Nothing 132 entry (coinbasePaying 11199990001) [] `shouldSatisfy` isLeft
+      -- one satoshi more than the 11,199,990,000 of all the outputs
+      settledBlock btcRegTest Nothing 132 hash132 (paidByCoinbase 11199990001 entry) BS.empty `shouldSatisfy` isLeft
   describe "the subsidy on Bitcoin Cash, on a chain that switched to one-minute blocks at block 1,000,000" $ do
     it "pays block 1,000,000, the last ten-minute block, 312,500,000 satoshis" $ \regtest ->
       -- tick 600 × 1,000,000 = 600,000,000; chunk 1,000,000; 1,000,000 / 210,000 = 4 halvings;
@@ -91,25 +94,19 @@ spec = aroundAll withRegtestIndex . describe "settledBlockData" $ do
       subsidyOn regtest btc Nothing 1499991 `shouldBe` Right 39062500
   where
     -- The subsidy of a block at a height of a network, on a chain that
-    -- switched at a height or did not: the entry and the coinbase, which
-    -- the subsidy does not depend on, are those of block 132
+    -- switched at a height or did not: the entry, which the subsidy does
+    -- not depend on, is the one of block 132
     subsidyOn ::
       (KnownNetwork n) => Regtest 'BtcRegTest -> Network n -> Maybe BlockHeight -> BlockHeight -> Either String Word64
     subsidyOn regtest network switched height = case blockAt regtest.index.blocks 132 of
       Nothing -> Left "the table has no block 132"
-      Just entry -> (.subsidy.get) <$> settledBlockData network switched height entry coinbase132 []
+      Just entry -> (.subsidy) <$> settledBlock network switched height hash132 entry BS.empty
     withEntry132 :: Regtest 'BtcRegTest -> (BlockEntry -> IO ()) -> IO ()
     withEntry132 regtest action = maybe (expectationFailure "the table has no block 132") action (blockAt regtest.index.blocks 132)
-    -- The coinbase of block 132 claims 5,000,117,345 satoshis: only the
-    -- sum of its outputs matters here
-    coinbase132 :: Tx n
-    coinbase132 = coinbasePaying 5000117345
-    coinbasePaying :: Word64 -> Tx n
-    coinbasePaying value =
-      Tx
-        { version = 1,
-          inputs = [],
-          outputs = [TxOut {value = Satoshi value, script = ""}],
-          witness = [],
-          locktime = LockTime 0
-        }
+    -- Block 132 on a network, in the type of haskoin-core
+    described :: (KnownNetwork n) => Network n -> BlockEntry -> Either String (BlockData n)
+    described network entry = storeBlock network <$> settledBlock network Nothing 132 hash132 entry BS.empty
+    -- No answer of these depends on the hash
+    hash132 = blockHash "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0"
+    paidByCoinbase :: Word64 -> BlockEntry -> BlockEntry
+    paidByCoinbase minted BlockEntry {minted = _, ..} = BlockEntry {minted, ..}

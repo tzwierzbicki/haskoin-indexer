@@ -74,6 +74,7 @@ module Haskoin.Indexer.Scan.Summary
 
     -- * Its records
     storedBytes,
+    sharedBytes,
     storedRecords,
     spenderSize,
     spenderRecord,
@@ -271,7 +272,11 @@ run = BL.toStrict . toLazyByteString
 -- | The bytes of a storable vector of records, as they are in memory: the
 -- records of the kernel are the records of the files.
 storedBytes :: forall a. (Storable a) => VS.Vector a -> ByteString
-storedBytes records = BS.copy (BI.fromForeignPtr0 (castForeignPtr pointer) (count * sizeOf (undefined :: a)))
+storedBytes = BS.copy . sharedBytes
+
+-- | The same with no copy: the bytes keep the whole vector alive.
+sharedBytes :: forall a. (Storable a) => VS.Vector a -> ByteString
+sharedBytes records = BI.fromForeignPtr0 (castForeignPtr pointer) (count * sizeOf (undefined :: a))
   where
     (pointer, count) = VS.unsafeToForeignPtr0 records
 

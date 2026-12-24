@@ -44,7 +44,7 @@
 -- * @undo-groups.dat@ is flat: the record of a group of undo entries is
 --   at 8 times its number, a t'Haskoin.Indexer.Scan.BuildRecord.UndoGroup'
 --   ("Haskoin.Indexer.Files.UndoGroups").
--- * @totals.dat@ is flat too: the record of a block is at 48 times its
+-- * @totals.dat@ is flat too: the record of a block is at 56 times its
 --   height, a t'Haskoin.Indexer.Scan.BuildRecord.BlockResult'.
 -- * A bucket file holds whole records of its kind, in no order: 22 bytes
 --   for a spend record, 28 for a funding record and 16 for a history
@@ -140,7 +140,7 @@ import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.Marker (markerBytes, markerFields)
-import Haskoin.Indexer.Scan.BuildRecord (SpendRecord, idPrefixSize)
+import Haskoin.Indexer.Scan.BuildRecord (BlockResult, SpendRecord, idPrefixSize)
 import Sediment.Drive (ReadFailure (..), readDecoded)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
@@ -390,18 +390,19 @@ magic :: ByteString
 magic = "haskoin-indexer scan 2\n"
 
 -- | The bytes of a marker: the name and the version of the file, as a
--- line of text, then each field in its order, and the size of a spend
--- record before the parts that are gone. A number is 8 bytes and a
--- height 4, least significant byte first, a hash is its 32 bytes, and a
--- list starts with its count in 4 bytes. A part is one byte: 0 for the
--- spend records, 1 for @txids.dat@.
+-- line of text, then each field in its order, and the sizes of a spend
+-- record and of the totals of a block before the parts that are gone. A
+-- number is 8 bytes and a height 4, least significant byte first, a hash
+-- is its 32 bytes, and a list starts with its count in 4 bytes. A part is
+-- one byte: 0 for the spend records, 1 for @txids.dat@.
 --
--- The size of a spend record is not a field of t'Marker': it is the one
--- of this indexer, and 'decodeMarker' refuses another. So the marker of
--- a build that an indexer with other spend records left does not
--- decode, and step 2 runs again ("Haskoin.Indexer.Build.Marker"): the
--- records gained the index of the input on 2026-12-05, which the
--- version of the marker does not show before the first release.
+-- These two sizes are not fields of t'Marker': they are those of this
+-- indexer, and 'decodeMarker' refuses others. So the marker of a build
+-- that an indexer with other records left does not decode, and step 2
+-- runs again ("Haskoin.Indexer.Build.Marker"): the spend records gained
+-- the index of the input on 2026-12-05, and the totals what the coinbase
+-- mints on 2026-12-24, which the version of the marker does not show
+-- before the first release.
 encodeMarker :: Marker -> ByteString
 encodeMarker marker = markerBytes magic $ do
   putLE @Word32 marker.tipHeight
@@ -412,6 +413,7 @@ encodeMarker marker = markerBytes magic $ do
   mapM_ (list number) [marker.spendCounts, marker.fundingCounts, marker.historyCounts]
   number marker.idBuckets
   number (sizeOf (undefined :: SpendRecord))
+  number (sizeOf (undefined :: BlockResult))
   list (put @Word8) (VU.fromList (map (fromIntegral . fromEnum) marker.released))
   where
     number :: Int -> Put ()
@@ -421,7 +423,7 @@ encodeMarker marker = markerBytes magic $ do
 
 -- | The marker from the bytes of its file, or why they are not one:
 -- bytes of another layout, bytes that are cut, bytes after the end,
--- spend records of another size, or a part that is not one.
+-- spend records or totals of another size, or a part that is not one.
 decodeMarker :: ByteString -> Either String Marker
 decodeMarker = markerFields magic "step 2" $ do
   tipHeight <- getLE @Word32
@@ -433,6 +435,8 @@ decodeMarker = markerFields magic "step 2" $ do
   idBuckets <- number
   spendSize <- number
   unless (spendSize == sizeOf (undefined :: SpendRecord)) (fail "the marker is of spend records of another size")
+  totalsSize <- number
+  unless (totalsSize == sizeOf (undefined :: BlockResult)) (fail "the marker is of totals of blocks of another size")
   released <- mapM part . VU.toList =<< list (get @Word8)
   pure Marker {tipHeight, tipHash, places, transactions, inputs, outputs, groupSize, groups, heightRanges, spendCounts, fundingCounts, historyCounts, idBuckets, released}
   where

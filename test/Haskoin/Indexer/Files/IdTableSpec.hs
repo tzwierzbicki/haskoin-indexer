@@ -50,6 +50,20 @@ spec = do
     it "refuses a file that ends before the record of a settled transaction" $ do
       (file, _) <- countedFile threeRecords
       readIds file 4 [3] >>= (`shouldSatisfy` isLeft)
+
+  describe "readIdBytes" $ do
+    it "reads the records of two transactions that follow each other as they are, with one read" $ do
+      (file, asked) <- countedFile threeRecords
+      readIdBytes file 3 1 2
+        `shouldReturn` Right (hex "e2338321079e23a5786c4827c153114c16b795510650d807d996d13a97dac57a" <> hex "81ddd31c3061f5ff5b8e9a80eb698a2515aa1fbbfbeca155606a1bbef212f697")
+      asked `shouldReturn` [(32, 64)]
+    it "refuses records past the count of settled transactions, and reads nothing" $ do
+      (file, asked) <- countedFile threeRecords
+      readIdBytes file 2 1 2 >>= (`shouldSatisfy` isLeft)
+      asked `shouldReturn` []
+    it "refuses a file that ends before the last record" $ do
+      (file, _) <- countedFile threeRecords
+      readIdBytes file 4 2 2 >>= (`shouldSatisfy` isLeft)
   where
     -- The coinbase of block 0 of regtest, and the two transactions of
     -- block 121, as the node prints their ids (chain.json), each record

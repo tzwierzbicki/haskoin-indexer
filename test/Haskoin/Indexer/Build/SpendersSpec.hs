@@ -160,11 +160,11 @@ blocksSpec = describe "blocks.dat of spendersToFiles" $ do
       undo <- loadPlacedUndo
       [(encode entry.header, Just entry.block, entry.undo) | entry <- entries]
         `shouldBe` [(hex node.header, Map.lookup (blockHash node.hash) blocks, Map.lookup (blockHash node.hash) undo) | node <- nodes]
-  it "holds what chain.json gives each block: its transactions, its inputs, its outputs, its weight, its fees and the amount of its outputs" $ \nodes ->
+  it "holds what chain.json gives each block: its transactions, its inputs, its outputs, its weight, its fees, the amount of its outputs and what its coinbase pays" $ \nodes ->
     spent plain 2 ample $ \folders _ -> do
       entries <- readEntries (blocksFile folders)
-      [(fromIntegral entry.txCount, fromIntegral entry.inputCount, fromIntegral entry.outputCount, Just (fromIntegral entry.weight), entry.fees, entry.outputValue) | entry <- entries]
-        `shouldBe` [ (node.txCount, sum [length tx.inputs | tx <- node.transactions], sum [length tx.outputs | tx <- node.transactions], node.weight, sum [fee | NodeTx {fee = Just fee} <- node.transactions], sum [output.amount | tx <- node.transactions, output <- tx.outputs])
+      [(fromIntegral entry.txCount, fromIntegral entry.inputCount, fromIntegral entry.outputCount, Just (fromIntegral entry.weight), entry.fees, entry.outputValue, entry.minted) | entry <- entries]
+        `shouldBe` [ (node.txCount, sum [length tx.inputs | tx <- node.transactions], sum [length tx.outputs | tx <- node.transactions], node.weight, sum [fee | NodeTx {fee = Just fee} <- node.transactions], sum [output.amount | tx <- node.transactions, output <- tx.outputs], sum [output.amount | tx <- take 1 node.transactions, output <- tx.outputs])
                    | node <- nodes
                    ]
   it "gives each block the count of the transactions and of the outputs of the blocks of chain.json before it" $ \nodes ->

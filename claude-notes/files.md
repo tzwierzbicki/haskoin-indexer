@@ -44,6 +44,9 @@ What to know before work on a file of the index or on the modules of
   spenders.dat 6`), `decodeSummary` refuses stored parts of another
   length, and the marker of step 2 (`ScanFiles`) holds the spend record's
   size, so that files of an older build are never joined.
+- A new field in a record of the same size (`minted` of `blocks.dat`): a
+  word on its line, a new magic in `Follow.Summaries` (kept summaries hold
+  the old record), and the size of `BlockResult` in the marker of step 2.
 - Code that knows the record of `spenders.dat`, beside `spenderSize`:
   the spend kernel in C with `Kernel.Spend`, `Build.UnspentBits`,
   `Follow.Fold`, `FirstBuild.indexSizes`, `SpendersPlan`, `ScanPlan` and

@@ -183,7 +183,7 @@ others, 1,717,153.95351267 BTC, have no address.
 - **The answers that read the table of ids**: `countedIndex` pins their
   reads on regtest (`AnswersSpec`): the 260 transactions of an address
   are one read of the table and no read of a transaction, a block with
-  every id one read of the table beside its coinbase, the spender of an
+  every id one read of the table and nothing else, the spender of an
   output one read of the table. `Settled.TxsSpec` pins the runs of
   numbers that share a read and the refusal of a number past the chain,
   and `FollowSpec` the ids of numbers on both sides of the last settled

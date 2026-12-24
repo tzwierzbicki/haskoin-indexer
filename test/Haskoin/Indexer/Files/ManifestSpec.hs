@@ -78,6 +78,8 @@ spec = do
       decodeManifest (BC.unlines (filter (not . BC.isPrefixOf "ids ") baseOnlyLines)) `shouldBe` Left "the manifest has no line ids"
     it "refuses a table of ids with a second value" $
       decodeManifest (BC.unlines (changed "ids" "ids ids.dat 32")) `shouldBe` Left "the manifest has a wrong line ids"
+    it "refuses a table of blocks whose line does not say that it has what each coinbase pays: an index of before it" $
+      decodeManifest (BC.unlines (changed "blocks" "blocks blocks.dat")) `shouldBe` Left "the manifest has a wrong line blocks"
     it "refuses a file of spenders without the size of its records: an index whose records held no input" $
       decodeManifest (BC.unlines (changed "spenders" "spenders spenders.dat")) `shouldBe` Left "the manifest has a wrong line spenders"
     it "refuses a file of spenders with records of 4 bytes" $
@@ -150,7 +152,7 @@ baseOnlyLines =
     "block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
     "transactions 1489211034",
     "outputs 4038170522",
-    "blocks blocks.dat",
+    "blocks blocks.dat minted",
     "txs txs.dat",
     "ids ids.dat",
     "spenders spenders.dat 6",
@@ -185,7 +187,7 @@ withRecentLines =
     "block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
     "transactions 1489211034",
     "outputs 4038170522",
-    "blocks blocks.dat",
+    "blocks blocks.dat minted",
     "txs txs.dat",
     "ids ids.dat",
     "spenders spenders.dat 6",

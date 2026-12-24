@@ -60,6 +60,7 @@ module Haskoin.Indexer.Files.IdTable
     idRecordOffset,
     decodeIdRecord,
     readIds,
+    readIdBytes,
   )
 where
 
@@ -85,6 +86,29 @@ decodeIdRecord :: BS.ByteString -> Either String TxHash
 decodeIdRecord bytes
   | BS.length bytes < idRecordSize = Left "a record of the table of ids is cut short"
   | otherwise = maybe (Left "a record of the table of ids does not decode") (Right . TxHash) (hash256FromBytes (BS.take idRecordSize bytes))
+
+-- | The records of so many transactions that follow each other, from a
+-- number, with one read: 32 bytes each, as an answer that lists the ids
+-- of a block writes them, with no value for each id. Refused: numbers at
+-- or above the count of settled transactions, and a file that ends
+-- before their records do.
+readIdBytes ::
+  (Monad m) =>
+  File m ->
+  -- | the count of the settled transactions
+  Word32 ->
+  -- | the first number
+  Word32 ->
+  -- | how many
+  Int ->
+  m (Either String BS.ByteString)
+readIdBytes file count first many
+  | many < 0 || fromIntegral first + many > fromIntegral count = pure (Left (printf "it has no record for transaction %d, and the index settles %d" (fromIntegral first + many - 1) count))
+  | otherwise = whole <$> file.range (idRecordOffset first) (idRecordSize * many)
+  where
+    whole bytes
+      | BS.length bytes < idRecordSize * many = Left "the table of ids ends before the record of a settled transaction"
+      | otherwise = Right bytes
 
 -- | The ids of transactions whose numbers lie near each other, in the
 -- order of the numbers, with one read of the records from the lowest

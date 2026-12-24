@@ -24,7 +24,7 @@ module Haskoin.Indexer.StoreValues
     unspentOf,
     txRefOf,
     balanceOf,
-    blockDataOf,
+    chainBlockOf,
     fewOf,
     healthReportOf,
     checkOf,
@@ -52,9 +52,13 @@ import Data.Word (Word32, Word64)
 import Haskoin.Address (Address, scriptToAddressBS)
 import Haskoin.Network.Constants (KnownNetwork, SomeNetwork, allNets)
 import Haskoin.Network.Data (Network)
+import Haskoin.Block.Common (headerHash)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Node.BlockFiles (Place (..))
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
 import Haskoin.Script.CashToken (encodeTokenPrefix)
 import Haskoin.Script.Standard (encodeOutput)
-import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), BlocksHealth (..), Check (..), Detail (..), FleetHealth (..), Health (..), MempoolHealth (..), NodeHealth (..), PreparationHealth (..), PriceHealth (..), PriceService (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Data (Balance (..), BlockRef (..), BlocksHealth (..), Check (..), Detail (..), FleetHealth (..), Health (..), MempoolHealth (..), NodeHealth (..), PreparationHealth (..), PriceHealth (..), PriceService (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (LockTime (..), OutPoint (..), Satoshi (..), Sequence (..))
 import Haskoin.Util (eitherToMaybe)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
@@ -136,20 +140,20 @@ balanceOf _ = Balance <$> arbitraryAddress <*> satoshis <*> satoshis <*> count <
     count = oneof [pure 0, arbitrary]
 
 -- | A block, with the ids of its transactions or of its coinbase only.
-blockDataOf :: Gen (BlockData n)
-blockDataOf = do
+chainBlockOf :: Gen ChainBlock
+chainBlockOf = do
   height <- arbitrary
-  main <- arbitrary
   -- The work of the chain needs more than 64 bits
   work <- oneof [chooseInteger (0, 2 ^ (64 :: Int)), chooseInteger (0, 2 ^ (256 :: Int))]
   header <- arbitraryBlockHeader
   size <- arbitrary
   weight <- arbitrary
-  txs <- fewOf arbitraryTxHash
-  outputs <- Satoshi <$> amount
-  fee <- Satoshi <$> amount
-  subsidy <- Satoshi <$> amount
-  pure BlockData {height, main, work, header, size, weight, txs, outputs, fee, subsidy}
+  ids <- B.concat . map encode <$> fewOf arbitraryTxHash
+  outputs <- amount
+  fees <- amount
+  subsidy <- amount
+  let entry = BlockEntry {header, block = Place 0 8 (fromIntegral (size :: Word32)), undo = Nothing, firstTx = 0, txCount = 1, outputCount = 1, inputCount = 1, firstOutput = 0, fees, outputValue = outputs, minted = 0, weight, work}
+  pure ChainBlock {height, hash = headerHash header, entry, ids, outputs, subsidy}
 
 -- | A place in a block, or a second in the mempool.
 blockRefOf :: Gen BlockRef

@@ -75,7 +75,9 @@ spec = do
                       outputCount = 2,
                       spendCount = 1,
                       fundingCount = 1,
-                      historyCount = 1
+                      historyCount = 1,
+                      -- the 50 coins of the first transaction
+                      minted = 5000000000
                     },
                 -- The first transaction has 60 bytes and one output
                 txPlaces = VS.fromList [TxPlace 81 0, TxPlace 141 1],

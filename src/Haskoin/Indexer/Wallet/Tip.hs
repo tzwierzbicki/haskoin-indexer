@@ -176,10 +176,12 @@ blockEntryOf before block =
       -- coinbase pay
       fees = VS.sum (VS.map (\input -> input.spent.value) block.inputs) - (scan.amount - coinbasePaid),
       outputValue = scan.amount,
+      minted = coinbasePaid,
       weight = fromIntegral (3 * scan.baseSize + BS.length block.bytes),
-      work = maybe 0 (\e -> e.work) before + headerWork block.header
+      work
     }
   where
+    !work = maybe 0 (\e -> e.work) before + headerWork block.header
     scan = block.scan
     coinbasePaid = VS.sum (VS.map (\output -> output.value) (VS.take (block.outputStarts VU.! 1) block.outputs))
 

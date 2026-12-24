@@ -15,7 +15,7 @@ import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeI
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word32)
-import Haskoin.Block.Common (BlockHash, BlockHeight, headerHash)
+import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Answers (TxList (..), bestBlock, transactions)
 import Haskoin.Indexer.Backoff (backstopSeconds)
 import Haskoin.Indexer.Build.Runs (Stopped (..), builtIndex)
@@ -37,12 +37,12 @@ import Haskoin.Indexer.OpenedFiles (filesOpenIn)
 import Haskoin.Indexer.RegtestAnswers (differences, everyAnswer)
 import Haskoin.Indexer.RegtestData
 import Haskoin.Indexer.RegtestIndex (fileDigests, flatFiles, followerSettings, sameBytes, settledAt, soundSums, withIndexCopy)
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Failure (..), IndexFile (..), describeOpenFailure, runLookup, settingsFor, withIndex)
 import Haskoin.Indexer.Settled.Txs (idsOf)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Net (..))
-import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Transaction.Common (TxHash)
 import Sediment.Verify (Damaged (..))
 import System.Directory (copyFile, listDirectory, renameFile)
@@ -535,9 +535,9 @@ folded224Digests =
     ("addresses-recent-224", "d5277e7de722e3ec29e423f653e44def7bab9fd549ecb7c20e97db0cdbff586e"),
     ("addresses-recent-224.keys", "a62c5d681720c301e9f4d685cc74d35ef872c3098282fe8a24271038bcec0478"),
     ("addresses.keys", "c93416df1abbedc251fcd7ed8d3afe577eb66399df48079592c58bdee037804b"),
-    ("blocks.dat", "9ff1a12d4530339451c86d0b55ed1f3ec5227cd1f96ea226510a8b05f8977271"),
+    ("blocks.dat", "3a1dbab0eb3e789b31ac8aba0a2331bad368dc52a93ea8e8c6b375fc16845fdc"),
     ("ids.dat", "1761cef480257bfd3f896aee3fb0a2013727c019b97445beaf8e5eb8b9644358"),
-    ("manifest", "c5887f643c87f3aec2f0e93a91470f94c9338b4a4abb1e6ab31f8897d2ce9624"),
+    ("manifest", "a79f22dd1b60526448fbdcd6f8bb9261e73d8d4e5abcd9486e9a07f3ca558615"),
     ("spenders.dat", "28a529d728de3c9faf4aecf68bb15f3f4259651894be4299405951062722d2f9"),
     ("txids", "59090bf5b6bc2a3ec7856654e9b4dfa31bdcbd0305647717401e6923464e0d9c"),
     ("txids-recent-224", "b9b5813289fb1ed3e4790b0d469f9d84a506ef38395f171cafd3704704096f21"),
@@ -556,7 +556,7 @@ joined224Digests :: [(FilePath, String)]
 joined224Digests =
   [ ("addresses-base-224", "dd97a54efdcb035aa974b17ced53152fc28eb5047051714a24badcadcfb632ea"),
     ("addresses-base-224.keys", "0c9ebc4bbaa7f6c71102bbbb155e58abc51116f985a9a1b199c46f43d61ff112"),
-    ("manifest", "0f66f45ed9dce79bf4e431a09e134430233bb1044a9318e373fcdc04d9d32362"),
+    ("manifest", "07c06e7858df49c9558dcf6661f1f339bdf444f75227314d8e5a21eadb3ca406"),
     ("txids-base-224", "b0c7ce2554dd6f95dcfd69c1616fdd6a552e6a036f4a9b3ac19fb2f0cc799ce1"),
     ("txids-base-224.keys", "fd103a599de427bd58079ea07a7e8bbf6a5487f9ff460ea81e523814ca12ad92")
   ]
@@ -817,7 +817,7 @@ idsAt layers (txid, height) = runLookup ((Layers.confirmed layers).txidsAt (idPr
 
 -- | The hash of the best block of the layers.
 bestHash :: Layers 'BtcRegTest -> IO BlockHash
-bestHash layers = either (fail . show) (pure . headerHash . (.header)) =<< bestBlock layers CoinbaseOnly
+bestHash layers = either (fail . show) (pure . (.hash)) =<< bestBlock layers CoinbaseOnly
 
 -- | A hash of no block of the regtest files.
 unknownBlock :: BlockHash

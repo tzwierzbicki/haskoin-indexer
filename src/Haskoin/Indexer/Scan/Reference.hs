@@ -269,7 +269,8 @@ scanRecords network groupSize expected height firstTx previous root bytes undoRe
               outputCount = sum (map (.outputCount) block.records),
               spendCount = length spends,
               fundingCount = length fundings,
-              historyCount = length histories
+              historyCount = length histories,
+              minted = sum [output.value.get | tx <- take 1 block.txs, output <- tx.outputs]
             },
         txPlaces = VS.fromList [TxPlace (fromIntegral at.offset) (fromIntegral first) | (at, first) <- zip block.records firstOutputs],
         txIds = VS.fromList [prefixOf (encode at.txid) | at <- block.records],

@@ -22,7 +22,7 @@ import Haskoin.Indexer.RegtestData
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHeader)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (Gen, arbitrary, choose, chooseInt, forAll, oneof, (===))
+import Test.QuickCheck (Gen, arbitrary, choose, chooseInt, forAll, listOf1, oneof, (===))
 
 spec :: Spec
 spec = do
@@ -39,7 +39,7 @@ spec = do
     it "refuses undo data of no byte, which reads as no undo data" $
       encodeEntry (busyWith busyPlace (Just (Place 3 8 0)) busyWork) `shouldSatisfy` isLeft
     it "refuses work of 2^256, which does not fit in 32 bytes" $
-      encodeEntry (busyWith busyPlace busyUndo (2 ^ (256 :: Int))) `shouldSatisfy` isLeft
+      encodeEntry (busyWith busyPlace busyUndo (2 ^ (192 :: Int))) `shouldSatisfy` isLeft
     it "refuses negative work" $
       encodeEntry (busyWith busyPlace busyUndo (-1)) `shouldSatisfy` isLeft
 
@@ -92,6 +92,17 @@ spec = do
         `shouldBe` Right [Just 0, Just 1, Just 2, Just 3]
     it "finds no height for the hash of a block that it does not have" $
       fmap (\blocks -> heightOfHash blocks (blockHash block40)) fourBlocks `shouldBe` Right Nothing
+
+    it "gives the hash of the block at a height, and none at the height after the last one" $
+      fmap (\blocks -> map (blockHashAt blocks) [3, 4]) fourBlocks `shouldBe` Right [Just (blockHash (regtestHashes !! 3)), Nothing]
+
+  describe "heightOfTx" $
+    prop "finds the block of the first and of the last transaction of each block, when blocks of 1 transaction and of thousands follow each other in any order" $
+      forAll (listOf1 (oneof [pure 1, choose (1, 5), choose (1000, 9000)])) $ \counts ->
+        let blocksOf = zipWith (\firstTx txCount -> entryOf (header headerZero) firstTx txCount 0 1) (scanl (+) 0 counts) counts
+            table = blocksTable (length counts) . BS.concat =<< mapM encodeEntry blocksOf
+            ends = [(number, height) | (height, entry) <- zip [0 ..] blocksOf, number <- [entry.firstTx, entry.firstTx + entry.txCount - 1]]
+         in fmap (\blocks -> map (heightOfTx blocks . fst) ends) table === Right (map (Just . snd) ends)
 
   describe "blocksTable" $ do
     it "leaves out the records after the count of settled blocks" $ do
@@ -146,6 +157,7 @@ firstBlock =
       firstOutput = 0,
       fees = 0,
       outputValue = 5000000000,
+      minted = 5000000000,
       weight = 1140,
       work = 2
     }
@@ -168,8 +180,10 @@ firstBlockBytes =
       "00f2052a01000000",
       -- 1,140 = 0x474
       "74040000",
-      -- work 2, in 32 bytes
-      "0200000000000000000000000000000000000000000000000000000000000000"
+      -- work 2, in 24 bytes
+      "020000000000000000000000000000000000000000000000",
+      -- the coinbase pays all of it
+      "00f2052a01000000"
     ]
 
 -- | A made-up block with a different value in every field.
@@ -201,6 +215,7 @@ busyWith block undo work =
       firstOutput = 0x123456789,
       fees = 0xabcdef,
       outputValue = 2100000000000000,
+      minted = 0x1234567,
       weight = 3993000,
       work
     }
@@ -224,7 +239,9 @@ busyBlockBytes =
       -- 3,993,000 = 0x3ceda8
       "a8ed3c00",
       -- 2^95 + 1: byte 0 is 01, and bit 95 is the high bit of byte 11
-      "0100000000000000000000800000000000000000000000000000000000000000"
+      "010000000000000000000080000000000000000000000000",
+      -- 0x1234567 paid by the coinbase
+      "6745230100000000"
     ]
 
 -- | The hashes of the first four blocks of the regtest chain.
@@ -250,6 +267,7 @@ entryOf blockHeader firstTx txCount firstOutput outputCount =
       firstOutput,
       fees = 0,
       outputValue = 0,
+      minted = 0,
       weight = 1140,
       work = 2
     }
@@ -306,9 +324,10 @@ entries = do
   firstOutput <- arbitrary
   fees <- arbitrary
   outputValue <- arbitrary
+  minted <- arbitrary
   weight <- arbitrary
-  work <- choose (0, 2 ^ (256 :: Int) - 1)
-  pure BlockEntry {header = blockHeader, block, undo, firstTx, txCount, outputCount, inputCount, firstOutput, fees, outputValue, weight, work}
+  work <- choose (0, 2 ^ (192 :: Int) - 1)
+  pure BlockEntry {header = blockHeader, block, undo, firstTx, txCount, outputCount, inputCount, firstOutput, fees, outputValue, minted, weight, work}
   where
     number = chooseInt (0, 0xffffffff)
     place = Place <$> number <*> number <*> number

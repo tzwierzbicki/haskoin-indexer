@@ -184,7 +184,7 @@ recordsAgainstTheNode scan = do
         `shouldBe` Just
           BlockRecords
             { -- 80 bytes of header, 1 of count, 204 of transaction
-              totals = BlockResult {amount = 5000000000, fees = 0, baseSize = 285, txCount = 1, witnessTxCount = 0, inputCount = 1, outputCount = 1, spendCount = 0, fundingCount = 0, historyCount = 0},
+              totals = BlockResult {amount = 5000000000, fees = 0, baseSize = 285, txCount = 1, witnessTxCount = 0, inputCount = 1, outputCount = 1, spendCount = 0, fundingCount = 0, historyCount = 0, minted = 5000000000},
               txPlaces = VS.fromList [TxPlace 81 0],
               -- The id is 4a5e1e4b...4b1e5e4a as the node prints it,
               -- which is the reverse of its bytes
@@ -202,7 +202,7 @@ recordsAgainstTheNode scan = do
           BlockRecords
             { -- The amount is 50 coins of the coinbase, and 50 coins less
               -- a fee of 10,000. The size is 81 + 87 + 407.
-              totals = BlockResult {amount = 9999990000, fees = 10000, baseSize = 575, txCount = 2, witnessTxCount = 0, inputCount = 2, outputCount = 7, spendCount = 1, fundingCount = 4, historyCount = 1},
+              totals = BlockResult {amount = 9999990000, fees = 10000, baseSize = 575, txCount = 2, witnessTxCount = 0, inputCount = 2, outputCount = 7, spendCount = 1, fundingCount = 4, historyCount = 1, minted = 5000000000},
               -- The coinbase has 87 bytes and one output
               txPlaces = VS.fromList [TxPlace 81 0, TxPlace 168 1],
               txIds = VS.fromList ["e2338321079e23a5", "81ddd31c3061f5ff"],

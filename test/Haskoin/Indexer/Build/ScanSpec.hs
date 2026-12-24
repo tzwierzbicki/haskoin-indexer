@@ -80,26 +80,26 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
     scanned plain blocksFolder $ \folders _ ->
       BS.readFile (idTableFile folders)
         `shouldReturn` BS.concat [BS.reverse (hex tx.txid) | node <- reference.nodes, tx <- node.transactions]
-  it "writes to totals.dat, at 48 times its height, what chain.json gives each block: its transactions, its weight, its fees, the amount of its outputs, its inputs and its outputs" $ \reference ->
+  it "writes to totals.dat, at 56 times its height, what chain.json gives each block: its transactions, its weight, its fees, the amount of its outputs, its inputs, its outputs and what its coinbase pays" $ \reference ->
     scanned plain blocksFolder $ \folders _ -> do
       totals <- recordsOf (totalsFile folders) :: IO [BlockResult]
       -- The weight of a block is three times its size without the
       -- witness data, plus its size
-      [(block.txCount, Just (3 * block.baseSize + node.size), block.fees, block.amount, block.inputCount, block.outputCount) | (node, block) <- zip reference.nodes totals]
-        `shouldBe` [ (node.txCount, node.weight, sum [fee | NodeTx {fee = Just fee} <- node.transactions], sum [output.amount | tx <- node.transactions, output <- tx.outputs], sum [length tx.inputs | tx <- node.transactions], sum [length tx.outputs | tx <- node.transactions])
+      [(block.txCount, Just (3 * block.baseSize + node.size), block.fees, block.amount, block.inputCount, block.outputCount, block.minted) | (node, block) <- zip reference.nodes totals]
+        `shouldBe` [ (node.txCount, node.weight, sum [fee | NodeTx {fee = Just fee} <- node.transactions], sum [output.amount | tx <- node.transactions, output <- tx.outputs], sum [length tx.inputs | tx <- node.transactions], sum [length tx.outputs | tx <- node.transactions], sum [output.amount | tx <- take 1 node.transactions, output <- tx.outputs])
                    | node <- reference.nodes
                    ]
   it "writes to totals.dat the totals that the reference gives each block, with the counts of its records" $ \reference ->
     scanned plain blocksFolder $ \folders _ ->
       recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
-  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 55,488 bytes of records and 37,304 of flat files" $ \_ ->
+  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 55,488 bytes of records and 39,232 of flat files" $ \_ ->
     scanned plain blocksFolder $ \_ done ->
       -- Records: 836 × 22 + 922 × 28 + 705 × 16 = 18,392 + 25,816 +
-      -- 11,280. Flat files: 2 × 530 × 8 + 530 × 32 + 241 × 48 + 37 × 8
-      -- = 8,480 + 16,960 + 11,568 + 296: places and starts of ids,
+      -- 11,280. Flat files: 2 × 530 × 8 + 530 × 32 + 241 × 56 + 37 × 8
+      -- = 8,480 + 16,960 + 13,496 + 296: places and starts of ids,
       -- whole ids, totals, and 37 groups of undo entries.
       fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
-        `shouldBe` Just (239090, 39525, 55488, 37304)
+        `shouldBe` Just (239090, 39525, 55488, 39232)
   it "tells the caller each of the five block files once" $ \_ ->
     withFolderOf [] $ \out -> do
       (folder, survey) <- surveyed blocksFolder

@@ -15,7 +15,7 @@ ids and its spenders.
 | Raw transaction by id | 3 | `txids`, `txs.dat`, the `blk` file. The scanner kernel checks the bytes of the transaction and hashes them, with nothing decoded, and the id is compared with the id asked |
 | Full transaction by id | 6, then 1 for each run of spenders near each other | The 3 reads above, the records of its group of undo entries in `undo-groups.dat` and the group in the `rev` file (none for a coinbase), its part of `spenders.dat`, which names the input of each spender; then the ids of the spenders in `ids.dat`. Nothing of a spender is read, since 2026-12-05 |
 | Transactions of a block | 3, then 1 for each run of spenders outside the block near each other | The block, its undo record, its part of `spenders.dat`, then the ids of the spenders outside the block in `ids.dat` |
-| Best block, block at a height, latest blocks | 2 for each block, 3 with the ids | The table of blocks is in memory, but haskoin-store gives the id of the coinbase: `txs.dat` and the start of the block. The ids of all its transactions are one read of `ids.dat`, and the id of the coinbase, hashed, is compared with its record |
+| Best block, block at a height, latest blocks | 1 for each block, none for a block of the tip layer | The table of blocks, in memory, has every number of the answer. haskoin-store gives the id of the coinbase, or all the ids of the block: one read of `ids.dat`. The node's files are not read, since 2026-12-24 |
 
 
 ## Measured
@@ -310,7 +310,7 @@ of an address takes the id of each transaction from the table of ids,
 with one read for each run of numbers near each other (`idsOf` of
 `Haskoin.Indexer.Settled.Txs`), and its place from the table of blocks in
 memory: no transaction is read. A block with every id reads the table
-once, beside its coinbase, and no longer reads the block whole. Of each
+once, and no longer reads the block whole. Of each
 spender of an output, the id comes from the table, and the inputs are
 walked in its bytes with nothing decoded and no hash. Three more changes
 came with these, each timed apart and kept because it was faster: the
@@ -436,3 +436,29 @@ transaction, 1,000 of 100, 13,130 of the sync and 1,000 of the
 transactions of a block, 8.0 GB; and against haskoin-store on the chain of
 the trial `store-compare` (`bench/trials/StoreCompare.hs`), 56,035 requests, none with a new
 difference.
+
+**The block answers from the table of blocks, 2026-12-24.** A block answer
+read the first bytes of its block in the node's file, decoded and hashed
+the coinbase, wrote its header again and hashed it, for facts that the
+index can hold: the sum of the outputs of the coinbase is now in the record
+of the block (`settled-files.md`), its id is in `ids.dat`, and the hash of
+each block is in memory. The ids of a block go from the bytes of the table
+to the answer in one call of a kernel in C (`haskoin_indexer_hex_list`),
+with no value for each. Blocks of the tip layer alone, as `/block/latest`
+asks, start no thread. The height of a transaction number is found in two
+arrays in memory with two misses of the processor's cache, not 20.
+
+On testnet4, workload `blocks` of the standard benchmark (the best block
+and 10 heights, each with and without the ids), one server on each index:
+
+| Clients | Answers a second | Processor time of an answer | Allocated |
+|---|---|---|---|
+| 1 | 19,531, now 34,795 | 70.9 µs, now 32.0 | 273 KiB, now 81 |
+| 4 | 43,591, now 85,715 | 66.9 µs, now 31.9 | 238 KiB, now 80 |
+| 64 | 37,547, now 77,620 | 73.4 µs, now 33.4 | 242 KiB, now 80 |
+
+The reads of an answer fall from 13 to 5. A page of the history of an
+address, which asks a height for each transaction, takes 61.2 µs and not
+73.0. A block answer no longer compares the id of the coinbase in `ids.dat`
+with the bytes of the block, nor finds a node's file that changed: the
+answers that read transactions still do.

@@ -47,6 +47,7 @@ import Data.ByteString.Builder (Builder, toLazyByteString, word8, word8HexFixed)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.ByteString.Short (fromShort)
+import Data.Bytewise (encode)
 import Data.Bytewise.Json (Value, eitherDecodeStrict)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
@@ -56,8 +57,11 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address, scriptToAddressBS)
-import Haskoin.Block.Common (BlockHeader (..))
+import Haskoin.Block.Common (BlockHeader (..), headerHash)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
+import Haskoin.Indexer.Node.BlockFiles (Place (..))
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
 import Haskoin.Indexer.Layers.Mempool (Member (..))
 import Haskoin.Indexer.Managed.Sync qualified as Sync
 import Haskoin.Indexer.MempoolTxs (Pooled (..), spend)
@@ -83,7 +87,7 @@ import Haskoin.Network.Constants (KnownNetwork, SomeNetwork (..), allNets, bch, 
 import Haskoin.Network.Data (Net (..), Network)
 import Haskoin.Script.CashToken (NFToken (..), TokenAmount (..), TokenCapability (..), TokenData (..), encodeTokenPrefix, maxTokenAmount)
 import Haskoin.Store.Api.Errors (ApiError (..))
-import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), BlocksHealth (..), Check (..), Detail (..), Except (..), FleetHealth (..), Health (..), MempoolHealth (..), NodeHealth (..), PreparationHealth (..), PriceHealth (..), PriceService (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Data (Balance (..), BlockRef (..), BlocksHealth (..), Check (..), Detail (..), Except (..), FleetHealth (..), Health (..), MempoolHealth (..), NodeHealth (..), PreparationHealth (..), PriceHealth (..), PriceService (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (LockTime (..), OutPoint (..), Satoshi (..), Sequence (..), TxHash (..))
 import Haskoin.Util (eitherToMaybe, encodeHex)
 import Network.HTTP.Types (status200)
@@ -244,28 +248,41 @@ txRefCases = listCases "any" txRefsJson refs <> [wrote "long" (txRefsJson (take 
 rawCases :: [[ByteString]]
 rawCases = listCases "any" rawTxsJson [B.empty, B.pack [0 .. 255], fromShort spend.member.raw] <> [wrote "long" (rawTxsJson (replicate 200 "\0"))]
 
-blockAt :: Int -> BlockData n
+blockAt :: Int -> ChainBlock
 blockAt number =
-  BlockData
+  ChainBlock
     { height = at words32 number,
-      main = even number,
-      work = at [0, 2, 2 ^ (64 :: Int), 2 ^ (256 :: Int) - 1, 0x10ffe2ee18a7d360fab5] number,
-      header =
-        BlockHeader
-          { version = at words32 (number + 1),
-            prev = blockHash (at hashes (number + 1)),
-            merkle = (txidAt (number + 2)).get,
-            timestamp = at words32 (number + 2),
-            bits = at words32 (number + 3),
-            nonce = at words32 (number + 4)
+      hash = headerHash header,
+      entry =
+        BlockEntry
+          { header,
+            block = Place 0 8 (fromIntegral (at words32 (number + 1))),
+            undo = Nothing,
+            firstTx = 0,
+            txCount = 1,
+            outputCount = 1,
+            inputCount = 1,
+            firstOutput = 0,
+            fees = (satoshisAt (number + 1)).get,
+            outputValue = 0,
+            minted = 0,
+            weight = at words32 (number + 3),
+            work = at [0, 2, 2 ^ (64 :: Int), 2 ^ (256 :: Int) - 1, 0x10ffe2ee18a7d360fab5] number
           },
-      size = at words32 (number + 1),
-      weight = at words32 (number + 3),
-      txs = map txidAt [1 .. at [0, 1, 2, 40, 3] number],
-      outputs = satoshisAt number,
-      fee = satoshisAt (number + 1),
-      subsidy = satoshisAt (number + 2)
+      ids = B.concat (map (encode . txidAt) [1 .. at [0, 1, 2, 40, 3] number]),
+      outputs = (satoshisAt number).get,
+      subsidy = (satoshisAt (number + 2)).get
     }
+  where
+    header =
+      BlockHeader
+        { version = at words32 (number + 1),
+          prev = blockHash (at hashes (number + 1)),
+          merkle = (txidAt (number + 2)).get,
+          timestamp = at words32 (number + 2),
+          bits = at words32 (number + 3),
+          nonce = at words32 (number + 4)
+        }
 
 -- | A transaction: number 1 is a coinbase, and number 0 has no input and
 -- no output.

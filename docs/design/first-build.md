@@ -61,7 +61,8 @@ a value for it, and computes its id. It writes:
   transaction number. Both go to bucket files by the first bits of the
   address key;
 - the totals of each block, for `blocks.dat`, in a temporary flat file by
-  height;
+  height: 56 bytes, with the sum of the outputs of its coinbase, which the
+  scanner kernel takes as it reads the first transaction;
 - for each group of 16 undo entries of a block, where it starts and the
   CRC-32C of its bytes, at its final place in `undo-groups.dat`. The
   scanner computes the CRC as it steps over the entries, once the

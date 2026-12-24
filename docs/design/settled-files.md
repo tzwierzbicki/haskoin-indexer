@@ -2,7 +2,7 @@
 
 | File | One record for each | Record | Size |
 |---|---|---|---|
-| `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, counts of transactions, inputs and outputs, totals (weight, fees, output value), chain work (180 bytes) | 0.2 GB, held in memory |
+| `blocks.dat` | block of the main chain | header, place of the block and of its undo data in the node's files, first transaction number, first output number, counts of transactions, inputs and outputs, totals (weight, fees, output value), chain work, sum of the outputs of the coinbase (180 bytes) | 0.2 GB, held in memory |
 | `txs.dat` | transaction, by transaction number | offset of the transaction in its block (4 bytes), position of its first output in the block (4 bytes) | 11.9 GB |
 | `ids.dat`, the table of ids | transaction, by transaction number | its whole id (32 bytes) | 47.7 GB |
 | `spenders.dat` | output, by output number | transaction number of the spender (4 bytes) and the index of its input that spends the output (2 bytes), or "none" | 24.2 GB |
@@ -23,6 +23,15 @@ a block alone. A small table holds the first key of each block and its
 offset. It is a file of its own, held in memory: about 0.3 GB for both
 files. A search in that table gives the place to read, so a lookup is one
 disk read. No format depends on the machine.
+
+**The record of a block** ends with the chain work in 24 bytes and what the
+coinbase pays in 8. The answer of a block needs that sum, because
+haskoin-store leaves the coinbase out of the outputs of a block; without it
+each answer read the coinbase from the node's file. The work had 32 bytes
+before 2026-12-24, and the high 8 were always zero: the work of the main chain is
+near 2^97, and a build refuses 2^192. The record so keeps its 180 bytes. The line
+of the file in the manifest ends with the word `minted`. An index of before
+has no such word, so it does not open, and the program builds it again.
 
 **Checksums.** A sorted file and its table never change once written, and
 the manifest holds the XXH64 of each. The build, the fold or the join that

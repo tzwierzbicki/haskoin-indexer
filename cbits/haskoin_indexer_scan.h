@@ -176,7 +176,7 @@ struct haskoin_indexer_scan_tx {
 };
 
 /*
- * The result for one block. 88 bytes, with no gap between the fields.
+ * The result for one block. 96 bytes, with no gap between the fields.
  * When status is not HASKOIN_INDEXER_SCAN_OK, every other field but
  * stopped_at is 0, and the block has no record in any array of
  * haskoin_indexer_scan_records. The records of its transactions in the
@@ -225,6 +225,10 @@ struct haskoin_indexer_scan_block {
      * no block of this size has, numbers of transactions above 32 bits,
      * and a wrong checksum. */
     uint32_t stopped_at;
+    /* The part of "amount" that the first transaction pays: what the
+     * coinbase mints. haskoin-store leaves it out of the sum of the
+     * outputs of a block. */
+    uint64_t minted;
 };
 
 /*

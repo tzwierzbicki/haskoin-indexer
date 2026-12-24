@@ -49,6 +49,7 @@ module Haskoin.Indexer.Settled.Confirmed
     settledOnly,
     switchOfBlocks,
     settledIds,
+    settledIdBytes,
     settledTxids,
     settledTxidsAt,
   )
@@ -56,12 +57,13 @@ where
 
 import Control.Monad (join)
 import Control.Monad.Trans.Class (lift)
+import Data.ByteString (ByteString)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight)
 import Haskoin.Indexer.FasterBlocks (switchAfter)
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx, holdsTx)
-import Haskoin.Indexer.Files.IdTable (readIds)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, blockHashAt, heightOfHash, heightOfTx, holdsTx)
+import Haskoin.Indexer.Files.IdTable (readIdBytes, readIds)
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
 import Haskoin.Indexer.Files.Spenders (SpendingInput, readSpenders)
 import Haskoin.Indexer.Files.Txids (candidates, txidSize)
@@ -93,6 +95,8 @@ data Confirmed (n :: Net) = Confirmed
     entryAt :: BlockHeight -> Maybe BlockEntry,
     -- | the height of a block of the chain
     heightOfHash :: BlockHash -> Maybe BlockHeight,
+    -- | the hash of the block at a height of the chain
+    hashAt :: BlockHeight -> Maybe BlockHash,
     -- | the height of the block of a transaction, by its number
     heightOfTx :: Word32 -> Maybe BlockHeight,
     -- | The places of transactions, from the one of this number, so many
@@ -103,6 +107,11 @@ data Confirmed (n :: Net) = Confirmed
     -- read of the settled ones ("Haskoin.Indexer.Files.IdTable"). The
     -- caller gives numbers of the chain only.
     ids :: [Word32] -> Lookup [TxHash],
+    -- | The ids of so many transactions of one block, from the one of
+    -- this number: 32 bytes each, one after the other, in the order of
+    -- the hash. For an answer that lists the ids of a block, which writes
+    -- them from these bytes.
+    idBytes :: Word32 -> Int -> Lookup ByteString,
     -- | The spenders of outputs, from the one of this output number, so
     -- many of them: the number of the transaction and the index of its
     -- input, or 'Nothing' for an output that no transaction of the chain
@@ -126,9 +135,11 @@ settledOnly index =
       switched = switchOfBlocks index.network (blockAt index.blocks) Nothing index.manifest.height,
       entryAt = blockAt index.blocks,
       heightOfHash = heightOfHash index.blocks,
+      hashAt = blockHashAt index.blocks,
       heightOfTx = heightOfTx index.blocks,
       txPlaces = \first count -> orDefect TxsFile =<< lift (readTxPlaces index.txs index.manifest.txCount first count),
       ids = settledIds index,
+      idBytes = settledIdBytes index,
       spenders = \first count -> orDefect SpendersFile =<< lift (readSpenders index.spenders index.manifest.txCount first count),
       txids = settledTxids index,
       txidsAt = settledTxidsAt index
@@ -156,6 +167,11 @@ switchOfBlocks network entryAt before best = join (switchAfter network timeAt kn
 -- in the order of the numbers, with one read of the table of ids.
 settledIds :: Index n -> [Word32] -> Lookup [TxHash]
 settledIds index numbers = orDefect TableOfIds =<< lift (readIds index.ids index.manifest.txCount numbers)
+
+-- | The ids of so many settled transactions that follow each other, from
+-- a number, as the records of the table of ids, with one read.
+settledIdBytes :: Index n -> Word32 -> Int -> Lookup ByteString
+settledIdBytes index first count = orDefect TableOfIds =<< lift (readIdBytes index.ids index.manifest.txCount first count)
 
 -- | The settled transactions whose id starts with these 8 bytes, newest
 -- first: those of the recent file, then those of the base file. The two

@@ -23,13 +23,16 @@ import Data.Bytewise.Json (Encoding, encodingToLazyByteString, list, toEncoding)
 import Data.Word (Word32)
 import Haskoin.Address (Address, pubKeyAddress)
 import Haskoin.Block.Common (BlockHeader (..))
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Hex (blockHash, hex, txHash)
+import Haskoin.Indexer.Node.BlockFiles (Place (..))
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..), storeBlock)
 import Haskoin.Indexer.RegtestAddresses (namedAs)
 import Haskoin.Indexer.StoreValues
 import Haskoin.Indexer.Web.Json
 import Haskoin.Network.Constants (KnownNetwork, SomeNetwork (..), bch, bchRegTest, btc, btcRegTest)
 import Haskoin.Network.Data (Net (..), Network)
-import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), BlocksHealth (..), Check (..), CheckStatus (..), Detail (..), Health (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Data (Balance (..), BlockRef (..), BlocksHealth (..), Check (..), CheckStatus (..), Detail (..), Health (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (LockTime (..), OutPoint (..), Satoshi (..), Sequence (..), TxHash (..))
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
@@ -175,11 +178,11 @@ spec = do
         `shouldBe` "{\"hash\":\"612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\",\"height\":240,\"mainchain\":true,\"previous\":\"11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2\",\"time\":1750149400,\"version\":805306368,\"bits\":545259519,\"nonce\":0,\"size\":252,\"tx\":[\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\"],\"merkle\":\"61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0\",\"subsidy\":2500000000,\"fees\":0,\"outputs\":0,\"work\":482}"
     modifyMaxSuccess (const 300) . prop "gives the bytes of toEncoding of haskoin-client, for any block on any network" $
       forAll (elements networks) $ \(SomeNetwork network) ->
-        forAll blockDataOf $ \b ->
-          json (blockJson network b) === encodingToLazyByteString (toEncoding b)
+        forAll chainBlockOf $ \b ->
+          json (blockJson network b) === encodingToLazyByteString (toEncoding (storeBlock network b))
 
   describe "blocksJson" $
-    sameAsStore "list toEncoding" (\network -> sameBytes blockDataOf (blocksJson network) (list toEncoding))
+    sameAsStore "list toEncoding" (\network -> sameBytes chainBlockOf (blocksJson network) (list (toEncoding . storeBlock network)))
 
   describe "healthJson" $ do
     it "escapes a quote, a backslash, a new line and a control character in a text, as bytewise does" $
@@ -364,25 +367,37 @@ p2pkhScript = hex "76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac"
 
 -- | Block 240 of the regtest chain: its header in @chain.json@, and the
 -- answer of @\/block\/best@ that WebSpec checks.
-block240 :: BlockData n
+block240 :: ChainBlock
 block240 =
-  BlockData
+  ChainBlock
     { height = 240,
-      main = True,
-      work = 482,
-      header =
-        BlockHeader
-          { version = 805306368,
-            prev = blockHash "11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2",
-            merkle = (txHash "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0").get,
-            timestamp = 1750149400,
-            bits = 545259519,
-            nonce = 0
+      hash = blockHash "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0",
+      entry =
+        BlockEntry
+          { header =
+              BlockHeader
+                { version = 805306368,
+                  prev = blockHash "11416d9e765eded4b6b56857a0a146b1e8c48574455242b62bf41a6558d834d2",
+                  merkle = (txHash "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0").get,
+                  timestamp = 1750149400,
+                  bits = 545259519,
+                  nonce = 0
+                },
+            block = Place 3 13571 252,
+            undo = Nothing,
+            firstTx = 529,
+            txCount = 1,
+            outputCount = 2,
+            inputCount = 1,
+            firstOutput = 1341,
+            fees = 0,
+            outputValue = 2500000000,
+            minted = 2500000000,
+            weight = 900,
+            work = 482
           },
-      size = 252,
-      weight = 900,
-      txs = [txHash "61cbe72c4f3cc9e66fd6ae6c00ca0d646050409588381f4ee595cc697f1d43c0"],
-      outputs = Satoshi 0,
-      fee = Satoshi 0,
-      subsidy = Satoshi 2500000000
+      -- The id of its coinbase, in the byte order of the hash
+      ids = hex "c0431d7f69cc95e54e1f388895405060640dca006caed66fe6c93c4f2ce7cb61",
+      outputs = 0,
+      subsidy = 2500000000
     }

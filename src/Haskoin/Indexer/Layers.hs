@@ -86,7 +86,7 @@ import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader, BlockHeight)
-import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, heightOfHash, heightOfTx, holdsTx)
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..), blockAt, blockHashAt, heightOfHash, heightOfTx, holdsTx)
 import Haskoin.Indexer.Files.IdTable (decodeIdRecord)
 import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Spenders (readSpenders)
@@ -100,7 +100,7 @@ import Haskoin.Indexer.Node.BlockFiles (Place)
 import Haskoin.Indexer.Node.BlocksFolder (pooled)
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), IdPrefix (..), SpendRecord (..), TxPlace (..), WholeId (..))
 import Haskoin.Indexer.Scan.Summary
-import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledIds, settledTxids, settledTxidsAt, switchOfBlocks)
+import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledIdBytes, settledIds, settledTxids, settledTxidsAt, switchOfBlocks)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (Located (..), SettledTx (..), decodeSettledTx, findTx, idsOf, locateTx, txidOf)
 import Haskoin.Network.Data (KnownChain, Net)
@@ -181,6 +181,7 @@ confirmed layers =
       switched = layers.switched,
       entryAt = entryOf index tip,
       heightOfHash = \hash -> tipHeightOfHash tip hash <|> heightOfHash index.blocks hash,
+      hashAt = \height -> if height <= below.height then blockHashAt index.blocks height else tipHashAt tip height,
       heightOfTx = \number -> if number < below.txCount then heightOfTx index.blocks number else tipHeightOfTx tip number,
       txPlaces = \number count ->
         if number < below.txCount
@@ -197,6 +198,7 @@ confirmed layers =
             settled <- if null low then pure [] else settledIds index low
             atTip <- zipWithM tipId high (tipIds tip high)
             pure (inTurn (< below.txCount) numbers settled atTip),
+      idBytes = \first count -> if first < below.txCount then settledIdBytes index first count else pure (tipIdBytes tip first count),
       spenders = \first count -> do
         settled <-
           if first < below.outputCount

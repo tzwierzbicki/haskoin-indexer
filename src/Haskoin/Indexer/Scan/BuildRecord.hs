@@ -406,30 +406,35 @@ data BlockResult = BlockResult
     -- | the t'FundingRecord' of the block
     fundingCount :: !Int,
     -- | the t'HistoryRecord' of the block
-    historyCount :: !Int
+    historyCount :: !Int,
+    -- | the sum of the amounts of the outputs of the first transaction,
+    -- the coinbase, which is a part of the amount
+    minted :: !Word64
   }
   deriving (Eq, Show)
 
 -- | The totals of a block as the first build keeps them in a file until
--- it writes the table of blocks: 48 bytes, each number with its least
+-- it writes the table of blocks: 56 bytes, each number with its least
 -- significant byte first. The amount and the fees are 8 bytes each, at
 -- bytes 0 and 8, and the 8 counts follow in the order of the fields, 4
--- bytes each. A count that does not fit in 4 bytes cannot be: a block
--- has fewer than 2^32 bytes.
+-- bytes each, then the 8 bytes of what the coinbase mints. A count that
+-- does not fit in 4 bytes cannot be: a block has fewer than 2^32 bytes.
 instance Storable BlockResult where
-  sizeOf _ = 48
+  sizeOf _ = 56
   alignment _ = 1
   peek p = do
     amount <- peekNumber LeastFirst p 0 8
     fees <- peekNumber LeastFirst p 8 8
     [baseSize, txCount, witnessTxCount, inputCount, outputCount, spendCount, fundingCount, historyCount] <-
       mapM (\at -> fromIntegral <$> (peekNumber LeastFirst p at 4 :: IO Word32)) [16, 20 .. 44]
-    pure BlockResult {amount, fees, baseSize, txCount, witnessTxCount, inputCount, outputCount, spendCount, fundingCount, historyCount}
+    minted <- peekNumber LeastFirst p 48 8
+    pure BlockResult {amount, fees, baseSize, txCount, witnessTxCount, inputCount, outputCount, spendCount, fundingCount, historyCount, minted}
   poke p totals = do
     pokeNumber LeastFirst p 0 8 totals.amount
     pokeNumber LeastFirst p 8 8 totals.fees
     forM_ (zip [16, 20 ..] [totals.baseSize, totals.txCount, totals.witnessTxCount, totals.inputCount, totals.outputCount, totals.spendCount, totals.fundingCount, totals.historyCount]) $ \(at, count) ->
       pokeNumber LeastFirst p at 4 count
+    pokeNumber LeastFirst p 48 8 totals.minted
 
 -- | What the scan of one block with its undo record gives: its totals and
 -- its records. The records of each array are in the order of the

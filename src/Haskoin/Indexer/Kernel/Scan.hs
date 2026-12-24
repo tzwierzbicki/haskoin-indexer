@@ -390,7 +390,7 @@ instance Storable KernelPlace where
     pokeByteOff p 8 place.size
     pokeByteOff p 12 place.txCount
 
--- | @struct haskoin_indexer_scan_block@, 88 bytes: the totals of a block,
+-- | @struct haskoin_indexer_scan_block@, 96 bytes: the totals of a block,
 -- or the status that refuses it and the place where the scan stopped.
 data KernelBlock = KernelBlock
   { merkleRoot :: !Hash256,
@@ -406,14 +406,15 @@ data KernelBlock = KernelBlock
     fundingCount :: !Word32,
     historyCount :: !Word32,
     status :: !Word32,
-    stoppedAt :: !Word32
+    stoppedAt :: !Word32,
+    minted :: !Word64
   }
 
 -- | The layout of the C structure, which the C compiler checks against
 -- the same numbers. Only the kernel writes one, so nothing is written
 -- here.
 instance Storable KernelBlock where
-  sizeOf _ = 88
+  sizeOf _ = 96
   alignment _ = 8
   peek p =
     KernelBlock
@@ -430,6 +431,7 @@ instance Storable KernelBlock where
       <*> peekByteOff p 76
       <*> peekByteOff p 80
       <*> peekByteOff p 84
+      <*> peekByteOff p 88
   poke _ _ = pure ()
 
 -- | The true bytes, from bytes as they are in a block or undo file: byte

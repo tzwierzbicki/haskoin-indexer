@@ -66,7 +66,7 @@ import Data.Maybe (mapMaybe)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
-import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, headerHash, hexToBlockHash)
+import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, hexToBlockHash)
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..))
 import Haskoin.Indexer.Follow
@@ -78,10 +78,11 @@ import Haskoin.Indexer.Layers (Layers (..), settledLayers)
 import Haskoin.Indexer.Layers.Tip (Below (..), tipBelow, tipBlocks)
 import Haskoin.Indexer.Networks (networkNamed)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Constants (KnownNetwork, SomeNetwork (..), btc, withNetwork)
 import Haskoin.Network.Data (Net, Network)
-import Haskoin.Store.Data (BlockData (..), StoreInput (..), StoreOutput (..), Transaction (..))
+import Haskoin.Store.Data (StoreInput (..), StoreOutput (..), Transaction (..))
 import Haskoin.Transaction.Common (OutPoint (..))
 import Measure (line, seconds, statusBytes, timed)
 import Sediment.Drive (freeBytes)
@@ -163,7 +164,7 @@ followOn run net = do
     describeLayers follower
     forM_ run.hashAt $ \height -> withLayers follower $ \layers -> do
       found <- orDie (blocksAtHeights layers CoinbaseOnly [height])
-      forM_ found $ \block -> printf "hash of block %d: %s\n" height (T.unpack (blockHashToHex (headerHash block.header)))
+      forM_ found $ \block -> printf "hash of block %d: %s\n" height (T.unpack (blockHashToHex block.hash))
     live <- liveBytes
     line "memory of the open index and the tip layer: live data (bytes)" live
     line "memory of the tip layer and the walk: live data (bytes)" (live - fst alone)
@@ -291,7 +292,7 @@ questionsOf layers = do
       top = below.height + fromIntegral (length (tipBlocks layers.tip))
       heights = [below.height - 143 .. top]
       sampled = [height | height <- heights, height `mod` 12 == 0]
-  hashes <- map (\block -> headerHash block.header) <$> orDie (blocksAtHeights layers CoinbaseOnly sampled)
+  hashes <- map (\block -> block.hash) <$> orDie (blocksAtHeights layers CoinbaseOnly sampled)
   txs <- fmap concat . forM hashes $ \hash -> take 50 . concat <$> orDie (blockTransactions layers hash)
   let spent = nubOrd [input.outpoint.hash | tx <- txs, input@StoreInput {} <- tx.inputs]
       addresses = take 3000 (nubOrd (mapMaybe (\output -> output.address) (concatMap (\tx -> tx.outputs) txs) <> [address | tx <- txs, StoreInput {address = Just address} <- tx.inputs]))

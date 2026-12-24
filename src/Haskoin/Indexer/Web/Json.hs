@@ -99,6 +99,7 @@ where
 
 import Control.Monad ((>=>))
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Builder (Builder, byteString, byteStringHex, char7, int64Dec, intDec, integerDec, word32Dec, word64Dec)
 import Data.ByteString.Builder.Prim qualified as P
 import Data.ByteString.Builder.Prim.Internal qualified as PI
@@ -116,49 +117,58 @@ import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (pokeByteOff)
 import GHC.ForeignPtr (unsafeWithForeignPtr)
 import Haskoin.Address (Address, addrJson, addrJsonBytes)
-import Haskoin.Block.Common (BlockHash (..), BlockHeader (..), headerHash)
+import Haskoin.Block.Common (BlockHash (..), BlockHeader (..))
+import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Kernel.Hex (hashesHexSize, pokeHashHex, pokeHashesHex)
+import Haskoin.Indexer.Node.BlockFiles (Place (..))
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Network)
-import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), BlocksHealth (..), Check (..), Detail (..), Health (..), MempoolHealth (..), NodeHealth (..), PreparationHealth (..), PreparePhase (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..), blocksLag, checkType, following, scriptTokens)
+import Haskoin.Store.Data (Balance (..), BlockRef (..), BlocksHealth (..), Check (..), Detail (..), Health (..), MempoolHealth (..), NodeHealth (..), PreparationHealth (..), PreparePhase (..), ServiceHealth (..), Spender (..), StoreInput (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..), blocksLag, checkType, following, scriptTokens)
 import Haskoin.Transaction.Common (LockTime (..), OutPoint (..), Satoshi (..), Sequence (..), TxHash (..))
-import Haskoin.Util (hexEncodingReversed)
 
 -- | A block, as @\/block\/best@ gives it: its weight only on a network
--- with SegWit.
-blockJson :: Network n -> BlockData n -> Builder
+-- with SegWit. It is written in three steps, one for all before its work,
+-- its ids included, so that the list of the ids of a large block is
+-- written in place by one call of a kernel ("Haskoin.Indexer.Kernel.Hex").
+-- The work has no bound of its own in the type.
+blockJson :: Network n -> ChainBlock -> Builder
 blockJson network b =
-  lit "{\"hash\":"
-    <> blockHashJson (headerHash b.header)
-    <> lit ",\"height\":"
-    <> word32Dec b.height
-    <> lit ",\"mainchain\":"
-    <> boolJson b.main
-    <> lit ",\"previous\":"
-    <> blockHashJson b.header.prev
-    <> lit ",\"time\":"
-    <> word32Dec b.header.timestamp
-    <> lit ",\"version\":"
-    <> word32Dec b.header.version
-    <> lit ",\"bits\":"
-    <> word32Dec b.header.bits
-    <> lit ",\"nonce\":"
-    <> word32Dec b.header.nonce
-    <> lit ",\"size\":"
-    <> word32Dec b.size
-    <> lit ",\"tx\":"
-    <> txidsJson b.txs
-    <> lit ",\"merkle\":"
-    <> hashJson b.header.merkle.get
-    <> lit ",\"subsidy\":"
-    <> word64Dec b.subsidy.get
-    <> lit ",\"fees\":"
-    <> word64Dec b.fee.get
-    <> lit ",\"outputs\":"
-    <> word64Dec b.outputs.get
-    <> lit ",\"work\":"
-    <> integerDec b.work
-    <> (if network.segWit then lit ",\"weight\":" <> word32Dec b.weight else mempty)
+  pokes
+    (640 + hashesHexSize (BS.length b.ids `div` 32))
+    ( pokeLit "{\"hash\":"
+        >=> pokeHashHex b.hash.get.get
+        >=> pokeLit ",\"height\":"
+        >=> pokeW32 b.height
+        >=> pokeLit ",\"mainchain\":true,\"previous\":"
+        >=> pokeHashHex header.prev.get.get
+        >=> pokeLit ",\"time\":"
+        >=> pokeW32 header.timestamp
+        >=> pokeLit ",\"version\":"
+        >=> pokeW32 header.version
+        >=> pokeLit ",\"bits\":"
+        >=> pokeW32 header.bits
+        >=> pokeLit ",\"nonce\":"
+        >=> pokeW32 header.nonce
+        >=> pokeLit ",\"size\":"
+        >=> pokeW32 (fromIntegral b.entry.block.size)
+        >=> pokeLit ",\"tx\":["
+        >=> pokeHashesHex b.ids
+        >=> pokeLit "],\"merkle\":"
+        >=> pokeHashHex header.merkle.get
+        >=> pokeLit ",\"subsidy\":"
+        >=> pokeW64 b.subsidy
+        >=> pokeLit ",\"fees\":"
+        >=> pokeW64 b.entry.fees
+        >=> pokeLit ",\"outputs\":"
+        >=> pokeW64 b.outputs
+        >=> pokeLit ",\"work\":"
+    )
+    <> integerDec b.entry.work
+    <> (if network.segWit then lit ",\"weight\":" <> word32Dec b.entry.weight else mempty)
     <> lit "}"
+  where
+    header = b.entry.header
 
 -- | Raw transactions, as @\/transactions\/raw@ gives them: the hex of
 -- the bytes of each. haskoin-core writes each transaction again
@@ -168,7 +178,7 @@ rawTxsJson :: [ByteString] -> Builder
 rawTxsJson = listJson hexJson
 
 -- | Blocks, as @\/block\/heights@ and @\/block\/latest@ give them.
-blocksJson :: Network n -> [BlockData n] -> Builder
+blocksJson :: Network n -> [ChainBlock] -> Builder
 blocksJson network = listJson (blockJson network)
 
 -- | Transactions, as @\/transactions@ and @\/transactions\/block\/HASH@
@@ -285,10 +295,6 @@ pokeBool :: Bool -> Ptr Word8 -> IO (Ptr Word8)
 pokeBool b = pokeLit (if b then "true" else "false")
 {-# INLINE pokeBool #-}
 
--- | Ids of transactions in a list, each written in one step.
-txidsJson :: [TxHash] -> Builder
-txidsJson = primListJson (PI.boundedPrim 66 (\txid -> pokeHash txid.get.get))
-
 -- | A list of items that a primitive writes, each after one check of the
 -- room.
 primListJson :: PI.BoundedPrim a -> [a] -> Builder
@@ -307,7 +313,7 @@ pokeLit (BI.BS bytes count) place = do
   pure (place `plusPtr` count)
 {-# INLINE pokeLit #-}
 
--- | A hash between quotes, in hex, last byte first, as 'hashJson' writes
+-- | A hash between quotes, in hex, last byte first, as Bitcoin shows
 -- it: at most 66 bytes (a hash has at most 32).
 pokeHash :: ShortByteString -> Ptr Word8 -> IO (Ptr Word8)
 pokeHash hash place = do
@@ -597,14 +603,3 @@ boolJson b = if b then lit "true" else lit "false"
 -- | Bytes in hex, between quotes.
 hexJson :: ByteString -> Builder
 hexJson bytes = lit "\"" <> byteStringHex bytes <> lit "\""
-
--- | The hash of a block, as it is shown.
-blockHashJson :: BlockHash -> Builder
-blockHashJson (BlockHash h) = hashJson h.get
-
--- | The bytes of a hash between quotes, in hex, last byte first, as
--- Bitcoin shows the ids of transactions and the hashes of blocks: the
--- writer of haskoin-core, which puts the 66 bytes of a hash of 32 bytes
--- straight into the buffer.
-hashJson :: ShortByteString -> Builder
-hashJson = fromEncoding . hexEncodingReversed

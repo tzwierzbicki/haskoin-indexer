@@ -17,14 +17,14 @@
 --
 -- == The problem
 --
--- The table of blocks, in memory, holds almost all that a t'BlockData'
--- has: the header, the size, the weight, the work, the fees, the sum of
--- the outputs. Two fields are missing. haskoin-store lists the id of the
--- coinbase even in a block without its transactions, and its sum of the
--- outputs leaves out the outputs of the coinbase, which the table counts.
--- Both are in the coinbase, which is in the block file of the node.
+-- The table of blocks, in memory, holds all that an answer about a block
+-- shows, but for the ids of its transactions: the header, the hash, the
+-- size, the weight, the work, the fees, the sum of the outputs, and the
+-- part of that sum that the coinbase pays, which haskoin-store leaves
+-- out. haskoin-store lists the id of the coinbase even in a block without
+-- its transactions.
 --
--- The subsidy is not in the table either. It follows from the height of
+-- The subsidy is not in the table. It follows from the height of
 -- the block, and, on Bitcoin Cash from May 2027, from the height at which
 -- its chain switched to one-minute blocks
 -- ("Haskoin.Indexer.FasterBlocks"). The answer computes it, with the
@@ -34,22 +34,21 @@
 --
 -- == The design
 --
--- A block without its transactions ('CoinbaseOnly') costs two reads: the
--- records of the coinbase and of the transaction after it in the file of
--- transactions, then the block file from the first byte of the block to
--- the end of the coinbase. The header is in that read, and is compared
--- with the header of the table: the node's file still holds the block at
--- its place (@docs\/design\/edge-cases.md@, edge case 13).
+-- A block is a t'ChainBlock': its entry of the table, its hash, and the
+-- ids that it lists, as the bytes that hold them. It costs one read of
+-- the table of ids: the record of its coinbase ('CoinbaseOnly'), or the
+-- records of all its transactions, which are next to each other
+-- ('EveryTx'). A block of the tip layer costs no read. The ids of the
+-- coinbases of all the blocks would take 31 MB of memory on mainnet, to
+-- save a read of 32 bytes.
 --
--- A block with the ids of its transactions ('EveryTx') adds one read of
--- the table of ids, beside the two reads of the coinbase: the ids of a
--- block are records next to each other. The id of the coinbase in the
--- table is compared with the hash of its bytes. The block was read whole
--- before, and the kernel of the scan hashed every transaction: 3.3 ms
--- for the 12,239 transactions of the largest block of mainnet, against
--- 1.2 to 1.4 ms now (4 cores, warm). Its merkle root then checked every id
--- against the header; the table is trusted as every record of the index
--- is (@docs\/design\/choices.md@, "Why these choices").
+-- Until 2026-12-24 the coinbase was read from the file of the node and
+-- hashed, for its id and for the sum of its outputs. That read also
+-- compared the header in the node's file with the one of the table, and
+-- the id with the table of ids. An answer that needs no byte of the
+-- node's files no longer looks at them; the table of ids is trusted as
+-- every record of the index is (@docs\/design\/choices.md@, "Why these
+-- choices").
 --
 -- The transactions of a block read the whole block, which the kernel of
 -- the scan cuts into transactions with their ids. The merkle root of the
@@ -61,15 +60,16 @@
 -- block file ('spendersFrom'). These three reads run at once.
 module Haskoin.Indexer.Settled.Blocks
   ( TxList (..),
+    ChainBlock (..),
     blockData,
-    settledBlockData,
-    blockDataOf,
+    settledBlock,
+    storeBlock,
     blockTxs,
     wholeBlock,
   )
 where
 
-import Control.Monad (unless, when)
+import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IntMap.Strict qualified as IntMap
@@ -77,8 +77,10 @@ import Data.List (mapAccumL)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
-import Haskoin.Block.Common (BlockHeader (..), BlockHeight, headerFromBytes)
+import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerFromBytes)
+import Haskoin.Crypto.Hash (hash256FromBytes)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Files.IdTable (idRecordSize)
 import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanBlock)
 import Haskoin.Indexer.Node.BlockFiles (Place (..), headerSize)
 import Haskoin.Indexer.Scan.Record (BlockScan (..), TxRecord (..))
@@ -89,7 +91,7 @@ import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain, Network)
 import Haskoin.Network.Ticks (blockSubsidy)
 import Haskoin.Store.Data (BlockData (..), TxData)
-import Haskoin.Transaction.Common (Satoshi (..), Tx (..), TxHash, TxOut (..))
+import Haskoin.Transaction.Common (Satoshi (..), Tx (..), TxHash (..))
 import Text.Printf (printf)
 
 -- | Which ids of transactions a block lists.
@@ -101,92 +103,81 @@ data TxList
     EveryTx
   deriving (Eq, Show)
 
--- | The settled block at a height, or 'Nothing' when the index settles
--- no block there. See the head of the module for its reads.
-blockData :: (KnownNetwork n) => Confirmed n -> TxList -> BlockHeight -> Lookup (Maybe (BlockData n))
-blockData confirmed list height = case confirmed.entryAt height of
-  Nothing -> pure Nothing
-  Just entry -> do
-    (coinbase, ids) <- case list of
-      CoinbaseOnly -> (\found -> (found.tx, [found.txid])) <$> readCoinbase confirmed entry
-      EveryTx -> do
-        (found, ids) <- together (readCoinbase confirmed entry) (confirmed.ids (take (fromIntegral entry.txCount) [entry.firstTx ..]))
-        unless (length ids == fromIntegral entry.txCount) $
-          defect TableOfIds (printf "it has %d records for the %d transactions of the block at height %d" (length ids) entry.txCount height)
-        -- The one id of the block that is hashed: a check of the table
-        -- that costs no read
-        unless (take 1 ids == [found.txid]) $
-          defect TableOfIds (printf "it gives the coinbase of the block at height %d another id than the hash of its bytes" height)
-        pure (found.tx, ids)
-    Just <$> orDefect TableOfBlocks (settledBlockData confirmed.index.network confirmed.switched height entry coinbase ids)
+-- | A block of the chain, with what an answer shows of it: see the head
+-- of the module. The encoder of the answers writes its JSON from it
+-- ("Haskoin.Indexer.Web.Json"), and 'storeBlock' gives the value of
+-- haskoin-core.
+data ChainBlock = ChainBlock
+  { height :: !BlockHeight,
+    hash :: !BlockHash,
+    -- | its entry of the table of blocks
+    entry :: !BlockEntry,
+    -- | the ids that it lists, 32 bytes each, in the byte order of the
+    -- hash
+    ids :: !ByteString,
+    -- | the sum of its outputs but those of the coinbase, in satoshis
+    outputs :: !Word64,
+    -- | what a block of its height may mint, in satoshis
+    subsidy :: !Word64
+  }
+  deriving (Eq, Show)
 
--- | A block as haskoin-store describes it, from the height at which its
--- chain switched to one-minute blocks, if it has
--- ("Haskoin.Indexer.FasterBlocks"), its height, its entry of the table
--- of blocks, its coinbase and the ids that it lists. Refused: a coinbase
--- whose outputs are more than all the outputs of the block.
+-- | The block at a height, or 'Nothing' when the chain has no block
+-- there. See the head of the module for its reads.
+blockData :: (KnownNetwork n) => Confirmed n -> TxList -> BlockHeight -> Lookup (Maybe ChainBlock)
+blockData confirmed list height = case (,) <$> confirmed.entryAt height <*> confirmed.hashAt height of
+  Nothing -> pure Nothing
+  Just (entry, hash) -> do
+    let count = case list of
+          CoinbaseOnly -> 1
+          EveryTx -> fromIntegral entry.txCount
+    ids <- confirmed.idBytes entry.firstTx count
+    unless (BS.length ids == idRecordSize * count) $
+      defect TableOfIds (printf "it has %d records for the %d transactions of the block at height %d" (BS.length ids `div` idRecordSize) entry.txCount height)
+    Just <$> orDefect TableOfBlocks (settledBlock confirmed.index.network confirmed.switched height hash entry ids)
+
+-- | A block, from the height at which its chain switched to one-minute
+-- blocks, if it has ("Haskoin.Indexer.FasterBlocks"), its height, its
+-- hash, its entry of the table of blocks and the ids that it lists.
+-- Refused: a coinbase whose outputs are more than all the outputs of the
+-- block.
 --
--- As in haskoin-store: the block is in the main chain, its weight is 0
--- on a network without SegWit, the sum of its outputs leaves out those
--- of the coinbase, and its subsidy is the one of its ticks
+-- As in haskoin-store, the sum of its outputs leaves out those of the
+-- coinbase, and its subsidy is the one of its ticks
 -- ('blockSubsidy'): a one-minute block of Bitcoin Cash pays a tenth of a
 -- ten-minute block, and a block of a chain that has not switched, or of
 -- Bitcoin, what its height alone gives.
-settledBlockData ::
+settledBlock ::
   (KnownNetwork n) =>
   Network n ->
   Maybe BlockHeight ->
   BlockHeight ->
+  BlockHash ->
   BlockEntry ->
-  Tx n ->
-  [TxHash] ->
-  Either String (BlockData n)
-settledBlockData network switched height entry coinbase txs = do
-  let minted = sum [output.value.get | output <- coinbase.outputs]
-  when (minted > entry.outputValue) $
-    Left (printf "the outputs of the block at height %d sum to %d, less than the %d of its coinbase" height entry.outputValue minted)
-  pure (blockDataOf network switched height entry txs (entry.outputValue - minted))
+  ByteString ->
+  Either String ChainBlock
+settledBlock network switched height hash entry ids
+  | entry.minted > entry.outputValue =
+      Left (printf "the outputs of the block at height %d sum to %d, less than the %d of its coinbase" height entry.outputValue entry.minted)
+  | otherwise = Right ChainBlock {height, hash, entry, ids, outputs = entry.outputValue - entry.minted, subsidy = blockSubsidy network switched height}
 
--- | A block as haskoin-store describes it, from the height at which its
--- chain switched to one-minute blocks, its height, its entry of the table
--- of blocks, the ids that it lists and the sum of its outputs but those of
--- the coinbase: see 'settledBlockData', which reads the last two from the
--- coinbase. Wallet mode, which keeps no coinbase, gives the rest of a
--- block from its entry alone.
-blockDataOf ::
-  (KnownNetwork n) =>
-  Network n ->
-  Maybe BlockHeight ->
-  BlockHeight ->
-  BlockEntry ->
-  [TxHash] ->
-  Word64 ->
-  BlockData n
-blockDataOf network switched height entry txs outputs =
+-- | A block as haskoin-core describes it, for a caller that wants its
+-- values and not its JSON. As in haskoin-store, the block is in the main
+-- chain, and its weight is 0 on a network without SegWit.
+storeBlock :: Network n -> ChainBlock -> BlockData n
+storeBlock network block =
   BlockData
-    { height,
+    { height = block.height,
       main = True,
-      work = entry.work,
-      header = entry.header,
-      size = fromIntegral entry.block.size,
-      weight = if network.segWit then entry.weight else 0,
-      txs,
-      outputs = Satoshi outputs,
-      fee = Satoshi entry.fees,
-      subsidy = Satoshi (blockSubsidy network switched height)
+      work = block.entry.work,
+      header = block.entry.header,
+      size = fromIntegral block.entry.block.size,
+      weight = if network.segWit then block.entry.weight else 0,
+      txs = [TxHash id' | at <- [0, idRecordSize .. BS.length block.ids - 1], Just id' <- [hash256FromBytes (BS.take idRecordSize (BS.drop at block.ids))]],
+      outputs = Satoshi block.outputs,
+      fee = Satoshi block.entry.fees,
+      subsidy = Satoshi block.subsidy
     }
-
--- | The coinbase of a block, with the header of the block checked: the
--- block file is read from the first byte of the block to the end of the
--- coinbase.
-readCoinbase :: (KnownChain n) => Confirmed n -> BlockEntry -> Lookup (SettledTx n)
-readCoinbase confirmed entry = do
-  located <- locateTx confirmed TableOfBlocks entry.firstTx
-  let before = located.place.offset - entry.block.offset
-      fromStart = Place {file = entry.block.file, offset = entry.block.offset, size = before + located.place.size}
-  bytes <- nodeBlock confirmed.index fromStart
-  checkHeader fromStart entry bytes
-  settledTx located (BS.drop before bytes)
 
 -- | Checks that bytes read from the first byte of a block start with the
 -- header that the table of blocks has for it.

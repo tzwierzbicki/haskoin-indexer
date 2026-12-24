@@ -65,7 +65,10 @@
 -- +------+------+----------------------------------------------------+
 -- | 144  | 4    | its weight                                         |
 -- +------+------+----------------------------------------------------+
--- | 148  | 32   | the work of the chain up to it, the block included |
+-- | 148  | 24   | the work of the chain up to it, the block included |
+-- +------+------+----------------------------------------------------+
+-- | 172  | 8    | the part of that sum that its coinbase pays, in    |
+-- |      |      | satoshis                                           |
 -- +------+------+----------------------------------------------------+
 --
 -- The undo data of a block is 1 byte at least, so a size of 0 says that
@@ -78,6 +81,14 @@
 -- though the record of the next block gives them: a record then says all
 -- about its block, the last one too, and the totals of the chain are in
 -- the last record ('settledTxCount', 'settledOutputCount').
+--
+-- What the coinbase pays is apart, since haskoin-store leaves it out of the
+-- sum of the outputs of a block: without it, each answer about a block
+-- read and decoded the coinbase from the node's files. The 8 bytes come
+-- from the work, which had 32 until 2026-12-24: the work of mainnet takes
+-- 12 bytes, and 24 hold 2^95 times as much. The manifest says that the
+-- table has this field ("Haskoin.Indexer.Files.Manifest"), so a table
+-- without it is never read as one that has it.
 --
 -- The record does not hold the hash of the block. The table computes the
 -- hashes when it is loaded, with the SHA-256 kernel, which takes a
@@ -92,12 +103,20 @@
 -- ("Haskoin.Indexer.Node.HashIndex").
 --
 -- The transaction numbers rise with the height, so the block of a
--- transaction is found by a search by halves on the bytes: 20 steps for a
--- million blocks, with no array beside the file.
+-- transaction is found by a search. A list asks it for each of its
+-- transactions, and a search by halves on the records took 20 steps for a
+-- million blocks, each a miss of the cache of the processor. So the table
+-- has two arrays beside the file: the first transaction number of each
+-- block, and, for runs of as many numbers as a block has on average, or
+-- up to twice as many, the block of the first number of each run
+-- (@runs@). A search by halves is then between two blocks that are near
+-- each other, mostly the same or the next one: two misses in all. A walk
+-- from the block of the number before, for a list whose numbers rise, was
+-- not written: it reads the same two places.
 --
 -- For mainnet at height 978,160: 978,161 records, 176 MB of file. In
--- memory: these 176 MB, 31 MB of hashes and 16 MB of index, 0.22 GB in
--- all.
+-- memory: these 176 MB, 31 MB of hashes, 16 MB of index and at most 8 MB
+-- for the two arrays, 0.23 GB in all.
 module Haskoin.Indexer.Files.Blocks
   ( -- * The record of a block
     BlockEntry (..),
@@ -112,6 +131,7 @@ module Haskoin.Indexer.Files.Blocks
     blocksTable,
     blockCount,
     blockAt,
+    blockHashAt,
     placesAt,
     placeFilesAt,
     placesDigest,
@@ -127,7 +147,7 @@ module Haskoin.Indexer.Files.Blocks
 where
 
 import Control.Monad (guard, unless)
-import Data.Bits (shiftL, shiftR, (.|.))
+import Data.Bits (unsafeShiftL, unsafeShiftR, shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (byteString, toLazyByteString)
@@ -139,11 +159,12 @@ import Data.Maybe (fromMaybe)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader, BlockHeight, headerFromBytes)
+import Haskoin.Crypto.Hash (hash256FromBytes)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256, sha256Pieces)
 import Haskoin.Indexer.Node.BlockFiles (Place (..), headerSize)
 import Haskoin.Indexer.Node.HashIndex (HashIndex, firstRow, hashAt, indexHashes)
 import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..))
-import Haskoin.Util.Helpers (runPutSized, word32LEAt, word64LEAt)
+import Haskoin.Util.Helpers (runPutSized)
 
 -- | A settled block of the main chain: what the table of blocks keeps of
 -- it. Its height is its rank in the table, and is not in the record.
@@ -172,10 +193,15 @@ data BlockEntry = BlockEntry
     fees :: !Word64,
     -- | the sum of the amounts of its outputs, in satoshis
     outputValue :: !Word64,
+    -- | the part of that sum that the outputs of its coinbase pay
+    minted :: !Word64,
     -- | its weight, as BIP 141 defines it
     weight :: !Word32,
-    -- | the work of the chain up to the block, the block included
-    work :: !Integer
+    -- | The work of the chain up to the block, the block included. It is
+    -- decoded when it is first read, as the header is: whoever makes an
+    -- entry from the work of the block before evaluates it first, or each
+    -- work would keep the one before it.
+    work :: Integer
   }
   deriving (Eq, Show)
 
@@ -200,7 +226,7 @@ blockEntry ::
   Integer ->
   BlockResult ->
   BlockEntry
-blockEntry header place undo firstTx firstOutput work result =
+blockEntry header place undo firstTx firstOutput !work result =
   BlockEntry
     { header,
       block = place,
@@ -212,6 +238,7 @@ blockEntry header place undo firstTx firstOutput work result =
       firstOutput,
       fees = result.fees,
       outputValue = result.amount,
+      minted = result.minted,
       weight = fromIntegral (3 * result.baseSize + place.size),
       work
     }
@@ -222,7 +249,7 @@ entrySize = 180
 
 -- | Bytes of the work of a chain.
 workSize :: Int
-workSize = 32
+workSize = 24
 
 -- | Where the number of the first transaction is in a record.
 firstTxAt :: Int
@@ -236,16 +263,20 @@ txCountAt = 108
 firstOutputAt :: Int
 firstOutputAt = 120
 
+-- | Where the work of the chain is in a record.
+workAt :: Int
+workAt = 148
+
 -- | The 180 bytes of a record.
 --
 -- A value that does not fit its field is refused: a place with a number
 -- that is negative or above 4 bytes, undo data of no byte, and work that
--- is negative or above 32 bytes.
+-- is negative or above 24 bytes.
 encodeEntry :: BlockEntry -> Either String ByteString
 encodeEntry entry = do
   unless (all fits places) (Left "a place of a block does not fit in 4 bytes")
   unless (maybe True (\place -> place.size > 0) entry.undo) (Left "the undo data of a block has no byte")
-  unless (entry.work >= 0 && entry.work < 1 `shiftL` (8 * workSize)) (Left "the work of a chain does not fit in 32 bytes")
+  unless (entry.work >= 0 && entry.work < 1 `shiftL` (8 * workSize)) (Left "the work of a chain does not fit in 24 bytes")
   pure . runPutSized entrySize $ do
     put entry.header
     mapM_ (putLE @Word32 . fromIntegral) places
@@ -253,55 +284,69 @@ encodeEntry entry = do
     mapM_ (putLE @Word64) [entry.firstOutput, entry.fees, entry.outputValue]
     putLE @Word32 entry.weight
     putWork entry.work
+    putLE @Word64 entry.minted
   where
     places = numbers entry.block <> maybe [0, 0, 0] numbers entry.undo
     numbers place = [place.file, place.offset, place.size]
     fits n = n >= 0 && n < 1 `shiftL` 32
 
--- | The work of a chain in 32 bytes, least significant first.
+-- | The work of a chain in 24 bytes, least significant first.
 putWork :: Integer -> Put ()
 putWork work = mapM_ (\byte -> put @Word8 (fromIntegral (work `shiftR` (8 * byte)))) [0 .. workSize - 1]
 
--- | The work of a chain from its 32 bytes.
-workOf :: ByteString -> Integer
-workOf bytes = foldr (\at work -> work `shiftL` 64 .|. toInteger (fromMaybe 0 (word64LEAt at bytes))) 0 [0, 8 .. BS.length bytes - 8]
-
--- | A record from its 180 bytes. Bytes that are fewer are refused. The
--- fields are read at their offsets in the record, with no parser.
+-- | A record from its 180 bytes. Bytes that are fewer are refused.
 decodeEntry :: ByteString -> Either String BlockEntry
 decodeEntry bytes
   | BS.length bytes < entrySize = Left "a record of the table of blocks is cut short"
-  | otherwise = maybe (Left "a record of the table of blocks does not decode") Right $ do
-      -- 80 bytes always decode: every field of a header has a fixed size
-      header <- headerFromBytes (BS.take headerSize bytes)
-      block <- placeFrom headerSize
-      undo <- placeFrom (headerSize + 12)
-      firstTx <- word32LEAt firstTxAt bytes
-      txCount <- word32LEAt txCountAt bytes
-      outputCount <- word32LEAt (txCountAt + 4) bytes
-      inputCount <- word32LEAt (txCountAt + 8) bytes
-      firstOutput <- word64LEAt firstOutputAt bytes
-      fees <- word64LEAt (firstOutputAt + 8) bytes
-      outputValue <- word64LEAt (firstOutputAt + 16) bytes
-      weight <- word32LEAt (firstOutputAt + 24) bytes
-      pure
-        BlockEntry
-          { header,
-            block,
-            undo = if undo.size == 0 then Nothing else Just undo,
-            firstTx,
-            txCount,
-            outputCount,
-            inputCount,
-            firstOutput,
-            fees,
-            outputValue,
-            weight,
-            work = workOf (BS.take workSize (BS.drop (entrySize - workSize) bytes))
-          }
+  | otherwise = Right (entryFrom bytes)
+
+-- | A record from bytes that have at least its 180. The fields are read
+-- at their offsets, with no parser. A reader of a list asks the entry of a
+-- block for each of its transactions, and wants its places and its
+-- numbers: the header and the work wait until they are asked.
+entryFrom :: ByteString -> BlockEntry
+entryFrom bytes =
+  BlockEntry
+    { header = fromMaybe (error "Haskoin.Indexer.Files.Blocks.entryFrom: 80 bytes are not a header") (headerFromBytes (BU.unsafeTake headerSize bytes)),
+      block = placeIn bytes placesStart,
+      undo = undoIn bytes 0,
+      firstTx = word32In bytes firstTxAt,
+      txCount = word32In bytes txCountAt,
+      outputCount = word32In bytes (txCountAt + 4),
+      inputCount = word32In bytes (txCountAt + 8),
+      firstOutput = word64In bytes firstOutputAt,
+      fees = word64In bytes (firstOutputAt + 8),
+      outputValue = word64In bytes (firstOutputAt + 16),
+      minted = word64In bytes (workAt + workSize),
+      weight = word32In bytes (firstOutputAt + 24),
+      work = foldr (\at work -> work `shiftL` 64 .|. toInteger (word64In bytes at)) 0 [workAt, workAt + 8 .. workAt + workSize - 8]
+    }
+
+-- | The place at an offset of bytes that hold it: its file, its offset
+-- and its size.
+placeIn :: ByteString -> Int -> Place
+placeIn bytes at = Place {file = number 0, offset = number 4, size = number 8}
   where
-    placeFrom at = Place <$> number at <*> number (at + 4) <*> number (at + 8)
-    number at = fromIntegral <$> word32LEAt at bytes
+    number more = fromIntegral (word32In bytes (at + more))
+
+-- | The place of the undo data of the record at an offset, if its block
+-- has undo data.
+undoIn :: ByteString -> Int -> Maybe Place
+undoIn bytes start = if undo.size == 0 then Nothing else Just undo
+  where
+    undo = placeIn bytes (start + placesStart + 12)
+
+-- | A number of 4 bytes, least significant first, at an offset of bytes
+-- that hold it: the offset is not checked.
+word32In :: ByteString -> Int -> Word32
+word32In bytes at = byte 0 .|. byte 1 `unsafeShiftL` 8 .|. byte 2 `unsafeShiftL` 16 .|. byte 3 `unsafeShiftL` 24
+  where
+    byte n = fromIntegral (BU.unsafeIndex bytes (at + n))
+{-# INLINE word32In #-}
+
+-- | A number of 8 bytes, the same.
+word64In :: ByteString -> Int -> Word64
+word64In bytes at = fromIntegral (word32In bytes at) .|. fromIntegral (word32In bytes (at + 4)) `unsafeShiftL` 32
 
 -- | The table of blocks in memory: see the head of the module.
 data Blocks = Blocks
@@ -310,7 +355,14 @@ data Blocks = Blocks
     -- | the records, one after the other
     entries :: !ByteString,
     -- | the hash of each block, by height, and the height of a hash
-    hashes :: !HashIndex
+    hashes :: !HashIndex,
+    -- | the number of the first transaction of each block, by height
+    firstTxs :: !(VS.Vector Word32),
+    -- | The transaction numbers in runs of @2^runBits@: the height of the
+    -- block of the first number of each run, then the height of the last
+    -- block. There are no more runs than blocks.
+    runs :: !(VS.Vector Word32),
+    runBits :: !Int
   }
   deriving (Eq, Show)
 
@@ -327,10 +379,47 @@ blocksTable ::
 blocksTable count bytes
   | count < 0 = Left "the table of blocks has a negative count of blocks"
   | BS.length bytes < count * entrySize = Left ("the table of blocks has fewer than its " <> show count <> " records")
-  | otherwise = Right Blocks {count, entries, hashes = indexHashes (BL.toStrict (toLazyByteString (foldMap hashOf [0 .. count - 1])))}
+  | otherwise =
+      Right
+        Blocks
+          { count,
+            entries,
+            hashes = indexHashes (BL.toStrict (toLazyByteString (foldMap hashOf [0 .. count - 1]))),
+            firstTxs = numbers,
+            runs = runsOf numbers runBits runCount,
+            runBits
+          }
   where
+    numbers = VS.generate count (\height -> word32In entries (height * entrySize + firstTxAt))
+    -- The last number of the table, on which the size of a run depends
+    lastTx = if count > 0 then max 1 (settledTxs entries count) - 1 else 0
+    runBits = until (\bits -> fromIntegral (lastTx `unsafeShiftR` bits) < max 1 count) (+ 1) 0
+    runCount = fromIntegral (lastTx `unsafeShiftR` runBits) + 1
     entries = BS.take (count * entrySize) bytes
     hashOf height = byteString (doubleSha256 (BS.take headerSize (BS.drop (height * entrySize) entries)))
+
+-- | The height of the block of the first number of each run of
+-- transaction numbers, then the height of the last block, from the first
+-- number of each block: one walk over the blocks.
+runsOf ::
+  VS.Vector Word32 ->
+  -- | a run has 2 to this power numbers
+  Int ->
+  -- | how many runs
+  Int ->
+  VS.Vector Word32
+runsOf numbers bits count
+  | VS.null numbers = VS.empty
+  | otherwise = VS.unfoldrExactN count next (0, 0) `VS.snoc` fromIntegral highest
+  where
+    highest = VS.length numbers - 1
+    next (run, height) = (fromIntegral found, (run + 1, found))
+      where
+        found = blockFrom height
+        start = run `unsafeShiftL` bits :: Word32
+        blockFrom at
+          | at < highest && numbers VS.! (at + 1) <= start = blockFrom (at + 1)
+          | otherwise = at
 
 -- | How many blocks a table has.
 blockCount :: Blocks -> Int
@@ -344,7 +433,13 @@ entryBytes blocks height = BS.take entrySize (BS.drop (height * entrySize) block
 blockAt :: Blocks -> BlockHeight -> Maybe BlockEntry
 blockAt blocks height = do
   guard (fromIntegral height < blocks.count)
-  either (const Nothing) Just (decodeEntry (entryBytes blocks (fromIntegral height)))
+  pure (entryFrom (entryBytes blocks (fromIntegral height)))
+
+-- | The hash of the block at a height, if the table has it.
+blockHashAt :: Blocks -> BlockHeight -> Maybe BlockHash
+blockHashAt blocks height = do
+  guard (fromIntegral height < blocks.count)
+  BlockHash <$> hash256FromBytes (hashAt blocks.hashes (fromIntegral height))
 
 -- | The places of the block at a height that the table has, and of its
 -- undo data, read from the bytes of its record without the rest: the
@@ -352,10 +447,9 @@ blockAt blocks height = do
 -- ("Haskoin.Indexer.Follow.Watch"), and 'blockAt' would decode a million
 -- records for it, 0.75 s on mainnet.
 placesAt :: Blocks -> Int -> (Place, Maybe Place)
-placesAt blocks height = (block, if undo.size == 0 then Nothing else Just undo)
+placesAt blocks height = (placeIn blocks.entries (start + placesStart), undoIn blocks.entries start)
   where
-    block = placeAt blocks height placesStart
-    undo = placeAt blocks height (placesStart + 12)
+    start = height * entrySize
 
 -- | The numbers of the block file and of the undo file of the block at a
 -- height that the table has, and whether it has undo data: the part of
@@ -368,17 +462,10 @@ placeFilesAt blocks height = (numberAt blocks height placesStart, numberAt block
 placesStart :: Int
 placesStart = headerSize
 
--- | A place of the record at a height: its file, its offset and its size.
-placeAt :: Blocks -> Int -> Int -> Place
-placeAt blocks height at = Place {file = numberAt blocks height at, offset = numberAt blocks height (at + 4), size = numberAt blocks height (at + 8)}
-
 -- | The number of 4 bytes, least significant first, at an offset of the
 -- record at a height that the table has.
 numberAt :: Blocks -> Int -> Int -> Int
-numberAt blocks height at = byte 0 .|. byte 1 `shiftL` 8 .|. byte 2 `shiftL` 16 .|. byte 3 `shiftL` 24
-  where
-    start = height * entrySize + at
-    byte n = fromIntegral (BU.unsafeIndex blocks.entries (start + n))
+numberAt blocks height at = fromIntegral (word32In blocks.entries (height * entrySize + at))
 
 -- | The SHA-256 of the places of the first so many blocks of the table,
 -- in their order, then of the hash of the last of them: what a walk of
@@ -401,25 +488,22 @@ placesDigest blocks count
 heightOfHash :: Blocks -> BlockHash -> Maybe BlockHeight
 heightOfHash blocks hash = fromIntegral <$> firstRow blocks.hashes (fromShort hash.get.get)
 
--- | The number of the first transaction of a height that the table has,
--- read from the bytes of its record with no allocation: 'heightOfTx'
--- reads 20 of them on mainnet.
-firstTxOf :: Blocks -> Int -> Word32
-firstTxOf blocks height = fromIntegral (numberAt blocks height firstTxAt)
-
 -- | The height of the block of a transaction number, if the transaction
 -- is settled. The index of the transaction in its block is its number,
--- less the number of the first transaction of the block.
+-- less the number of the first transaction of the block. See the head of
+-- the module for the search.
 heightOfTx :: Blocks -> Word32 -> Maybe BlockHeight
 heightOfTx blocks number = do
   guard (number < settledTxCount blocks)
-  pure (fromIntegral (search 0 blocks.count))
+  let run = fromIntegral (number `unsafeShiftR` blocks.runBits)
+  pure (fromIntegral (search (height run) (height (run + 1) + 1)))
   where
+    height run = fromIntegral (blocks.runs VS.! run)
     -- The last block whose first transaction is not above the number is
     -- from low, whose first transaction is not above it, to before high
     search low high
       | high - low <= 1 = low
-      | firstTxOf blocks middle <= number = search middle high
+      | blocks.firstTxs VS.! middle <= number = search middle high
       | otherwise = search low middle
       where
         middle = (low + high) `div` 2
@@ -444,10 +528,14 @@ outputNumber blocks tx position = do
 -- first transaction number that is not settled.
 settledTxCount :: Blocks -> Word32
 settledTxCount blocks
-  | blocks.count > 0 = fromIntegral (numberAt blocks highest firstTxAt + numberAt blocks highest txCountAt)
+  | blocks.count > 0 = settledTxs blocks.entries blocks.count
   | otherwise = 0
+
+-- | The same, from the records of so many blocks, at least one.
+settledTxs :: ByteString -> Int -> Word32
+settledTxs entries count = word32In entries (last' + firstTxAt) + word32In entries (last' + txCountAt)
   where
-    highest = blocks.count - 1
+    last' = (count - 1) * entrySize
 
 -- | The count of the outputs of all the blocks of a table: the first
 -- output number that is not settled.
@@ -462,7 +550,7 @@ lastBlock blocks = guard (blocks.count > 0) >> blockAt blocks (fromIntegral (blo
 -- height: one array of 4 bytes for each block, for the one who asks the
 -- block of billions of transactions, as step 4 of the first build does.
 firstTxs :: Blocks -> VS.Vector Word32
-firstTxs blocks = VS.generate blocks.count (firstTxOf blocks)
+firstTxs blocks = blocks.firstTxs
 
 -- | The count of the transactions of each block of a table, by height:
 -- for the first group of undo entries of each block
@@ -477,5 +565,5 @@ txCounts blocks = VS.generate blocks.count (\height -> fromIntegral (numberAt bl
 firstOutputs :: Blocks -> VS.Vector Word64
 firstOutputs blocks = VS.generate (blocks.count + 1) $ \height ->
   if height < blocks.count
-    then fromMaybe 0 (word64LEAt firstOutputAt (entryBytes blocks height))
+    then word64In blocks.entries (height * entrySize + firstOutputAt)
     else settledOutputCount blocks

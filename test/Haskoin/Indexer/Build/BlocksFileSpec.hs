@@ -53,7 +53,7 @@ spec = do
   where
     -- The totals of a block with these counts of transactions and of
     -- outputs
-    counted txCount outputCount = BlockResult {amount = 0, fees = 0, baseSize = 0, txCount, witnessTxCount = 0, inputCount = 0, outputCount, spendCount = 0, fundingCount = 0, historyCount = 0}
+    counted txCount outputCount = BlockResult {amount = 0, fees = 0, baseSize = 0, txCount, witnessTxCount = 0, inputCount = 0, outputCount, spendCount = 0, fundingCount = 0, historyCount = 0, minted = 0}
     -- The map of the regtest chain, and the totals that step 2 wrote
     -- for it
     loadChainAndTotals :: IO (ChainMap, VS.Vector BlockResult)

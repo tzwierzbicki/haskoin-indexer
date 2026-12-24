@@ -61,10 +61,12 @@ module Haskoin.Indexer.Layers.Tip
 
     -- * Lookups
     tipEntry,
+    tipHashAt,
     tipHeightOfHash,
     tipHeightOfTx,
     tipTxPlaces,
     tipIds,
+    tipIdBytes,
     tipSpenders,
     tipTxids,
     tipFundings,
@@ -91,7 +93,7 @@ import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Files.Txids (txidSize)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), TxPlace, UndoGroup, WholeId)
-import Haskoin.Indexer.Scan.Summary (Spent, Summary (..), decodeSpent, spenderSize, spentSize)
+import Haskoin.Indexer.Scan.Summary (Spent, Summary (..), decodeSpent, sharedBytes, spenderSize, spentSize)
 import Sediment.Packed
 
 -- | The last settled block, which the first block of the layer extends.
@@ -279,6 +281,10 @@ tipBlockAt tip height
 tipEntry :: Tip -> BlockHeight -> Maybe BlockEntry
 tipEntry tip height = (\block -> block.entry) <$> tipBlockAt tip height
 
+-- | The hash of the block of the layer at a height.
+tipHashAt :: Tip -> BlockHeight -> Maybe BlockHash
+tipHashAt tip height = (\block -> block.hash) <$> tipBlockAt tip height
+
 -- | The height of a block of the layer.
 tipHeightOfHash :: Tip -> BlockHash -> Maybe BlockHeight
 tipHeightOfHash tip hash = (\rank -> tip.below.height + 1 + fromIntegral rank) <$> V.findIndex (\block -> block.hash == hash) tip.blocks
@@ -309,6 +315,14 @@ tipIds tip = snd . mapAccumL idOf Nothing
         Nothing -> (before, Nothing)
         Just block -> (Just block, idIn block number)
     idIn block number = block.wholeIds VS.!? fromIntegral (number - block.entry.firstTx)
+
+-- | The ids of so many transactions of one block of the layer, from the
+-- one of a number: 32 bytes each, in the memory of the block. Fewer when
+-- the block has fewer, none when no block of the layer holds the number.
+tipIdBytes :: Tip -> Word32 -> Int -> ByteString
+tipIdBytes tip first count = maybe BS.empty idsIn (V.find (\block -> holdsTx block.entry first) tip.blocks)
+  where
+    idsIn block = sharedBytes (VS.take count (VS.drop (fromIntegral (first - block.entry.firstTx)) block.wholeIds))
 
 -- | The spenders that the layer gives outputs, from the one of this
 -- number, so many of them: 'Nothing' for an output that no block of the

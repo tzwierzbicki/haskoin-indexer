@@ -35,7 +35,7 @@
 -- > block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6
 -- > transactions 1489211034
 -- > outputs 4038170522
--- > blocks blocks.dat
+-- > blocks blocks.dat minted
 -- > txs txs.dat
 -- > ids ids.dat
 -- > spenders spenders.dat 6
@@ -65,7 +65,11 @@
 -- checksums does not decode, and the index is built again.
 -- A flat file has its name only: what counts in it is the first
 -- @height + 1@ blocks, the transactions and the outputs of the lines
--- above. The file of spenders has one more value, the bytes of its
+-- above. The table of blocks has one more value, the word @minted@: its
+-- records hold what each coinbase pays since 2026-12-24
+-- ("Haskoin.Indexer.Files.Blocks"), in bytes of the same record that were
+-- zeros before, so the manifest of an index of before then must not
+-- decode, and the index is built again. The file of spenders has one more value too, the bytes of its
 -- record, which is 6 since the record holds the input of the spender
 -- ("Haskoin.Indexer.Files.Spenders"): the manifest of an index of before
 -- then, whose line has the name only, does not decode, and the index is
@@ -242,6 +246,11 @@ otherVersion bytes = case versionOf formatName bytes of
 refusal :: Int -> String
 refusal other = "the index is in version " <> show other <> " of the format of its files, and this indexer reads version " <> show version <> " only. Build the index again."
 
+-- | The word of the line of the table of blocks that says that its
+-- records hold what each coinbase pays.
+mintedField :: ByteString
+mintedField = "minted"
+
 -- | The bytes of a manifest.
 encodeManifest :: Manifest -> ByteString
 encodeManifest manifest =
@@ -250,7 +259,7 @@ encodeManifest manifest =
       ["block", encodeUtf8 (blockHashToHex manifest.hash)],
       ["transactions", decimal manifest.txCount],
       ["outputs", decimal manifest.outputCount],
-      ["blocks", name manifest.blocks],
+      ["blocks", name manifest.blocks, mintedField],
       ["txs", name manifest.txs],
       ["ids", name manifest.ids],
       ["spenders", name manifest.spenders, decimal spenderSize],
@@ -293,7 +302,7 @@ decodeManifest bytes = do
   hash <- one (hexToBlockHash . decodeLatin1) "block"
   txCount <- one number "transactions"
   outputCount <- one number "outputs"
-  blocks <- one parseName "blocks"
+  blocks <- blocksFile =<< the "blocks"
   txs <- one parseName "txs"
   ids <- one parseName "ids"
   spenders <- spendersFile =<< the "spenders"
@@ -303,6 +312,11 @@ decodeManifest bytes = do
   pure Manifest {height, hash, txCount, outputCount, blocks, txs, ids, spenders, undoGroups, txids, addresses}
   where
     parseName = fileName . BC.unpack
+    -- A table of before what its coinbases pay is not one that this
+    -- version reads
+    blocksFile = \case
+      [name, field] | Just parsed <- parseName name, field == mintedField -> Right parsed
+      _ -> Left "the manifest has a wrong line blocks"
     -- A record of another size is not one that this version reads
     spendersFile = \case
       [name, size] | Just parsed <- parseName name, number size == Just spenderSize -> Right parsed

@@ -8,9 +8,9 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 ## What haskoin-store answers
 
 - A block answer carries the id of its coinbase (`pruneTx` keeps
-  `take 1`): 2 reads for each block, `txs.dat` and the start of the block.
-  `BlockData.outputs` leaves the coinbase out; the total of `blocks.dat`
-  has it, and `settledBlockData` takes it away.
+  `take 1`): one read of `ids.dat`, no read of the node's files.
+  `BlockData.outputs` leaves the coinbase out: `settledBlock` takes
+  `minted` of the block's record away from its `outputValue`.
 - `/block/latest` gives the 100 newest blocks, never height 0.
 - A confirmed `TxData` has `rbf` and `deleted` false and the time of its
   block; `toTransactionWithId` builds the `Transaction`.

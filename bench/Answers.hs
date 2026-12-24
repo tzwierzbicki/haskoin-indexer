@@ -103,7 +103,7 @@ import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr, plusPtr)
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin.Address (Address (..), addrToText, scriptToAddressBS, textToAddr)
-import Haskoin.Block.Common (BlockHash, BlockHeight, headerHash, hexToBlockHash)
+import Haskoin.Block.Common (BlockHash, BlockHeight, hexToBlockHash)
 import Haskoin.Crypto.Hash (Hash160)
 import Haskoin.Indexer.Answers
 import Haskoin.Indexer.Files.Address.Lookup (historyNumbers, newest)
@@ -116,7 +116,7 @@ import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKey)
 import Haskoin.Indexer.Settled.Addresses (Records (..), findRecords)
-import Haskoin.Indexer.Settled.Blocks (wholeBlock)
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..), storeBlock, wholeBlock)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Indexer.Settled.Txs (SettledTx (..), readTx)
@@ -125,7 +125,7 @@ import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Indexer.Web.Routes (Question (..))
 import Haskoin.Network.Constants (KnownNetwork, SomeNetwork (..), btc, onChain, withNetwork)
 import Haskoin.Network.Data (Network)
-import Haskoin.Store.Data (Balance (..), BlockData (..), BlockRef (..), Spender (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Data (Balance (..), BlockRef (..), Spender (..), StoreOutput (..), Transaction (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (Tx (..), TxHash, TxOut (..), hexToTxHash)
 import Haskoin.Util (encodeHex)
 import Measure (line, statusBytes, timed)
@@ -281,15 +281,13 @@ questions cold layers seed = do
   _ <- measured cold "a block at a random height, with every id" (orDie (blocksAtHeights layers EveryTx (take 1 heights)))
   latest <- orDie (latestBlocks layers CoinbaseOnly)
   forM_ (take 6 latest) $ \block ->
-    measured cold (printf "transactions of block %d" (block.height :: BlockHeight)) (orDie (blockTransactions layers (blockHashOf block.header)))
+    measured cold (printf "transactions of block %d" (block.height :: BlockHeight)) (orDie (blockTransactions layers block.hash))
   ids <- randomTxids layers (randoms (seed + 1)) 100
   timesOf cold "raw transaction, one at a time" ids (\txid -> orDie (rawTransactions layers [txid]))
   _ <- measured cold "100 raw transactions at once" (orDie (rawTransactions layers ids))
   timesOf cold "full transaction, one at a time" ids (\txid -> orDie (transactions layers [txid]))
   _ <- measured cold "100 full transactions at once" (orDie (transactions layers ids))
   pure ()
-  where
-    blockHashOf = headerHash
 
 -- | The median, the 99th centile and the largest of the times of an
 -- action on each item, one at a time.
@@ -399,10 +397,10 @@ printSpenders layers txs = do
 showBlocks :: (KnownNetwork n) => Layers n -> [BlockHeight] -> IO ()
 showBlocks layers heights = do
   blocks <- orDie (blocksAtHeights layers CoinbaseOnly heights)
-  forM_ blocks $ \block -> BL.putStr (Json.encode block) >> putStrLn ""
+  forM_ blocks $ \block -> BL.putStr (Json.encode (storeBlock layers.settled.network block)) >> putStrLn ""
   forM_ blocks $ \block -> do
     printf "-- block %d\n" block.height
-    txs <- maybe (die "a block has no transactions") pure =<< orDie (blockTransactions layers (headerHash block.header))
+    txs <- maybe (die "a block has no transactions") pure =<< orDie (blockTransactions layers block.hash)
     mapM_ (printTx) txs
     printSpenders layers txs
 
@@ -505,7 +503,7 @@ timeQuestion cold net layers rounds question = do
       given <- heights <$> orDie (unspents layers [one] from)
       printf "%d outputs, at heights %s\n" (length given) (if null given then "-" else show (maximum given) <> " to " <> show (minimum given))
       again (limit <> " unspent outputs from height " <> height) (orDie (unspents layers [one] from) >>= evaluate . force . length)
-    ["block", height] -> again ("block " <> height <> " with every id") (orDie (blocksAtHeights layers EveryTx [read height]) >>= evaluate . force . map (length . (.txs)))
+    ["block", height] -> again ("block " <> height <> " with every id") (orDie (blocksAtHeights layers EveryTx [read height]) >>= evaluate . force . map (BS.length . (.ids)))
     ["full", hex] -> do
       txid <- maybe (die "an id is 64 hex digits") pure (hexToTxHash (T.pack hex))
       again "the transaction in full" (orDie (transactions layers [txid]) >>= evaluate . force . map (length . (.outputs)))

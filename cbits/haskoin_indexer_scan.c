@@ -42,7 +42,7 @@ _Static_assert(sizeof(struct haskoin_indexer_scan_tx) == 52 &&
                    offsetof(struct haskoin_indexer_scan_tx, input_count) == 44 &&
                    offsetof(struct haskoin_indexer_scan_tx, output_count) == 48,
                "the record of a transaction is 52 bytes with no gap");
-_Static_assert(sizeof(struct haskoin_indexer_scan_block) == 88 &&
+_Static_assert(sizeof(struct haskoin_indexer_scan_block) == 96 &&
                    offsetof(struct haskoin_indexer_scan_block, amount) == 32 &&
                    offsetof(struct haskoin_indexer_scan_block, fees) == 40 &&
                    offsetof(struct haskoin_indexer_scan_block, base_size) == 48 &&
@@ -54,8 +54,9 @@ _Static_assert(sizeof(struct haskoin_indexer_scan_block) == 88 &&
                    offsetof(struct haskoin_indexer_scan_block, funding_count) == 72 &&
                    offsetof(struct haskoin_indexer_scan_block, history_count) == 76 &&
                    offsetof(struct haskoin_indexer_scan_block, status) == 80 &&
-                   offsetof(struct haskoin_indexer_scan_block, stopped_at) == 84,
-               "the result of a block is 88 bytes with no gap");
+                   offsetof(struct haskoin_indexer_scan_block, stopped_at) == 84 &&
+                   offsetof(struct haskoin_indexer_scan_block, minted) == 88,
+               "the result of a block is 96 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_indexer_scan_job) == 104 &&
                    offsetof(struct haskoin_indexer_scan_job, undo_offset) == 16 &&
                    offsetof(struct haskoin_indexer_scan_job, undo_size) == 24 &&
@@ -940,7 +941,7 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
                        HASKOIN_INDEXER_SCAN_BAD_SIZE,
                        &refusal};
     struct merkle tree = {.count = 0, .mutated = 0};
-    uint64_t amount = 0, fees = 0;
+    uint64_t amount = 0, minted = 0, fees = 0;
     uint32_t base_size, witness_tx_count = 0, input_count = 0, output_count = 0;
 
     take(&c, HEADER_SIZE);
@@ -971,6 +972,8 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
         scan_tx(&c, block, tx, &amount, e);
         if (!ok(&c))
             break;
+        if (i == 0)
+            minted = amount;
         merkle_add(&tree, tx->id);
         if (e != NULL) {
             if (!e->coinbase)
@@ -1001,6 +1004,7 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
         return;
     }
     result->amount = amount;
+    result->minted = minted;
     result->fees = fees;
     result->base_size = base_size;
     result->tx_count = tx_count;

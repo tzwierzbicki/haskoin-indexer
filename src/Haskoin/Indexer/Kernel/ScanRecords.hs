@@ -443,7 +443,8 @@ blockResult block
             outputCount = fromIntegral block.outputCount,
             spendCount = fromIntegral block.spendCount,
             fundingCount = fromIntegral block.fundingCount,
-            historyCount = fromIntegral block.historyCount
+            historyCount = fromIntegral block.historyCount,
+            minted = block.minted
           }
   | otherwise = Left (scanError block)
 

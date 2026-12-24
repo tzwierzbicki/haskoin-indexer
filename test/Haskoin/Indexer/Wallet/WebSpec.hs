@@ -16,6 +16,7 @@ module Haskoin.Indexer.Wallet.WebSpec (spec) where
 import Control.Exception (bracket)
 import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as L
@@ -33,6 +34,7 @@ import Haskoin.Indexer.MempoolTxs (Pooled (..), child, fromChainOf, mempoolOn, s
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), bitcoinRegtest, cashRegtest, cashRegtestFasterAt, withFolderOf)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), withIndexAt)
 import Haskoin.Indexer.RestNode (RestChain (..), loadRestChain)
+import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
 import Haskoin.Indexer.Wallet.Followed
 import Haskoin.Indexer.Wallet.Index (Wallet, closeWallet, walletStore, walletTip)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
@@ -42,8 +44,8 @@ import Haskoin.Indexer.Web.Json (blockJson, blocksJson, transactionsJson)
 import Haskoin.Indexer.Web.Limits (defaultLimits)
 import Haskoin.Indexer.WebCalls (Reply (..), fieldOf, get, post, serveLayersOn, serveSource)
 import Haskoin.Network.Constants (KnownNetwork)
-import Haskoin.Store.Data (BlockData (..), Transaction (txid), TxRef (txid))
-import Haskoin.Transaction.Common (Satoshi (..), TxHash, txHashToHex)
+import Haskoin.Store.Data (Transaction (txid), TxRef (txid))
+import Haskoin.Transaction.Common (TxHash, txHashToHex)
 import Network.Wai (Application)
 import Test.Hspec
 
@@ -223,8 +225,8 @@ encoded = toLazyByteString
 
 -- | A block with no transaction listed and a sum of outputs of 0, as
 -- wallet mode gives it.
-withoutCoinbase :: BlockData n -> BlockData n
-withoutCoinbase block = block {txs = [], outputs = Satoshi 0}
+withoutCoinbase :: ChainBlock -> ChainBlock
+withoutCoinbase block = block {ids = B.empty, outputs = 0}
 
 -- | Items a hundred at a time, as haskoin-wallet asks them.
 batches :: [a] -> [[a]]

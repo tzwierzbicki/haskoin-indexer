@@ -40,6 +40,7 @@ src/Haskoin/Indexer/
     Ids          the count of the ids of each bucket and the records of step 5
     Mark         the mark of the funding records whose output is unspent
     Crc32c       the CRC-32C of the groups of undo entries
+    Hex          hashes in hex as the answers print them, reversed
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out

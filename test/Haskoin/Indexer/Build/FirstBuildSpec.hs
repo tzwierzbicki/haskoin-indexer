@@ -52,7 +52,7 @@ manifest240 =
   \block 612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\n\
   \transactions 530\n\
   \outputs 1343\n\
-  \blocks blocks.dat\n\
+  \blocks blocks.dat minted\n\
   \txs txs.dat\n\
   \ids ids.dat\n\
   \spenders spenders.dat 6\n\
@@ -78,7 +78,7 @@ indexSpec = describe "firstBuild" $ do
       -- or fewer: 255 in block 131 make 16, and the 34 others of 33
       -- blocks make 21.
       sizes (out </> "index")
-        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("ids.dat", 16960), ("manifest", 389), ("spenders.dat", 8058), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240), ("undo-groups.dat", 296)]
+        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("ids.dat", 16960), ("manifest", 396), ("spenders.dat", 8058), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240), ("undo-groups.dat", 296)]
   it "runs steps 2, 3, 5 and 4 in that order, and deletes the spend records after step 3 and txids.dat after step 5" $
     builtIndex id blocksFolder $ \_ events ->
       milestones events `shouldBe` [Done ScanStep True, Done SpendersStep True, Gone SpendRecords, Done TxidsStep True, Gone IdStarts, Done AddressesStep True]
@@ -168,9 +168,9 @@ index240Digests :: [(FilePath, String)]
 index240Digests =
   [ ("addresses", "12c24194cede057760376dc7f2dae1be0bc97e3a1162f4268fc63ee99e301090"),
     ("addresses.keys", "7e626e18895cdb3a4d4a3e4314f89b330c0a6e9f9a2d1437ea783e305014798c"),
-    ("blocks.dat", "97c930c18fbf67822a2bd99a51bd23c83c33468de910ff2798e70d213467227e"),
+    ("blocks.dat", "3b19b25f939ac3a2348e6765e75fb33a04485fd5c5b3d3f7ff49066a9577301a"),
     ("ids.dat", "aea2a83025c57b4b039eed5f966955e0fc06884d22ffc355a7cb737b3ef7c155"),
-    ("manifest", "0f705dff53076f078d6b90ca0e05d8091159d7faf08dc2fd357372a3dc3a3634"),
+    ("manifest", "cd47f5315bc60b42ae53869d48eae42e67c1e80ef7554551544e5877abe63ff5"),
     ("spenders.dat", "e337bfe189d06184bcc4bdfb7ce45baf5ca1a578cb1fb18c2622311b121837ee"),
     ("txids", "1dfb192a8ce531d4e65967a5c2e83de5fd1de175fcefcd05fd2fee4947f55e24"),
     ("txids.keys", "508dea597fcba27f6d25c0f5cfb76d99bbe49d10a3b7d28953b3362bc92a7c01"),
@@ -184,9 +184,9 @@ cashIndex130Digests :: [(FilePath, String)]
 cashIndex130Digests =
   [ ("addresses", "62bbaed9c2d8172febdfc98f19be7b0d2b1ad78be7c0a8ccb5914ab2ac900991"),
     ("addresses.keys", "08d59b3390632998bd48a8904b8b6b5e40c8d1a9fbf8003f56e340028bc52f6b"),
-    ("blocks.dat", "7c736d312f9ac04051103d8590836272049560d925f0f33efe6f7dd2aa16da37"),
+    ("blocks.dat", "323fefc3538dfcdcd3c366a749ab1cb378d5b26c7311b872ddadb549905b0d17"),
     ("ids.dat", "5aa4e59cead9955cd7f0c500bb438a7d0bd2bff35ca2fb09f20141f45ce261bf"),
-    ("manifest", "a5f3a0a597c7afec0bf783be95c0e4695d9326d502362a0a8056d2d2a62d9fc2"),
+    ("manifest", "3bb09eb95db76675b0db0d9d881c8098de0f262ea27a6e0f87b46cd1509ec664"),
     ("spenders.dat", "a2d672103c8b6ff4131f1cf7cf061d71c527cc4062899e809ac462297af96f64"),
     ("txids", "71bdc125de2b62222b5f12b7953ae63b9b6e6cdc099b4e7c22563348f3b098ac"),
     ("txids.keys", "669f778b7eeffaa83d0ccfb9b7188b5a1a4c9b88c8b981fcf9020a42b0ae8f9d"),

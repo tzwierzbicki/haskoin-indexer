@@ -43,7 +43,7 @@
 --   transaction, and the groups of undo entries at 8 times the number of
 --   their first group. The blocks of a file are scanned in the order of
 --   their heights, so that those of many blocks are one write;
--- * the totals of each block go to an array in memory, 48 bytes for each
+-- * the totals of each block go to an array in memory, 56 bytes for each
 --   block of the chain, which is written once at the end.
 --
 -- Haskell works for each file, each batch of the kernel, each block and
@@ -451,7 +451,7 @@ scanFromNothing plan folders node chain doubts files seal report = do
       seal marker
       pure marker
     let bucketsWritten = sum [recordSize kind * VU.sum counts | (kind, counts) <- [(Spends, marker.spendCounts), (Fundings, marker.fundingCounts), (Histories, marker.historyCounts)]]
-    pure (marker, scanCost <> mempty {bucketsWritten, flatWritten = (16 + idRecordSize) * marker.transactions + undoGroupSize * marker.groups + 48 * blocks, finishing})
+    pure (marker, scanCost <> mempty {bucketsWritten, flatWritten = (16 + idRecordSize) * marker.transactions + undoGroupSize * marker.groups + sizeOf (undefined :: BlockResult) * blocks, finishing})
   where
     blocks = chainLength chain
     firstTxs = firstTxNumbers chain
@@ -717,7 +717,7 @@ finish run transactions = do
     unless (scanned == written) . throwIO . FilesDiffer $
       printf "%d %s were scanned, and the files hold %d" scanned (what :: String) written
   bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd $ \descriptor -> do
-    VS.unsafeWith totals (\bytes -> writeWhole path descriptor (castPtr bytes) (48 * VS.length totals))
+    VS.unsafeWith totals (\bytes -> writeWhole path descriptor (castPtr bytes) (sizeOf (undefined :: BlockResult) * VS.length totals))
     fileSynchronise descriptor
   settled <- sortOn (.height) <$> readIORef run.settled
   unless (null settled) (writeDurably (settledFile run.folders) (encodeSettled settled))

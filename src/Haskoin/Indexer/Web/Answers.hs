@@ -98,6 +98,7 @@ import Haskoin.Indexer.Follow.Node (BlocksFrom (..), Node, NodeState (..), Stage
 import Haskoin.Indexer.Layers (Layers (..), confirmed)
 import Haskoin.Indexer.Layers.Mempool (hasTx, newestTime)
 import Haskoin.Indexer.Node.Rpc (Sent (..), describeRpcFailure, sendTransaction)
+import Haskoin.Indexer.Settled.Blocks (ChainBlock)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index (Failure, runLookup)
 import Haskoin.Indexer.Settled.Txs (findTx)
@@ -105,7 +106,7 @@ import Haskoin.Indexer.Web.Health (HealthLimits, Moment (..), Tips (..), healthO
 import Haskoin.Indexer.Web.Json (healthJson)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain, Net, Network)
-import Haskoin.Store.Data (Balance, BlockData, Health (..), Transaction, TxRef, Unspent)
+import Haskoin.Store.Data (Balance, Health (..), Transaction, TxRef, Unspent)
 import Haskoin.Store.WebCommon (StartParam (..))
 import Haskoin.Transaction.Common (Tx, TxHash (..), txHash)
 import System.Posix.Time (epochTime)
@@ -116,12 +117,12 @@ import System.Posix.Time (epochTime)
 -- error of its own.
 data Answers (n :: Net) = Answers
   { -- | @GET \/block\/best@
-    bestBlock :: TxList -> IO (Either Failure (BlockData n)),
+    bestBlock :: TxList -> IO (Either Failure ChainBlock),
     -- | @GET \/block\/heights@: the blocks at heights, in their order,
     -- each once
-    blocksAtHeights :: TxList -> [BlockHeight] -> IO (Either Failure [BlockData n]),
+    blocksAtHeights :: TxList -> [BlockHeight] -> IO (Either Failure [ChainBlock]),
     -- | @GET \/block\/latest@
-    latestBlocks :: TxList -> IO (Either Failure [BlockData n]),
+    latestBlocks :: TxList -> IO (Either Failure [ChainBlock]),
     -- | @GET \/transactions\/block\/HASH@: 'Nothing' for a block that the
     -- indexer does not have
     blockTransactions :: BlockHash -> IO (Either Failure (Maybe [Transaction n])),
