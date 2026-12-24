@@ -44,7 +44,9 @@ something else: `measuring.md`.
   `ServeIndex.wellNode` makes both up, at a fixed time.
 - A single route that jumps alone: the same bytes allocated mean the same
   work. Two routes swing by nature (`design.OWN_LIMITS`), on several cores
-  only: a server on 1 core (`machine.Server`, cores `"1"`) repeats within 4 %.
+  only: a server on 1 core (`machine.Server`, cores `"1"`) repeats within 4 %,
+  `+RTS -N1` on 4 cores does not. More repeats help little; the fastest answer
+  (`min` of `latency ms` in `raw` of `run.json`) moves by 5 % at most.
 - `/proc/PID/stat` counts the processor time in ticks of 10 ms: enough for
   a step of a build, not for a route. The lines of `serve-index` are exact,
   with the bytes allocated, since a collection comes before each.

@@ -306,7 +306,10 @@ unspent outputs of the busiest address, asked one request at a time. Their
 time swings only when the server has several cores. In 96 series of requests
 for each of two builds (`f362aaf` and `11c2da6`), the medians of the series lie
 between 0.20 and 0.48 ms, and 0.42 and 0.74 ms, on 4 cores, and within 4 % on 1
-core. What in the runtime makes them wait is not known.
+core. It is not how the runtime shares its work: with one core of the runtime
+(`+RTS -N1`) that Linux may place on any of the 4, or with no parallel
+collector, the time swings as much. The fastest answer of a series hardly
+moves: at most 1 % and 5 % between two runs of one build, in 26 pairs.
 
 The cold files came later the same day. Four measures of them on one build
 differ by 0.5 % at most in the score of the area and by 0.3 % in its
