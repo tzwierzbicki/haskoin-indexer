@@ -14,12 +14,12 @@ release build is the one to time (`## Build and test` of `CLAUDE.md`).
   number of its iteration, and `-fno-full-laziness -fno-cse`. Caches
   emptied: write 256 MB between two calls.
 - Timings that read or write the drive drift slower run after run, also
-  from a cool drive (whole builds: 475 to 777 s in 2 hours): run A B B A, and
-  trim before each whole build of mainnet, which writes 410 GB: `sudo -n
-  /usr/local/sbin/trim-as-root` (maintainer's machine only, no argument, 42 s
-  or more), never during a run: under the lock that the timed runs take.
+  from a cool drive (whole builds: 475 to 777 s in 2 hours): run A B B A.
   One whole build just after the user's `fstrim` (root), drive at 45 °C,
   compares with another such run: 475 s at 40249c2, 488.5 s at 5a066b2.
+- Before each whole build of mainnet, which writes 410 GB, trim the drive:
+  `sudo -n /usr/local/sbin/trim-as-root` (maintainer's machine only, no
+  argument, 42 s or more). Never during a timed run: take the lock of the runs.
 - On a processor of performance and efficiency cores, a run's threads land
   on either (a call: 28 or 33 ms): `taskset -c` to `/sys/devices/cpu_core/cpus`.
 - The program and the benchmarks run with a time slice of 1 ms (`-C0.001`);
