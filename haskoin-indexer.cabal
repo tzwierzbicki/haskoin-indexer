@@ -170,6 +170,7 @@ library
       Haskoin.Indexer.Build.UnspentBits
       Haskoin.Indexer.Build.UnspentMark
       Haskoin.Indexer.CheckDatabase
+      Haskoin.Indexer.Cores
       Haskoin.Indexer.Embedded
       Haskoin.Indexer.Exceptions
       Haskoin.Indexer.FasterBlocks
@@ -480,6 +481,7 @@ test-suite spec
       Haskoin.Indexer.Build.UnspentMarkSpec
       Haskoin.Indexer.CheckDatabaseSpec
       Haskoin.Indexer.CommandLine
+      Haskoin.Indexer.CoresSpec
       Haskoin.Indexer.CountedFile
       Haskoin.Indexer.EmbeddedSpec
       Haskoin.Indexer.ExceptionsSpec

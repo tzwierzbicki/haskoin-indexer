@@ -35,9 +35,8 @@ comparison of the trial `store-compare`: `compare.md`.
   time of each request (the 4 to 5 ms of curl's start left out).
 - A field of a transaction's JSON is in `Web.Json` and in `cbits/haskoin_indexer_json.c`
   (its `_ROOM` bounds too). `KernelTxs.kernelJson` tests the C alone.
-- An answer is encoded inside its turn (`ok` in `reply` of
-  `Application`). A lazy body is encoded by Warp after the turn: 200
-  answers of blocks at once took 7 GB, and an error in it had no log line.
+- An answer is encoded inside its turn (`ok` in `reply` of `Application`), not
+  lazily by Warp after it: 200 blocks at once took 7 GB, and errors no log line.
 - Memory that grows under small requests, in `[heap]`: the 16 KiB blocks
   of the recv of Hackage, not of `vendor/`, wait for a major collection:
   an `LD_PRELOAD` counter of `malloc(16384)` and `+RTS -S` show it.
@@ -79,7 +78,7 @@ comparison of the trial `store-compare`: `compare.md`.
   once: such a point gives no capacity. It loads the node's mempool in
   its first minute: until then its balances differ from the indexer's.
 - The runtime hands a waiting thread to an idle core, never a held one
-  (`connectionsInTurn`, `apart` of `Web.Gate`; `-qm` stops all moves). Light
+  (`connectionsInTurn`, `startApart` of `Web.Gate`; `-qm` stops all moves). Light
   requests beside pages wait for a slice (`+RTS -C`; `-V` alone does nothing).
   Waits: `+RTS -l`; reads: `syscr` of `/proc/PID/io`; `/proc/PID/task/*/sched`.
 - `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace
@@ -89,6 +88,9 @@ comparison of the trial `store-compare`: `compare.md`.
 
 - The p99 of the sync is that of its heavy requests. When the light ones
   run at once, it rises, and the mean, clients / answers a second, stays.
+- A held thread woken on a busy core waits for the slice to end: the question
+  that gives a turn starts the next one (`leaving`). A test of the cores takes
+  a `freeCore` first: the marks of `Cores` are those of the whole process.
 - `killThread` returns before the stopped thread runs its handlers: a
   test that stops a question in the gate then waits for its counts
   (`waitAdmitted` of `GateSpec`).
@@ -104,9 +106,6 @@ comparison of the trial `store-compare`: `compare.md`.
 - A literal of a `Builder` (`OverloadedStrings`) writes one byte at a
   time: `lit` (`byteString` of a `ByteString`) in `Web.Json` wrote objects
   2.4 times as fast, and `char7` a list of hashes 3.7 times.
-- Slower (2026-12-05): the fields of an object as one step of a builder
-  (`ensureFree` and pokes), 10-20% for a transaction; `groupWith` over a
-  page of unspent outputs, 11-17%. Find rows by comparing with the next.
 - A property of `JsonSpec` whose values hold lists of lists made with
   `listOf` took 134 s: `fewOf` of `StoreValues` bounds each list to 6.
 - `/health` is `Health` of haskoin-core's `Haskoin.Store.Data`: build each

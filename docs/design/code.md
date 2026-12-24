@@ -97,6 +97,7 @@ src/Haskoin/Indexer/
   Answers      the questions of the wallet, as values of Haskoin.Store.Data
   Networks     pure: the facts of each network, its files, its node and the blocks that prove its chain
   Options      the command line of the program
+  Cores        input/output: the cores of the runtime that work for a question of many items
   FolderLock   input/output: one indexer at a time on a folder, by the lock of the system in two places
   CheckDatabase  the check of the files of an index (`--check-database`)
   Exceptions   input/output: the failures that the program catches, apart from its stops

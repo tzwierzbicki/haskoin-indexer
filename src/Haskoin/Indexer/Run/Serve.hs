@@ -153,10 +153,9 @@ serveBeside tell listen onSignal work app = do
 -- none ("Sediment.CacheFirst"), the one client had lost two
 -- thirds of its answers a second. Held, the connections share the cores
 -- by their count; the threads that a question starts for its parts
--- still move to the cores that have nothing to run. A huge question
--- runs on a thread of its own, not held ("Haskoin.Indexer.Web.Gate"): run
--- on the thread of its connection, a page of 200,000 items kept the light
--- questions of its core waiting, since the runtime moves no held thread.
+-- still move to the cores that have nothing to run. The questions that
+-- take milliseconds are spread over the cores by the gate
+-- ("Haskoin.Indexer.Web.Gate"), since the runtime moves no held thread.
 connectionsInTurn ::
   -- | the count of connections started, which gives the next core
   IORef Int ->

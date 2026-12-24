@@ -432,9 +432,10 @@ a held thread. A page ran on the held thread of its connection, so a
 light request that came on that core waited until the slice of the page
 ended. Now a huge question, about more than 5,000 items, runs its turn,
 its reads and the encoding of its answer, on a thread of its own that no
-core holds (`apart` of `Haskoin.Indexer.Web.Gate`), and the thread of
+core holds (`startApart` of `Haskoin.Indexer.Web.Gate`), and the thread of
 its connection waits for it. A light or heavy question keeps the thread
-of its connection: it ends within milliseconds, and a thread of its own
+of its connection (a heavy one only when its core is free, since
+2026-12-24: see below): it ends within milliseconds, and a thread of its own
 for the heavy ones too cost the balances of 100 addresses 1.3 to 2.3 %
 of their answers a second with 1 and 4 clients. With 1,000 light
 requests a second beside 4 clients that ask pages of 200,000
@@ -445,6 +446,42 @@ keeps its default options, all but the slice"). In the mix of "The turns
 of the questions", where no core is free for a light request, held or
 not, until a slice ends, the median of the light requests fell from 7.2
 to 7.6 ms to 3.2 to 4.3, and with a slice of 1 ms to 1.1 to 1.3.
+
+**A core for each heavy question, since 2026-12-24.** The runtime moves
+no held thread, and a heavy question ran on the thread of its
+connection. With more clients than cores, several of the 4 turns so fell
+on the same core, while other cores had nothing to run: 64 clients that
+asked the transactions of a block kept 1.8 of 4 cores busy, and got
+fewer answers a second than 4 clients. Now each core has a mark
+(`Haskoin.Indexer.Cores`), which one heavy question holds at a time. A
+heavy question whose own core is free runs there, on the thread of its
+connection as before; another one runs on a thread of its own, held on a
+core that is free. A question that waits for its turn is started by the
+question that gives it the turn, on the core that this one leaves: the
+thread that asked it may have to wait behind another question on its own
+core, until a slice of 1 ms ends, and the core that came free did nothing
+meanwhile. On testnet4 inside 4 cores, answers a second before and after,
+from before the kernels of the same day that made each of these answers
+cheaper, as in the next two tables:
+
+| Question | Clients | Before | After |
+|---|---|---|---|
+| Transactions of a block | 4 | 106 | 109 |
+| Transactions of a block | 64 | 68 to 77 | 137 to 139 |
+| The sync of a wallet | 4 | 8,983 | 9,285 |
+| The sync of a wallet | 64 | 6,657 to 7,690 | 9,271 to 9,281 |
+| The sync of a wallet | 128 | 7,617 | 9,058 |
+| 100 full transactions | 64 | 1,961 to 1,988 | 2,245 to 2,279 |
+| 100 raw transactions | 64 | 4,687 | 5,089 |
+| Transactions of an address | 64 | 46,772 | 53,347 |
+
+With 1 client nothing changed, nor did the balance of one address.
+Two simpler ways gave less. A thread of its own that no core holds, for
+every heavy question, gave the same with 64 clients, but cost 2 to 3 % of
+the balances of 100 addresses, of 100 full transactions and of the sync
+with 1 and 4 clients. A free core taken by the thread that asked, once it
+was woken, gave 7 % fewer answers of the sync with 64 clients, and 15 %
+fewer with 128.
 
 **A page run by run, since 2026-12-05.** The thread of its own did not
 free the light requests of the mix: a page read its ids on every core

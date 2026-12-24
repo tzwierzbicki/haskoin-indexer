@@ -4,8 +4,8 @@
 -- | The gate of the questions: how many it admits, how many heavy ones
 -- run at once, the light ones that run at once, the two turns of a huge
 -- one, the order in which those that wait get room or a turn, and the
--- turn of a question that throws or is stopped, the thread of its own
--- of a huge question; and the weight of a question. The questions are
+-- turn of a question that throws or is stopped, the thread and the core
+-- that a question runs on; and the weight of a question. The questions are
 -- actions that the test holds in their turn until it lets them end.
 module Haskoin.Indexer.Web.GateSpec (spec) where
 
@@ -13,14 +13,18 @@ import Control.Concurrent (forkIO, forkOn, killThread, myThreadId, newEmptyMVar,
 import Control.Exception (ErrorCall (..), finally, throwIO, try)
 import Control.Monad (void)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.Maybe (listToMaybe)
 import Data.Text qualified as T
-import Haskoin.Indexer.Backoff (backstopSeconds, hang, waitFor)
+import Haskoin.Indexer.Backoff (backstop, backstopSeconds, hang, retrying, waitFor)
+import Haskoin.Indexer.Cores (claimOthers, ownCore)
+import Haskoin.Indexer.Cores qualified as Cores
 import Haskoin.Indexer.Hex (txHash)
 import Haskoin.Indexer.RegtestAddresses (named)
 import Haskoin.Indexer.Web.AddressText (Named (..))
 import Haskoin.Indexer.Web.Gate (Gate, Weight (..), countsOf, inTurn, newGate, weightOf)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), defaultLimits)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..))
+import System.Mem (performMajorGC)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -152,9 +156,45 @@ gateSpec = describe "the gate" $ do
     inTurn (admitting 1) gate Heavy (pure "answered") `shouldReturn` Just "answered"
   it "runs a light or heavy question on the thread that asks it, held on its core, and a huge one on a thread that no core holds" $ do
     gate <- newGate 4
+    core <- freeCore
     seen <- newEmptyMVar
-    _ <- forkOn 0 (mapM (\weight -> inTurn (admitting 4) gate weight (myThreadId >>= threadCapability)) [Light, Heavy, Huge] >>= putMVar seen)
+    _ <- forkOn core (mapM (\weight -> inTurn (admitting 4) gate weight (myThreadId >>= threadCapability)) [Light, Heavy, Huge] >>= putMVar seen)
     map (fmap snd) <$> takeMVar seen `shouldReturn` [Just True, Just True, Just False]
+  it "runs a heavy question on another core when a heavy question runs on the core of the thread that asks it" $ do
+    gate <- newGate 4
+    core <- freeCore
+    running <- newEmptyMVar
+    released <- newEmptyMVar
+    _ <- forkOn core (void (inTurn (admitting 4) gate Heavy (putMVar running () >> takeMVar released)))
+    takeMVar running
+    seen <- newEmptyMVar
+    _ <- forkOn core (inTurn (admitting 4) gate Heavy ownCore >>= putMVar seen)
+    other <- takeMVar seen
+    putMVar released ()
+    other `shouldSatisfy` maybe False (/= core)
+  it "stops a question that waited for its turn and runs now when its asker is stopped, and frees its turn once it ended" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 2)
+    running <- newEmptyMVar
+    ended <- newEmptyMVar
+    asker <- forkIO (void (inTurn (admitting 2) gate Heavy ((putMVar running () >> hang) `finally` putMVar ended ())))
+    waitAdmitted gate 2
+    release
+    takeMVar running
+    killThread asker
+    waitAdmitted gate 0
+    -- the question ended before its turn came back
+    tryReadMVar ended `shouldReturn` Just ()
+    countsOf gate `shouldReturn` (0, 0, 0)
+  it "gives the error of a question that waited for its turn to the thread that asked it, and its turn back" $ do
+    gate <- newGate 1
+    release <- held gate (admitting 2)
+    outcome <- newEmptyMVar
+    _ <- forkIO (try @ErrorCall (inTurn (admitting 2) gate Heavy (throwIO (ErrorCall "a failure in the question") :: IO ())) >>= putMVar outcome)
+    waitAdmitted gate 2
+    release
+    takeMVar outcome `shouldReturn` Left (ErrorCall "a failure in the question")
+    countsOf gate `shouldReturn` (0, 0, 0)
   it "stops the thread of a question whose asker is stopped while it runs, and frees its turns once that thread ended" $ do
     gate <- newGate 4
     running <- newEmptyMVar
@@ -201,6 +241,16 @@ gateSpec = describe "the gate" $ do
     release
     mapM_ (const (takeMVar ends)) [1, 2 :: Int]
     countsOf gate `shouldReturn` (0, 0, 0)
+
+-- | A core that no heavy question works on. The questions that other
+-- examples left in their turn hold their cores until a collection ends
+-- them.
+freeCore :: IO Int
+freeCore = do
+  performMajorGC
+  backstop "a core that no question works on" . retrying $ do
+    cores <- claimOthers 1 =<< ownCore
+    listToMaybe cores <$ mapM_ Cores.release cores
 
 -- | The bounds of the routes with so many questions admitted, and a wait
 -- for room of 1 ms.

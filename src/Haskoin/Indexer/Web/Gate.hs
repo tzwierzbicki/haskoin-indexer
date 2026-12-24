@@ -73,20 +73,32 @@
 -- (@connectionsInTurn@ of the program), so that one client that asks one
 -- small question at a time keeps its core awake. GHC's runtime hands a
 -- thread that waits behind another on a busy core to a core that has
--- nothing to run, but never a held thread: a light question that came on
--- the core of a page of 200,000 items waited until the page gave the core
--- back, at the end of its slice of 20 ms. So a huge question runs its
--- turn, its reads and its encoding, on a thread of its own that no core
--- holds (@apart@), and the thread of its connection waits for it: the
--- runtime hands the page to a core that has nothing to run, and the
--- light question takes its own core. Beside 4 clients that asked
--- pages of 200,000 unspent outputs on 4 cores, light questions asked at
--- 1,000 a second waited 1.4 ms at the median instead of 4.3, as when no
--- connection is held (@docs\/design\/http.md@, \"A huge question on a thread
--- of its own\"). A light or heavy question runs on the thread of its
--- connection: it ends within milliseconds, well before a slice, and a
--- thread of its own cost the balances of 100 addresses 1.3 to 2.3 % of
--- their answers a second with 1 and 4 clients.
+-- nothing to run, but never a held thread. So the thread of the
+-- connection is not always the right one to run the question:
+--
+-- * A __light__ question runs on the thread of its connection. A thread of
+--   its own would cost it more than it takes.
+-- * A __heavy__ question takes a core that no other heavy one works on
+--   ("Haskoin.Indexer.Cores"). It runs on the thread of its connection
+--   when the core of that thread is free, as with a few clients: a
+--   thread of its own cost the balances of 100 addresses 2.5 % of their
+--   answers a second with 4 clients. Otherwise it runs on a thread of its
+--   own, held on a free core. With many clients, several heavy questions
+--   shared one core before while others had nothing to run: the
+--   transactions of a block for 64 clients kept 1.8 of 4 cores busy.
+-- * A __huge__ question runs on a thread of its own that no core holds.
+--   On the thread of its connection, a page of 200,000 items made a light
+--   question of the same core wait until its slice ended. Now the runtime
+--   hands the page to a core that has nothing to run, and the light
+--   question takes its own core (@docs\/design\/http.md@, \"A huge
+--   question on a thread of its own\").
+--
+-- A question that waits for its turns is started by the question that
+-- gives them to it, on the core which that one leaves, and not by the
+-- thread that asked it: that thread is held on its core, may wait there
+-- behind another question until a slice ends, and the core that came free
+-- did nothing meanwhile (@docs\/design\/http.md@, \"A core for each heavy
+-- question\").
 --
 -- When the thread of the connection is stopped, as Warp stops it at its
 -- time limit or when the server stops, the thread of the question is
@@ -105,16 +117,19 @@ module Haskoin.Indexer.Web.Gate
   )
 where
 
-import Control.Concurrent.Async (withAsync)
+import Control.Concurrent (newEmptyMVar, putMVar, readMVar)
+import Control.Concurrent.Async (Async)
 import Control.Concurrent.Async qualified as Async
 import Control.Concurrent.STM (STM, TVar, atomically, check, newTVar, newTVarIO, orElse, readTVar, readTVarIO, registerDelay, writeTVar)
 import Control.Exception (finally, mask, onException)
 import Control.Monad (when)
 import Data.Foldable (toList)
+import Data.Maybe (listToMaybe)
 import Data.Sequence (Seq, ViewL (..), viewl, (|>))
 import Data.Sequence qualified as Seq
 import Data.Word (Word64)
 import Haskoin.Indexer.Answers (TxList (..))
+import Haskoin.Indexer.Cores (claim, claimOthers, ownCore, release)
 import Haskoin.Indexer.Web.Limits (WebLimits (..))
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..))
 
@@ -192,7 +207,17 @@ turnsOf runs = \case
 -- those that run take; the heavy and huge questions that wait to run,
 -- the first first; and the questions that wait for room, the first
 -- first.
-data Turns = Turns !Int !Int !(Seq (Weight, TVar Place)) !(Seq (Weight, TVar Place))
+data Turns = Turns !Int !Int !(Seq Waiting) !(Seq Waiting)
+
+-- | A question that could not run at once.
+data Waiting = Waiting
+  { weight :: !Weight,
+    place :: !(TVar Place),
+    -- | starts the question, once it has its turns, on a thread of its
+    -- own: whoever gives it the turns runs it. Nothing for a light
+    -- question, which its asker runs.
+    start :: IO ()
+  }
 
 -- | Where a question that could not run at once stands.
 data Place
@@ -223,117 +248,153 @@ turnsOn cores = cores
 -- gate had no room for it within the wait of the bounds: see the head of
 -- the module.
 inTurn :: WebLimits -> Gate -> Weight -> IO a -> IO (Maybe a)
-inTurn limits gate weight action = mask $ \restore -> do
-  entry <- atomically (enter limits gate weight)
-  turn <- case entry of
-    Nothing -> pure True
-    Just place -> waitAt limits place `onException` atomically (giveUp limits gate weight place)
-  if turn
-    then Just <$> restore (apart weight action) `finally` atomically (leave limits gate weight)
+inTurn limits gate Light action = mask $ \restore -> do
+  entry <- atomically (enter limits gate Light (pure ()))
+  room <- maybe (pure True) (\place -> waitAtDoor limits place `onException` leaving (giveUp limits gate Light place)) entry
+  if room
+    then Just <$> restore action `finally` leaving (leave limits gate Light)
     else pure Nothing
+inTurn limits gate weight action = mask $ \restore -> do
+  -- The thread of the question, once it is started: by this thread, or by
+  -- the question that gives it its turns
+  started <- newEmptyMVar
+  let start = putMVar started =<< startApart weight action (leaving (leave limits gate weight))
+      answer = readMVar started >>= \running -> restore (Async.wait running) `onException` Async.uninterruptibleCancel running
+  atomically (enter limits gate weight start) >>= \case
+    Nothing -> do
+      own <- ownCore
+      mine <- if weight == Heavy then claim own else pure False
+      Just
+        <$> if mine
+          then restore action `finally` (release own >> leaving (leave limits gate weight))
+          else start >> answer
+    Just place -> do
+      let stopped = do
+            leaving (giveUp limits gate weight place)
+            now <- readTVarIO place
+            when (now == Called) (readMVar started >>= Async.uninterruptibleCancel)
+      (waitAtDoor limits place >>= \room -> if room then Just <$> answer else pure Nothing) `onException` stopped
 
--- | Runs the action of a huge question on a thread of its own, and waits
--- for it; a light or heavy one on the thread that asks it. See the head
--- of the module. A stop of the thread that waits stops the action and
--- waits until it ended, so that its turns are free only once it ran out.
-apart :: Weight -> IO a -> IO a
-apart = \case
-  Huge -> \action -> withAsync action Async.wait
-  _ -> id
+-- | Starts the action of a heavy or huge question on a thread of its own,
+-- which runs a last action when it ends, however it ends. That of a heavy
+-- one is held on a core that no other heavy one works on, the core of the
+-- caller first; that of a huge one on none. See the head of the module.
+startApart :: Weight -> IO a -> IO () -> IO (Async a)
+startApart weight action after = do
+  core <- if weight == Heavy then claimOwnOrOther else pure Nothing
+  case core of
+    Just free -> Async.asyncOnWithUnmask free (\unmask -> unmask action `finally` (release free >> after))
+    Nothing -> Async.asyncWithUnmask (\unmask -> unmask action `finally` after)
+
+-- | Claims the core of the caller, or else another one.
+claimOwnOrOther :: IO (Maybe Int)
+claimOwnOrOther = do
+  own <- ownCore
+  mine <- claim own
+  if mine then pure (Just own) else listToMaybe <$> claimOthers 1 own
 
 -- | Admits a question that runs at once ('Nothing'), or gives its place
--- in a queue. A heavy or huge question runs at once only when none waits
--- before it to run: a huge one may wait for a second turn.
-enter :: WebLimits -> Gate -> Weight -> STM (Maybe (TVar Place))
-enter limits gate weight = do
+-- in a queue, given what starts it later. A heavy or huge question runs
+-- at once only when none waits before it to run: a huge one may wait for
+-- a second turn.
+enter :: WebLimits -> Gate -> Weight -> IO () -> STM (Maybe (TVar Place))
+enter limits gate weight start = do
   Turns admitted running waiting door <- readTVar gate.turns
   if
     | admitted >= limits.atOnce -> do
         place <- newTVar Outside
-        writeTVar gate.turns (Turns admitted running waiting (door |> (weight, place)))
+        writeTVar gate.turns (Turns admitted running waiting (door |> Waiting {weight, place, start}))
         pure (Just place)
     | weight == Light -> do
         writeTVar gate.turns (Turns (admitted + 1) running waiting door)
         pure Nothing
     | otherwise ->
-        firstAt Queued snd waiting >>= \case
+        firstAt Queued waiting >>= \case
           Nothing | running + turnsOf gate.runs weight <= gate.runs -> do
             writeTVar gate.turns (Turns (admitted + 1) (running + turnsOf gate.runs weight) waiting door)
             pure Nothing
           _ -> do
             place <- newTVar Queued
-            writeTVar gate.turns (Turns (admitted + 1) running (waiting |> (weight, place)) door)
+            writeTVar gate.turns (Turns (admitted + 1) running (waiting |> Waiting {weight, place, start}) door)
             pure (Just place)
 
--- | Waits at a place: for room, up to the wait of the bounds, then for a
--- turn to run. 'False' when no room came. Only a question at the door
--- starts a timer.
-waitAt :: WebLimits -> TVar Place -> IO Bool
-waitAt limits place = do
-  admitted <-
-    readTVarIO place >>= \case
-      Outside -> do
-        late <- registerDelay limits.wait
-        atomically $
-          (readTVar place >>= check . (/= Outside) >> pure True)
-            `orElse` (readTVar late >>= check >> writeTVar place Gone >> pure False)
-      _ -> pure True
-  when admitted (atomically (readTVar place >>= check . (== Called)))
-  pure admitted
+-- | Waits at a place for room, up to the wait of the bounds. 'False'
+-- when none came. Only a question at the door starts a timer.
+waitAtDoor :: WebLimits -> TVar Place -> IO Bool
+waitAtDoor limits place =
+  readTVarIO place >>= \case
+    Outside -> do
+      late <- registerDelay limits.wait
+      atomically $
+        (readTVar place >>= check . (/= Outside) >> pure True)
+          `orElse` (readTVar late >>= check >> writeTVar place Gone >> pure False)
+    _ -> pure True
 
--- | Takes a question of a weight that ran out of the gate.
-leave :: WebLimits -> Gate -> Weight -> STM ()
+-- | Makes a change of the gate that may give turns to questions that
+-- wait, and starts those. The caller runs it masked, so that a question
+-- that has its turns always starts.
+leaving :: STM [IO ()] -> IO ()
+leaving change = sequence_ =<< atomically change
+
+-- | Takes a question of a weight that ran out of the gate, and gives
+-- what starts the questions that have its turns now.
+leave :: WebLimits -> Gate -> Weight -> STM [IO ()]
 leave limits gate weight = do
   Turns admitted running waiting door <- readTVar gate.turns
   settle limits gate (Turns (admitted - 1) (running - turnsOf gate.runs weight) waiting door)
 
--- | Takes out of the gate a question that was stopped while it waited.
-giveUp :: WebLimits -> Gate -> Weight -> TVar Place -> STM ()
+-- | Takes out of the gate a question that was stopped while it waited. A
+-- heavy or huge one that has its turns runs, or will: its own thread
+-- takes it out.
+giveUp :: WebLimits -> Gate -> Weight -> TVar Place -> STM [IO ()]
 giveUp limits gate weight place =
   readTVar place >>= \case
-    Called -> leave limits gate weight
+    Called | weight == Light -> leave limits gate weight
+    Called -> pure []
     Queued -> do
       writeTVar place Gone
       Turns admitted running waiting door <- readTVar gate.turns
       settle limits gate (Turns (admitted - 1) running waiting door)
-    _ -> writeTVar place Gone
+    _ -> [] <$ writeTVar place Gone
 
 -- | Gives the free turns to run to the first questions that wait for
 -- them, as long as the first has turns enough, then the free room to
--- the first questions at the door, and keeps the turns.
-settle :: WebLimits -> Gate -> Turns -> STM ()
-settle limits gate = run
+-- the first questions at the door, keeps the turns, and gives what
+-- starts the questions that got theirs, the first first.
+settle :: WebLimits -> Gate -> Turns -> STM [IO ()]
+settle limits gate = run []
   where
-    run turns@(Turns admitted running waiting door) =
-      firstAt Queued snd waiting >>= \case
-        Just ((weight, place), rest)
-          | running + turnsOf gate.runs weight <= gate.runs ->
-              writeTVar place Called >> run (Turns admitted (running + turnsOf gate.runs weight) rest door)
-          | otherwise -> room turns
-        Nothing -> room (Turns admitted running Seq.empty door)
-    room turns@(Turns admitted running waiting door)
+    run starts turns@(Turns admitted running waiting door) =
+      firstAt Queued waiting >>= \case
+        Just (first, rest)
+          | running + turnsOf gate.runs first.weight <= gate.runs ->
+              writeTVar first.place Called >> run (first.start : starts) (Turns admitted (running + turnsOf gate.runs first.weight) rest door)
+          | otherwise -> room starts turns
+        Nothing -> room starts (Turns admitted running Seq.empty door)
+    room starts turns@(Turns admitted running waiting door)
       | admitted < limits.atOnce =
-          firstAt Outside snd door >>= \case
-            Just ((Light, place), rest) -> writeTVar place Called >> room (Turns (admitted + 1) running waiting rest)
-            Just ((weight, place), rest) -> writeTVar place Queued >> run (Turns (admitted + 1) running (waiting |> (weight, place)) rest)
-            Nothing -> writeTVar gate.turns (Turns admitted running waiting Seq.empty)
-      | otherwise = writeTVar gate.turns turns
+          firstAt Outside door >>= \case
+            Just (first, rest)
+              | first.weight == Light -> writeTVar first.place Called >> room starts (Turns (admitted + 1) running waiting rest)
+              | otherwise -> writeTVar first.place Queued >> run starts (Turns (admitted + 1) running (waiting |> first) rest)
+            Nothing -> reverse starts <$ writeTVar gate.turns (Turns admitted running waiting Seq.empty)
+      | otherwise = reverse starts <$ writeTVar gate.turns turns
 
--- | The first item of a queue whose place still stands where the queue
--- keeps it, and the queue after it, without the items before it that
--- left.
-firstAt :: Place -> (a -> TVar Place) -> Seq a -> STM (Maybe (a, Seq a))
-firstAt kept placeOf queue = case viewl queue of
+-- | The first question of a queue whose place still stands where the
+-- queue keeps it, and the queue after it, without the questions before it
+-- that left.
+firstAt :: Place -> Seq Waiting -> STM (Maybe (Waiting, Seq Waiting))
+firstAt kept queue = case viewl queue of
   EmptyL -> pure Nothing
   item :< rest ->
-    readTVar (placeOf item) >>= \case
+    readTVar item.place >>= \case
       now | now == kept -> pure (Just (item, rest))
-      _ -> firstAt kept placeOf rest
+      _ -> firstAt kept rest
 
 -- | The count of the questions in a gate, of the turns that those of them
 -- that run take, and of the questions that wait for room at its door.
 countsOf :: Gate -> IO (Int, Int, Int)
 countsOf gate = atomically $ do
   Turns admitted running _ door <- readTVar gate.turns
-  outside <- length . filter (== Outside) <$> mapM (readTVar . snd) (toList door)
+  outside <- length . filter (== Outside) <$> mapM (\waiting -> readTVar waiting.place) (toList door)
   pure (admitted, running, outside)
