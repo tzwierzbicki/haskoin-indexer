@@ -314,8 +314,8 @@ raiseOpenFiles = do
 -- opening by its name always did.
 withOpenFile :: OpenFiles -> Int -> FilePath -> (Fd -> Int -> IO a) -> IO a
 withOpenFile files key path action = do
-  sweepIfDue files
   now <- getMonotonicTimeNSec
+  sweepIfDue files now
   outcome <- bracket (acquire now) release $ \(descriptor, taken) -> do
     status <- getFdStatus descriptor
     case taken of
@@ -446,7 +446,7 @@ sweepEvery = 62500000
 sweepCount :: Int
 sweepCount = 32
 
--- | Looks, 16 times a second at most, at the next 32 files kept, in the
+-- | Looks, given the time, 16 times a second at most, at the next 32 files kept, in the
 -- order of their keys, and lets go those whose name names another file
 -- now, or none: 512 files a second, the 11,800 of mainnet within 23
 -- seconds of reads. The read that finds a sweep due pays for it: a sweep
@@ -456,9 +456,8 @@ sweepCount = 32
 -- The state is read and written whole, never
 -- changed in place, so that no read meets a value under evaluation; two
 -- reads that find a sweep due at once both sweep, which is harmless.
-sweepIfDue :: OpenFiles -> IO ()
-sweepIfDue files = do
-  now <- getMonotonicTimeNSec
+sweepIfDue :: OpenFiles -> Word64 -> IO ()
+sweepIfDue files now = do
   Sweep last' from <- readIORef files.swept
   when (now - last' >= sweepEvery) $ do
     entries <- (.byKey) <$> readIORef files.kept

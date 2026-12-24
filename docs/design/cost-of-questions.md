@@ -488,3 +488,28 @@ A request with no lookup (`/health`) takes 7.1 µs with 4 clients. Kept as
 they were: the layout of the table of first keys, since the guess of the
 place of a key gains with no change of format; and the reader of CashAddr,
 which stays the one of haskoin-core.
+
+**Less around each read of a raw transaction, since 2026-12-24.** The scan
+of a transaction of up to 64 kB keeps the core of the runtime, where each
+scan handed it over; the hex is written by a kernel in one call a buffer
+(`Haskoin.Indexer.Kernel.BytesHex`); and a read of the node's files asks
+the clock once, not twice. After the change above:
+
+| Requests | Clients | Answers a second | Processor time of one |
+|---|---|---|---|
+| 100 raw transactions | 4 | 6,249; 7,498 | 568 µs; 481 µs |
+| 100 raw transactions | 64 | 5,437; 6,515 | 615 µs; 510 µs |
+
+Both changes together took 100 raw transactions with 4 clients from 649 to
+478 µs.
+
+Tried and not kept:
+
+- The place of a transaction in `txs.dat` read by the lookup kernel: it
+  gained 0.7 %, less than the noise.
+- The size of an open file kept for a second, so that most reads ask the
+  system for their bytes only. It took 8.6 % off 100 raw transactions and
+  5.3 % off a full transaction. But a file deleted, or replaced by another
+  of its name, was then read by its old descriptor for up to a second. The
+  tests of the node's files pin that the next read sees it, and a test of a
+  follower whose node's files are replaced failed.

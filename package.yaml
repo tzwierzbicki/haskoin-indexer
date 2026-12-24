@@ -158,6 +158,7 @@ library:
   # always optimised, also when the Haskell is built without optimisation,
   # as haskell-dev does.
   c-sources:
+    - cbits/haskoin_indexer_bytes_hex.c
     - cbits/haskoin_indexer_crc32c.c
     - cbits/haskoin_indexer_hex.c
     - cbits/haskoin_indexer_gzip.c

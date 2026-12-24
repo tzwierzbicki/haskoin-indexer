@@ -228,7 +228,8 @@ int haskoin_indexer_lookup_ids(const uint8_t *keys, size_t blocks,
     if (placed != 1)
         return placed == 0 ? ABSENT : UNDECIDED;
     /* A larger block has more records of one key than any "room" */
-    if (size > BLOCK || read(fd, page, size, offset) != (int64_t)size)
+    if (size > BLOCK || size % RECORD != 0 ||
+        read(fd, page, size, offset) != (int64_t)size)
         return UNDECIDED;
     size_t records = (size_t)size / RECORD, found = 0;
     size_t rank =

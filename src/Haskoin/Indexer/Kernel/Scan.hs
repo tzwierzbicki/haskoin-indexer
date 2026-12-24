@@ -63,7 +63,7 @@
 -- During a @safe@ call the collector can run, and it moves the memory
 -- that is not pinned. Every pointer given to the kernel is to pinned
 -- memory: the bytes of a strict 'ByteString', memory from
--- 'mallocForeignPtrArray', 'alloca', 'allocaArray' and 'withArrayLen', and memory
+-- 'mallocForeignPtrArray', 'allocaBytesAligned', 'allocaArray' and 'withArrayLen', and memory
 -- of the C heap from 'mallocArray', which the collector never moves.
 -- Never give
 -- these calls the bytes of an unpinned array, such as a
@@ -103,10 +103,10 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CSize (..))
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, newForeignPtr_, withForeignPtr)
-import Foreign.Marshal.Alloc (alloca, free)
+import Foreign.Marshal.Alloc (allocaBytesAligned, free)
 import Foreign.Marshal.Array (allocaArray, mallocArray, peekArray, withArrayLen)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Indexer.Node.BlockFiles (XorKey)
@@ -254,18 +254,26 @@ scanBlocks bytes places = unsafePerformIO $ do
 -- of a scan of the block: a raw transaction is checked and its id is
 -- found without a value for each input and output, which haskoin-core
 -- builds to decode it (@docs\/design\/http.md@, "Against haskoin-store").
+--
+-- Up to 64 kB, the call is @unsafe@, for the reason of 'unmaskInPlace': a
+-- transaction of 64 kB takes some 60 µs, and one of 400 bytes less than
+-- the handing over of the core.
 scanTx :: ByteString -> Either ScanError TxRecord
 scanTx bytes
   -- No transaction has 4 GB: its count of bytes would not fit the kernel
   | BS.length bytes > fromIntegral (maxBound :: Word32) = Left (ScanError TrailingBytes 0)
   | otherwise = unsafePerformIO $
       unsafeUseAsCStringLen bytes $ \(dat, size) ->
-        alloca $ \record ->
-          alloca $ \stopped -> do
-            status <- c_scanTx (castPtr dat) (fromIntegral size) record stopped
-            if status == 0
-              then Right <$> peek record
-              else Left . ScanError (refusalOf status) . fromIntegral <$> peek stopped
+        -- The record, then the place where the scan stopped
+        allocaBytesAligned (recordSize + 4) (alignment (undefined :: TxRecord)) $ \record -> do
+          let stopped = record `plusPtr` recordSize
+              scan = if size <= 65536 then c_scanTxSmall else c_scanTx
+          status <- scan (castPtr dat) (fromIntegral size) record stopped
+          if status == 0
+            then Right <$> peek record
+            else Left . ScanError (refusalOf status) . fromIntegral <$> peek stopped
+  where
+    recordSize = sizeOf (undefined :: TxRecord)
 
 -- | 'scanBlocks' for the scan of a whole block file: the records are in
 -- memory that the garbage collector does not manage, which is freed as
@@ -488,6 +496,10 @@ foreign import ccall safe "haskoin_indexer_scan_blocks"
 -- status.
 foreign import ccall safe "haskoin_indexer_scan_tx"
   c_scanTx :: Ptr Word8 -> Word32 -> Ptr TxRecord -> Ptr Word32 -> IO Word32
+
+-- | The same, for a small transaction.
+foreign import ccall unsafe "haskoin_indexer_scan_tx"
+  c_scanTxSmall :: Ptr Word8 -> Word32 -> Ptr TxRecord -> Ptr Word32 -> IO Word32
 
 -- | @haskoin_indexer_scan_unmask@: unmasks bytes in place with a key of 8
 -- bytes, from an offset in the file.

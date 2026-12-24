@@ -24,6 +24,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.5
 extra-source-files:
+    cbits/haskoin_indexer_bytes_hex.h
     cbits/haskoin_indexer_crc32c.h
     cbits/haskoin_indexer_gzip.h
     cbits/haskoin_indexer_hex.h
@@ -193,6 +194,7 @@ library
       Haskoin.Indexer.Follow.Remembered
       Haskoin.Indexer.Follow.Summaries
       Haskoin.Indexer.Follow.Watch
+      Haskoin.Indexer.Kernel.BytesHex
       Haskoin.Indexer.Kernel.Crc32c
       Haskoin.Indexer.Kernel.Gzip
       Haskoin.Indexer.Kernel.Hex
@@ -340,6 +342,7 @@ library
   include-dirs:
       cbits
   c-sources:
+      cbits/haskoin_indexer_bytes_hex.c
       cbits/haskoin_indexer_crc32c.c
       cbits/haskoin_indexer_hex.c
       cbits/haskoin_indexer_gzip.c
@@ -495,6 +498,7 @@ test-suite spec
       Haskoin.Indexer.Hex
       Haskoin.Indexer.IdOrderSpec
       Haskoin.Indexer.JsonRecordSpec
+      Haskoin.Indexer.Kernel.BytesHexSpec
       Haskoin.Indexer.Kernel.Crc32cSpec
       Haskoin.Indexer.Kernel.GzipSpec
       Haskoin.Indexer.Kernel.HexSpec

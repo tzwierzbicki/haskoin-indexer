@@ -132,6 +132,7 @@ import GHC.ForeignPtr (unsafeWithForeignPtr)
 import Haskoin.Address (Address, addrJson, addrJsonBytes)
 import Haskoin.Block.Common (BlockHash (..), BlockHeader (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
+import Haskoin.Indexer.Kernel.BytesHex (bytesHex)
 import Haskoin.Indexer.Kernel.Hex (hashesHexSize, pokeHashHex, pokeHashesHex)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
 import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
@@ -606,7 +607,7 @@ boolJson b = if b then lit "true" else lit "false"
 
 -- | Bytes in hex, between quotes.
 hexJson :: ByteString -> Builder
-hexJson bytes = lit "\"" <> byteStringHex bytes <> lit "\""
+hexJson bytes = lit "\"" <> bytesHex bytes <> lit "\""
 
 -- | The bytes of an answer. The first buffer is of 2 kB, under the size
 -- (some 3.2 kB) from which the garbage collector takes a buffer of pinned

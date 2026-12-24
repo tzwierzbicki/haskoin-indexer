@@ -44,6 +44,7 @@ src/Haskoin/Indexer/
     Gzip         the gzip of the answers
     Lookup       the record of a key in a sorted file, for a question
     SegWit       the witness program of an address from its text
+    BytesHex     bytes in hex, for the raw transactions and the witnesses of the answers
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -174,7 +175,7 @@ src/Haskoin/Indexer/
 app/           the program: its options, its terminal, its exit code
   Main           the settings of a run from the options and the home folder, the run, its exit code (`exitCodeOf`: 78 for an index that must be built again, else 1)
   Lines          the lines that it says, warns, logs and asks, each written within a second or given up
-cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, lookup, segwit, memory, signal, spawn (the start of the node)
+cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, lookup, segwit, bytes_hex, memory, signal, spawn (the start of the node)
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
   standard.py    the standard benchmark, which compares two builds ("The standard benchmark" of tests.md)
 vendor/        packages with a fix that no release has yet, linked by stack.yaml: recv
@@ -295,6 +296,8 @@ Three kernels read for the questions, not for the first build:
 - **The reader of SegWit addresses.** It reads the witness program of an
   address in one pass over its text, in the form that haskoin-core writes.
   haskoin-core reads any other text.
+- **Bytes in hex.** It writes the raw transactions and the witnesses of an
+  answer in one call a buffer: 0.06 to 0.16 ns a byte.
 
 Four rules keep the C small and safe:
 

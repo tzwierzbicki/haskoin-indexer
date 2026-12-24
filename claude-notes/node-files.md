@@ -63,6 +63,9 @@ differ, in `test/data/bch-regtest/README.md`.
   descriptor that another thread may hold, take no lock on a hit (the sync
   lost 4 to 13 % with a map changed at each read: its module head), and
   change a word of users only by `changeWord`, whose property checks one close.
+- The size of an open file is asked at each read on purpose: a size kept
+  for a second gained 5 to 9 %, and failed `BlocksFolderSpec` (a file
+  deleted or replaced) and `AnswerRulesSpec` (`docs/design/cost-of-questions.md`).
 - The calls of the system of one question: `strace -f -c` on the bench
   `answers ... gate 1 1 N SEED tx`, for N and 2N, and the difference.
   Since `OpenFiles`, `openat` counts its misses, not the node's reads.
