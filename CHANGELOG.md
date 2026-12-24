@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   and written by a kernel in C, in a fifth to a half of the processor time
   and a tenth to a half of the memory. An index with a recent file of each
   kind keeps up to 64 files open in place of 8.
+- With many clients at once, the questions with large answers share the
+  cores evenly, and a question splits its work only over cores that are
+  free: up to a fifth more answers.
 - The package links haskoin-core 5 and haskoin-client, which holds the
   types and the JSON of the answers, and reads and writes its files and all
   its JSON with bytewise. The parts of the index files that know nothing of Bitcoin are

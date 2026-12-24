@@ -41,4 +41,7 @@ busy with a request of 200,000 items waits less. On testnet4 inside 4
 cores and 8 GB, beside clients that asked such requests, the 99th
 percentile of the small requests was 7 to 8 ms in place of 25 to 26.
 Idle, the program wakes about 70 times a second in place of 15. Started
-with `+RTS -C0.02 -RTS` among its options, it runs with GHC's slice.
+with `+RTS -C0.02 -RTS` among its options, it runs with GHC's slice. The
+memory that the cores allocate in is cut into pieces of 256 kB
+(`-n256k`), so that a core with a large answer uses what the others
+leave.

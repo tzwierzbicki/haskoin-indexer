@@ -112,7 +112,7 @@
   nothing else spends. A record that the drive damaged gives a wrong
   spender, as a damaged history gives a wrong transaction (the decision
   above).
-- **Why the runtime keeps its default options, all but the slice.** On
+- **Why the runtime keeps its default options, all but two.** On
   2026-12-01 the options of the collector that the GHC user guide
   suggests were measured against the defaults on mainnet, on 24 cores and
   inside 4 cores and 8 GB, with the benches of the join, the fold, the
@@ -152,9 +152,9 @@
   (`-F1.5`) held 1,018 MiB on mainnet in place of 1,286, for 1.5 % fewer
   answers, but made twice as many major collections, whose cost grows with
   the mempool. So the defaults stay: what the forks of the transactions
-  cost is for the code to remove. Neither `-n` nor `-I` was measured.
+  cost is for the code to remove. Neither `-n` nor `-I` was measured then.
 
-  The slice is the exception. Since 2026-12-06 the program runs with a
+  The slice is the first of two exceptions. Since 2026-12-06 the program runs with a
   time slice of 1 ms, in place of GHC's 20 ms: `package.yaml` links it
   with `-N -C0.001`. A thread runs for a slice before the next thread of
   its core. Only `-C` counts: the runtime ticks as often as the slice
@@ -182,3 +182,29 @@
   that they measure what the program does: a measure made before
   2026-12-06 ran with 20 ms, and a run with `+RTS -C0.02` compares with
   it.
+
+  The pieces of the allocation area are the second one, since 2026-12-24.
+  The runtime gives each core 4 MiB to allocate in, and collects, on all
+  cores at once, when one of them has used its own. A core that writes a
+  large answer so made the others collect with most of their memory
+  unused. With `-n256k` the area of all cores is cut into pieces of 256
+  KiB, and a core takes the next one when it needs it. The memory of the
+  process stays the same. On testnet4 inside 4 cores, answers a second
+  before and after, three runs each:
+
+  | Question | Clients | Before | After |
+  |---|---|---|---|
+  | The sync of a wallet | 1 | 7,502 | 7,657 |
+  | The sync of a wallet | 4 | 17,490 | 18,365 |
+  | The sync of a wallet | 16 | 18,564 | 19,196 |
+  | The sync of a wallet, gzip | 4 | 13,136 | 13,615 |
+  | Transactions of a block | 4 | 351 | 357 |
+  | Transactions of a block | 16 | 356 | 369 |
+
+  The balances, the lists of 100 and the pages of 200,000 items moved by
+  less than 2 % either way.
+  Pieces of 128 and of 512 KiB gave the same. With `-n256k`, areas of 2
+  MiB a core gave 5 to 9 % fewer answers of the sync, of 100 transactions
+  and of 200,000 transactions; areas of 8 MiB gave 1 to 4 % more of the
+  large answers and 7 % fewer balances of 100 addresses, for twice the
+  memory. So the area stays at 4 MiB.

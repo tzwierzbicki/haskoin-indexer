@@ -464,7 +464,7 @@ requests a second beside 4 clients that ask pages of 200,000
 transactions back to back (testnet4, 4 cores), the median of the light
 requests fell from 5.28 ms to 3.85 ms and the 99th percentile from 51.3
 to 27.9 ms; with a slice of 1 ms, 1.74 and 11.9 ms ("Why the runtime
-keeps its default options, all but the slice"). In the mix of "The turns
+keeps its default options, all but two"). In the mix of "The turns
 of the questions", where no core is free for a light request, held or
 not, until a slice ends, the median of the light requests fell from 7.2
 to 7.6 ms to 3.2 to 4.3, and with a slice of 1 ms to 1.1 to 1.3.

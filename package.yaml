@@ -190,12 +190,15 @@ executables:
     # parallel. A time slice of 1 ms, not GHC's 20: a light request that
     # comes to a core where a page of 200,000 items runs waits until the
     # slice of that page ends ("Why the runtime keeps its default
-    # options, all but the slice" in docs/design/choices.md). +RTS -C0.02 -RTS
+    # options, all but two" in docs/design/choices.md). +RTS -C0.02 -RTS
     # on the command line gives GHC's slice back.
+    # The memory that the cores allocate in is cut into pieces of 256 kB
+    # (-n), which a core takes as it needs them: a core with a large answer
+    # then uses what the others leave, and they all collect less often.
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -C0.001"'
+      - '"-with-rtsopts=-N -C0.001 -n256k"'
     dependencies:
       - haskoin-indexer
 # Tools of the developers, which are not installed
@@ -209,13 +212,14 @@ benchmarks:
     other-modules:
       - Measure
     # The options of the runtime of the program, so that a measure is
-    # what the program does: all cores, and a time slice of 1 ms (+RTS
-    # -C0.02 -RTS to compare with a measure made before 2026-12-06). -T
-    # for the statistics of the collector, which the benchmark prints.
+    # what the program does: all cores, a time slice of 1 ms (+RTS
+    # -C0.02 -RTS to compare with a measure made before 2026-12-06) and an
+    # allocation area in pieces (-n4m for one before 2026-12-24). -T for the
+    # statistics of the collector, which the benchmark prints.
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -C0.001"'
+      - '"-with-rtsopts=-N -T -C0.001 -n256k"'
     dependencies:
       - haskoin-indexer
   # Steps 2 to 5 of the first build into files, together or one alone,
@@ -229,7 +233,7 @@ benchmarks:
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -C0.001"'
+      - '"-with-rtsopts=-N -T -C0.001 -n256k"'
     dependencies:
       - haskoin-indexer
   # The cost of each question of the wallet on the settled files, and
@@ -244,7 +248,7 @@ benchmarks:
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -C0.001"'
+      - '"-with-rtsopts=-N -T -C0.001 -n256k"'
     dependencies:
       - haskoin-indexer
   # The start of the follower of the chain, a new block, a fold and the
@@ -259,7 +263,7 @@ benchmarks:
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -C0.001"'
+      - '"-with-rtsopts=-N -T -C0.001 -n256k"'
     dependencies:
       - haskoin-indexer
   # An index served as the program serves it, to a fixed best block and
@@ -274,7 +278,7 @@ benchmarks:
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -C0.001"'
+      - '"-with-rtsopts=-N -T -C0.001 -n256k"'
     dependencies:
       - haskoin-indexer
   # The seen set of wallet mode built fold by fold from the outputs of a
@@ -289,7 +293,7 @@ benchmarks:
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -C0.001"'
+      - '"-with-rtsopts=-N -T -C0.001 -n256k"'
     dependencies:
       - haskoin-indexer
   # The wallet index of wallet mode: the memory and the drive of its
@@ -308,7 +312,7 @@ benchmarks:
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -C0.001"'
+      - '"-with-rtsopts=-N -T -C0.001 -n256k"'
     dependencies:
       - haskoin-indexer
       - QuickCheck >= 2.16 && < 2.18

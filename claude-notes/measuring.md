@@ -21,6 +21,7 @@ release build is the one to time (`## Build and test` of `CLAUDE.md`).
   on either (a call: 28 or 33 ms): `taskset -c` to `/sys/devices/cpu_core/cpus`.
 - The program and the benchmarks run with a time slice of 1 ms (`-C0.001`);
   measures before 2026-12-06 ran with 20 ms: compare under `+RTS -C0.02`.
+  Since 2026-12-24 also with `-n256k`: `+RTS -n4m` compares with one before.
   A running program's tick: `it_interval` of its timerfd, `/proc/PID/fdinfo`.
 - What code allocates: `GHC.Conc.getAllocationCounter` of the thread, exact
   (`getRTSStats` counts at collections only); the heap by type: `+RTS -hT`.
