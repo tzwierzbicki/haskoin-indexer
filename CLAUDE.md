@@ -189,5 +189,5 @@ Read a file before any work on what its line names.
   not from local `master`: the agent runs `git merge --ff-only COMMIT` first.
 - A `haskell-dev build` while `haskell-dev test` runs replaces the program
   that the specs start: `posix_spawnp: permission denied`. Wait for its end.
-- A timing or a measure of speed: `claude-notes/measuring.md`. A spec, its
-  data, a kernel check, or a failure on CI alone: `claude-notes/tests.md`.
+- perf and bpftrace as root, no password (see `claude-notes/measuring.md`):
+  `sudo -n /usr/local/sbin/profile-as-root cpu|counters|calls|waits|drive PID SECONDS`.

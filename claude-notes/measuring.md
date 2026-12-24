@@ -86,6 +86,10 @@ release build is the one to time (`## Build and test` of `CLAUDE.md`).
   GHC keeps its stack at `rbp`, so `perf` shows no Haskell callers. The
   profiler `tools/` of `where-time-goes/`, in the maintainer's folder of
   benchmark reports, walks it: its `README.md` says how to run it.
+- `sudo -n /usr/local/sbin/profile-as-root WHAT PID SECONDS`, on the maintainer's
+  machine only, for a process of the user and 60 s at most. To its output: `cpu`
+  (perf.data), `counters` (text), `calls`, `waits`, `drive` (JSON). It takes 0.5
+  to 1.2 s to start: the load must outlast it. Source: `where-time-goes/as-root/`.
 - `fstat` calls counted over a request: `Node.OpenFiles` also sweeps up to 32
   kept files 16 times a second, so the count varies with time and with the
   files open. Only the readers in Haskell ask one for each record: a settled
