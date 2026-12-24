@@ -50,7 +50,6 @@ import Data.String (fromString)
 import Foreign.C.Error (Errno (..), eADDRINUSE)
 import GHC.IO.Exception (IOException (..))
 import Haskoin.Indexer.Run.Caller (Tell (..))
-import Haskoin.Indexer.Run.Connections (serveOnSocket)
 import Haskoin.Indexer.Run.Failure (Failure (..), failWith)
 import Network.Socket (Socket)
 import Network.Socket qualified as Socket
@@ -134,7 +133,7 @@ serveBeside tell listen onSignal work app = do
   withAsync beside $ \running -> do
     withAsync freeReceiveBuffers $ \_ ->
       -- The backlog of Warp's own socket
-      (Socket.listen listen.socket (max 2048 Socket.maxListenQueue) >> serveOnSocket settings listen.socket app)
+      (Socket.listen listen.socket (max 2048 Socket.maxListenQueue) >> Warp.runSettingsSocket settings listen.socket app)
         `catch` cannotServe tell listen.host listen.port
     work.halt running
   readIORef stopped

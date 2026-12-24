@@ -256,7 +256,6 @@ library
       Haskoin.Indexer.Options
       Haskoin.Indexer.Run
       Haskoin.Indexer.Run.Caller
-      Haskoin.Indexer.Run.Connections
       Haskoin.Indexer.Run.Delete
       Haskoin.Indexer.Run.Failure
       Haskoin.Indexer.Run.Node

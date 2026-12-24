@@ -78,8 +78,8 @@ comparison of the trial `store-compare`: `compare.md`.
   (`connectionsInTurn`, `startApart` of `Web.Gate`; `-qm` stops all moves). Light
   requests beside pages wait for a slice (`+RTS -C`; `-V` alone does nothing).
   Waits: `+RTS -l`; reads: `syscr` of `/proc/PID/io`; `/proc/PID/task/*/sched`.
-- `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace only of
-  a child: `strace -f -c`. After a new Warp, `/health` must make ~0 `poll`.
+- `ptrace_scope` is 1 and `perf_event_paranoid` 4: no perf, and strace
+  only of a child: start the indexer under `strace -f -c`.
 
 ## The gate
 

@@ -398,28 +398,6 @@ program that links the indexer. The cost above was accepted for that; it
 was not measured again with time-manager 0.5.3. `package.yaml` takes
 time-manager from 0.4.2 and below 0.6: 0.3 is the version to keep out.
 
-**Cheaper sends, since 2026-12-24.** Warp 3.4.21 and later ask the system
-with `poll` whether the socket has room, before each send, for the sake
-of Windows. `Haskoin.Indexer.Run.Connections` gives Warp a plain send in
-its place. A client that stops reading is still closed after 30 s, and a
-stop beside such a client still takes 5 s. And the body of a large answer
-now goes to Warp in buffers of up to 256 kB, not 32 kB (`rendered` of
-`Haskoin.Indexer.Web.Json`), so that it needs fewer sends: a page
-of 200,000 transactions took 711 of them. On testnet4 inside 4 cores,
-answers a second before and after both:
-
-| Question | Clients | Before | After |
-|---|---|---|---|
-| `/health` | 1 | 85,470 | 86,957 |
-| `/health` | 64 | 1,024,000 | 1,082,910 |
-| The balance of one address | 64 | 435,671 | 450,070 |
-| 200,000 transactions of an address | 1 | 36 | 38 |
-| 200,000 transactions of an address | 4 | 66 | 69 |
-
-Buffers of up to 128 kB gave about half the gain on the large pages. The
-reads of the requests stay Warp's: under load a request is nearly always
-there, and one costs a single `recv`.
-
 **Each connection held on a core, since 2026-12-05.** When the reads
 from memory first came ("The cost of each question"), one client that
 asked one full transaction at a time, on testnet4 inside 4 cores, got
@@ -554,6 +532,15 @@ less than before (0.81 ms on average instead of 0.89 to 0.94), and beside
 The two builds were measured in turns, on a machine with more other work
 than for the table above: compare inside a line only. The head of the
 module has three other ways that were measured and gave less.
+
+**Warp's own send is kept.** Warp 3.4.21 and later ask the system with
+`poll` whether the socket has room, before each send, for the sake of
+Windows. A plain send in its place, with buffers of up to 256 kB for the
+body, was measured on 2026-12-24 and left out: `/health` gained 7 % with 64
+clients and the largest answers 2 to 5 %, but the mean of the standard
+benchmark did not move (+0.1 %). It took functions of
+`Network.Wai.Handler.Warp.Internal`, which may change in any release of the
+range that `package.yaml` allows.
 
 **A page run by run, since 2026-12-05.** The thread of its own did not
 free the light requests of the mix: a page read its ids on every core
