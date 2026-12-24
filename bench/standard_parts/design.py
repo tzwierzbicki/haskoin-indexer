@@ -1,7 +1,7 @@
 # The standard: what the benchmark measures, on what, and from which change
 # on it speaks. A change of anything here but the limits makes the results
 # of another day no longer comparable: raise STANDARD with it.
-STANDARD = 1
+STANDARD = 2
 
 # ---------------------------------------------------------------- the limits
 #
@@ -24,11 +24,12 @@ ROUTE_LIMIT = 0.12
 # With 64 clients, the server gives 51 to 73 answers of blocktxs a second and
 # keeps only 2 of its 4 cores busy. The route takes 0.24 or 0.45 ms for the
 # same work. The server settles at 210, 260 or 340 MiB when it starts, for
-# the same live data
+# the same live data. A cold balance is one read of the drive, 13 % apart
 SERVER = "the server of the requests"
 OWN_LIMITS = {
     ("blocktxs, 64 clients", "speed"): 0.35,
     ("GET /address/ADDRESS/transactions: 1,000 transactions, 0 unspent: limit=0", "speed"): 0.5,
+    ("bal1, cold, 1 client", "speed"): 0.25,
     (SERVER, "peak"): 0.7}
 # The bytes allocated and the reads for a request, and the live data (0.4 %,
 # and 2 % for the reads of a few routes)
@@ -42,10 +43,10 @@ OTHER_CORES = 0.5
 
 # ---------------------------------------------------------------- the areas
 
-BUILD, SMALL, LISTS, HUGE, COMPRESSION, FOLLOWER = AREAS = [
-    "first build", "small requests", "lists of 100", "huge pages", "compression", "follower"]
+BUILD, SMALL, LISTS, HUGE, COMPRESSION, COLD, FOLLOWER = AREAS = [
+    "first build", "small requests", "lists of 100", "huge pages", "compression", "cold files", "follower"]
 # The words of --area
-AREA_WORDS = {"build": BUILD, "small": SMALL, "lists": LISTS, "huge": HUGE, "compression": COMPRESSION, "follower": FOLLOWER}
+AREA_WORDS = {"build": BUILD, "small": SMALL, "lists": LISTS, "huge": HUGE, "compression": COMPRESSION, "cold": COLD, "follower": FOLLOWER}
 
 # ---------------------------------------------------------------- the first build
 
@@ -87,6 +88,20 @@ CODINGS = ["gzip", "zstd"]
 CODING_CLIENTS = [4, 64]
 # Light requests a second, beside so many clients of the heavy pages
 MIXED_RATE, MIXED_CLIENTS = 10_000, 2
+
+# Requests whose files are not in memory, as most of them are on mainnet, whose
+# files take 1,060 GB: how many a round asks one by one, all the files dropped
+# from memory before each, and how many it asks at once, the files dropped
+# before the first. With more of them, most would find the pages that another
+# one read: 250 requests `tx100` read a third of what each reads alone. The
+# huge pages are asked one by one only
+COLD_LOADS = {
+    "tx1": (150, 3000), "bal1": (150, 4000), "addrtx": (150, 1500), "tx100": (60, 250), "raw100": (60, 400), "bal100": (60, 300), "unspent100": (40, 200),
+    "sync": (200, 2000), "blocktxs": (20, 0), "heavytxs": (10, 0)}
+COLD_CLIENTS = [4, 64]
+COLD_ROUNDS = 6
+# The reads of the drive alone, one after another: when they moved, the drive did
+DRIVE, DRIVE_READS = "one read of the drive, without the server", 2000
 
 # ---------------------------------------------------------------- the follower
 

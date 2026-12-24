@@ -11,6 +11,7 @@ MEASURES = {
     "allocated": ("Bytes allocated for each request", design.WORK_LIMIT, 0),
     # Under one read in two requests, the reads are those of the runtime
     "reads": ("Read calls for each request", design.WORK_LIMIT, 0.5),
+    "drive": ("KiB read from the drive for each request", design.WORK_LIMIT, 1),
     "live": ("Live data", design.WORK_LIMIT, 0),
     "peak": ("Largest resident memory", design.MEMORY_LIMIT, 0)}
 LISTS = ["speed", *MEASURES]
@@ -178,7 +179,7 @@ def score_rows(old, new):
 
 
 def all_limit(areas):
-    """The limit of the score of all: the mean of the six areas moves less
+    """The limit of the score of all: the mean of all the areas moves less
     than an area, but not that of an area measured alone."""
     return design.ALL_LIMIT if len(areas) == len(design.AREAS) else design.SCORE_LIMIT
 
@@ -212,7 +213,7 @@ def compared(old_name, old_runs, new_name, new_runs, answers=(), notes=()):
     parts.append("## How to read this\n\n" + "\n".join([
         f"- A score is the geometric mean of the changes of its tests. Each area counts the same in ALL. The score of an area within {100 * design.SCORE_LIMIT:.0f} % says nothing, nor does that of ALL within {100 * least_change:.0f} %.",
         f"- A single test is listed when it moved by more than {100 * design.TEST_LIMIT:.0f} % (a route asked one request at a time, {100 * design.ROUTE_LIMIT:.0f} %), and when the repeats of the two builds do not overlap.",
-        "- The bytes allocated and the read calls do not depend on the state of the machine: a change of them is real."]))
+        "- The bytes allocated, the read calls and what the drive gives do not depend on the state of the machine: a change of them is real."]))
     return "\n\n".join(parts) + "\n"
 
 

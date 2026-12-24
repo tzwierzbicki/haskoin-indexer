@@ -22,7 +22,7 @@
 #
 # "run" measures a build, writes a folder of results with a report, and
 # compares it with the newest run of another build, or with --against. An
-# AREA (build, small, lists, huge, compression, follower) runs that part
+# AREA (build, small, lists, huge, compression, cold, follower) runs that part
 # alone, in 1 to 4 minutes. "compare" makes the report of two stored runs: a
 # run is named by its folder, or by its build for the newest one. "versus"
 # measures two builds in the order OLD NEW NEW OLD, so that a slow drift of
@@ -211,12 +211,23 @@ def requests(bench, programs, areas, results, index, part):
         if beside:
             parts.mixed(results, bench.client, server, files["light", None], files["heavytxs", None])
 
+    def cold_rounds(server, cold):
+        with machine.on_cores(bench.cores["client"]):
+            for _ in range(design.COLD_ROUNDS):
+                parts.drive_alone(results, server)
+                for workload in cold:
+                    parts.cold(results, bench.client, server, bench.pools, workload, folder)
+
     with part("start of the server", bench.server, programs, index) as server:
-        asked = list(dict.fromkeys(workloads + (["light", "heavytxs"] if beside else [])))
+        cold = list(design.COLD_LOADS) if design.COLD in areas else []
+        asked = list(dict.fromkeys(workloads + (["light", "heavytxs"] if beside else []) + cold))
         files = part("every request once", parts.answer_pools, results, bench.client, server, bench.pools, asked, folder, codings)
-        for number in range(1, design.PASSES + 1):
+        for number in range(1, design.PASSES + 1) if set(areas) != {design.COLD} else ():
             part(f"routes, {number} of {design.PASSES}", ask_routes, server)
             part(f"loads, {number} of {design.PASSES}", loads, server)
+        # The last part: it takes the files that the others read out of memory
+        if cold:
+            part("requests on cold files", cold_rounds, server, cold)
     parts.add_memory(results)
 
 

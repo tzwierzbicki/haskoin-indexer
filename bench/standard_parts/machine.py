@@ -1,6 +1,6 @@
 # What the benchmark asks of the machine: the cores, the quiet, the page
 # cache, a folder in memory, and programs that end with the benchmark.
-import concurrent.futures, json, os, re, select, shutil, signal, socket, subprocess, sys, tempfile, time
+import concurrent.futures, contextlib, json, os, re, select, shutil, signal, socket, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "check"))
 from store_load import busy_ticks, cpu_list, other_builds, read_sensors  # noqa: E402, F401
@@ -47,6 +47,17 @@ def choose_cores():
     # The slow cores of a mixed machine, when there are enough of them
     slow = [c for c in others if c not in fast]
     return {"build": cores_text(fast[:8]), "server": cores_text(server), "client": cores_text(slow if len(slow) >= 8 else others or allowed)}
+
+
+@contextlib.contextmanager
+def on_cores(cores):
+    """Keeps this script itself on some cores, for a while."""
+    before = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, cpu_list(cores))
+    try:
+        yield
+    finally:
+        os.sched_setaffinity(0, before)
 
 
 def outer_address():
@@ -237,6 +248,7 @@ class Server:
         self.process = start(scope(memory) + ["taskset", "-c", cores, program, blocks, index, "--network", "btctest4", "--best", best, "--port", str(self.port),
                                               "+RTS", f"-N{count}", "-RTS"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
         self.pid = self.process.pid
+        self.folders, self.files = (blocks, index), []
         self.serving = self.line(120)
         self.started = time.monotonic() - began
 
@@ -249,12 +261,22 @@ class Server:
 
     def used(self):
         """What the server used so far: its own account, the count of its
-        reads, and its largest resident memory since `forget_peak`."""
+        reads and the bytes that the drive gave it, and its largest resident
+        memory since `forget_peak`."""
         self.process.stdin.write("\n")
         found = self.line(60)
-        found["reads"] = int(re.search(r"syscr: (\d+)", read(f"/proc/{self.pid}/io")).group(1))
+        found["reads"], found["drive bytes"] = (int(re.search(rf"{name}: (\d+)", read(f"/proc/{self.pid}/io")).group(1)) for name in ("syscr", r"\bread_bytes"))
         found["peak bytes"] = 1024 * int(re.search(r"VmHWM:\s*(\d+)", read(f"/proc/{self.pid}/status")).group(1))
         return found
+
+    def drop_files(self):
+        """Takes the files that the server reads out of the page cache."""
+        if not self.files:
+            # Only what is on the drive already can be dropped
+            os.sync()
+            self.files = [os.open(os.path.join(top, name), os.O_RDONLY) for folder in self.folders for top, _, names in os.walk(folder) for name in names]
+        for file in self.files:
+            os.posix_fadvise(file, 0, 0, os.POSIX_FADV_DONTNEED)
 
     def forget_peak(self):
         with open(f"/proc/{self.pid}/clear_refs", "w") as out:
@@ -272,5 +294,7 @@ class Server:
             self.process.kill()
             self.process.wait()
         CHILDREN.remove(self.process)
+        for file in self.files:
+            os.close(file)
         self.process.stdout.close()
         self.log.close()

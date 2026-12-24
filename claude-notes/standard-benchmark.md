@@ -9,12 +9,12 @@ something else: `measuring.md`.
 ## Use
 
 - `python3 -I bench/standard.py build .` (2 minutes), then `run NAME`. Start
-  the run detached, with no agent that waits for it: 10 minutes.
+  the run detached, with no agent that waits for it: 12 minutes.
 - An area alone takes 1 to 4 minutes (`--area`). For a change near the
   limits: `versus OLD NEW --area AREA`, which runs A B B A.
 - Before a run: `powerprofilesctl get` must say `performance`. In `power-saver`
   the laptop is half as fast, and the run says so only in its report, after
-  its 10 minutes. The runs kept so far were made in `performance`.
+  its 12 minutes. The runs kept so far were made in `performance`.
 - Read the line on the yardstick first: when the pinned program moved, the
   machine did, and the figures of the build say nothing.
 - Under load, look at the processor time, the bytes allocated and the reads
@@ -41,6 +41,14 @@ something else: `measuring.md`.
 - `/proc/PID/stat` counts the processor time in ticks of 10 ms: enough for
   a step of a build, not for a route. The lines of `serve-index` are exact,
   with the bytes allocated, since a collection comes before each.
+
+- The area `cold` comes last on the server, since it takes the files of
+  the node and of the index out of memory (`Server.drop_files`): a load
+  after it would read the drive. Its processor time and its KiB read from
+  the drive move less than its speed; `design.DRIVE` is the drive alone.
+- A cold load asks few requests: with more, one reads the pages that
+  another one left in memory (the ids of testnet4 are 44,000 pages, and
+  250 requests `tx100` ask 25,000 of them).
 
 ## Change
 

@@ -211,12 +211,12 @@ others, 1,717,153.95351267 BTC, have no address.
 
 Is a build faster or slower than an earlier one? A whole first build of
 mainnet with the trials of its answers takes hours, too long to ask this
-at each change. `bench/standard.py` answers in about 10 minutes, the same
+at each change. `bench/standard.py` answers in about 12 minutes, the same
 way each time. It is a tool of the developers, and the tests do not run
 it. The head of the script gives its commands, and
 `bench/standard_parts/design.py` holds what is measured and the limits.
 
-A run measures six areas:
+A run measures seven areas:
 
 - **First build**: mainnet cut at block 300,000, a scan of 60 recent files
   of blocks of mainnet, and the whole of testnet4 up to block 167,876,
@@ -226,6 +226,14 @@ A run measures six areas:
   clients (the two heaviest with 1 and 4), and light requests at a fixed
   rate beside clients that ask huge pages. All is done in two passes.
 - **Compression**: the sync of a wallet with gzip and zstd.
+- **Cold files**: ten of the workloads with their files not in memory.
+  Before each request of 1 client, or before the first of a series for 4
+  and 64 clients, every file that the server reads leaves the page cache.
+  The files of mainnet take 1,060 GB, so most of its requests read the
+  drive, and a build that is only fast from memory would pass the other
+  areas. The report also gives what each request read from the drive, and
+  the time of a read of the drive without the server: when that one moved,
+  the drive did.
 - **Follower**: its start, 300 new blocks and 3 folds, 5 times.
 
 The server is `bench/ServeIndex.hs`: the code of the program over the index
@@ -252,8 +260,8 @@ Four choices make two runs comparable:
   clients, and the load tool are kept outside the repository, and never
   change from one run to the next.
 
-What it does not measure: a node, the mempool, wallet mode, a cold cache,
-and the late blocks of a whole first build of mainnet, whose sorts and
+What it does not measure: a node, the mempool, wallet mode, the answers of
+mainnet, and the late blocks of a whole first build of mainnet, whose sorts and
 joins are larger than the memory. The first build of mainnet reads its
 blocks from the drive, past the page cache, as the program does.
 
@@ -269,6 +277,12 @@ wider limit of their own: the speed of whole blocks for 64 clients (51 to
 73 a second in repeats of one run), one route that takes 0.24 or 0.45 ms
 for the same work, and the resident memory of the server, which settles at
 210, 260 or 340 MiB when it starts.
+
+The cold files came later the same day. Four measures of them on one build
+differ by 0.5 % at most in the score of the area and by 0.3 % in its
+processor time; a single test by 5 % at most, but for the balance of one
+address for 1 client (13 %), which is one read of the drive and has a limit
+of its own. They take 36 seconds of a run.
 
 ## The trial on testnet4
 

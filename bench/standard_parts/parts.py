@@ -1,6 +1,6 @@
 # The parts of a run: each measures one thing on one build, and adds what
 # it saw to the results. No judgement here: report.py makes it.
-import csv, glob, hashlib, json, os, re, statistics, subprocess, sys, threading, time, urllib.request
+import csv, glob, hashlib, json, os, random, re, socket, statistics, subprocess, sys, threading, time, urllib.request
 
 import design, machine
 from store_load import read_requests, write_requests
@@ -155,7 +155,7 @@ class Client:
 def costs(before, after, requests):
     """What the server used for each request between two of its accounts."""
     spent = lambda name, start=None: (after[name] - before[start or name]) / max(1, requests)
-    return {"cpu": 1000 * spent("cpu before", "cpu"), "allocated": spent("allocated bytes"), "reads": spent("reads")}
+    return {"cpu": 1000 * spent("cpu before", "cpu"), "allocated": spent("allocated bytes"), "reads": spent("reads"), "drive": spent("drive bytes") / 1024}
 
 
 def add_memory(results):
@@ -263,6 +263,101 @@ def route(results, client, server, case, folder):
     results.answers.setdefault("routes", {})[case["name"]] = sorted(answers)
     results.add(case["name"], case["area"], "routes", "ms", speed=statistics.median(ms for _, ms, *_ in kept), **costs(before, after, done["in all"]))
     results.raw.append({"test": case["name"], "tool": {"latency ms": done["latency ms"]}, "before": before, "after": after, "other cores": others, "bad": len(answers) - 1})
+
+
+# ---------------------------------------------------------------- the cold files
+
+
+class Connection:
+    """A client that asks one request at a time, between two of which this
+    script drops the files: the load tool cannot."""
+
+    def __init__(self, server):
+        self.socket = socket.create_connection(("127.0.0.1", server.port))
+        self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+    def ask(self, method, target):
+        """The seconds until the whole answer is there, its status and its size."""
+        request, began = f"{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode(), time.perf_counter()
+        self.socket.sendall(request)
+        got = [self.socket.recv(1 << 20)]
+        while b"\r\n\r\n" not in got[0]:
+            got[0] += self.socket.recv(1 << 20)
+        head, _, got[0] = got[0].partition(b"\r\n\r\n")
+        length = re.search(rb"(?i)content-length: (\d+)", head)
+        count = len(got[0])
+        while count < int(length[1]) if length else not b"".join(got[-2:]).endswith(b"0\r\n\r\n"):
+            got.append(self.socket.recv(1 << 20))
+            count += len(got[-1])
+        seconds = time.perf_counter() - began
+        body = b"".join(got)
+        return seconds, int(head.split()[1]), len(body if length else unchunked(body))
+
+
+def unchunked(body):
+    """The text of an answer that came in chunks."""
+    text, at = [], 0
+    while True:
+        end = body.index(b"\r\n", at)
+        size = int(body[at:end], 16)
+        if not size:
+            return b"".join(text)
+        text.append(body[end + 2:end + 2 + size])
+        at = end + 4 + size
+
+
+def some_of(results, pools, workload, count):
+    """So many requests of a pool, evenly spread, and the answer that each had
+    when its files were in memory: status, size, digest."""
+    unique = list(dict.fromkeys(map(tuple, read_requests(os.path.join(pools, workload + ".tsv")))))
+    return list(zip(unique, results.answers[workload]))[::max(1, len(unique) // count)][:count]
+
+
+def cold(results, client, server, pools, workload, folder):
+    """One round of a workload with its files out of memory: one request at a
+    time, then many clients. The processor time of other programs is not
+    looked at: here it is that of the drive, which the system may encrypt."""
+    alone, together = design.COLD_LOADS[workload]
+
+    def add(clients, asked, speed, before, after, bad, tool):
+        name = f"{workload}, cold, {clients_word(clients)}"
+        results.add(name, design.COLD, workload, "/s", speed=speed, **costs(before, after, asked))
+        results.raw.append({"test": name, "tool": tool, "before": before, "after": after, "bad": bad})
+
+    asked, connection, seconds, bad = some_of(results, pools, workload, alone), Connection(server), [], 0
+    before = server.used()
+    for line, (status, size, _) in asked:
+        server.drop_files()
+        took, *answer = connection.ask(line[1], line[2])
+        seconds.append(took)
+        bad += answer != [status, size]
+    connection.socket.close()
+    add(1, len(asked), len(asked) / sum(seconds), before, server.used(), bad, {"latency ms": {"mean": 1000 * statistics.fmean(seconds)}})
+    if together:
+        asked, file = some_of(results, pools, workload, together), os.path.join(folder, "cold.tsv")
+        write_requests(file, [line for line, _ in asked])
+        for clients in design.COLD_CLIENTS:
+            before = server.used()
+            server.drop_files()
+            done, rows = client.once(server, file, "--connections", clients)
+            wrong = sum(tuple(row[2:]) != tuple(answer) for row, (_, answer) in zip(rows, asked)) + len(asked) - len(rows)
+            add(clients, len(asked), done["requests per second"], before, server.used(), wrong, done)
+
+
+def drive_alone(results, server):
+    """The time of a read of the largest file of the index, one after another
+    at random places."""
+    path = max(glob.glob(os.path.join(server.folders[1], "*")), key=os.path.getsize)
+    places, file = random.Random(1), os.open(path, os.O_RDONLY)
+    offsets = [4096 * places.randrange(os.path.getsize(path) // 4096) for _ in range(design.DRIVE_READS)]
+    server.drop_files()
+    # No page beside those asked
+    os.posix_fadvise(file, 0, 0, os.POSIX_FADV_RANDOM)
+    began = time.perf_counter()
+    for offset in offsets:
+        os.pread(file, 4096, offset)
+    results.add(design.DRIVE, design.COLD, "drive", "ms", scored=False, speed=1000 * (time.perf_counter() - began) / len(offsets))
+    os.close(file)
 
 
 # ---------------------------------------------------------------- the frozen things
