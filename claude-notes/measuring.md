@@ -82,3 +82,10 @@ release build is the one to time (`## Build and test` of `CLAUDE.md`).
   testnet4, `--node-data DIR --bitcoind ~/.local/bin/bitcoind`, and
   `[testnet4]` `connect=127.0.0.1:48333` in `DIR/bitcoin.conf`. Compare its
   peak with `--node ~/.bitcoin` (292 MB on 2026-12-14).
+- Where the time of a request goes, by function, library, step and call:
+  GHC keeps its stack at `rbp`, so `perf` shows no Haskell callers. The
+  profiler `tools/` of `where-time-goes/`, in the maintainer's folder of
+  benchmark reports, walks it: its `README.md` says how to run it.
+- `fstat` calls counted over a request: `Node.OpenFiles` also sweeps up to 32
+  kept files 16 times a second, so the count varies with time and with the
+  files open. The request itself asks one for each record that it reads.
