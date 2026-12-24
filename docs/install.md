@@ -15,7 +15,7 @@ sudo apt install git g++ gcc libc6-dev libffi-dev libgmp-dev make xz-utils \
 |---|---|
 | `git` | Downloads the source of the indexer, and the packages that `stack.yaml` takes from GitHub |
 | `g++` `gcc` `libc6-dev` `libffi-dev` `libgmp-dev` `make` `xz-utils` `gnupg` `netbase` | What Stack and the Haskell compiler need, as the [Stack site][Stack install] lists them. `gcc` also compiles the kernels in C of the indexer |
-| `zlib1g-dev` | The zlib library, which compresses the answers and reads the archive of a node that the indexer downloads |
+| `zlib1g-dev` | The zlib library, which reads the archive of a node that the indexer downloads |
 | `libsecp256k1-dev` | The secp256k1 library of haskoin-core. The indexer needs its version 0.4.0 or later, with its modules `ellswift` and `recovery` |
 | `pkg-config` | Tells the build where these libraries are |
 

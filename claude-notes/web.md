@@ -21,8 +21,8 @@ comparison of the trial `store-compare`: `compare.md`.
   the header, with the new commit (`Web.StoreWireSpec` says what `*` is).
 - Compression: the header of `Warpy.Compression` has the rules (source:
   `../warpy-server`, at the commit of `stack.yaml`), its
-  `CompressionSpec.hs` and the store's `askEncoded` the cases.
-  `autohead` runs outside it: HEAD has GET's headers.
+  `CompressionSpec.hs` and the store's `askEncoded` the cases. Its
+  coder makes our zstd; our gzip is a kernel of our own (`compression.md`).
 - A built Haskoin Store 3.0.0 is in the pod images of haskoin-store
   (`--entrypoint /bin/haskoin-store`, `compare.md`): it compresses for the
   loopback too. Store 2.0.0, of the timings below, is in

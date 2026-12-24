@@ -13,9 +13,15 @@ module Haskoin.Indexer.Web.CompressSpec (spec) where
 
 import Codec.Compression.GZip qualified as GZip
 import Codec.Compression.Zstd.Lazy qualified as Zstd
+import Control.Concurrent.Async (mapConcurrently)
+import Control.Exception (throwIO)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as L
+import Data.ByteString.Lazy.Char8 qualified as LC
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.Int (Int64)
+import Data.Maybe (isJust)
 import Haskoin.Indexer.Hex (hex)
 import Haskoin.Indexer.RegtestIndex
 import Haskoin.Indexer.Web.Compress (compressed, onThisMachine)
@@ -24,7 +30,8 @@ import Haskoin.Indexer.WebCalls
 import Haskoin.Network.Data (Net (..))
 import Network.HTTP.Types (ResponseHeaders, status200)
 import Network.Socket (SockAddr (..), tupleToHostAddress, tupleToHostAddress6)
-import Network.Wai (Application, requestMethod, responseLBS)
+import Network.Wai (Application, Response, defaultRequest, responseHeaders, responseLBS, responseToStream)
+import Network.Wai.Internal (Request (remoteHost, requestHeaders, requestMethod), ResponseReceived (..))
 import Test.Hspec
 
 spec :: Spec
@@ -96,14 +103,33 @@ answerSpec = describe "which answers are compressed" $ do
   it "compresses 1,000 bytes of the letter a with zstd at level 1 into the bytes of zstd -1 --no-check" $ do
     reply <- askZstd (json 1000)
     reply.body `shouldBe` L.fromStrict (hex "28b52ffd00484d00001061610100e32b8005")
-  it "compresses 1,000 bytes of the letter a with gzip at level 1 into the bytes of zlib's level 1" $ do
-    reply <- callFrom aClient (compressed (json 1000)) "GET" "/" [("Accept-Encoding", "gzip")] ""
-    reply.body `shouldBe` L.fromStrict (hex "1f8b08000000000004034b4c1c05a321301a02c33d040003da389ae8030000")
+  forM_ [("gzip", GZip.decompress), ("zstd", Zstd.decompress)] $ \(coding, open) -> do
+    let ask app = callFrom aClient (compressed app) "GET" "/" [("Accept-Encoding", coding)] ""
+        named what = show coding <> ": " <> what
+    it (named "an answer of 3,000,000 bytes opens to its bytes") $ do
+      reply <- ask (answerOf (numbers 3000000))
+      open reply.body == numbers 3000000 `shouldBe` True
+    it (named "an answer that a client left in the middle leaves nothing of itself in the next one") $ do
+      first <- ask (answerOf (numbers 200000))
+      askedBy coding (answerOf (numbers 3000000)) sentToOneWhoLeaves `shouldThrow` anyIOException
+      next <- ask (answerOf (numbers 200000))
+      next `shouldBe` first
+    it (named "answers compressed at the same time do not mix") $ do
+      let sizes = [900, 70000 .. 2000000]
+      replies <- mapConcurrently (ask . answerOf . numbers) sizes
+      [(L.length body, body == numbers size) | (size, reply) <- zip sizes replies, let body = open reply.body] `shouldBe` [(size, True) | size <- sizes]
+
+  it "says the length of an answer of 1 MiB in gzip, and none of a longer one, which is compressed as it is sent" $ do
+    let lengthSaid size = askedBy "gzip" (answerOf (numbers size)) (pure . isJust . lookup "Content-Length" . responseHeaders)
+    -- 'callFrom' compares it with the length of the body in every test here
+    ((,) <$> lengthSaid 1048576 <*> lengthSaid 1048577) `shouldReturn` (True, False)
 
 headerSpec :: Spec
 headerSpec = describe "the headers of an answer to a client of another machine" $ do
-  it "says the coding of a compressed answer and that it depends on Accept-Encoding, and drops its length" $ do
+  it "says the coding of a compressed answer, and that it depends on Accept-Encoding, and does not say the length of the plain one" $ do
     reply <- askZstd (answering [("Content-Type", "application/json"), ("Content-Length", "2000")] 2000)
+    -- 'callFrom' fails on a length that is not that of the body, and
+    -- leaves it out
     reply.headers `shouldBe` [("Content-Encoding", "zstd"), ("Content-Type", "application/json"), ("Vary", "Accept-Encoding")]
   it "says that a plain answer of JSON depends on Accept-Encoding, for a client that asks no coding" $ do
     reply <- callFrom aClient (compressed (json 2000)) "GET" "/" [] ""
@@ -115,7 +141,7 @@ headerSpec = describe "the headers of an answer to a client of another machine" 
     reply <- askZstd (json 100)
     reply.headers `shouldBe` [("Content-Type", "application/json"), ("Vary", "Accept-Encoding")]
 
-  it "gives a HEAD the headers of the answer to a GET, its coding included, as haskoin-store does" $ do
+  it "gives a HEAD the headers of the answer to a GET, its coding included, but its length, as haskoin-store does" $ do
     reply <- callFrom aClient (compressed (json 2000)) "HEAD" "/" [("Accept-Encoding", "zstd")] ""
     reply.headers `shouldBe` [("Content-Encoding", "zstd"), ("Content-Type", "application/json"), ("Vary", "Accept-Encoding")]
   it "hands a HEAD to the routes as a HEAD" $ do
@@ -189,6 +215,29 @@ json = answering [("Content-Type", "application/json")]
 -- headers.
 answering :: ResponseHeaders -> Int -> Application
 answering headers n _ respond = respond (responseLBS status200 headers (L.replicate (fromIntegral n) 97))
+
+-- | What a function makes of the response of the middleware to a client of
+-- another machine that reads a coding.
+askedBy :: ByteString -> Application -> (Response -> IO a) -> IO a
+askedBy coding app use = do
+  given <- newIORef Nothing
+  _ <- compressed app defaultRequest {remoteHost = aClient, requestHeaders = [("Accept-Encoding", coding)]} $ \response ->
+    ResponseReceived <$ (use response >>= writeIORef given . Just)
+  maybe (fail "the application did not reply") pure =<< readIORef given
+
+-- | Sends a response to a client that leaves at the first bytes.
+sentToOneWhoLeaves :: Response -> IO ()
+sentToOneWhoLeaves response = withBody (\body -> body (\_ -> throwIO (userError "the client left")) (pure ()))
+  where
+    (_, _, withBody) = responseToStream response
+
+-- | An application that answers a body as JSON.
+answerOf :: L.ByteString -> Application
+answerOf body _ respond = respond (responseLBS status200 [("Content-Type", "application/json")] body)
+
+-- | So many bytes of the numbers 1, 2, 3 and so on, with commas.
+numbers :: Int64 -> L.ByteString
+numbers size = L.take size (LC.intercalate "," (map (LC.pack . show) [1 :: Int ..]))
 
 -- | A reply with the header that says that it depends on Accept-Encoding.
 varied :: Reply -> Reply

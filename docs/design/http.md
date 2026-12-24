@@ -648,24 +648,24 @@ compresses with the middleware `Warpy.Compression` of the package
 warpy-server: zstd for a client whose `Accept-Encoding` weighs zstd as
 much as gzip or more, else gzip, each at level 1, for every answer of
 JSON of 860 bytes or more, as a stream, and `Vary: Accept-Encoding` on
-every answer of JSON. The indexer runs the same middleware
-(`Haskoin.Indexer.Web.Compress`): the rules and the bytes are the
-store's by construction, with no copy of the rules to keep in step. Its
-source is the commit that the store pins, with five changes of its
-buffers and compressors that touch no rule and no byte ("The buffers and
-the compressors of the middleware", below). What stays the indexer's
-own:
+every answer of JSON. The indexer runs the same middleware for a client
+that reads zstd (`Haskoin.Indexer.Web.Compress`). For gzip it takes the
+rules alone from that module, so that there is no copy of them to keep in
+step, and compresses with a kernel of its own ("The gzip of the indexer",
+below): since 2026-12-24 the bytes of a gzip answer are no longer the
+store's, and open to the same JSON. What else is the indexer's own:
 
 - A client on the loopback gets every answer plain, headers and all,
   and never reaches the middleware.
-- A request without `Accept-Encoding` gets the answer plain with `Vary`,
+- A request that names neither coding gets the answer plain with `Vary`,
   without the middleware: what the middleware gives every answer of the
   routes. Through the middleware, such a client got 2 % fewer answers of
   `/health` a second.
-- A `HEAD` is shown to the middleware as a `GET`, so that it gets the
-  headers of the `GET`, its coding included, as from the store, whose
-  handling of HEAD requests runs outside its middleware. The middleware
-  alone leaves a `HEAD` as it is.
+- A `HEAD` gets the headers of the `GET`, its coding included, as from the
+  store, whose handling of HEAD requests runs outside its middleware. The
+  middleware alone leaves a `HEAD` as it is, so it is shown a `GET`. In
+  gzip, a `HEAD` does not say the length of the compressed body, which only
+  its compression would tell.
 
 The store's rules replaced three rules of the indexer's earlier gzip:
 answers are compressed from 860 bytes, where they were from 1 KiB;
@@ -676,7 +676,7 @@ its own copy of the C library), websockets, wai-websockets and
 wai-app-static to the build; Warp and time-manager stayed 3.4.17 and
 0.4.2 then.
 
-The processor time of the middleware, measured on 2026-12-12 with a
+The processor time of the middleware of then, measured on 2026-12-12 with a
 release build, on the testnet4 index at block 165,880, on one core: the
 page of 200,000 transactions (23.2 MB) takes 114 ms with gzip, to
 8,982,889 B, and 28 ms with zstd, to 7,104,339 B; `/health` 7.6 µs with
@@ -694,81 +694,85 @@ answers a second plain to 60,100 with gzip and 75,800 with zstd; the page
 of 200,000 transactions from 47 ms plain to 159 ms with gzip and 72 ms
 with zstd.
 
-**The buffers and the compressors of the middleware, since 2026-12-13.**
-The build of `stack.yaml` links commit 4eb6fc9 of warpy-server, which
-has five changes of `Warpy.Compression` that the indexer made first, in
-a copy in `vendor/`. The store pinned b8ecab1 before them. A check of
-the indexer against the build before the middleware found two costs under
-a load from another machine that asks a coding, on testnet4 inside 4
-cores.
+**The gzip of the indexer, since 2026-12-24.** The gzip that `hw` asks cost
+more than the answer: a sync took 349 µs of a core plain and 794 with gzip,
+which was zlib at level 1. The indexer now makes it with a kernel in C of
+its own (`cbits/haskoin_indexer_gzip.c`, bound by
+`Haskoin.Indexer.Kernel.Gzip`), and a sync takes 428 µs.
 
-The first cost was memory. With 4 clients that asked `/health`, the
-server held 176 to 194 MB with gzip and 207 to 216 MB with zstd, against
-119 MB before the middleware. The live data was the same 44 MB: the
-memory was free blocks of GHC's heap that could not be used again, which
-the runtime reports as lost to fragmentation. The middleware took large
-pinned buffers for each compressed answer, however short: 132 kB for the
-output of zstd, 32 kB for the output of zlib, and 32 kB for the end of
-the body, which is run into a buffer of 860 bytes, to know whether it is
-short, and then into buffers of 32 kB. The small objects that survive a
-minor collection land between such buffers, and the freed buffers do not
-join again until a major collection. With gzip, 30 MB more were dead
-compressors of zlib, 270 kB each, which streaming-commons frees by a
-finalizer.
+The kernel is made for the answers, which are hex for the most part. It
+looks for repeats of 6 bytes or more only: 4 digits of hex are 16 bits as
+literals and some 20 as a repeat, so the short repeats of a general encoder
+make hex longer. It steps faster through bytes without repeats, and its
+table holds 16 bits of each hash beside the place, so that almost no old
+place, out of the first cache, is read in vain: that alone took a third
+off the time of a sync. It makes prefix codes for each block of 64 kB, and
+stores a block that does not shrink.
 
-The second cost was time. The report of `/health` is 1,093 bytes in the
-format of Haskoin Store 3, above the 860 bytes of the store's rule, so a
-client of another machine that asks a coding gets it compressed, where
-it got the 978 bytes of before plain. An answer took 16 to 31 µs more
-than a plain one: the large buffers force a minor collection for every 4
-MiB of them, zstd prepares 1.4 MB of tables for each new compressor, and
-the freed 270 kB compressor of zlib makes glibc give the top of its heap
-back to the system, so that the next answer faults the pages in again.
+One core, bodies of the pools of the standard benchmark on testnet4 of 860
+bytes or more; in brackets the size against zlib at level 1:
 
-The five changes, which warpy-server took as commits 1d2b12f, 4c009e4,
-d559819, 7cf789c and 7c66a9d:
+| Answer | zlib 1 | zlib-ng 1 | libdeflate 1 | libdeflate 2 | the kernel | zstd 1 |
+|---|---|---|---|---|---|---|
+| sync, 138 kB on average | 743 µs | 329 µs (0.93) | 432 µs (0.91) | 529 µs (0.88) | 124 µs (0.88) | 151 µs (0.79) |
+| 1 transaction, 2 kB | 17.3 µs | 7.6 µs (0.97) | 8.3 µs (0.96) | 12.0 µs (0.95) | 4.9 µs (1.02) | 4.2 µs (0.96) |
+| 100 transactions, 306 kB | 1.54 ms | 0.94 ms (0.93) | 1.12 ms (0.92) | 1.53 ms (0.86) | 0.26 ms (0.88) | 0.33 ms (0.82) |
+| 100 balances, 14 kB | 73.9 µs | 22.5 µs (0.96) | 29.4 µs (0.95) | 40.6 µs (0.94) | 20.7 µs (0.96) | 23.2 µs (0.93) |
+| the transactions of a block, 7.0 MB | 24.1 ms | 10.5 ms (0.91) | 14.9 ms (0.89) | 20.4 ms (0.84) | 4.7 ms (0.86) | 5.1 ms (0.76) |
+| 200,000 transactions, 23.2 MB | 114 ms | 71 ms (0.93) | 86 ms (0.92) | 100 ms (0.86) | 20 ms (0.83) | 28 ms (0.79) |
+| 200,000 unspent outputs, 59.4 MB | 146 ms | 59 ms (0.87) | 88 ms (0.86) | 106 ms (0.81) | 24 ms (0.81) | 34 ms (0.76) |
 
-- **a.** The room for the output of zstd is the most that the body can
-  compress to, when its length is known: 1,160 bytes for `/health`.
-- **b.** One compressor of zstd is kept for each capability of the
-  runtime, and started again for the next answer (`ZSTD_initCStream`).
-- **c.** The compressor of gzip is called through the low level of
-  streaming-commons, with a room sized for the body, and no finalizer.
-- **d.** The buffers of a body double from 860 bytes to 32 kB.
-- **e.** One compressor of gzip is kept for each capability, started
-  again with `deflateReset`.
+`/health`, 1.1 kB, takes 3.0 µs in place of 4.8 and is 5 % longer: below
+some 2 kB the longer steps miss repeats, and the answer is one packet
+either way.
 
-Changes a, c and d bring the memory under `/health` back to 118 MB, that
-of the build before the middleware. Change c alone made gzip slower,
-since each answer then frees its compressor at once, where the
-finalizers freed them in batches; change e removes that cost. Against
-commit b8ecab1, the five changes give `/health` 34 and 37 % more answers
-a second with gzip and 58 and 84 % more with zstd (with 4 and 16
-clients), and leave the other workloads inside the noise. With gzip,
-which haskoin-wallet asks, every workload is faster than before the
-middleware but `/health`, whose body that build sent plain (138,334
-answers a second with 4 clients, against 167,838). A compressed `/health`
-is 659 bytes on the wire with gzip and 669 with zstd, headers included,
-in place of 1,278, one packet either way. The rule of the store is kept,
-so that the two servers answer alike: a `/health` left plain would differ
-from the store on the wire. With zstd, the transactions of an address and
-the page cost 11 to 37 % more than plain on this machine, where the bytes
-travel for nothing: zstd is what the client asked, for a link where the
-bytes cost.
+Through the server, on 4 cores, 4 clients of another machine if nothing
+else is said, processor time an answer and answers a second:
 
-No change touches a rule of the middleware or a byte of an answer: 84
-answers from 126 bytes to 9.5 MB, asked with gzip and with zstd, were the
-same bytes on the wire before and after, but the two of `/health`, which
-hold the time. The kept compressors hold 1.4 MB (zstd) and 270
-kB (gzip) for each capability that has compressed an answer. Three other
-ways were set aside. `-F1.2` in the runtime options of the program brings
-the memory back too, but it makes two to three times more major
-collections for every load, and each copies the tip layer and the
-mempool. A coder of the indexer's own for a short body would write the
-rules of the store a second time. And a higher trim threshold of malloc
-(`mallopt`) would change how the whole program gives memory back, the
-first build included. On 2026-12-13 warpy-server took the five changes
-with the same code, and the build links its commit in place of the copy.
+| Load | Before | With the kernel |
+|---|---|---|
+| sync, gzip | 794 µs, 4,171 | 428 µs, 7,122 |
+| sync, gzip, 64 clients | 836 µs, 3,671 | 459 µs, 6,325 |
+| 100 transactions, gzip | 3.15 ms, 1,150 | 1.81 ms, 1,838 |
+| the transactions of a block, gzip | 47.6 ms, 62 | 27.5 ms, 95 |
+| sync, zstd | 440 µs, 7,311 | 442 µs, 7,292 |
+| sync, plain | 349 µs, 9,164 | 349 µs, 9,198 |
+
+An answer of up to 1 MiB is compressed whole before its first byte is sent,
+and says its `Content-Length`; a longer one is compressed as it is sent, as
+before, so that the memory of a huge page stays that of its plain bytes. No
+foreign call works on more than 64 kB. An encoder is 330 kB, kept for each
+capability, in the heap of GHC. Resident memory, on 4 cores, after 4 s
+of each load, with zlib and with the kernel: 93 and 92 MiB for `/health`
+with 4 clients, 173 and 164 for the sync with 16, 282 and 270 for the page
+of 200,000 unspent outputs. Compression runs after the turn of the
+question, on no count of the gate.
+
+What was set aside:
+
+- libdeflate 1.25 and zlib-ng of 2026-12: two to four times slower than the
+  kernel on the longer answers, and no smaller at a like time. ISA-L needs
+  an assembler to be fast, and was not measured.
+- zstd told the length of the body: up to a quarter less time for the
+  compression of an answer of 14 kB, but 435 µs in place of 443 for a sync
+  through the server, which is noise. The coder of the middleware stays.
+- The levels of zstd below 0: a third less time, and answers a third to a
+  half longer than in gzip.
+- A larger table (14 bits in place of 13) finds 0.3 % more and takes 8 %
+  more time. Repeats of 5 bytes take more time and make the answers longer.
+
+**The coders of the middleware, since 2026-12-13.** The middleware first
+took 132 kB of pinned buffers for each answer in zstd and 64 kB in gzip,
+and a new compressor. Under 4 clients that asked `/health`, the server
+held 176 to 216 MB, against 119 without compression, for 44 MB of live
+data: small objects that survive a minor collection land between such
+buffers and keep the freed ones from joining. A new compressor each time
+also cost 16 to 31 µs an answer. warpy-server took five changes that the
+indexer made first (commits 1d2b12f, 4c009e4, d559819, 7cf789c and
+7c66a9d): rooms of the size of the body, and compressors kept for each
+capability. They brought the memory back to 118 MB, and `/health` 58 to 84
+% more answers a second in zstd. The gzip kernel follows the same rule: its
+encoder and its room are kept.
 
 **Compression with gzip, from 2026-12-05 to 2026-12-12.** `hw` asks every question
 with `Accept-Encoding: gzip`. The indexer then compressed an answer of

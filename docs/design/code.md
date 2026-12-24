@@ -41,6 +41,7 @@ src/Haskoin/Indexer/
     Mark         the mark of the funding records whose output is unspent
     Crc32c       the CRC-32C of the groups of undo entries
     Hex          hashes in hex as the answers print them, reversed
+    Gzip         the gzip of the answers
   Scan/        the scan of a block
     Record       what a scan gives: a record for each transaction, the totals
     BuildRecord  the records of step 2 of the first build, as C lays them out
@@ -130,7 +131,7 @@ src/Haskoin/Indexer/
     Json         pure: the JSON of the large answers, the bytes of Haskoin.Store.Data written at once
     Gate         input/output: the questions admitted and the turns of those that run, in order of arrival
     Application  the application of WAI: turns, bodies, encoding, failures to the log
-    Compress     the compression of haskoin-store, for a client of another machine
+    Compress     which answers are compressed, by the rules of haskoin-store, for a client of another machine
   Wallet/      wallet mode (its design: `wallet/README.md`)
     Mode/
       File       pure: the mode file, its fields, its frame and its refusals
@@ -171,7 +172,7 @@ src/Haskoin/Indexer/
 app/           the program: its options, its terminal, its exit code
   Main           the settings of a run from the options and the home folder, the run, its exit code (`exitCodeOf`: 78 for an index that must be built again, else 1)
   Lines          the lines that it says, warns, logs and asks, each written within a second or given up
-cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), route (the router), spend (the join), ids, mark, match, seen, walk, memory, signal, spawn (the start of the node)
+cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, memory, signal, spawn (the start of the node)
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
   standard.py    the standard benchmark, which compares two builds ("The standard benchmark" of tests.md)
 vendor/        packages with a fix that no release has yet, linked by stack.yaml: recv

@@ -40,9 +40,9 @@ release build is the one to time (`## Build and test` of `CLAUDE.md`).
   release program, `--net btctest4 --node ~/.bitcoin --dir DIR` (11 s,
   node stopped), and stop it once it says "Serving".
 - The cost of a middleware alone: run it in a throwaway over the bytes of
-  an answer and drain its stream, one case a process. The old gzip of
-  zlib took 35 to 40 µs an answer of 1 KiB in a process of its own (as in
-  the server), 8 µs after another compressor ran in the same process.
+  an answer and drain its stream, one case a process. zlib took 35 to 40
+  µs an answer of 1 KiB in a process of its own (as in the server), 8 µs
+  after another compressor ran in the same process.
 - Light answers a second on 4 cores follow the bytes allocated an answer:
   420 bytes more (of a middleware) took 2 % of `/health`. A middleware
   written with two arguments, returning a function, allocated 280 bytes

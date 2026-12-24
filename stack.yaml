@@ -48,12 +48,9 @@ extra-deps:
   # the indexer imports nothing of it.
   - git: https://github.com/jprupp/warpy
     commit: 037a8d709e2d33552dbf2177eae59708a44bea0a
-  # warpy-server, whose middleware Warpy.Compression compresses the answers
-  # with zstd or gzip by the rules of Haskoin Store. The middleware sizes its
-  # buffers for the body and keeps a compressor for each capability: before
-  # that, it held 176 MB with gzip and 210 MB with zstd under a load of
-  # /health with a coding, against 118 MB (docs/design/http.md, "The buffers
-  # and the compressors of the middleware").
+  # warpy-server, whose module Warpy.Compression has the rules by which
+  # Haskoin Store compresses its answers, and the coder of zstd. The gzip is
+  # the indexer's own (docs/design/http.md, "The gzip of the indexer").
   - git: https://github.com/jprupp/warpy-server
     commit: 60e84487a7195bacef6faa1742594209a17af3b4
   # Warp receives each connection into blocks of 16 KiB that recv takes with

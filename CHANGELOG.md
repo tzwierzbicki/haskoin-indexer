@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Faster answers: balances, unspent outputs and transactions of addresses,
   blocks and `/health` take less processor time and less memory. The JSON
   keeps its bytes.
+- Answers in gzip, which haskoin-wallet asks for, take a sixth of the
+  processor time to compress and are about 10 % smaller. An answer of up to
+  1 MiB in gzip says its length.
 - Answers about blocks come from the index alone, without the block files
   of the node, in half the processor time.
 - The package links haskoin-core 5 and haskoin-client, which holds the

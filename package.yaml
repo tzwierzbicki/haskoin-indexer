@@ -140,8 +140,8 @@ dependencies:
   # and the server that runs it
   - wai ^>= 3.2.5
   - warp ^>= 3.4.17
-  # The compression of the answers with zstd or gzip, by the rules of
-  # Haskoin Store, which uses the same middleware (Warpy.Compression)
+  # The compression of the answers by the rules of Haskoin Store, which
+  # uses the same module (Warpy.Compression), and the coder of zstd
   - warpy-server ^>= 0.2.0
   # Not imported: a bound on the time-manager that Warp uses. Before 0.4,
   # each request edits GHC's one timer queue four times, and past as many
@@ -160,6 +160,7 @@ library:
   c-sources:
     - cbits/haskoin_indexer_crc32c.c
     - cbits/haskoin_indexer_hex.c
+    - cbits/haskoin_indexer_gzip.c
     - cbits/haskoin_indexer_ids.c
     - cbits/haskoin_indexer_mark.c
     - cbits/haskoin_indexer_match.c
