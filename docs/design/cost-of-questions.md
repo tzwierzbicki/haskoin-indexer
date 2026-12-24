@@ -228,7 +228,10 @@ name, asked its size and closed it. Warm, a read of 300 bytes took 2.6
 µs, of which the opening and the closing took 1.7 µs and the read 0.45
 µs. Now a file is kept open between reads
 (`Haskoin.Indexer.Node.OpenFiles`), and its bytes are unmasked where they
-were read: 0.45 µs a read, and 0.18 µs for the size. A process may open
+were read: 0.45 µs a read, and 0.18 µs for the size. (The library that
+asks the size cost more than that around its call; since 2026-12-24 one C
+function asks it, `haskoin_indexer_open_file.h`, and 100 raw transactions
+take 5 % less processor time.) A process may open
 only so many files, and a mainnet node has 11,800. A bound of 1,024 files
 saved only 3 opens of 10 on mainnet, whose questions read its files at
 random. So the process raises its limit of open files to the most that

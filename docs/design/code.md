@@ -184,7 +184,7 @@ src/Haskoin/Indexer/
 app/           the program: its options, its terminal, its exit code
   Main           the settings of a run from the options and the home folder, the run, its exit code (`exitCodeOf`: 78 for an index that must be built again, else 1)
   Lines          the lines that it says, warns, logs and asks, each written within a second or given up
-cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, lookup, segwit, bytes_hex, memory, signal, spawn (the start of the node)
+cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, lookup, segwit, bytes_hex, memory, open_file, signal, spawn (the start of the node)
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
   standard.py    the standard benchmark, which compares two builds ("The standard benchmark" of tests.md)
 vendor/        packages with a fix that no release has yet, linked by stack.yaml: recv
@@ -362,7 +362,10 @@ in C", "The confinement"). Its check under the sanitizers runs real
 children. Nor is `haskoin_indexer_signal.c`, which asks the system the
 action of a signal (`sigaction`), so that a run for a program that
 embeds the indexer puts GHC's handler of SIGINT back as the runtime
-installed it ("The program in wallet mode").
+installed it ("The program in wallet mode"). Nor is
+`haskoin_indexer_open_file.c`, which asks the system the size of an open
+file of the node and whether a name still names it (`fstat`), at each read
+of one: the `unix` package gives both at more than twice the cost.
 
 The encoding of the address records in step 4 is Haskell, as rule 2 asks.
 It was measured: 13 to 18% of the time of the threads of step 4, once it

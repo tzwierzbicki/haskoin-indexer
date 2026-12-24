@@ -154,9 +154,9 @@ library:
   source-dirs: src
   # The kernels in C, and the calls of the system that no Haskell library
   # of the package gives: the room on a drive, reads past the page cache
-  # and reads from it only, the action of a signal. -O2 so that the C is
-  # always optimised, also when the Haskell is built without optimisation,
-  # as haskell-dev does.
+  # and reads from it only, the action of a signal, the state of an open
+  # file. -O2 so that the C is always optimised, also when the Haskell is
+  # built without optimisation, as haskell-dev does.
   c-sources:
     - cbits/haskoin_indexer_bytes_hex.c
     - cbits/haskoin_indexer_crc32c.c
@@ -169,6 +169,7 @@ library:
     - cbits/haskoin_indexer_mark.c
     - cbits/haskoin_indexer_match.c
     - cbits/haskoin_indexer_memory.c
+    - cbits/haskoin_indexer_open_file.c
     - cbits/haskoin_indexer_route.c
     - cbits/haskoin_indexer_rows.c
     - cbits/haskoin_indexer_scan.c

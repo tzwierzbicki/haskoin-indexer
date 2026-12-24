@@ -117,17 +117,18 @@ where
 
 import Control.Concurrent.MVar (MVar, newMVar, putMVar, tryTakeMVar, withMVar)
 import Control.Exception (IOException, bracket, finally, onException, try)
-import Control.Monad (forM, forM_, void, when)
-import Data.Bits (shiftR, xor)
+import Control.Monad (forM, forM_, unless, void, when)
+import Data.Bits (shiftR, testBit, xor)
+import Data.Int (Int64)
 import Data.IORef (IORef, mkWeakIORef, newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Word (Word64)
+import Foreign.C.Error (throwErrnoIfMinus1)
 import Foreign.C.Types (CInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Exts (Int (..), MutableByteArray#, RealWorld, atomicReadIntArray#, casIntArray#, isTrue#, newByteArray#, readIntArray#, sameMutableByteArray#, writeIntArray#, (==#))
 import GHC.IO (IO (..))
-import System.Posix.Files (fileSize, getFdStatus, linkCount)
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Resource (Resource (ResourceOpenFiles), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
 import System.Posix.Types (Fd (..))
@@ -317,11 +318,11 @@ withOpenFile files key path action = do
   now <- getMonotonicTimeNSec
   sweepIfDue files now
   outcome <- bracket (acquire now) release $ \(descriptor, taken) -> do
-    status <- getFdStatus descriptor
+    state <- stateOf descriptor
     case taken of
       -- Its name names another file now, or none
-      Just (entry, True) | linkCount status == 0 -> Nothing <$ letGo files key entry
-      _ -> Just <$> action descriptor (fromIntegral (fileSize status))
+      Just (entry, True) | not state.named -> Nothing <$ letGo files key entry
+      _ -> Just <$> action descriptor state.size
   maybe (withOpenFile files key path action) pure outcome
   where
     -- The descriptor, and its entry when it is kept, with whether it was
@@ -334,6 +335,23 @@ withOpenFile files key path action = do
           kept <- keepOpened files now key descriptor `onException` closeFd descriptor
           pure (descriptor, (,False) <$> kept)
     release (descriptor, taken) = maybe (closeFd descriptor) (giveBack . fst) taken
+
+-- | What the system says of an open file.
+data State = State
+  { -- | whether a name names the file: not one that was deleted
+    named :: !Bool,
+    size :: !Int
+  }
+
+-- | Asks the system for the state of an open file. The accessors of
+-- 'System.Posix.Files.FileStatus' cost more than the call itself: the
+-- header of the C file has the measure.
+stateOf :: Fd -> IO State
+stateOf (Fd descriptor) = do
+  state <- throwErrnoIfMinus1 "fstat" (c_state descriptor)
+  pure State {named = testBit state 0, size = fromIntegral (state `shiftR` 1)}
+
+foreign import ccall unsafe "haskoin_indexer_open_file_state" c_state :: CInt -> IO Int64
 
 -- | The kept entry of a key, which the read then uses: 'Nothing' when no
 -- file of the key is kept, or when it is let go. The map may be out of
@@ -472,5 +490,5 @@ sweepIfDue files now = do
       -- stays open, and its number names it, while the system is asked
       entered <- change entry.cell Enter
       when entered $ do
-        status <- getFdStatus entry.descriptor `finally` giveBack entry
-        when (linkCount status == 0) (letGo files key entry)
+        state <- stateOf entry.descriptor `finally` giveBack entry
+        unless state.named (letGo files key entry)

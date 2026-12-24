@@ -36,6 +36,7 @@ extra-source-files:
     cbits/haskoin_indexer_mark.h
     cbits/haskoin_indexer_match.h
     cbits/haskoin_indexer_memory.h
+    cbits/haskoin_indexer_open_file.h
     cbits/haskoin_indexer_parse.h
     cbits/haskoin_indexer_route.h
     cbits/haskoin_indexer_rows.h
@@ -365,6 +366,7 @@ library
       cbits/haskoin_indexer_mark.c
       cbits/haskoin_indexer_match.c
       cbits/haskoin_indexer_memory.c
+      cbits/haskoin_indexer_open_file.c
       cbits/haskoin_indexer_route.c
       cbits/haskoin_indexer_rows.c
       cbits/haskoin_indexer_scan.c
