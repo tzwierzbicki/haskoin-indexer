@@ -13,7 +13,9 @@ MEASURES = {
     "reads": ("Read calls for each request", design.WORK_LIMIT, 0.5),
     "drive": ("KiB read from the drive for each request", design.WORK_LIMIT, 1),
     "live": ("Live data", design.WORK_LIMIT, 0),
-    "peak": ("Largest resident memory", design.MEMORY_LIMIT, 0)}
+    "peak": ("Largest resident memory", design.MEMORY_LIMIT, 0),
+    "written": ("Written to the drive", design.WRITTEN_LIMIT, 0),
+    "size": ("Size of the index", design.WORK_LIMIT, 0)}
 LISTS = ["speed", *MEASURES]
 
 
@@ -53,14 +55,16 @@ def ratio(old, new, measure):
 def scores(old, new, measure):
     """The score of each area for a measure, and of all: the geometric mean
     of the ratios of the tests of each group, then of the groups, then of the
-    areas, so that each area counts the same."""
+    areas, so that each area counts the same. An area that only --area gives
+    has no part in the score of all, which is None without another one."""
     areas = {}
     for name, test in old.items():
         change = ratio(test, new.get(name, {}), measure) if test["scored"] and (name, measure) not in design.OWN_LIMITS else None
         if change:
             areas.setdefault(test["area"], {}).setdefault(test["group"], []).append(change)
-    found = {area: geometric_mean([geometric_mean(group) for group in areas[area].values()]) for area in design.AREAS if area in areas}
-    return found, geometric_mean(found.values()) if found else None
+    found = {area: geometric_mean([geometric_mean(group) for group in areas[area].values()]) for area in design.AREAS + design.APART if area in areas}
+    whole = [score for area, score in found.items() if area in design.AREAS]
+    return found, geometric_mean(whole) if whole else None
 
 
 def apart(old, new):
@@ -127,6 +131,9 @@ def trust_notes(label, run):
     bad = {raw["test"]: raw["bad"] for raw in run["raw"] if raw.get("bad")}
     if bad:
         notes.append(f"{sum(bad.values())} answers were wrong or missing under load, in: {', '.join(list(bad)[:5])}.")
+    changed = sorted({name for raw in run["raw"] for name in raw.get("changed", ())})
+    if changed:
+        notes.append(f"Two syncs of this one build gave another index: {', '.join(changed)}.")
     return [f"{label}: {note}" for note in notes]
 
 
@@ -146,7 +153,7 @@ def answer_changes(old, new):
 
 
 def number(value, measure, unit=""):
-    if measure in ("live", "peak"):
+    if measure in ("live", "peak", "written", "size"):
         return f"{value / 2**20:,.4g} MiB"
     if measure == "cpu":
         return f"{value:.1f} s" if unit == "s" else f"{value:.3g} ms" if value < 100 else f"{value:.0f} ms"
@@ -172,16 +179,43 @@ def score_rows(old, new):
     speeds, speed = scores(old, new, "speed")
     costs, cost = scores(old, new, "cpu")
     rows = []
-    lines = [(area, speeds.get(area), costs.get(area), design.SCORE_LIMIT) for area in design.AREAS if area in speeds]
-    for name, s, c, limit in lines + [("ALL", speed, cost, all_limit(speeds))]:
+    lines = [(area, speeds[area], costs.get(area), area_limit(area)) for area in speeds]
+    if speed is None:
+        # Areas that have no part in ALL: the first one is the headline
+        _, speed, cost, least = lines[0]
+    else:
+        least = all_limit(speeds)
+        lines.append(("ALL", speed, cost, least))
+    for name, s, c, limit in lines:
         rows.append([name, percent(s - 1), word(s - 1, limit, "FASTER", "SLOWER"), *([percent(c - 1), word(1 - c, limit, "LESS", "MORE")] if c else ["", ""])])
-    return rows, speed, cost, all_limit(speeds)
+    return rows, speed, cost, least
+
+
+def area_limit(area):
+    return design.APART_LIMIT if area in design.APART else design.SCORE_LIMIT
 
 
 def all_limit(areas):
     """The limit of the score of all: the mean of all the areas moves less
     than an area, but not that of an area measured alone."""
-    return design.ALL_LIMIT if len(areas) == len(design.AREAS) else design.SCORE_LIMIT
+    return design.ALL_LIMIT if set(design.AREAS) <= set(areas) else design.SCORE_LIMIT
+
+
+def figures(tests, others=None):
+    """Every figure of the areas that have no part in ALL, as rows: they are
+    few, and the lists of the changes past a limit would hide most of them.
+    With the tests of another build, its figures come beside, and the change."""
+    rows = []
+    for name, test in tests.items():
+        for measure in LISTS if test["area"] in design.APART else ():
+            title = MEASURES[measure][0] if measure in MEASURES else "Time"
+            value = lambda t: number(statistics.median(t[measure]), measure, t["unit"])
+            if test.get(measure) and others is None:
+                rows.append([name, title, value(test)])
+            elif test.get(measure) and others.get(name, {}).get(measure):
+                change = ratio(test, others[name], measure)
+                rows.append([name, title, value(test), value(others[name]), percent((1 / change if measure == "speed" else change) - 1) if change else ""])
+    return rows
 
 
 def headline(new_name, old_name, speed, cost, limit):
@@ -199,6 +233,9 @@ def compared(old_name, old_runs, new_name, new_runs, answers=(), notes=()):
     if cautions:
         parts.append("**Read this first**\n\n" + "\n".join(f"- {note}" for note in cautions))
     parts.append("## Scores\n\nSpeed: above 0 is better. Processor time: below 0 is better.\n\n" + table(["Area", "Speed", "", "Processor time", ""], rows))
+    every = figures(old, new)
+    if every:
+        parts.append("## Every figure of the first sync\n\n" + table(["Test", "", old_name, new_name, "Change"], every, left=2))
     faster = moved(old, new, "speed", design.TEST_LIMIT)
     parts.append(f"## Single tests whose speed moved\n\n" + (table(
         ["Test", old_name, new_name, "Speed", ""], [[name, number(a, "speed", old[name]["unit"]), number(b, "speed", old[name]["unit"]), percent(c), "FASTER" if c > 0 else "SLOWER"]
@@ -210,20 +247,24 @@ def compared(old_name, old_runs, new_name, new_runs, answers=(), notes=()):
                 ["Test", old_name, new_name, "Change", ""], [[name, number(a, measure, old[name]["unit"]), number(b, measure, old[name]["unit"]), percent(c), "LESS" if c < 0 else "MORE"]
                                                               for name, a, b, c in changes]))
     parts.append("## Answers\n\n" + ("\n".join(answers) or "The two builds gave the same answers."))
-    parts.append("## How to read this\n\n" + "\n".join([
+    present = {test["area"] for test in old.values()}
+    apart_lines = [f"- The score of the {area} within {100 * design.APART_LIMIT:.0f} % says nothing. It has no part in ALL." for area in design.APART if area in present]
+    parts.append("## How to read this\n\n" + "\n".join(apart_lines + ([] if present <= set(design.APART) else [
         f"- A score is the geometric mean of the changes of its tests. Each area counts the same in ALL. The score of an area within {100 * design.SCORE_LIMIT:.0f} % says nothing, nor does that of ALL within {100 * least_change:.0f} %.",
         f"- A single test is listed when it moved by more than {100 * design.TEST_LIMIT:.0f} % (a route asked one request at a time, {100 * design.ROUTE_LIMIT:.0f} %), and when the repeats of the two builds do not overlap.",
-        "- The bytes allocated, the read calls and what the drive gives do not depend on the state of the machine: a change of them is real."]))
+        "- The bytes allocated, the read calls and what the drive gives do not depend on the state of the machine: a change of them is real."])))
     return "\n\n".join(parts) + "\n"
 
 
 def summary(name, run):
     """The report of one run alone: the middle value of each test."""
+    every = figures(run["tests"])
     rows = [[test, t["area"], number(statistics.median(t["speed"]), "speed", t["unit"]), number(statistics.median(t["cpu"]), "cpu", t["unit"]) if t.get("cpu") else ""]
             for test, t in run["tests"].items() if t.get("speed")]
     notes = trust_notes(name, run)
     return "\n\n".join([f"# {name}", *(["**Read this first**\n\n" + "\n".join(f"- {n}" for n in notes)] if notes else []),
-                        "A processor time in ms is the one of a request.\n\n" + table(["Test", "Area", "Speed", "Processor time"], rows, left=2)]) + "\n"
+                        "A processor time in ms is the one of a request.\n\n" + table(["Test", "Area", "Speed", "Processor time"], rows, left=2),
+                        *([table(["Test", "", "Value"], every, left=2)] if every else [])]) + "\n"
 
 
 def spread(run):

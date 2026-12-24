@@ -39,6 +39,13 @@ OWN_LIMITS = {
 WORK_LIMIT = 0.02
 # The largest resident memory
 MEMORY_LIMIT = 0.05
+# The bytes written to the drive by a first sync of wallet mode (4 % between
+# syncs, 1.8 % between runs: the system decides when it writes a page of a file
+# that is deleted later)
+WRITTEN_LIMIT = 0.05
+# The score of an area that has no part in that of all: a first sync of wallet
+# mode, one long test (2.5 % between runs, in time and in processor time)
+APART_LIMIT = 0.03
 # The yardstick, against its kept figure and from the start of a run to its end
 YARDSTICK_LIMIT = 0.02
 # The cores that other programs may keep busy, before a run and during a test
@@ -48,8 +55,12 @@ OTHER_CORES = 0.5
 
 BUILD, SMALL, LISTS, HUGE, COMPRESSION, COLD, FOLLOWER = AREAS = [
     "first build", "small requests", "lists of 100", "huge pages", "compression", "cold files", "follower"]
+# The area that only --area gives: it has a score of its own, and no part in a
+# whole run nor in the score of all, which stay those of the runs before it
+WALLET = "wallet sync"
+APART = [WALLET]
 # The words of --area
-AREA_WORDS = {"build": BUILD, "small": SMALL, "lists": LISTS, "huge": HUGE, "compression": COMPRESSION, "cold": COLD, "follower": FOLLOWER}
+AREA_WORDS = {"build": BUILD, "small": SMALL, "lists": LISTS, "huge": HUGE, "compression": COMPRESSION, "cold": COLD, "follower": FOLLOWER, "wallet": WALLET}
 
 # ---------------------------------------------------------------- the first build
 
@@ -114,3 +125,24 @@ DRIVE, DRIVE_READS = "one read of the drive, without the server", 2000
 # FOLLOWER_FOLD blocks: 3 folds
 FOLLOWER_UNSETTLED, FOLLOWER_START, FOLLOWER_FOLD = 1000, 700, 100
 FOLLOWER_REPEATS = 5
+
+# ---------------------------------------------------------------- the first sync of wallet mode
+
+# The accounts m/44'/1'/0', m/49'/1'/0' and m/84'/1'/0' of the public test
+# wallet of BIP 39 ("abandon" 11 times, then "about", no passphrase)
+WALLET_ACCOUNTS = [
+    "pkh([73c5da0a/44h/1h/0h]tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba/<0;1>/*)",
+    "sh(wpkh([73c5da0a/49h/1h/0h]tpubDD7tXK8KeQ3YY83yWq755fHY2JW8Ha8Q765tknUM5rSvjPcGWfUppDFMpQ1ScziKfW3ZNtZvAD7M3u7bSs7HofjTD3KP3YxPK7X6hwV8Rk2/<0;1>/*))",
+    "wpkh([73c5da0a/84h/1h/0h]tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M/<0;1>/*)"]
+# What the indexer is asked once the sync has ended, for the comparison of two
+# builds whose files have another format. The first address of each account
+WALLET_FIRST = ["mkpZhYtJu2r87Js3pDiWJDmPte2NRZ8bJV", "2Mww8dCYPUpKHofjgcXcBCEGmniw9CoaiD2", "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl"]
+WALLET_QUESTIONS = [f"/address/{what}?addresses={','.join(WALLET_FIRST)}" for what in ("balances", "unspent")] + [f"/address/{address}/transactions" for address in WALLET_FIRST]
+WALLET_REPEATS = 2
+SYNC, SYNC_NODE = "first sync of testnet4 in wallet mode", "the node of the first sync"
+# The memory limit of the indexer, and that of the node
+WALLET_MEMORY = "8G"
+# The seconds between two questions whether a sync has ended
+WALLET_POLL = 0.1
+# The seconds after which a sync, a start of the node and a stop of it have failed
+WALLET_LIMIT, NODE_START, NODE_STOP = 600, 120, 120

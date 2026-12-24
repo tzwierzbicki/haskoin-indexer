@@ -18,7 +18,7 @@ class Results:
     requests a second, where more is."""
 
     def __init__(self):
-        self.tests, self.raw, self.answers, self.index = {}, [], {}, None
+        self.tests, self.raw, self.answers, self.index, self.node = {}, [], {}, None, None
 
     def add(self, name, area, group, unit, scored=True, **measures):
         test = self.tests.setdefault(name, {"area": area, "group": group, "unit": unit, "scored": scored and (name, "speed") not in design.OWN_LIMITS})
@@ -358,6 +358,21 @@ def drive_alone(results, server):
         os.pread(file, 4096, offset)
     results.add(design.DRIVE, design.COLD, "drive", "ms", scored=False, speed=1000 * (time.perf_counter() - began) / len(offsets))
     os.close(file)
+
+
+# ---------------------------------------------------------------- the first sync of wallet mode
+
+
+def add_wallet(results, done, node, answers, index):
+    """One first sync. The processor time of the node is shown, and has no
+    part in the score: a build changes what it asks of the node, not the node."""
+    results.add(design.SYNC, design.WALLET, "sync", "s", speed=done["seconds"], cpu=done["cpu"], peak=done["peak"], written=done["written"], size=done["size"])
+    results.add(design.SYNC_NODE, design.WALLET, "", "s", scored=False, cpu=done["node cpu"])
+    results.answers["routes"] = {question: [(status, len(body), hashlib.blake2b(body, digest_size=16).hexdigest())] for question, (status, body) in answers.items()}
+    first = results.index = results.index or index
+    changed = [name for name in sorted({*first, *index}) if first.get(name) != index.get(name)]
+    results.raw.append({"test": design.SYNC, **done, "changed": changed})
+    results.node = node
 
 
 # ---------------------------------------------------------------- the frozen things

@@ -2,7 +2,7 @@
 # minutes, the same way each time, to say whether it is faster or slower
 # than another one.
 #
-#   python3 -I bench/standard.py build COMMIT [--name NAME]
+#   python3 -I bench/standard.py build COMMIT [--name NAME] [--area AREA]
 #   python3 -I bench/standard.py run BUILD [--area AREA] [--against RUN]
 #   python3 -I bench/standard.py compare OLD NEW
 #   python3 -I bench/standard.py versus OLD NEW [--area AREA]
@@ -10,15 +10,17 @@
 #   python3 -I bench/standard.py prepare BUILD --pools FOLDER --inputs FILE
 #       [--mainnet BLOCKS] [--testnet4 BLOCKS] [--build-cores CPUS]
 #       [--server-cores CPUS] [--client-cores CPUS] [--source ADDRESS] [--again]
+#   python3 -I bench/standard.py prepare-wallet [--source FOLDER] [--again]
 #
 #   for all: [--data FOLDER] [--results FOLDER]; for run, versus and
-#   prepare: [--anyway]
+#   prepare: [--anyway]; for run, versus and prepare-wallet: [--bitcoind PATH]
 #
 # "build" exports a commit of this repository (or the working tree as it is,
 # for `.`), adds the program bench/ServeIndex.hs when the commit lacks it,
 # compiles a release with stack, and keeps the programs. A commit whose
 # library has another interface takes its files from overlays/COMMIT/ of the
-# data folder.
+# data folder. With --area wallet, it compiles the indexer alone, which is all
+# that this area runs, and needs no such file.
 #
 # "run" measures a build, writes a folder of results with a report, and
 # compares it with the newest run of another build, or with --against. An
@@ -28,6 +30,13 @@
 # measures two builds in the order OLD NEW NEW OLD, so that a slow drift of
 # the machine weighs on both: for a close call.
 #
+# The area wallet is the first sync of wallet mode. Only --area gives it: it is
+# no part of a whole run nor of the score of all. It needs a bitcoind (the one
+# of the PATH, or --bitcoind) and, once, "prepare-wallet", which copies the
+# blocks and the chain state of a stopped node of testnet4 (14 GB) into the
+# data folder. The benchmark starts that bitcoind on the copy with no network
+# at all, so its chain never changes, and stops it.
+#
 # "prepare" is asked once: it freezes, in the data folder, all that must
 # never change from one run to the next: the pools of requests that
 # store_load.py made, the routes from the inputs of store_timing.py, the
@@ -35,7 +44,7 @@
 # yardstick: it is measured on a few things at the start and at the end of
 # each run, and when its figures move, the machine changed, not the indexer.
 #
-# No node may run, and nothing else that works: a run refuses a machine that
+# No other node may run, and nothing else that works: a run refuses a machine that
 # is not quiet, unless --anyway. bench/standard_parts/design.py holds what is
 # measured, and the limits of the report.
 #
@@ -45,7 +54,7 @@ import argparse, glob, hashlib, json, os, shutil, statistics, subprocess, sys, t
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "standard_parts"))
 sys.dont_write_bytecode = True
-import builds, design, machine, parts, report  # noqa: E402
+import builds, design, machine, parts, report, wallet  # noqa: E402
 from parts import say  # noqa: E402
 from store_load import read_requests, write_requests  # noqa: E402
 
@@ -77,6 +86,7 @@ class Bench:
         self.cores = self.settings["cores"]
         self.pools = os.path.join(data, "pools")
         self.pinned = os.path.join(data, "reference", "bin")
+        self.wallet_node = os.path.join(data, "wallet-node")
         self.source = self.settings["source"] or machine.outer_address()
         self.client = parts.Client(os.path.join(data, "store_load"), self.cores["client"], self.source, memory.folder("client"))
 
@@ -120,7 +130,7 @@ def yardstick(bench, areas):
     for _ in range(2):
         done, index = bench.build_testnet4(bench.pinned, blocks)
         seen.add("first build of testnet4", design.BUILD, "", "s", speed=done["seconds"])
-    if set(areas) - {design.BUILD, design.FOLLOWER}:
+    if set(areas) - {design.BUILD, design.FOLLOWER, design.WALLET}:
         with bench.server(bench.pinned, index) as server:
             for _ in range(2):
                 for workload, clients in [("tx1", 4), ("sync", 64)]:
@@ -145,7 +155,28 @@ def first_builds(bench, programs, results):
         results.add("scan of recent blocks of mainnet", design.BUILD, "scan", "s", speed=done["seconds"], cpu=done["cpu"], peak=done["peak"])
 
 
-def measure(bench, programs, areas):
+def node_cores(cores):
+    """The cores of the node of wallet mode, none of them the indexer's: the
+    fast ones left, so that the node is not what a sync waits for."""
+    return machine.cores_text(set(machine.cpu_list(cores["build"])) - set(machine.cpu_list(cores["server"]))) or cores["client"]
+
+
+def wallet_syncs(bench, programs, results, bitcoind):
+    """The area of wallet mode: whole first syncs, each behind a node that has
+    just started, with the files of the node in the page cache. They do not
+    stay there: 14 GB of them slow the first build of the next run."""
+    copy, chain = load_json(os.path.join(bench.wallet_node, "copy.json")), os.path.join(bench.wallet_node, wallet.CHAIN)
+    for _ in range(design.WALLET_REPEATS):
+        machine.warm(wallet.files_under(chain))
+        with wallet.Node(bitcoind, bench.wallet_node, node_cores(bench.cores), os.path.join(bench.memory.path, "node.log")) as node:
+            wallet.refuse_other_chain(node.facts, copy)
+            done, answers, index = wallet.first_sync(os.path.join(programs, "haskoin-indexer"), node, bench.drive.folder("wallet"), bench.cores["server"], bench.cores["client"])
+        parts.add_wallet(results, done, node.facts, answers, wallet.contents(index))
+    bench.drive.folder("wallet")
+    machine.drop(wallet.files_under(chain))
+
+
+def measure(bench, programs, areas, bitcoind=None):
     """All the tests of the areas on the programs of a build."""
     results, spent = parts.Results(), {}
 
@@ -156,6 +187,9 @@ def measure(bench, programs, areas):
         spent[name] = round(time.monotonic() - began, 1)
         return done
 
+    if areas == [design.WALLET]:
+        part("first sync of wallet mode", wallet_syncs, bench, programs, results, bitcoind)
+        return results, spent
     if design.BUILD in areas:
         part("first build of mainnet, and scan", first_builds, bench, programs, results)
 
@@ -253,7 +287,7 @@ def store(options, name, build, areas, results, spent, measures, noise):
     os.makedirs(folder)
     run = {"standard": design.STANDARD, "frozen": frozen_digest(options.data), "name": os.path.basename(folder), "build": build, "areas": areas,
            "ended": time.strftime("%Y-%m-%d %H:%M:%S"), "machine": machine.facts(), "noise": noise, "yardstick": measures, "seconds": spent,
-           "index": results.index, "tests": results.tests, "raw": results.raw}
+           "index": results.index, "node": results.node, "tests": results.tests, "raw": results.raw}
     save_json(os.path.join(folder, "run.json"), run)
     save_json(os.path.join(folder, "answers.json"), {pool: list(answers.items()) if isinstance(answers, dict) else answers for pool, answers in results.answers.items()})
     return run
@@ -264,9 +298,10 @@ def stored_runs(options):
     return sorted((os.path.dirname(p) for p in glob.glob(os.path.join(options.results, "*", "run.json"))), reverse=True)
 
 
-def find_run(options, word):
-    """A stored run, from its folder or from its build: the newest whole run
-    of the build, or else its newest one."""
+def find_run(options, word, areas=design.AREAS):
+    """A stored run, from its folder or from its build: the newest one of the
+    build that measured the areas, a whole run if none is given, or else its
+    newest one."""
     for folder in (word, os.path.join(options.results, word)):
         if os.path.exists(os.path.join(folder, "run.json")):
             return load_json(os.path.join(folder, "run.json"))
@@ -274,7 +309,12 @@ def find_run(options, word):
     found = [r for r in found if r["build"]["name"] == word] or [r for r in found if r["build"]["name"].startswith(word)]
     if not found:
         sys.exit(f"no run is named {word}, and no build with a run: standard.py list shows them")
-    return next((r for r in found if r["areas"] == design.AREAS), found[0])
+    return next((r for r in found if set(areas) <= set(r["areas"])), found[0])
+
+
+def same_tests_or_exit(old_areas, new_areas):
+    if not set(old_areas) & set(new_areas):
+        sys.exit(f"nothing to compare: one run measured {', '.join(old_areas)}, and the other {', '.join(new_areas)}")
 
 
 def answers_of(options, run):
@@ -285,16 +325,20 @@ def answers_of(options, run):
 def answer_lines(options, old, new):
     """The sentences about the answers and the files that differ between two
     runs, with the first request of each pool."""
-    lines = []
+    lines, wallet_mode = [], old["areas"] == new["areas"] == [design.WALLET]
     for pool, count, total, (first, now) in report.answer_changes(numbered(answers_of(options, old)), numbered(answers_of(options, new))):
         what = first[0]
         if isinstance(what, int):
             path = os.path.join(options.data, "pools", pool.partition("-")[0] + ".tsv")
             what = " ".join(list(dict.fromkeys(map(tuple, read_requests(path))))[what][1:3])[:140] if os.path.exists(path) else f"number {what}"
         lines.append(f"- {pool}: {count:,} of {total:,} answers differ. The first: {what}: {first[1:]}, now {now[1:]}")
+    if wallet_mode and not lines:
+        lines.append("- The two builds gave the same answers.")
     if old["index"] and new["index"] and old["index"] != new["index"]:
         differ = [name for name in sorted({*old["index"], *new["index"]}) if old["index"].get(name) != new["index"].get(name)]
         lines.append(f"- The files of the index of testnet4 differ: {', '.join(differ)}")
+    elif wallet_mode:
+        lines.append("- The two builds made the same index.")
     return lines
 
 
@@ -307,9 +351,12 @@ def numbered(answers):
 def comparison(options, old_runs, new_runs):
     """The report of the runs of two builds."""
     old, new = old_runs[0], new_runs[0]
+    same_tests_or_exit(old["areas"], new["areas"])
     notes = []
     if {r["standard"] for r in old_runs + new_runs} != {design.STANDARD} or old["frozen"] != new["frozen"]:
         notes.append("The two runs did not measure the same things: the standard, or a frozen thing of the data folder, changed between them. Run the older build again.")
+    if old.get("node") != new.get("node"):
+        notes.append(f"The two runs did not use the same node, or its version changed: {old.get('node')}, now {new.get('node')}.")
     if old["areas"] != new["areas"]:
         notes.append("The two runs did not measure the same areas: only the common tests are compared.")
     label = lambda run, other: run["build"]["name"] if run["build"]["name"] != other["build"]["name"] else run["name"]
@@ -356,6 +403,12 @@ def measured_runs(options, names):
     """Measures builds in turn, with the yardstick before the first and after
     the last, and stores a run for each."""
     found, areas = [builds.find(options.data, name) for name in names], areas_of(options)
+    for folder, facts in found:
+        missing = [p for p in builds.programs_of(areas) if not os.path.exists(os.path.join(folder, "bin", p))]
+        if missing:
+            sys.exit(f"the build {facts['name']} lacks {', '.join(missing)}: it was made for one area only")
+    if design.WALLET in areas:
+        wallet_node_or_exit(options)
     noise = quiet_or_exit(options)
 
     def all_of(bench):
@@ -367,7 +420,7 @@ def measured_runs(options, names):
         done = []
         for folder, facts in found:
             say(f"build {facts['name']}")
-            done.append((facts, *measure(bench, os.path.join(folder, "bin"), areas)))
+            done.append((facts, *measure(bench, os.path.join(folder, "bin"), areas, options.bitcoind)))
         say("the yardstick, after")
         measures["end"] = yardstick(bench, areas)
         return [store(options, facts["name"], facts, areas, results, {"yardstick, each time": yard, **spent}, measures, noise) for facts, results, spent in done]
@@ -376,11 +429,13 @@ def measured_runs(options, names):
 
 
 def command_build(options):
-    print(f"made the build {builds.make(options.data, options.revision, options.name, machine.scope('40G'))}")
+    print(f"made the build {builds.make(options.data, options.revision, options.name, machine.scope('40G'), builds.programs_of(areas_of(options)))}")
 
 
 def command_run(options):
-    against = find_run(options, options.against) if options.against else None
+    against = find_run(options, options.against, areas_of(options)) if options.against else None
+    if against:
+        same_tests_or_exit(against["areas"], areas_of(options))
     run, = measured_runs(options, [options.build])
     text = report.summary(run["name"], run)
     with open(os.path.join(options.results, run["name"], "report.md"), "w") as out:
@@ -455,6 +510,36 @@ def command_prepare(options):
     print(f"{options.data} is prepared. Cores: {cores}. The yardstick is the build {facts['name']}: {load_json(os.path.join(reference, 'yardstick.json'))}")
 
 
+def wallet_node_or_exit(options):
+    """Checks what a sync of wallet mode needs before the machine works."""
+    if not os.path.exists(os.path.join(options.data, "wallet-node", "copy.json")):
+        sys.exit(f"{options.data} has no copy of a node for wallet mode: see standard.py prepare-wallet, at the head of the script")
+    if not options.bitcoind or not shutil.which(options.bitcoind):
+        sys.exit("the first sync of wallet mode needs a bitcoind: give its path with --bitcoind")
+
+
+def command_prepare_wallet(options):
+    if not options.bitcoind or not shutil.which(options.bitcoind):
+        sys.exit("no bitcoind to start on the copy: give its path with --bitcoind")
+
+    def freeze(bench):
+        folder = bench.wallet_node
+        record = os.path.join(folder, "copy.json")
+        if os.path.exists(record) and not options.again:
+            sys.exit(f"{folder} holds the copy already. With --again it is made anew, and no earlier run of wallet mode can be compared with a later one.")
+        # Without its record, a copy is not one that a run uses
+        if os.path.exists(record):
+            os.remove(record)
+        say(f"copying {options.source}")
+        wallet.copy_node(options.source, folder)
+        with wallet.Node(options.bitcoind, folder, node_cores(bench.cores), os.path.join(bench.memory.path, "node.log")) as node:
+            save_json(record, {"source": options.source, "made": time.strftime("%Y-%m-%d %H:%M:%S"), **node.facts})
+        machine.drop(wallet.files_under(folder))
+        print(f"{folder} is prepared: {node.facts}")
+
+    with_bench(options, freeze)
+
+
 def parse_arguments():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--data", default=os.path.join(HOME, ".cache/haskoin-indexer-dev/standard"), help="the folder of the builds and of the frozen things")
@@ -463,6 +548,8 @@ def parse_arguments():
     measuring.add_argument("--anyway", action="store_true", help="measure on a machine that is not quiet")
     area = argparse.ArgumentParser(add_help=False)
     area.add_argument("--area", choices=design.AREA_WORDS, help="measure one area only")
+    node = argparse.ArgumentParser(add_help=False)
+    node.add_argument("--bitcoind", default=shutil.which("bitcoind"), help="for wallet mode: the program of the node, Bitcoin Core (default: the one of the PATH)")
     parser = argparse.ArgumentParser(description="The standard benchmark of haskoin-indexer: the head of this script says more.")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -473,10 +560,10 @@ def parse_arguments():
             made.add_argument(argument)
         return made
 
-    command("build", command_build, [], "revision").add_argument("--name", help="the name of the build")
-    command("run", command_run, [measuring, area], "build").add_argument("--against", help="the run, or the build, to compare with")
+    command("build", command_build, [area], "revision").add_argument("--name", help="the name of the build")
+    command("run", command_run, [measuring, area, node], "build").add_argument("--against", help="the run, or the build, to compare with")
     command("compare", command_compare, [], "old", "new")
-    command("versus", command_versus, [measuring, area], "old", "new")
+    command("versus", command_versus, [measuring, area, node], "old", "new")
     command("list", command_list, [])
     prepare = command("prepare", command_prepare, [measuring], "build")
     prepare.add_argument("--pools", required=True, help="the folder of the pools of store_load.py")
@@ -487,6 +574,9 @@ def parse_arguments():
         prepare.add_argument(f"--{part}-cores", metavar="CPUS", help="such as 0-7")
     prepare.add_argument("--source", help="the address that the compressed requests come from, not the loopback")
     prepare.add_argument("--again", action="store_true", help="make the frozen things anew")
+    copied = command("prepare-wallet", command_prepare_wallet, [node])
+    copied.add_argument("--source", default=os.path.join(HOME, ".bitcoin/testnet4"), help="the testnet4 folder of a stopped node of Bitcoin Core")
+    copied.add_argument("--again", action="store_true", help="make the copy anew")
     return parser.parse_args()
 
 

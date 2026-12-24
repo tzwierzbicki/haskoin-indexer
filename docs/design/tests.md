@@ -236,11 +236,30 @@ A run measures seven areas:
   the drive did.
 - **Follower**: its start, 300 new blocks and 3 folds, 5 times.
 
-The server is `bench/ServeIndex.hs`: the code of the program over the index
-of testnet4 that the run has just built, with no node. Its best block and
-the time of its `/health` are fixed, so two builds give the same bytes. The
-run asks every request once and keeps the digest of each answer: a build
-that is faster because it answers something else is found out.
+One more area is measured only when it is asked for by name, and has no part
+in the score of all, so that the runs made before it stay comparable:
+
+- **Wallet sync** (`--area wallet`): the first sync of wallet mode on the
+  whole of testnet4, with the accounts of a public test wallet. It needs a
+  node, and a node on the network gets new blocks. So `prepare-wallet`
+  copies the block files and the chain state of a stopped node once (14 GB),
+  and the benchmark starts Bitcoin Core on this copy with its network off
+  and no peer. Each sync gets a node that has just started, on cores of its
+  own, with all its files in the page cache: the drive is shared with the
+  rest of the system, and its speed would hide a change of the program. The
+  report gives the time until the indexer answers a question about an
+  address, its processor time, its largest resident memory, the bytes that
+  it wrote to the drive and the size of its index. The processor time of the
+  node is given apart, in no score. The files of the two indexes are
+  compared, and a few answers too: they stay the same when a build only
+  changed the format of a file.
+
+The server of the requests is `bench/ServeIndex.hs`: the code of the program
+over the index of testnet4 that the run has just built, with no node. Its
+best block and the time of its `/health` are fixed, so two builds give the
+same bytes. The run asks every request once and keeps the digest of each
+answer: a build that is faster because it answers something else is found
+out.
 
 Four choices make two runs comparable:
 
@@ -260,10 +279,11 @@ Four choices make two runs comparable:
   clients, and the load tool are kept outside the repository, and never
   change from one run to the next.
 
-What it does not measure: a node, the mempool, wallet mode, the answers of
-mainnet, and the late blocks of a whole first build of mainnet, whose sorts and
-joins are larger than the memory. The first build of mainnet reads its
-blocks from the drive, past the page cache, as the program does.
+What it does not measure: how the indexer follows a node, the mempool, the
+speed of the answers of wallet mode, the answers of mainnet, and the late
+blocks of a whole first build of mainnet, whose sorts and joins are larger
+than the memory. The first build of mainnet reads its blocks from the drive,
+past the page cache, as the program does.
 
 **Measured** on 24 December 2026, by five whole runs of 10 minutes, of two
 builds in turn. The runs of one build differ by 0.3 % at most in the score
@@ -273,18 +293,27 @@ data within 0.1 %. The merge of the libraries bytewise and sediment
 (`ba10184` to `f2fbc07`) gives 42 % more speed on the requests, for 31 %
 less processor time; the benchmark of a whole day had said 1.4 times on the
 same counts of clients. A few measures are noisy by nature: they have a
-wider limit of their own and no part in the scores. Such are the speed
-of whole blocks for 64 clients (51 to 73 a second in repeats of one
-run), one route that takes 0.24 or 0.45 ms for the same work, the
-processor time of the scan (16.5 seconds in most runs, 18 to 28 in a
-few), and the resident memory of the server, which settles at 210, 260
-or 340 MiB when it starts.
+wider limit of their own and no part in the scores. Such are the speed of
+whole blocks for 64 clients (51 to 73 a second in repeats of one run), one
+route that takes 0.24 or 0.45 ms for the same work, the processor time of
+the scan (16.5 seconds in most runs, 18 to 28 in a few, such as those after
+a program that filled the page cache), and the resident memory of the
+server, which settles at 210, 260 or 340 MiB when it starts.
 
 The cold files came later the same day. Four measures of them on one build
 differ by 0.5 % at most in the score of the area and by 0.3 % in its
 processor time; a single test by 5 % at most, but for the balance of one
 address for 1 client (13 %), which is one read of the drive and has a limit
 of its own. They take 36 seconds of a run.
+
+The first sync of wallet mode came last, on a copy at block 167,956. In four
+runs of one build (`11c2da6`), two syncs each, a sync took 47.8 to 49.6
+seconds, 65.6 to 69.2 seconds of the processor and 259 to 281 MiB of memory,
+and wrote 259 to 269 MiB to the drive for an index of 72 MiB. Runs of one
+build, of two builds, differ by 2.5 % at most in time and in processor time:
+the limit of its score is 3 %. A run takes a little over 2 minutes. Measured
+in turn with `f5048f5` of 12 December, the build took 4.8 % less time and
+5.6 % less processor time, for the same answers.
 
 ## The trial on testnet4
 

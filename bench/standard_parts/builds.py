@@ -2,6 +2,8 @@
 # its own, compiled as a release, and only its programs kept.
 import json, os, re, shutil, subprocess, sys, time
 
+import design
+
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROGRAMS = ["haskoin-indexer", "first-build", "scan-chain", "follow", "serve-index"]
 # The program that a commit before the standard benchmark lacks
@@ -12,6 +14,13 @@ ADDED_FILE = "bench/ServeIndex.hs"
 FINER = {
     'seconds "start of the follower (s)" . subtract began =<<': 'printf "start of the follower (s): %.4f\\n" . subtract began =<<',
     "folds at %s: %.3f s": "folds at %s: %.6f s"}
+
+
+def programs_of(areas):
+    """The programs that some areas run. That of wallet mode is the indexer
+    alone, so a commit whose library the benchmark cannot be compiled with
+    can still be measured there."""
+    return PROGRAMS[:1] if areas == [design.WALLET] else PROGRAMS
 
 
 def with_benchmark(old, new, name):
@@ -85,9 +94,9 @@ def add_benchmark(data, commit, source):
     return overlay
 
 
-def compile_release(source, log, scope):
-    """Compiles the programs with stack, and gives the folder that holds them."""
-    targets = ["haskoin-indexer:exe:haskoin-indexer"] + [f"haskoin-indexer:bench:{name}" for name in PROGRAMS[1:]]
+def compile_release(source, log, scope, programs):
+    """Compiles programs with stack, and gives the folder that holds them."""
+    targets = [f"haskoin-indexer:{'exe' if name == PROGRAMS[0] else 'bench'}:{name}" for name in programs]
     with open(log, "w") as out:
         done = subprocess.run(scope + ["stack", "build", "--no-nix", "--no-run-benchmarks", *targets], cwd=source, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
     if done.returncode:
@@ -96,7 +105,7 @@ def compile_release(source, log, scope):
     return os.path.join(source, dist, "build")
 
 
-def make(data, revision, name, scope):
+def make(data, revision, name, scope, wanted):
     """Makes the build of a revision, and gives its name."""
     commit = git("rev-parse", "--verify", "HEAD^{commit}" if revision == "." else revision + "^{commit}").strip()
     changed = revision == "." and bool(git("status", "--porcelain").strip())
@@ -108,12 +117,12 @@ def make(data, revision, name, scope):
     for old in (source, programs):
         shutil.rmtree(old, ignore_errors=True)
     export(revision, commit, source)
-    overlay = add_benchmark(data, commit, source)
+    overlay = add_benchmark(data, commit, source) if ADDED in wanted else None
     print(f"compiling {name}: the log is {folder}/build.log", flush=True)
     start = time.time()
-    built = compile_release(source, os.path.join(folder, "build.log"), scope)
+    built = compile_release(source, os.path.join(folder, "build.log"), scope, wanted)
     os.makedirs(programs)
-    for program in PROGRAMS:
+    for program in wanted:
         shutil.copy2(os.path.join(built, program, program), programs)
     facts = {"name": name, "commit": commit, "subject": git("log", "-1", "--format=%s", commit).strip(), "tree as it was": changed,
              "overlay": overlay, "made": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.time() - start)}

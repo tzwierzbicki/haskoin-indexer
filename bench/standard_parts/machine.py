@@ -158,6 +158,15 @@ def warm(files):
         list(threads.map(read_whole, files))
 
 
+def drop(files):
+    """Takes files out of the page cache."""
+    # Only what is on the drive already can be dropped
+    os.sync()
+    for path in files:
+        with open(path, "rb") as file:
+            os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
 # ---------------------------------------------------------------- the programs
 
 
@@ -170,12 +179,30 @@ def scope(memory):
 CHILDREN = []
 
 
-def start(command, **options):
-    """Starts a program that `stop_all` ends. systemd-run and taskset become
-    the program that they start, so the process is the program itself."""
+def start(command, patience=10, **options):
+    """Starts a program that `stop_all` ends, and kills only after so many
+    seconds. systemd-run and taskset become the program that they start, so
+    the process is the program itself."""
     process = subprocess.Popen(command, **options)
+    process.patience = patience
     CHILDREN.append(process)
     return process
+
+
+def wait_or_kill(process):
+    try:
+        process.wait(process.patience)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def stop(process):
+    """Asks one program to end, and waits for its end."""
+    if process.poll() is None:
+        process.terminate()
+    wait_or_kill(process)
+    CHILDREN.remove(process)
 
 
 def stop_all():
@@ -185,11 +212,7 @@ def stop_all():
         if process.poll() is None:
             process.terminate()
     for process in children:
-        try:
-            process.wait(10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        wait_or_kill(process)
     CHILDREN.clear()
 
 
@@ -205,6 +228,15 @@ def cpu_of(pid):
     """The processor seconds of a process so far, by the ticks of the system."""
     fields = read(f"/proc/{pid}/stat", "").rpartition(")")[2].split()
     return (int(fields[11]) + int(fields[12])) / TICKS if fields else None
+
+
+def peak_and_written(pid):
+    """The largest resident memory of a process, and the bytes that it wrote
+    to the drive: those that it gave the system to write, less those that never
+    got there, as it deleted their file first."""
+    peak, io = read(f"/proc/{pid}/status"), read(f"/proc/{pid}/io")
+    given, deleted = (int(re.search(rf"^{field}: (\d+)", io, re.M).group(1)) for field in ("write_bytes", "cancelled_write_bytes"))
+    return {"peak": 1024 * int(re.search(r"VmHWM:\s*(\d+)", peak).group(1)), "written": given - deleted, "given to write": given}
 
 
 def run_timed(command, on_line=None):

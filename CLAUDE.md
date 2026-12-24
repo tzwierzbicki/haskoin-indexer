@@ -108,7 +108,7 @@ Read a file before any work on what its line names.
 - `claude-notes/seen-set-benchmark.md`: a run of the benchmark `seen-set`, a check of a seen set, "same bytes".
 - `claude-notes/wallet-web.md`: the answers of wallet mode, `Wallet.Web`, their specs.
 - `claude-notes/measuring.md`: a timing, a measure of speed or of allocation.
-- `claude-notes/standard-benchmark.md`: is a build faster or slower than another, `bench/standard.py`, `bench/standard_parts`, `ServeIndex`.
+- `claude-notes/standard-benchmark.md`: is a build faster or slower than another, `bench/standard.py`, `bench/standard_parts`, `ServeIndex`; the time of a first sync of wallet mode.
 - `claude-notes/tests.md`: a spec and its data, a kernel check, a failure on CI alone.
 
 ## Working notes
