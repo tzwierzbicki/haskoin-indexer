@@ -48,26 +48,16 @@
 -- outputs of each are among the outputs of its block: an unspent output
 -- of an address needs only these two and the record of the address file.
 --
--- 'fullTx' adds the two other places, read at once: the entry of the
--- transaction in the undo data of its block, and the spenders of the
--- outputs, with one read, then the ids of the spenders from the table of
--- ids ('spendersFrom'): nothing of a spender is read. A settled
--- transaction
--- reads the group of undo entries that holds its entry, a few kilobytes,
--- with one read of the file of undo groups and one of the undo file
--- ("Haskoin.Indexer.Files.UndoGroups"). A transaction of the tip layer
--- reads the undo data of its block whole: the tip has no file of undo
--- groups, and its 100 blocks are those that a question reads the least
--- often. Every lookup that reads a transaction checks what it read
--- against the index:
+-- The two other places are for "Haskoin.Indexer.Settled.FullTxs", which
+-- reads a whole transaction for an answer; 'spendersFrom' gives it the
+-- ids of the spenders from the table of ids, with no read of a spender.
+-- Every lookup that reads a transaction checks what it read against the
+-- index:
 --
 -- * the bytes from one record to the next are one whole transaction;
 -- * it has as many outputs as the file of transactions gives it;
 -- * read by an id, its id is the id asked, and the 8 bytes of its id
---   are those that the file of ids gives it;
--- * the group of undo entries has the CRC that the file of undo groups
---   gives it, or the whole undo data the checksum of its block, and the
---   entry has one spent output for each input.
+--   are those that the file of ids gives it.
 --
 -- The input that the file of spenders names is not checked: an answer
 -- reads nothing of the spender. The first build and the fold take it
@@ -84,11 +74,6 @@
 -- nodes, and the checks above find the rest of them, but for a
 -- transaction that would have the same count of outputs at the same
 -- place.
---
--- The answer is a t'TxData' and not a t'Haskoin.Store.Data.Transaction':
--- the mempool layer of build-order step 5 can spend the outputs of a
--- confirmed transaction, and its spenders are to join those of the
--- confirmed chain before the transaction is built.
 module Haskoin.Indexer.Settled.Txs
   ( -- * A transaction
     SettledTx (..),
@@ -113,48 +98,37 @@ module Haskoin.Indexer.Settled.Txs
     nearSlices,
 
     -- * What an answer adds to it
-    fullTx,
     settledTxData,
-    blockUndo,
-    prevsOf,
-    restorePrevs,
-    spendersOf,
     spendersFrom,
   )
 where
 
 import Control.Applicative ((<|>))
 import Control.Monad (forM, unless, when)
-import Control.Monad.Trans.Class (lift)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (isNothing)
 import Data.Vector qualified as V
-import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
 import Haskoin.Crypto.Hash (hash256FromBytes)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
-import Haskoin.Indexer.Files.Manifest (GroupsFile (..), Manifest (..))
 import Haskoin.Indexer.Files.Spenders (SpendingInput (..))
 import Haskoin.Indexer.Files.Txids (idPrefix)
-import Haskoin.Indexer.Files.UndoGroups (GroupAt (..), groupOf, readUndoGroups)
-import Haskoin.Indexer.Kernel.Crc32c (crc32c)
 import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanTx)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
-import Haskoin.Indexer.Node.UndoFiles (SpentOutput (..), StoredOutput, checkUndo, decodeStored, groupOutputsOf, restoreOutput, storedOutputsOf)
-import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..), UndoGroup (..))
+import Haskoin.Indexer.Scan.BuildRecord (TxPlace (..))
 import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Data (KnownChain, Net)
 import Haskoin.Store.Data (BlockRef (..), Prev (..), Spender (..), TxData (..))
-import Haskoin.Transaction.Common (Satoshi (..), Tx (..), TxHash (..), decodeTx, encodeTx, txHashToHex)
+import Haskoin.Transaction.Common (Tx (..), TxHash (..), decodeTx, encodeTx, txHashToHex)
 import Text.Printf (printf)
 
 -- | A transaction of a settled block, as it was read.
@@ -273,17 +247,19 @@ findTx :: (KnownChain n) => Confirmed n -> TxHash -> Lookup (Maybe (SettledTx n)
 findTx = findWith settledTx (\found -> found.txid)
 
 -- | A transaction of the chain as its block holds it: where it is, its
--- bytes, and its id. Nothing is decoded.
+-- bytes, and its record, which holds its id. Nothing is decoded.
 data RawTx = RawTx
   { located :: !Located,
     -- | its bytes, as they are in its block
     raw :: !ByteString,
-    txid :: !TxHash
+    -- | the record that the scanner kernel gives of these bytes
+    record :: !TxRecord
   }
 
 -- | The bytes of the settled transaction of an id, as 'findTx' finds it,
 -- but not decoded: for @\/transactions\/raw@, whose answer is these bytes
--- in hex, and for a question that wants only where a transaction is.
+-- in hex, for a question that wants only where a transaction is, and for
+-- a whole transaction ("Haskoin.Indexer.Settled.FullTxs").
 --
 -- The scanner kernel checks the bytes and gives the id
 -- ('Haskoin.Indexer.Kernel.Scan.scanTx'): one pass over the bytes, where
@@ -293,7 +269,7 @@ data RawTx = RawTx
 -- through HTTP, and took 2.8 ms decoded; haskoin-store takes 1.2 ms
 -- (@docs\/design\/http.md@, "Against haskoin-store").
 findRaw :: Confirmed n -> TxHash -> Lookup (Maybe RawTx)
-findRaw = findWith rawTx (\found -> found.txid)
+findRaw = findWith rawTx (\found -> found.record.txid)
 
 -- | The transaction at a place, from its bytes: checked by the scanner
 -- kernel, with as many outputs as the index gives it.
@@ -302,7 +278,7 @@ rawTx located raw = do
   record <- orNodeDefect located.place (Bifunctor.first refused (scanTx raw))
   unless (record.outputCount == located.outputs) $
     nodeDefect located.place (printf "the transaction has %d outputs, and the index gives it %d" record.outputCount located.outputs)
-  pure RawTx {located, raw, txid = record.txid}
+  pure RawTx {located, raw, record}
   where
     refused (ScanError refusal at) = printf "the bytes are not one transaction: %s at byte %d" (show refusal) at
 
@@ -433,14 +409,6 @@ placesOf confirmed source run = do
           got <- confirmed.txPlaces first count
           if null got then pure [] else (got <>) <$> from (first + fromIntegral (length got)) (count - length got)
 
--- | A transaction with the output that each of its inputs spends and the
--- input that spends each of its outputs: two reads at once, then two for
--- each transaction that spends an output.
-fullTx :: Confirmed n -> SettledTx n -> Lookup (TxData n)
-fullTx confirmed found = do
-  (prevs, spenders) <- together (prevsOf confirmed.index found) (spendersOf confirmed found)
-  pure (settledTxData found prevs spenders)
-
 -- | What haskoin-store keeps of a transaction of a block: at its place in
 -- the main chain, never deleted nor replaceable, with the time of its
 -- block.
@@ -455,85 +423,6 @@ settledTxData found prevs spenders =
       timestamp = fromIntegral found.block.header.timestamp,
       spenders
     }
-
--- | The outputs that the transactions of a block spend, as the undo data
--- of the block stores them: one list for each transaction but the
--- coinbase. One read of the whole undo data, whose checksum must be the
--- one of the block. None for the first block of the chain.
-blockUndo :: Index n -> BlockEntry -> Lookup [[StoredOutput]]
-blockUndo index entry = case entry.undo of
-  Nothing -> pure []
-  Just place -> do
-    record <- nodeUndo index place
-    stored <- orNodeDefect place (decodeStored =<< checkUndo entry.header.prev record)
-    unless (length stored + 1 == fromIntegral entry.txCount) $
-      nodeDefect place (printf "the undo data has %d transactions, and the block has %d with its coinbase" (length stored) entry.txCount)
-    pure stored
-
--- | The output that each input of a transaction spends, by the index of
--- the input, from its entry of the undo data of its block, of which only
--- that entry is decoded. A settled transaction reads the group of undo
--- entries that holds its entry, with its record in the file of undo
--- groups. A transaction of the tip layer reads the whole undo data,
--- whose checksum must be the one of the block. None for a coinbase.
-prevsOf :: Index n -> SettledTx n -> Lookup (IntMap Prev)
-prevsOf index found
-  | found.position == 0 = pure IntMap.empty
-  | otherwise = case found.block.undo of
-      Nothing -> defect TableOfBlocks (printf "it gives no undo data to the block at height %d, which has transactions that spend" found.height)
-      Just place
-        | found.height <= index.manifest.height -> restorePrevs found . Just =<< groupEntry index found place
-        | otherwise -> do
-            record <- nodeUndo index place
-            restorePrevs found =<< orNodeDefect place (storedOutputsOf (fromIntegral found.position - 1) =<< checkUndo found.block.header.prev record)
-
--- | The entry of a settled transaction that is not a coinbase, from the
--- undo data of its block at this place: the records of its group and of
--- the next one in one read of the file of undo groups, the bytes of the
--- group in one read of the undo file, whose CRC must be the one of the
--- record, and the entries of the group before the one of the
--- transaction stepped over.
-groupEntry :: Index n -> SettledTx n -> Place -> Lookup [StoredOutput]
-groupEntry index found undo = do
-  first <- maybe (defect TableOfBlocks (printf "it has no block at height %d" found.height)) pure (index.firstGroups VS.!? fromIntegral found.height)
-  at <-
-    maybe (defect TableOfBlocks (printf "it gives %d transactions to the block at height %d, which has transaction %d" found.block.txCount found.height found.position)) pure $
-      groupOf index.manifest.undoGroups.groupSize first (fromIntegral found.block.txCount) (fromIntegral found.position)
-  records <- orDefect UndoGroupsFile =<< lift (readUndoGroups index.undoGroups index.manifest.undoGroups.groups at.number (if at.lastOfBlock then 1 else 2))
-  (group, end) <- case records of
-    [group] | at.lastOfBlock -> pure (group, fromIntegral undo.size)
-    [group, next] -> pure (group, next.offset)
-    _ -> defect UndoGroupsFile (printf "it has no record for group %d" at.number)
-  -- The undo data starts with the count of its entries
-  when (group.offset == 0 || group.offset >= end || fromIntegral end > undo.size) $
-    defect UndoGroupsFile (printf "the records of group %d do not give a place in the undo data of its block" at.number)
-  let part = Place {file = undo.file, offset = undo.offset + fromIntegral group.offset, size = fromIntegral (end - group.offset)}
-  bytes <- nodeUndoPart index part
-  unless (crc32c bytes == group.crc) $
-    nodeDefect part "the undo entries there do not have the CRC that the file of undo groups gives them"
-  orNodeDefect part (groupOutputsOf at.rank bytes)
-
--- | The output that each input of a transaction that is not a coinbase
--- spends, from its entry of the undo data of its block: one output for
--- each input, with its script built again.
-restorePrevs :: SettledTx n -> Maybe [StoredOutput] -> Lookup (IntMap Prev)
-restorePrevs found = \case
-  Just stored | length stored == length found.tx.inputs -> do
-    spent <- orNodeDefect undoPlace (traverse restoreOutput stored)
-    pure (IntMap.fromList (zip [0 ..] [Prev {script = output.script, value = Satoshi output.amount} | output <- spent]))
-  _ -> nodeDefect undoPlace (printf "the undo data of transaction %d of the block does not have one output for each of its %d inputs" found.position (length found.tx.inputs))
-  where
-    undoPlace = fromMaybe found.block.block found.block.undo
-
--- | The input that spends each output of a transaction, by the index of
--- the output: one read of the file of spenders, then the ids of the
--- spenders. An output that no transaction of the chain spends has none.
-spendersOf :: Confirmed n -> SettledTx n -> Lookup (IntMap Spender)
-spendersOf confirmed found = do
-  let outputs = length found.tx.outputs
-  spending <- confirmed.spenders (found.block.firstOutput + fromIntegral found.firstOutput) outputs
-  let spent = [(at, input) | (at, Just input) <- zip [0 ..] spending]
-  IntMap.fromList . zip (map fst spent) <$> spendersFrom confirmed (const Nothing) (map snd spent)
 
 -- | The spender of outputs, from the input that the file of spenders
 -- gives each: the id of the transaction of the input, and the index of

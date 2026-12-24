@@ -105,6 +105,61 @@ runtime, the new encoders allocated 18% less (38.6 GB against 47.3 GB).
 The errors and the answer of a publication keep the encoders of
 haskoin-core: they are small and rare.
 
+### A transaction written from the bytes of the node
+
+The confirmed transactions of `/transactions` and
+`/transactions/block/HASH` are not made into values since 2026-12-24. A
+transaction was decoded, its spent outputs restored from the undo data
+into a map, its spenders put into another, and the value of haskoin-client
+built from them, only to be written as JSON. A block of 9.5 MB of JSON
+allocated 84 MiB so, and the collector took a third of its time.
+
+The readers (`Settled.FullTxs`) now give the bytes of the node's files,
+checked as before: the transactions, their undo entries, and an array of
+the spenders, those of the mempool included. A kernel in C
+(`cbits/haskoin_indexer_json.h`, bound by `Kernel.Json`) writes the JSON
+from them, many transactions in one buffer of 64 kB (`Web.TxsJson`). It
+walks a transaction twice: the first walk refuses what the kernel does not
+write and gives the most room that the JSON can take, and the second
+writes with no test of the room.
+
+The encoder in Haskell (`Web.Json`) stays, for four cases:
+
+- the transactions of the mempool, and those of wallet mode;
+- a transaction that spends an output of an uncompressed public key: the
+  undo data holds the key compressed, and only the curve gives the rest;
+- on Bitcoin Cash, a transaction with a script field that starts as one
+  with tokens does;
+- any transaction that the kernel refuses. The Haskell path then finds
+  the defect and gives the failure, so a damaged file has one report.
+
+The tests hold the kernel to this encoder on every transaction of both
+regtest chains, settled and in the tip layer, and on made transactions
+with scripts of every kind; each names the transactions that the kernel
+must leave, so that the encoder cannot hide a fault of the kernel.
+
+The standard benchmark on testnet4, before and after:
+
+| Questions | Clients | Answers a second | Processor time of one | Allocated for one |
+|---|---|---|---|---|
+| One transaction | 4 | 116,960 and 115,110 | 29.7 and 29.2 µs | 72 and 55 KiB |
+| One transaction | 64 | 147,120 and 163,559 | 26.1 and 23.0 µs | 70 and 53 KiB |
+| 100 transactions | 1 | 1,344 and 1,686 | 1.48 and 1.31 ms | 4.7 and 3.5 MiB |
+| 100 transactions | 4 | 2,146 and 2,365 | 1.54 and 1.39 ms | 4.7 and 3.5 MiB |
+| The sync of a wallet | 4 | 9,150 and 11,178 | 0.35 and 0.28 ms | 1.16 and 0.76 MiB |
+| The transactions of a block | 1 | 49 and 161 | 21.3 and 8.9 ms | 84 and 24 MiB |
+| The transactions of a block | 4 | 109 and 308 | 23.6 and 9.2 ms | 85 and 24 MiB |
+
+What is left of `/transactions` is the seven reads of each transaction.
+
+The transactions of a block are written 256 at a time, on several cores at
+once: one client gets 158 blocks a second, and 119 when one thread writes
+them all; 4 and 16 clients, which fill the cores, get the same with both.
+
+Tried and not kept: the spenders of a block read 4,096 outputs at a time,
+so that the lists of each part are garbage early. It made 60% more reads
+for the same time and memory.
+
 ## Against haskoin-store
 
 What does a user of `hw` gain or lose when the indexer answers in the

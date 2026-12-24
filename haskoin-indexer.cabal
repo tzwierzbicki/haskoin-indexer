@@ -28,9 +28,11 @@ extra-source-files:
     cbits/haskoin_indexer_gzip.h
     cbits/haskoin_indexer_hex.h
     cbits/haskoin_indexer_ids.h
+    cbits/haskoin_indexer_json.h
     cbits/haskoin_indexer_mark.h
     cbits/haskoin_indexer_match.h
     cbits/haskoin_indexer_memory.h
+    cbits/haskoin_indexer_parse.h
     cbits/haskoin_indexer_route.h
     cbits/haskoin_indexer_scan.h
     cbits/haskoin_indexer_seen.h
@@ -193,6 +195,7 @@ library
       Haskoin.Indexer.Kernel.Gzip
       Haskoin.Indexer.Kernel.Hex
       Haskoin.Indexer.Kernel.Ids
+      Haskoin.Indexer.Kernel.Json
       Haskoin.Indexer.Kernel.Mark
       Haskoin.Indexer.Kernel.Route
       Haskoin.Indexer.Kernel.Scan
@@ -257,6 +260,7 @@ library
       Haskoin.Indexer.Settled.Addresses
       Haskoin.Indexer.Settled.Blocks
       Haskoin.Indexer.Settled.Confirmed
+      Haskoin.Indexer.Settled.FullTxs
       Haskoin.Indexer.Settled.Index
       Haskoin.Indexer.Settled.Txs
       Haskoin.Indexer.Wallet.Account
@@ -320,6 +324,7 @@ library
       Haskoin.Indexer.Web.Json
       Haskoin.Indexer.Web.Limits
       Haskoin.Indexer.Web.Routes
+      Haskoin.Indexer.Web.TxsJson
       Haskoin.Indexer.Work
   other-modules:
       Paths_haskoin_indexer
@@ -334,6 +339,7 @@ library
       cbits/haskoin_indexer_hex.c
       cbits/haskoin_indexer_gzip.c
       cbits/haskoin_indexer_ids.c
+      cbits/haskoin_indexer_json.c
       cbits/haskoin_indexer_mark.c
       cbits/haskoin_indexer_match.c
       cbits/haskoin_indexer_memory.c
@@ -486,12 +492,14 @@ test-suite spec
       Haskoin.Indexer.Kernel.GzipSpec
       Haskoin.Indexer.Kernel.HexSpec
       Haskoin.Indexer.Kernel.IdsSpec
+      Haskoin.Indexer.Kernel.JsonSpec
       Haskoin.Indexer.Kernel.MarkSpec
       Haskoin.Indexer.Kernel.RouteSpec
       Haskoin.Indexer.Kernel.ScanRecordsSpec
       Haskoin.Indexer.Kernel.ScanSpec
       Haskoin.Indexer.Kernel.Sha256Spec
       Haskoin.Indexer.Kernel.SpendSpec
+      Haskoin.Indexer.KernelTxs
       Haskoin.Indexer.Layers.MempoolSpec
       Haskoin.Indexer.Layers.OutputsSpec
       Haskoin.Indexer.LeftBlocksSpec
@@ -545,6 +553,7 @@ test-suite spec
       Haskoin.Indexer.Scan.ByHand
       Haskoin.Indexer.Scan.ChainSpec
       Haskoin.Indexer.Scan.KeyCases
+      Haskoin.Indexer.Scan.MadeBlocks
       Haskoin.Indexer.Scan.NodeCases
       Haskoin.Indexer.Scan.PlanSpec
       Haskoin.Indexer.Scan.RecordCases
@@ -620,6 +629,7 @@ test-suite spec
       Haskoin.Indexer.Web.GateSpec
       Haskoin.Indexer.Web.JsonSpec
       Haskoin.Indexer.Web.StoreWireSpec
+      Haskoin.Indexer.Web.TxsJsonSpec
       Haskoin.Indexer.WebCalls
       Haskoin.Indexer.WebSpec
       Haskoin.Indexer.WorkSpec

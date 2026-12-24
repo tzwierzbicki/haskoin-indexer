@@ -33,10 +33,11 @@ comparison of the trial `store-compare`: `compare.md`.
 - `answers BLOCKS INDEX show-wallet 5000 500 22` prints the wallet of the
   library's measures; `bench/http_load.py` asks it over HTTP, with curl's
   time of each request (the 4 to 5 ms of curl's start left out).
+- A field of a transaction's JSON is in `Web.Json` and in `cbits/haskoin_indexer_json.c`
+  (its `_ROOM` bounds too). `KernelTxs.kernelJson` tests the C alone.
 - An answer is encoded inside its turn (`ok` in `reply` of
   `Application`). A lazy body is encoded by Warp after the turn: 200
   answers of blocks at once took 7 GB, and an error in it had no log line.
-- Many pages of 200,000 at once: flat memory, each takes 2 turns of 4.
 - Memory that grows under small requests, in `[heap]`: the 16 KiB blocks
   of the recv of Hackage, not of `vendor/`, wait for a major collection:
   an `LD_PRELOAD` counter of `malloc(16384)` and `+RTS -S` show it.
@@ -56,8 +57,7 @@ comparison of the trial `store-compare`: `compare.md`.
   bootstrap from the node's files took 2 minutes to 4.2 GB (2026-12-21).
 - Rootless podman has no cpuset controller: `taskset -c CPUS podman run`
   (inherited), limit with `--memory M --memory-swap M`.
-- `store_timing.py` gives a request no time limit and prints a case only
-  when it ends: watch that its output grows, or a stuck request is silent.
+- `store_timing.py` has no time limit and prints a case when it ends.
 
 ## Load against haskoin-store
 

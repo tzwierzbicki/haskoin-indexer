@@ -162,6 +162,7 @@ library:
     - cbits/haskoin_indexer_hex.c
     - cbits/haskoin_indexer_gzip.c
     - cbits/haskoin_indexer_ids.c
+    - cbits/haskoin_indexer_json.c
     - cbits/haskoin_indexer_mark.c
     - cbits/haskoin_indexer_match.c
     - cbits/haskoin_indexer_memory.c

@@ -39,6 +39,8 @@
 module Haskoin.Indexer.Scan.Record
   ( TxRecord (..),
     txWeight,
+    outputCountAt,
+    txidAt,
     BlockScan (..),
     blockWeight,
 
@@ -50,17 +52,16 @@ module Haskoin.Indexer.Scan.Record
 where
 
 import Control.DeepSeq (NFData (..), rwhnf)
-import Data.ByteString.Short (fromShort)
 import Data.ByteString.Short qualified as SBS
-import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.ByteString.Short.Internal (copyToPtr)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
-import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash (..))
 import Haskoin.Crypto.Hash (Hash256, hash256FromShort)
 import Haskoin.Transaction.Common (TxHash (..))
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 -- | One transaction of a block, as a scan gives it.
 data TxRecord = TxRecord
@@ -109,6 +110,15 @@ instance Storable TxRecord where
     pokeCount p 44 tx.inputCount
     pokeCount p 48 tx.outputCount
 
+-- | The count of outputs of the record at a rank, and its id, with
+-- nothing else of the record read: a run of transactions asks one of the
+-- two of each.
+outputCountAt :: VS.Vector TxRecord -> Int -> Int
+outputCountAt records rank = unsafeDupablePerformIO (VS.unsafeWith (VS.slice rank 1 records) (`peekCount` 48))
+
+txidAt :: VS.Vector TxRecord -> Int -> TxHash
+txidAt records rank = unsafeDupablePerformIO (VS.unsafeWith (VS.slice rank 1 records) (peekHash . castPtr))
+
 -- | A number of 4 bytes of a record of the kernel.
 peekCount :: Ptr a -> Int -> IO Int
 peekCount p at = fromIntegral <$> (peekByteOff p at :: IO Word32)
@@ -146,7 +156,9 @@ peekHash p = maybe (ioError (userError "a hash of 32 bytes")) (pure . fromHash25
 
 -- | Writes the 32 bytes of a hash, and never more.
 pokeHash :: (HashBytes hash) => Ptr Word8 -> hash -> IO ()
-pokeHash p hash = unsafeUseAsCStringLen (fromShort (toHash256 hash).get) $ \(bytes, size) -> copyBytes p (castPtr bytes) (min size hashSize)
+pokeHash p hash = copyToPtr bytes 0 p (min (SBS.length bytes) hashSize)
+  where
+    bytes = (toHash256 hash).get
 
 -- | What the scan of one block gives.
 --

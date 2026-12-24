@@ -100,13 +100,14 @@ import Haskoin.Indexer.Layers.Mempool (hasTx, newestTime)
 import Haskoin.Indexer.Node.Rpc (Sent (..), describeRpcFailure, sendTransaction)
 import Haskoin.Indexer.Settled.Blocks (ChainBlock)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
+import Haskoin.Indexer.Settled.FullTxs (FoundTxs)
 import Haskoin.Indexer.Settled.Index (Failure, runLookup)
 import Haskoin.Indexer.Settled.Txs (findTx)
 import Haskoin.Indexer.Web.Health (HealthLimits, Moment (..), Tips (..), healthOf)
 import Haskoin.Indexer.Web.Json (healthJson)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain, Net, Network)
-import Haskoin.Store.Data (Balance, Health (..), Transaction, TxRef, Unspent)
+import Haskoin.Store.Data (Balance, Health (..), TxRef, Unspent)
 import Haskoin.Store.WebCommon (StartParam (..))
 import Haskoin.Transaction.Common (Tx, TxHash (..), txHash)
 import System.Posix.Time (epochTime)
@@ -124,10 +125,11 @@ data Answers (n :: Net) = Answers
     -- | @GET \/block\/latest@
     latestBlocks :: TxList -> IO (Either Failure [ChainBlock]),
     -- | @GET \/transactions\/block\/HASH@: 'Nothing' for a block that the
-    -- indexer does not have
-    blockTransactions :: BlockHash -> IO (Either Failure (Maybe [Transaction n])),
-    -- | @GET \/transactions@
-    transactions :: [TxHash] -> IO (Either Failure [Transaction n]),
+    -- indexer does not have. The transactions of the chain are bytes that
+    -- "Haskoin.Indexer.Web.TxsJson" writes the JSON from.
+    blockTransactions :: BlockHash -> IO (Either Failure (Maybe [FoundTxs n])),
+    -- | @GET \/transactions@, the same
+    transactions :: [TxHash] -> IO (Either Failure [FoundTxs n]),
     -- | @GET \/transactions\/raw@: the bytes of each transaction
     rawTransactions :: [TxHash] -> IO (Either Failure [ByteString]),
     -- | @GET \/address\/balances@
@@ -218,8 +220,8 @@ layerAnswers node layers =
     { bestBlock = Layered.bestBlock layers,
       blocksAtHeights = Layered.blocksAtHeights layers,
       latestBlocks = Layered.latestBlocks layers,
-      blockTransactions = Layered.blockTransactions layers,
-      transactions = Layered.transactions layers,
+      blockTransactions = Layered.foundInBlock layers,
+      transactions = Layered.foundByIds layers,
       rawTransactions = Layered.rawTransactions layers,
       balances = Layered.balances layers,
       addressTxs = Layered.addressTxs layers,

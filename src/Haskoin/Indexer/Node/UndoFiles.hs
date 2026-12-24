@@ -113,6 +113,10 @@ module Haskoin.Indexer.Node.UndoFiles
     StoredScript (..),
     decodeStored,
     storedOutputsOf,
+    entryOfBlock,
+    entryBounds,
+    entryOfGroup,
+    entryOutputs,
     entryOffsets,
     groupOutputsOf,
     restoreScript,
@@ -283,7 +287,7 @@ decodeUndo = decodeStored >=> traverse (traverse restoreOutput)
 
 -- | A spent output with its whole script, from its stored form. A reader
 -- that needs the outputs of one transaction of a block decodes its entry
--- with 'storedOutputsOf', and builds the scripts of that transaction only.
+-- ('entryOutputs'), and builds the scripts of that transaction only.
 restoreOutput :: StoredOutput -> Either String SpentOutput
 restoreOutput stored = do
   script <- restoreScript stored.script
@@ -339,9 +343,15 @@ decodeStored = runGetPure (listOf (listOf storedOutput) <* end)
       unless (left == 0) (fail (show left <> " bytes follow the undo data"))
 
 -- | The outputs that one transaction spends, from the undo data of its
--- block without the checksum: the entry of the transaction at this index
--- among those that are not the coinbase, 0 for the first one after the
--- coinbase. 'Nothing' for an index past the last entry.
+-- block without the checksum: 'entryOfBlock', decoded.
+storedOutputsOf :: Int -> ByteString -> Either String (Maybe [StoredOutput])
+storedOutputsOf entry = entryOfBlock entry >=> traverse entryOutputs
+
+-- | The bytes of the entry of one transaction, and those after it, from
+-- the undo data of its block without the checksum: the entry of the
+-- transaction at this index among those that are not the coinbase, 0 for
+-- the first one after the coinbase. 'Nothing' for an index past the last
+-- entry.
 --
 -- For a question about one transaction, which needs one entry of undo
 -- data that holds thousands. The entries before it are stepped over by a
@@ -349,43 +359,55 @@ decodeStored = runGetPure (listOf (listOf storedOutput) <* end)
 -- are not read: 'decodeStored' builds them all, which took 3 ms for a
 -- block of 8,000 inputs. So this does not check the end of the undo data,
 -- as 'decodeStored' does.
-storedOutputsOf :: Int -> ByteString -> Either String (Maybe [StoredOutput])
-storedOutputsOf entry undo = countAt undo 0 Left $ \count first ->
+entryOfBlock :: Int -> ByteString -> Either String (Maybe ByteString)
+entryOfBlock entry undo = countAt undo 0 Left $ \count first ->
   if entry < 0 || entry >= count
     then pure Nothing
-    else Just <$> (entryAt undo entry first >>= (`entryFrom` undo))
+    else Just . (`BS.drop` undo) <$> entryAt undo entry first
 
 -- | The offset of each entry of the undo data of a block, in their
--- order, from one walk that reads each entry as 'storedOutputsOf' steps
--- over it: where the groups of undo entries start
+-- order ('entryBounds'): where the groups of undo entries start
 -- ("Haskoin.Indexer.Files.UndoGroups"). The scanner kernel cuts the
 -- groups itself as it scans; this is for the reference of the scan, and
 -- for a tool. It does not check the end of the undo data.
 entryOffsets :: ByteString -> Either String [Int]
-entryOffsets undo = countAt undo 0 Left (\count first -> reverse <$> walk count first [])
+entryOffsets = fmap init . entryBounds
+
+-- | The offset of each entry of the undo data of a block, in their
+-- order, then where the last one ends, from one walk that reads each entry
+-- as 'entryOfBlock' steps over it. Undo data with no entry gives where its
+-- count ends.
+entryBounds :: ByteString -> Either String [Int]
+entryBounds undo = countAt undo 0 Left (\count first -> reverse <$> walk count first [])
   where
     walk :: Int -> Int -> [Int] -> Either String [Int]
-    walk 0 _ found = Right found
+    walk 0 at found = Right (at : found)
     walk left at found = entryAt undo 1 at >>= \next -> walk (left - 1) next (at : found)
 
 -- | The outputs that one transaction spends, from the bytes of the group
--- of undo entries that holds its entry, which start with the first entry
--- of the group and have no count: the entry at this rank in the group, 0
--- for the first.
+-- of undo entries that holds its entry: 'entryOfGroup', decoded.
+groupOutputsOf :: Int -> ByteString -> Either String [StoredOutput]
+groupOutputsOf rank = entryOfGroup rank >=> entryOutputs
+
+-- | The bytes of the entry of one transaction, and those after it, from
+-- the bytes of the group of undo entries that holds it, which start with
+-- the first entry of the group and have no count: the entry at this rank
+-- in the group, 0 for the first.
 --
 -- A full transaction of the settled blocks reads only these bytes from
 -- the undo file, a few kilobytes, and not the whole undo record of its
 -- block, 248 kB on average on mainnet. The caller has checked the bytes
 -- with the CRC of the group, as it would have checked the record with its
 -- checksum.
-groupOutputsOf :: Int -> ByteString -> Either String [StoredOutput]
-groupOutputsOf rank group
+entryOfGroup :: Int -> ByteString -> Either String ByteString
+entryOfGroup rank group
   | rank < 0 = Left "a rank in a group of undo entries is below 0"
-  | otherwise = entryAt group rank 0 >>= (`entryFrom` group)
+  | otherwise = (`BS.drop` group) <$> entryAt group rank 0
 
--- | The outputs of the entry at an offset of undo data.
-entryFrom :: Int -> ByteString -> Either String [StoredOutput]
-entryFrom at = runGetPure (listOf storedOutput) . BS.drop at
+-- | The outputs of the entry that starts some bytes, which may go on
+-- after it.
+entryOutputs :: ByteString -> Either String [StoredOutput]
+entryOutputs = runGetPure (listOf storedOutput)
 
 -- | The offset of the entry at an index of undo data, from the offset of
 -- the first entry, after their count. Each entry before it is read as

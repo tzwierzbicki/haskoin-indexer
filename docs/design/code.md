@@ -172,7 +172,7 @@ src/Haskoin/Indexer/
 app/           the program: its options, its terminal, its exit code
   Main           the settings of a run from the options and the home folder, the run, its exit code (`exitCodeOf`: 78 for an index that must be built again, else 1)
   Lines          the lines that it says, warns, logs and asks, each written within a second or given up
-cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, memory, signal, spawn (the start of the node)
+cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, memory, signal, spawn (the start of the node)
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
   standard.py    the standard benchmark, which compares two builds ("The standard benchmark" of tests.md)
 vendor/        packages with a fix that no release has yet, linked by stack.yaml: recv
@@ -269,12 +269,21 @@ haskoin-store does for its own.
   knows the first transaction number and the first output number of each
   block, and no format of the index.
 
+- **The JSON of transactions.** The answers of `/transactions` and
+  `/transactions/block/HASH` write the confirmed transactions from the
+  bytes of the node's files ("A transaction written from the bytes of
+  the node", in [Through HTTP](http.md)). It is the only kernel of the
+  answers that writes text. It walks a transaction with the functions of
+  the scanner (`haskoin_indexer_parse.h`, a header of the two C files
+  only), so that the format has one reader in C.
+
 Four rules keep the C small and safe:
 
 1. **One call does a lot of work.** Haskell calls a kernel once for a file
    or a bucket, never once for a transaction. The cost of a call then does
    not count, and the data stays in memory that the garbage collector does
-   not manage.
+   not manage. An answer is the exception: a transaction asked by its id
+   has a call of its own, `unsafe` when it writes 128 kB at most.
 2. **A kernel knows no format of the index.** It reads the node's formats
    and writes plain fixed-size records. Haskell alone reads and writes the
    settled files, so each format has one implementation.

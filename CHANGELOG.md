@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   1 MiB in gzip says its length.
 - Answers about blocks come from the index alone, without the block files
   of the node, in half the processor time.
+- Full transactions, asked by their ids or as those of a block, are written
+  from the bytes of the node's files by a kernel in C. Those of a block take
+  a third of the processor time and of the memory.
 - The package links haskoin-core 5 and haskoin-client, which holds the
   types and the JSON of the answers, and reads and writes its files and all
   its JSON with bytewise. The parts of the index files that know nothing of Bitcoin are

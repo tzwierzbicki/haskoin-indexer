@@ -77,7 +77,7 @@ balances of a wallet holds: 5,000 balances took 38 ms with nothing cached.
 undo record of its block, 248 kB on average in the last weeks of
 mainnet, checks its checksum, and steps over the entries of the
 transactions before it to reach its own. A loop on the bytes steps over
-them (`Node.UndoFiles.storedOutputsOf`). The decoder of the whole record
+them (`Node.UndoFiles.entryOfBlock`). The decoder of the whole record
 (`decodeStored`) made values of the heap for each number and was
 rejected. On 4 cores and 8 GB, 2026-12-01, in turn A B B A: the step to
 the middle entry of 300 blocks took 106 and 104 µs instead of 405 and 426;

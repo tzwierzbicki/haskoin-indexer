@@ -50,21 +50,19 @@
 -- every record of the index is (@docs\/design\/choices.md@, "Why these
 -- choices").
 --
--- The transactions of a block read the whole block, which the kernel of
--- the scan cuts into transactions with their ids. The merkle root of the
--- ids is compared with the header: every id, and every byte that an id
--- covers, is then the one of the main chain. They add the undo data of
--- the block, with one read, and the spenders of all its outputs, with
--- one read, then, for each transaction that spends an output and is not
--- in the block, its id from the table of ids and its inputs from its
--- block file ('spendersFrom'). These three reads run at once.
+-- The transactions of a block read the whole block ('scannedBlock'),
+-- which the kernel of the scan cuts into transactions with their ids. The
+-- merkle root of the ids is compared with the header: every id, and every
+-- byte that an id covers, is then the one of the main chain.
+-- "Haskoin.Indexer.Settled.FullTxs" adds the undo data of the block and
+-- the spenders of its outputs, for the answer that has them.
 module Haskoin.Indexer.Settled.Blocks
   ( TxList (..),
     ChainBlock (..),
     blockData,
     settledBlock,
     storeBlock,
-    blockTxs,
+    scannedBlock,
     wholeBlock,
   )
 where
@@ -72,11 +70,9 @@ where
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IntMap.Strict qualified as IntMap
 import Data.List (mapAccumL)
-import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32, Word64)
+import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerFromBytes)
 import Haskoin.Crypto.Hash (hash256FromBytes)
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
@@ -90,8 +86,8 @@ import Haskoin.Indexer.Settled.Txs
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain, Network)
 import Haskoin.Network.Ticks (blockSubsidy)
-import Haskoin.Store.Data (BlockData (..), TxData)
-import Haskoin.Transaction.Common (Satoshi (..), Tx (..), TxHash (..))
+import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Transaction.Common (Satoshi (..), TxHash (..))
 import Text.Printf (printf)
 
 -- | Which ids of transactions a block lists.
@@ -189,7 +185,7 @@ checkHeader place entry bytes =
 -- | A whole block, read and cut into transactions by the kernel of the
 -- scan, with its merkle root checked against its header: the bytes, and
 -- the record of each transaction.
-scannedBlock :: Index n -> BlockEntry -> Lookup (ByteString, [TxRecord])
+scannedBlock :: Index n -> BlockEntry -> Lookup (ByteString, VS.Vector TxRecord)
 scannedBlock index entry = do
   bytes <- nodeBlock index entry.block
   checkHeader entry.block entry bytes
@@ -198,7 +194,7 @@ scannedBlock index entry = do
     nodeDefect entry.block "the merkle root of the transactions of the block is not the one of its header"
   unless (scan.outputCount == fromIntegral entry.outputCount) $
     defect TableOfBlocks (printf "it gives %d outputs to the block, which has %d" entry.outputCount scan.outputCount)
-  pure (bytes, VS.toList scan.txs)
+  pure (bytes, scan.txs)
   where
     refused failure = printf "the scan refuses the block: %s at byte %d" (show failure.refusal) failure.offset
 
@@ -206,11 +202,14 @@ scannedBlock index entry = do
 slice :: TxRecord -> ByteString -> ByteString
 slice record = BS.take record.size . BS.drop record.offset
 
--- | The transactions of a settled block, read whole: see @scannedBlock@.
+-- | The transactions of a settled block, read whole and decoded: see
+-- 'scannedBlock'. For a program that reads the outputs of whole blocks; an
+-- answer writes them with no value for each
+-- ("Haskoin.Indexer.Settled.FullTxs").
 -- Their ids are those of the scan, which the merkle root proves.
 wholeBlock :: (KnownChain n) => Index n -> BlockHeight -> BlockEntry -> Lookup [SettledTx n]
 wholeBlock index height entry = do
-  (bytes, records) <- scannedBlock index entry
+  (bytes, records) <- fmap VS.toList <$> scannedBlock index entry
   let firstOutputs = snd (mapAccumL (\first record -> (first + fromIntegral record.outputCount, first)) 0 records)
   sequence
     [ do
@@ -219,34 +218,3 @@ wholeBlock index height entry = do
     | (position, firstOutput, record) <- zip3 [0 ..] firstOutputs records,
       let raw = slice record bytes
     ]
-
--- | The transactions of a settled block, in their order in it, each with
--- its id, the output that each input spends and the input that spends
--- each output.
--- 'Nothing' when the index settles no block at the height.
-blockTxs :: (KnownChain n) => Confirmed n -> BlockHeight -> Lookup (Maybe [(TxHash, TxData n)])
-blockTxs confirmed height = case confirmed.entryAt height of
-  Nothing -> pure Nothing
-  Just entry -> do
-    let txCount = fromIntegral entry.txCount
-    (txs, (undo, numbers)) <-
-      togetherFor txCount (wholeBlock confirmed.index height entry) . togetherFor txCount (blockUndo confirmed.index entry) $
-        confirmed.spenders entry.firstOutput (fromIntegral entry.outputCount)
-    prevs <- sequence (zipWith restore txs (Nothing : map Just undo))
-    let byNumber = IntMap.fromList [(fromIntegral found.number, found) | found <- txs]
-        -- An array, as each transaction takes its outputs at its own place:
-        -- with the list, the walk to each place made a block of 12,000
-        -- outputs cost 40 ms
-        spenderOf = V.fromList numbers
-        spent =
-          [ ((found.position, at), spender)
-          | found <- txs,
-            (at, Just spender) <- zip [0 :: Int ..] (V.toList (V.take (length found.tx.outputs) (V.drop (fromIntegral found.firstOutput) spenderOf)))
-          ]
-    spenders <- spendersFrom confirmed (\number -> (\found -> found.txid) <$> IntMap.lookup (fromIntegral number) byNumber) (map snd spent)
-    let spendersOfTx = IntMap.fromListWith IntMap.union [(fromIntegral position, IntMap.singleton at spender) | ((position, at), spender) <- zip (map fst spent) spenders]
-    pure (Just [(found.txid, settledTxData found prevsOfTx (IntMap.findWithDefault IntMap.empty (fromIntegral found.position) spendersOfTx)) | (found, prevsOfTx) <- zip txs prevs])
-  where
-    restore found stored
-      | found.position == (0 :: Word32) = pure IntMap.empty
-      | otherwise = restorePrevs found stored

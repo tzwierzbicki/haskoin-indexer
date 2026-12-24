@@ -132,6 +132,7 @@ import Haskoin.Indexer.Layers.Mempool (AddressPool (..), Coin (..), Member (..),
 import Haskoin.Indexer.Node.Rest.Client qualified as Rest
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Settled.Blocks (ChainBlock (..))
+import Haskoin.Indexer.Settled.FullTxs (FoundTxs (..))
 import Haskoin.Indexer.Settled.Index (Failure (..), Lookup, runLookup)
 import Haskoin.Indexer.Wallet.Index (Readers, Wallet, WalletSettings (..), newReaders, newestHeight, peekReaders, walletLeft, walletSettingsOf, walletWindow, withReader)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
@@ -156,8 +157,8 @@ walletAnswers serving published =
     { bestBlock = runLookup . bestOf network published,
       blocksAtHeights = \list -> runLookup . blocksAt network published list,
       latestBlocks = \list -> runLookup (blocksAt network published list (takeWhile (> 0) (take 100 [top, top - 1 ..]))),
-      blockTransactions = runLookup . synced . blockTransactionsOf serving published,
-      transactions = runLookup . synced . transactionsOf network published,
+      blockTransactions = fmap (fmap (fmap (map Decoded))) . runLookup . synced . blockTransactionsOf serving published,
+      transactions = fmap (fmap (map Decoded)) . runLookup . synced . transactionsOf network published,
       rawTransactions = runLookup . synced . rawOf published,
       balances = runLookup . synced . balancesOf serving published,
       addressTxs = \address -> runLookup . synced . addressTxsOf serving published address,

@@ -89,8 +89,6 @@ import Control.Exception (SomeAsyncException, SomeException, catch, evaluate, fr
 import Control.Monad ((<=<))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder (Builder)
-import Data.ByteString.Builder.Extra (defaultChunkSize, toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.Bytewise.Json (ToJSON (..), encodingToLazyByteString, fromEncoding)
@@ -101,9 +99,10 @@ import Haskoin.Indexer.Answers (Limits (..))
 import Haskoin.Indexer.Settled.Index (Failure (..), describeFailure)
 import Haskoin.Indexer.Web.Answers (Answers (..), Publication (..), Report (..), Source (..), reported, sourceHealth, withAnswers)
 import Haskoin.Indexer.Web.Gate (Gate, inTurn, weightOf)
-import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, rawTxsJson, transactionsJson, txRefsJson, unspentsJson)
+import Haskoin.Indexer.Web.Json (balancesJson, blockJson, blocksJson, rawTxsJson, rendered, txRefsJson, unspentsJson)
 import Haskoin.Indexer.Web.Limits (WebLimits (..), formBytes)
 import Haskoin.Indexer.Web.Routes (Paging (..), Question (..), RouteTable, askedOf, isForm, isPublish, question, routeTable)
+import Haskoin.Indexer.Web.TxsJson (foundTxsJson)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (Net (..), Network)
 import Haskoin.Store.Api.Errors (ApiError (..), encodeError)
@@ -190,8 +189,12 @@ reply network answers = \case
   BestBlock txs -> traverse (ok . blockJson network) =<< answers.bestBlock txs
   BlocksAtHeights txs heights -> traverse (ok . blocksJson network) =<< answers.blocksAtHeights txs heights
   LatestBlocks txs -> traverse (ok . blocksJson network) =<< answers.latestBlocks txs
-  BlockTransactions hash -> traverse (maybe (pure (refusal ThingNotFound, Nothing)) (ok . transactionsJson network)) =<< answers.blockTransactions hash
-  Transactions txids -> traverse (ok . transactionsJson network) =<< answers.transactions txids
+  BlockTransactions hash ->
+    answers.blockTransactions hash >>= \case
+      Left failure -> pure (Left failure)
+      Right Nothing -> pure (Right (refusal ThingNotFound, Nothing))
+      Right (Just txs) -> written txs
+  Transactions txids -> either (pure . Left) written =<< answers.transactions txids
   RawTransactions txids -> traverse (ok . rawTxsJson) =<< answers.rawTransactions txids
   Balances addresses -> traverse (ok . balancesJson) =<< answers.balances addresses
   AddressTxs address paging -> withLimits paging (traverse (ok . txRefsJson) <=< answers.addressTxs address)
@@ -215,6 +218,10 @@ reply network answers = \case
       let body = rendered json
       _ <- evaluate (L.length body)
       pure (jsonResponse status200 [] body, Nothing)
+    -- The same for whole transactions, which are written from the bytes of
+    -- the node's files: what they do not hold is a failure of the
+    -- question too
+    written txs = fmap ((,Nothing) . jsonResponse status200 []) <$> foundTxsJson network txs
     withLimits paging answerFrom =
       maybe (pure (Right Nothing)) answers.startOf paging.start >>= \case
         Left failure -> pure (Left failure)
@@ -256,14 +263,6 @@ healthResponse report
   | otherwise = jsonResponse status503 [noStore, ("Retry-After", "5")] report.json
   where
     noStore = ("Cache-Control", "no-store")
-
--- | The bytes of an answer. The first buffer is of 2 kB, under the size
--- (some 3.2 kB) from which the garbage collector takes a buffer of pinned
--- memory under the lock of its storage manager, as the 4 kB of
--- 'Data.ByteString.Builder.toLazyByteString' are; the next ones are of 32 kB. The buffers are not
--- trimmed: the body lives only until it is sent.
-rendered :: Builder -> L.ByteString
-rendered = toLazyByteStringWith (untrimmedStrategy 2048 defaultChunkSize) L.empty
 
 -- | A response in JSON.
 jsonResponse :: Status -> ResponseHeaders -> L.ByteString -> Response

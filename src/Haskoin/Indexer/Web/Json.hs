@@ -48,6 +48,12 @@
 -- longer. A transaction of testnet4 took 3.0 µs, of which 1.1 µs for the
 -- text of its addresses.
 --
+-- The confirmed transactions are written by a kernel in C from the bytes
+-- of the node's files, and not here ("Haskoin.Indexer.Web.TxsJson"). The
+-- encoder of a transaction here writes those of the mempool and of wallet
+-- mode, and the rare ones that the kernel leaves, and is the definition
+-- that the tests hold the kernel to.
+--
 -- == The report of @\/health@
 --
 -- The report is small, but a monitor or a load balancer may ask for it
@@ -94,6 +100,10 @@ module Haskoin.Indexer.Web.Json
     unspentsJson,
     rawTxsJson,
     healthJson,
+
+    -- * For "Haskoin.Indexer.Web.TxsJson" and the application
+    transactionJson,
+    rendered,
   )
 where
 
@@ -101,9 +111,11 @@ import Control.Monad ((>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (Builder, byteString, byteStringHex, char7, int64Dec, intDec, integerDec, word32Dec, word64Dec)
+import Data.ByteString.Builder.Extra (defaultChunkSize, toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Builder.Prim qualified as P
 import Data.ByteString.Builder.Prim.Internal qualified as PI
 import Data.ByteString.Internal qualified as BI
+import Data.ByteString.Lazy qualified as L
 import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as SBS
 import Data.Bytewise.Json (ToJSON, fromEncoding, toEncoding)
@@ -188,7 +200,7 @@ transactionsJson network = listJson (transactionJson network)
 {-# INLINEABLE transactionsJson #-}
 
 -- | A transaction with what the indexer knows of it. The fixed fields
--- around the lists are written each run in one step ('pokes').
+-- around the lists are written each run in one step (@pokes@).
 transactionJson :: (KnownNetwork n) => Network n -> Transaction n -> Builder
 transactionJson network t =
   pokes 192 (pokeLit "{\"txid\":" >=> pokeHash t.txid.get.get >=> pokeLit ",\"size\":" >=> pokeW32 t.size >=> pokeLit ",\"version\":" >=> pokeW32 t.version >=> pokeLit ",\"locktime\":" >=> pokeW32 t.locktime.get >=> pokeLit ",\"fee\":" >=> pokeW64 t.fee.get >=> pokeLit ",\"inputs\":")
@@ -603,3 +615,11 @@ boolJson b = if b then lit "true" else lit "false"
 -- | Bytes in hex, between quotes.
 hexJson :: ByteString -> Builder
 hexJson bytes = lit "\"" <> byteStringHex bytes <> lit "\""
+
+-- | The bytes of an answer. The first buffer is of 2 kB, under the size
+-- (some 3.2 kB) from which the garbage collector takes a buffer of pinned
+-- memory under the lock of its storage manager, as the 4 kB of
+-- 'Data.ByteString.Builder.toLazyByteString' are; the next ones are of 32 kB. The buffers are not
+-- trimmed: the body lives only until it is sent.
+rendered :: Builder -> L.ByteString
+rendered = toLazyByteStringWith (untrimmedStrategy 2048 defaultChunkSize) L.empty

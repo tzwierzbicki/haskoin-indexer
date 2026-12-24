@@ -47,6 +47,9 @@ kernel does and what it refuses.
   `capacityBytes`), `BlockRecords`, `Scan.Reference`, and the literals of
   `PlanSpec`, `ScanPlanSpec` and `ScanRecordsSpec`.
 - `Refusal` is in the order of the C enum, from 1. Add to both at the end.
+- The functions that read bytes are in `haskoin_indexer_parse.h`, which
+  the writer of JSON (`haskoin_indexer_json.c`) includes too: a change of
+  a rule there changes both. Its tests: `Kernel/JsonSpec`, `Web/TxsJsonSpec`.
 - Inputs and outputs are stepped over in `skip_inputs` and `skip_outputs`
   only, and the records are written there when they get an emitter.
 - A `Refusal` constructor must not share its name with a `Failure`

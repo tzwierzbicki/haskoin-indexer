@@ -32,6 +32,7 @@ import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.Layers.Mempool (memberIds)
 import Haskoin.Indexer.Node.Rest.Client qualified as Rest
 import Haskoin.Indexer.RegtestData (withFolderOf)
+import Haskoin.Indexer.Settled.FullTxs (foundTransactions)
 import Haskoin.Indexer.Settled.Index (Failure (..))
 import Haskoin.Indexer.Wallet.Follow (closeFollower, followerSource, webPublishedOf)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..))
@@ -305,7 +306,7 @@ askedOf run question = followerSource serving run.readers >>= \source -> withAns
 askedById :: Context 'BtcRegTest -> [TxHash] -> IO (Either Failure [TxHash])
 askedById run txids =
   followerSource serving run.readers >>= \source -> withAnswers source $ \answers ->
-    fmap (map (\tx -> tx.txid)) <$> answers.transactions txids
+    fmap (map (\tx -> tx.txid)) . (>>= foundTransactions) <$> answers.transactions txids
 
 -- | What the routes answer through the follower's readers about w0, w1
 -- and w2.

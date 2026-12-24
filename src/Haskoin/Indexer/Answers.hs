@@ -71,9 +71,11 @@ module Haskoin.Indexer.Answers
     bestBlock,
     blocksAtHeights,
     latestBlocks,
+    foundInBlock,
     blockTransactions,
 
     -- * Transactions
+    foundByIds,
     transactions,
     rawTransactions,
 
@@ -126,10 +128,11 @@ import Haskoin.Indexer.Scan.AddressKey (AddressKey, addressScript, scriptKey)
 import Haskoin.Indexer.Scan.Summary (Spent (..))
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Addresses
-import Haskoin.Indexer.Settled.Blocks (ChainBlock, TxList (..), blockData, blockTxs)
+import Haskoin.Indexer.Settled.Blocks (ChainBlock, TxList (..), blockData)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
+import Haskoin.Indexer.Settled.FullTxs (FoundTxs (..), foundTransactions, fullBlock, fullTx)
 import Haskoin.Indexer.Settled.Index
-import Haskoin.Indexer.Settled.Txs (Located (..), RawTx (..), SettledTx (..), findRaw, findTx, fullTx)
+import Haskoin.Indexer.Settled.Txs (Located (..), RawTx (..), SettledTx (..), findRaw, findTx)
 import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Network.Data (KnownChain)
 import Haskoin.Store.Data (Balance (..), BlockRef (..), Spender, Transaction, TxData (..), TxRef (..), Unspent (..), toTransactionWithId)
@@ -174,16 +177,20 @@ latestBlocks layers list = blocksAt layers list (takeWhile (> 0) (take 100 [top,
     top = (confirmed layers).best
 
 -- | The transactions of a block of the main chain, in their order in it,
--- or 'Nothing' for a block that is not in the chain.
-blockTransactions :: (KnownNetwork n) => Layers n -> BlockHash -> IO (Either Failure (Maybe [Transaction n]))
-blockTransactions layers hash = runLookup $ case chain.heightOfHash hash of
+-- or 'Nothing' for a block that is not in the chain, as an answer of the
+-- server takes them: the bytes that their JSON is written from
+-- ("Haskoin.Indexer.Web.TxsJson"). 'blockTransactions' gives the values.
+foundInBlock :: Layers n -> BlockHash -> IO (Either Failure (Maybe [FoundTxs n]))
+foundInBlock layers hash = runLookup $ case chain.heightOfHash hash of
   Nothing -> pure Nothing
-  Just height -> fmap (map (\(txid, data') -> toTransactionWithId txid (withMempoolSpenders layers.mempool txid data'))) <$> blockTxs chain height
+  Just height -> fmap (\txs -> [OfBlock txs]) <$> fullBlock chain (spendersOfTx layers.mempool) height
   where
     chain = confirmed layers
 
--- | The transactions of ids, in the order of the ids, each once. An id
--- that no transaction of the chain has gives none.
+-- | The transactions of ids, in the order of the ids, each once, as an
+-- answer of the server takes them (see 'foundInBlock'). An id that no
+-- transaction of the chain has gives none. 'transactions' gives the
+-- values.
 --
 -- Two pairs of coinbases of mainnet have the same id (@docs\/design\/edge-cases.md@,
 -- edge case 6). The id gives the later one, as in haskoin-store. The
@@ -193,13 +200,21 @@ blockTransactions layers hash = runLookup $ case chain.heightOfHash hash of
 --
 -- A transaction of the mempool comes from it, and the others from the
 -- chain, as in haskoin-store.
-transactions :: (KnownNetwork n) => Layers n -> [TxHash] -> IO (Either Failure [Transaction n])
-transactions layers txids = runLookup (catMaybes <$> inParallel layers.settled full (nubOrd txids))
+foundByIds :: (KnownNetwork n) => Layers n -> [TxHash] -> IO (Either Failure [FoundTxs n])
+foundByIds layers txids = runLookup (catMaybes <$> inParallel layers.settled full (nubOrd txids))
   where
     chain = confirmed layers
     full txid = case pooledTransaction layers.mempool txid of
-      Just pooled -> pure (Just pooled)
-      Nothing -> findTx chain txid >>= traverse (\found -> toTransactionWithId found.txid . withMempoolSpenders layers.mempool found.txid <$> fullTx chain found)
+      Just pooled -> pure (Just (Decoded pooled))
+      Nothing -> fmap OfBlock <$> fullTx chain (spendersOfTx layers.mempool) txid
+
+-- | 'foundInBlock' as values, for a program that reads them.
+blockTransactions :: (KnownNetwork n) => Layers n -> BlockHash -> IO (Either Failure (Maybe [Transaction n]))
+blockTransactions layers hash = (>>= traverse foundTransactions) <$> foundInBlock layers hash
+
+-- | 'foundByIds' as values, for a program that reads them.
+transactions :: (KnownNetwork n) => Layers n -> [TxHash] -> IO (Either Failure [Transaction n])
+transactions layers txids = (>>= foundTransactions) <$> foundByIds layers txids
 
 -- | The raw transactions of ids, in the order of the ids, each once: from
 -- the mempool, or else from the chain. An id that neither has gives none.
