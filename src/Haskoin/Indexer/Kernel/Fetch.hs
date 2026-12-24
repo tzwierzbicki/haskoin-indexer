@@ -25,7 +25,9 @@
 -- The kernel reads the tables that an open index holds in memory, and its
 -- descriptors. 'fetchIndex' writes their addresses once, in the C
 -- structure, for all the calls: a t'FetchIndex' keeps the tables alive, and
--- the descriptors must stay open while a call can run.
+-- the descriptors must stay open while a call can run. There is one structure
+-- for each descriptor of a file ("Haskoin.Indexer.Kernel.Descriptors"), and
+-- a call takes the one of its core.
 --
 -- == The foreign calls
 --
@@ -52,6 +54,7 @@ module Haskoin.Indexer.Kernel.Fetch
   )
 where
 
+import Control.Monad (forM_)
 import Data.Array.Byte (MutableByteArray (..))
 import Data.ByteString (ByteString)
 import Data.ByteString.Internal qualified as BI
@@ -63,22 +66,25 @@ import Foreign.C.Types (CInt (..))
 import Foreign.ForeignPtr (ForeignPtr, castForeignPtr, withForeignPtr)
 import Foreign.ForeignPtr.Unsafe (unsafeForeignPtrToPtr)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (FunPtr, Ptr, plusPtr)
+import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (Storable, pokeByteOff)
 import GHC.Exts (ByteArray#, Int (..), MutableByteArray#, RealWorld, newByteArray#, readWord64Array#, touch#, writeWord64Array#)
 import GHC.IO (IO (..))
 import GHC.Word (Word64 (..))
 import Haskoin.Indexer.Files.Blocks (Blocks, HeightSearch (..), blockCount, heightSearch, settledOutputCount, settledTxCount, tableBytes)
+import Haskoin.Indexer.Kernel.Descriptors (Descriptors, countOf, descriptorOf, rankAmong)
 import Haskoin.Indexer.Kernel.Json (AddressRules (..))
-import Haskoin.Indexer.Kernel.Lookup (CachedRead, DirectFile (..), c_cachedRead)
+import Haskoin.Indexer.Kernel.Lookup (DirectFile (..), c_cachedRead)
 import Haskoin.Indexer.Node.BlockFiles (XorKey, xorKeyBytes)
 import Haskoin.Transaction.Common (TxHash (..))
 import System.Posix.Types (Fd (..))
 
 -- | An open index as the kernel reads it: @struct
--- haskoin_indexer_fetch_index@, with the memory that it points into.
+-- haskoin_indexer_fetch_index@, for each core, with the memory that they
+-- point into.
 data FetchIndex = FetchIndex
-  { struct :: !(ForeignPtr Word8),
+  { structs :: !(ForeignPtr Word8),
+    count :: !Int,
     -- | not unpacked, so that one value keeps all of it alive
     held :: [ForeignPtr Word8]
   }
@@ -93,7 +99,7 @@ data FetchFiles = FetchFiles
     -- | the count of entries of an undo group
     groupSize :: !Int,
     -- | the descriptors of the flat files
-    txs, ids, spenders, undoGroups :: !Fd,
+    txs, ids, spenders, undoGroups :: !Descriptors,
     -- | the key that masks the node's files
     key :: !XorKey,
     -- | how the network writes its addresses
@@ -104,20 +110,21 @@ data FetchFiles = FetchFiles
 -- blocks is not empty, as the one of a manifest is.
 fetchIndex :: FetchFiles -> IO FetchIndex
 fetchIndex files = do
-  struct <- BI.mallocByteString (29 * 8)
-  withForeignPtr struct $ \p -> do
-    let word :: (Storable a) => Int -> a -> IO ()
+  structs <- BI.mallocByteString (count * structSize)
+  withForeignPtr structs $ \first -> forM_ [0 .. count - 1] $ \rank -> do
+    let p = first `plusPtr` (rank * structSize)
+        word :: (Storable a) => Int -> a -> IO ()
         word at = pokeByteOff p (8 * at)
         number at n = word at (fromIntegral (n :: Int) :: Word64)
-        descriptor at (Fd fd) = word at (fromIntegral fd :: Int64)
+        descriptor at file = let Fd fd = descriptorOf rank file in word at (fromIntegral fd :: Int64)
         sorted at file = do
           word at (start file.entries)
           number (at + 1) file.blocks
           number (at + 2) file.end
-          descriptor (at + 3) file.descriptor
+          descriptor (at + 3) file.descriptors
         bytes at from size = withForeignPtr (memoryOf from) (\source -> copyBytes (p `plusPtr` (8 * at)) source size)
     sorted 0 (fst files.txids)
-    maybe (mapM_ (`number` 0) [4 .. 6] >> descriptor 7 (-1)) (sorted 4) (snd files.txids)
+    maybe (mapM_ (`number` 0) [4 .. 6] >> word 7 (-1 :: Int64)) (sorted 4) (snd files.txids)
     word 8 (start (tableBytes files.blocks))
     word 9 (begin search.firstTxs)
     word 10 (begin search.runs)
@@ -136,8 +143,9 @@ fetchIndex files = do
     word 23 c_cachedRead
     bytes 24 (xorKeyBytes files.key) 8
     bytes 25 rules 32
-  pure FetchIndex {struct, held}
+  pure FetchIndex {structs, count, held}
   where
+    count = maximum (map countOf [files.txs, files.ids, files.spenders, files.undoGroups])
     search = heightSearch files.blocks
     AddressRules rules = files.rules
     memoryOf (BI.BS memory _) = memory
@@ -258,10 +266,15 @@ writeJsonAt index txid at@(FetchPlace (MutableByteArray place)) blockFile undoFi
 idBytes :: TxHash -> ShortByteString
 idBytes txid = txid.get.get
 
+-- | The bytes of the structure.
+structSize :: Int
+structSize = 29 * 8
+
 -- | Runs a call on an index, whose memory stays until it ends.
 withIndex :: FetchIndex -> (Ptr Word8 -> IO a) -> IO a
 withIndex index call = do
-  result <- withForeignPtr index.struct call
+  rank <- rankAmong index.count
+  result <- withForeignPtr index.structs (\first -> call (first `plusPtr` (rank * structSize)))
   IO $ \s -> (# touch# index.held s, () #)
   pure result
 {-# INLINE withIndex #-}

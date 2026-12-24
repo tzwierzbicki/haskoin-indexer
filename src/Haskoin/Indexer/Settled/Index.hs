@@ -144,6 +144,7 @@ import Haskoin.Indexer.Files.Spenders (spenderSize)
 import Haskoin.Indexer.Files.Txids (txidKeySize)
 import Haskoin.Indexer.Files.Txs (txPlaceSize)
 import Haskoin.Indexer.Files.UndoGroups (firstGroups, undoGroupSize)
+import Haskoin.Indexer.Kernel.Descriptors (closeAgain, openAgain)
 import Haskoin.Indexer.Kernel.Fetch (FetchFiles (..), FetchIndex, fetchIndex)
 import Haskoin.Indexer.Kernel.Json (addressRules)
 import Haskoin.Indexer.Kernel.Lookup (DirectFile, directFile)
@@ -349,10 +350,14 @@ openWith settings node before = runExceptT $ do
         (path manifest.undoGroups.name, AtLeast (undoGroupSize * fromIntegral manifest.undoGroups.groups))
       ]
         <> concatMap sortedParts [manifest.txids, manifest.addresses]
-  case (opened, pair txidKeys (drop 4 opened)) of
-    ((txsFd, txs) : (idsFd, ids) : (spendersFd, spenders) : (groupsFd, undoGroups) : _, Just (txids, directTxids, rest))
-      | Just (addresses, directAddresses, []) <- pair addressKeys rest -> do
-          directRows <- lift (directIds blocks idsFd (hasTokens node.network))
+  -- Each file again for the kernels, which read them all
+  forKernels <- lift (mapM (openAgain . fst) opened)
+  let close = mapM_ closeAgain forKernels >> mapM_ (closeFd . fst) opened
+  case zip forKernels (map snd opened) of
+    (txsAgain, txs) : (idsAgain, ids) : (spendersAgain, spenders) : (groupsAgain, undoGroups) : sorted
+      | Just (txids, directTxids, rest) <- pair txidKeys sorted,
+        Just (addresses, directAddresses, []) <- pair addressKeys rest -> do
+          directRows <- lift (directIds blocks idsAgain (hasTokens node.network))
           fetch <-
             lift . fetchIndex $
               FetchFiles
@@ -360,10 +365,10 @@ openWith settings node before = runExceptT $ do
                   blocks,
                   firstGroups = groups,
                   groupSize = manifest.undoGroups.groupSize,
-                  txs = txsFd,
-                  ids = idsFd,
-                  spenders = spendersFd,
-                  undoGroups = groupsFd,
+                  txs = txsAgain,
+                  ids = idsAgain,
+                  spenders = spendersAgain,
+                  undoGroups = groupsAgain,
                   key = node.key,
                   rules = addressRules node.network
                 }
@@ -391,10 +396,10 @@ openWith settings node before = runExceptT $ do
                   node = fromNode,
                   readsAtOnce
                 },
-              mapM_ (closeFd . fst) opened
+              close
             )
     -- Never: 'openParts' opens each file that it is given, or none
-    _ -> lift (mapM_ (closeFd . fst) opened) >> throwE (IndexDiffers settings.folder "the files of the index were not all opened")
+    _ -> lift close >> throwE (IndexDiffers settings.folder "the files of the index were not all opened")
   where
     readsAtOnce = max 1 settings.readsAtOnce
     path :: FileName -> FilePath

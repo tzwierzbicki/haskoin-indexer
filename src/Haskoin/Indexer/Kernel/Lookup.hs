@@ -73,6 +73,7 @@ import GHC.IO (IO (..))
 import GHC.Word (Word32 (..), Word64 (..))
 import Haskoin.Indexer.Files.Address.Lookup (Found (..))
 import Haskoin.Indexer.Files.Address.Record (Kind (..), Start (..))
+import Haskoin.Indexer.Kernel.Descriptors (Descriptors, descriptor)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.BuildRecord (IdPrefix (..), idPrefixSize)
 import Sediment.Packed (Packed, packedBytes, recordCount, recordSize)
@@ -81,7 +82,7 @@ import System.IO.Unsafe (unsafeDupablePerformIO)
 import System.Posix.Types (Fd (..))
 
 -- | A sorted file of the index that the kernel reads itself: its table of
--- first keys, in memory, and its descriptor, which must stay open while a
+-- first keys, in memory, and its descriptors, which must stay open while a
 -- lookup can run.
 data DirectFile = DirectFile
   { -- | the entries of the table
@@ -89,12 +90,12 @@ data DirectFile = DirectFile
     blocks :: !Int,
     -- | the end of the records in the file
     end :: !Int,
-    descriptor :: !Fd
+    descriptors :: !Descriptors
   }
 
--- | The sorted file of a table and of a descriptor.
-directFile :: FirstKeys -> Fd -> DirectFile
-directFile keys descriptor = DirectFile {entries = storedKeys keys, blocks = keysBlockCount keys, end = keysEnd keys, descriptor}
+-- | The sorted file of a table and of its descriptors.
+directFile :: FirstKeys -> Descriptors -> DirectFile
+directFile keys descriptors = DirectFile {entries = storedKeys keys, blocks = keysBlockCount keys, end = keysEnd keys, descriptors}
 
 -- | The start of the record of an address in a file of a kind, for the
 -- question of its balance: no byte of the record is kept. The inner
@@ -133,8 +134,9 @@ lookupAddress kind file key@(AddressKey (SBS keyBytes)) (MutableByteArray record
   | SBS.length (SBS keyBytes) /= addressKeySize = pure Nothing
   | otherwise = do
       numbers@(MutableByteArray answer) <- newNumbers (13 * 8)
+      fd <- descriptor file.descriptors
       status <- unsafeUseAsCString file.entries $ \entries ->
-        c_address (castPtr entries) (fromIntegral file.blocks) (fromIntegral file.end) c_cachedRead file.descriptor (if kind == Recent then 1 else 0) keyBytes answer record (fromIntegral room)
+        c_address (castPtr entries) (fromIntegral file.blocks) (fromIntegral file.end) c_cachedRead fd (if kind == Recent then 1 else 0) keyBytes answer record (fromIntegral room)
       case status of
         1 -> do
           start <- startFrom numbers
@@ -166,8 +168,9 @@ numbersIn file (IdPrefix (SBS prefix))
   | SBS.length (SBS prefix) /= idPrefixSize = pure Nothing
   | otherwise = do
       numbers@(MutableByteArray answer) <- newNumbers (most * 4)
+      fd <- descriptor file.descriptors
       count <- unsafeUseAsCString file.entries $ \entries ->
-        c_ids (castPtr entries) (fromIntegral file.blocks) (fromIntegral file.end) c_cachedRead file.descriptor prefix answer (fromIntegral most)
+        c_ids (castPtr entries) (fromIntegral file.blocks) (fromIntegral file.end) c_cachedRead fd prefix answer (fromIntegral most)
       if count < 0
         then pure Nothing
         else Just <$> forM [fromIntegral count - 1, fromIntegral count - 2 .. 0] (word32At numbers)

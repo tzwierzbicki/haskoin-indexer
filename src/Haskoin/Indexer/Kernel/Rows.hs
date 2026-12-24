@@ -77,7 +77,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Base qualified as VUB
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.String (CString)
-import Foreign.C.Types (CSize (..))
+import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrBytes, withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (FunPtr, Ptr, castPtr, plusPtr)
@@ -85,6 +85,7 @@ import Foreign.Storable (Storable (..))
 import GHC.Exts (ByteArray#, MutableByteArray#, RealWorld)
 import Haskoin.Indexer.Files.Address.Record (Output (..), columnsOf, outputsOf)
 import Haskoin.Indexer.Files.Blocks (Blocks, HeightSearch (..), blockCount, heightSearch, settledTxCount, tableBytes)
+import Haskoin.Indexer.Kernel.Descriptors (Descriptors, descriptor)
 import Haskoin.Indexer.Kernel.Lookup (CachedRead, c_cachedRead)
 import Haskoin.Indexer.Scan.BuildRecord (WholeId (..))
 import System.IO.Unsafe (unsafePerformIO)
@@ -161,19 +162,20 @@ data DirectIds = DirectIds
   { -- | @struct haskoin_indexer_rows_chain@, which points into the arrays
     -- of the table of blocks
     chain :: !(ForeignPtr Chain),
-    blocks :: !Blocks
+    blocks :: !Blocks,
+    ids :: !Descriptors
   }
 
 -- | The struct of the C header, only ever passed.
 data Chain
 
 -- | The tables of an index: that of its blocks, and that of its ids by its
--- descriptor, which must stay open while a page can be read; and whether
+-- descriptors, which must stay open while a page can be read; and whether
 -- its outputs can hold tokens.
-directIds :: Blocks -> Fd -> Bool -> IO DirectIds
-directIds blocks (Fd ids) tokens = do
-  chain <- mallocForeignPtrBytes 48
-  let direct = DirectIds {chain, blocks}
+directIds :: Blocks -> Descriptors -> Bool -> IO DirectIds
+directIds blocks ids tokens = do
+  chain <- mallocForeignPtrBytes 40
+  let direct = DirectIds {chain, blocks, ids}
   withChain direct $ \at firstTxs runs entries -> do
     pokeByteOff at 0 firstTxs
     pokeByteOff at 8 runs
@@ -181,8 +183,7 @@ directIds blocks (Fd ids) tokens = do
     pokeByteOff at 24 (fromIntegral (blockCount blocks) :: Word32)
     pokeByteOff at 28 (fromIntegral (heightSearch blocks).runBits :: Word32)
     pokeByteOff at 32 (settledTxCount blocks)
-    pokeByteOff at 36 ids
-    pokeByteOff at 40 (if tokens then 1 else 0 :: Word32)
+    pokeByteOff at 36 (if tokens then 1 else 0 :: Word32)
   pure direct
 
 -- | The struct and the arrays that it points into, which stay in memory
@@ -201,7 +202,7 @@ withChain direct action =
 -- when the kernel leaves one of them: its id is not in the memory of the
 -- system, or it is not settled.
 txRows :: DirectIds -> VU.Vector Word32 -> IO (Maybe (VSM.IOVector Row))
-txRows direct txs = filled direct (VU.length txs) (\chain -> c_fillTxs chain c_cachedRead bytes)
+txRows direct txs = filled direct (VU.length txs) (\chain ids -> c_fillTxs chain c_cachedRead ids bytes)
   where
     !(ByteArray bytes) = column txs
 
@@ -210,7 +211,7 @@ txRows direct txs = filled direct (VU.length txs) (\chain -> c_fillTxs chain c_c
 -- for one that its block cannot have.
 outputRows :: DirectIds -> VU.Vector Output -> VU.Vector Word32 -> IO (Maybe (VSM.IOVector Row))
 outputRows direct outputs owners =
-  filled direct (VU.length owners) (\chain -> c_fillOutputs chain c_cachedRead txBytes positionBytes amountBytes ownerBytes)
+  filled direct (VU.length owners) (\chain ids -> c_fillOutputs chain c_cachedRead ids txBytes positionBytes amountBytes ownerBytes)
   where
     (txs, positions, VUB.V_Word64 amounts) = columnsOf outputs
     !(ByteArray txBytes) = column txs
@@ -233,13 +234,14 @@ fromFirst = \case
 -- | An array of so many rows that the kernel fills, by calls that are given
 -- the rank of the first row that is left and how many are left. A call that
 -- fills none leaves that row to the caller.
-filled :: DirectIds -> Int -> (Ptr Chain -> CSize -> CSize -> Ptr Row -> IO CSize) -> IO (Maybe (VSM.IOVector Row))
+filled :: DirectIds -> Int -> (Ptr Chain -> Fd -> CSize -> CSize -> Ptr Row -> IO CSize) -> IO (Maybe (VSM.IOVector Row))
 filled direct count fill = do
   rows <- VSM.unsafeNew count
+  ids <- descriptor direct.ids
   let go chain at from
         | from >= count = pure (Just rows)
         | otherwise = do
-            got <- fill chain (fromIntegral from) (fromIntegral (count - from)) at
+            got <- fill chain ids (fromIntegral from) (fromIntegral (count - from)) at
             if got > 0 then go chain at (from + fromIntegral got) else pure Nothing
   VSM.unsafeWith rows $ \at -> withChain direct (\chain _ _ _ -> go chain at 0)
 {-# INLINE filled #-}
@@ -339,11 +341,11 @@ foreign import ccall unsafe "haskoin_indexer_rows_order"
 
 -- | @haskoin_indexer_rows_fill_txs@
 foreign import ccall unsafe "haskoin_indexer_rows_fill_txs"
-  c_fillTxs :: Ptr Chain -> FunPtr CachedRead -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO CSize
+  c_fillTxs :: Ptr Chain -> FunPtr CachedRead -> Fd -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO CSize
 
 -- | @haskoin_indexer_rows_fill_outputs@
 foreign import ccall unsafe "haskoin_indexer_rows_fill_outputs"
-  c_fillOutputs :: Ptr Chain -> FunPtr CachedRead -> ByteArray# -> ByteArray# -> ByteArray# -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO CSize
+  c_fillOutputs :: Ptr Chain -> FunPtr CachedRead -> Fd -> ByteArray# -> ByteArray# -> ByteArray# -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO CSize
 
 -- | @haskoin_indexer_rows_merge@
 foreign import ccall unsafe "haskoin_indexer_rows_merge"

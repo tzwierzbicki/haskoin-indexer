@@ -262,7 +262,7 @@ static void check_fill(uint32_t blocks, uint32_t largest)
         runs[run] = height_of[run << bits];
     runs[run_count] = blocks - 1;
     runs = realloc(runs, (run_count + 1) * 4);
-    struct haskoin_indexer_rows_chain chain = {first_txs, runs, entries, blocks, bits, txs, 7, 1};
+    struct haskoin_indexer_rows_chain chain = {first_txs, runs, entries, blocks, bits, txs, 1};
     for (size_t round = 0; round < 60; round++) {
         size_t from = next_random() % 5, count = next_random() % 150, all = from + count;
         uint32_t step = round % 3 == 0 ? 2 : round % 3 == 1 ? 100 : txs;
@@ -301,9 +301,9 @@ static void check_fill(uint32_t blocks, uint32_t largest)
         for (int outputs = 0; outputs < 2; outputs++) {
             size_t filled = 0, more = count > 0;
             while (more > 0) {
-                more = outputs ? haskoin_indexer_rows_fill_outputs(&chain, read_ids, page, positions, amounts, owners,
+                more = outputs ? haskoin_indexer_rows_fill_outputs(&chain, read_ids, 7, page, positions, amounts, owners,
                                                                    from + filled, count - filled, rows)
-                               : haskoin_indexer_rows_fill_txs(&chain, read_ids, page, from + filled, count - filled, rows);
+                               : haskoin_indexer_rows_fill_txs(&chain, read_ids, 7, page, from + filled, count - filled, rows);
                 filled += more;
                 more = filled < count ? more : 0;
             }
@@ -326,7 +326,7 @@ static void check_fill(uint32_t blocks, uint32_t largest)
                     fail("the output of a row", count, i);
             }
         }
-        if (haskoin_indexer_rows_fill_txs(&chain, read_nothing, page, from, count, rows) != 0)
+        if (haskoin_indexer_rows_fill_txs(&chain, read_nothing, 0, page, from, count, rows) != 0)
             fail("rows with no id in memory", count, 0);
         free(page), free(positions), free(owners), free(amounts), free(rows);
     }

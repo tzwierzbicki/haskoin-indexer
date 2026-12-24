@@ -201,6 +201,7 @@ library
       Haskoin.Indexer.Follow.Watch
       Haskoin.Indexer.Kernel.BytesHex
       Haskoin.Indexer.Kernel.Crc32c
+      Haskoin.Indexer.Kernel.Descriptors
       Haskoin.Indexer.Kernel.Fetch
       Haskoin.Indexer.Kernel.Gzip
       Haskoin.Indexer.Kernel.Hex
@@ -515,6 +516,7 @@ test-suite spec
       Haskoin.Indexer.JsonRecordSpec
       Haskoin.Indexer.Kernel.BytesHexSpec
       Haskoin.Indexer.Kernel.Crc32cSpec
+      Haskoin.Indexer.Kernel.DescriptorsSpec
       Haskoin.Indexer.Kernel.GzipSpec
       Haskoin.Indexer.Kernel.HexSpec
       Haskoin.Indexer.Kernel.IdsSpec

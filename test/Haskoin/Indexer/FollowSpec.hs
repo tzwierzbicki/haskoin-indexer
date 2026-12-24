@@ -4,7 +4,7 @@
 
 module Haskoin.Indexer.FollowSpec (spec) where
 
-import Control.Concurrent (yield)
+import Control.Concurrent (getNumCapabilities, yield)
 import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Exception (throwIO, try)
@@ -331,8 +331,12 @@ spec = aroundAll withBuilds $ do
       differences run.answers run.builds.answers240 `shouldBe` []
     it "lets a question that took the layers before it answer from the files before" $ \run ->
       differences run.heldAnswers run.builds.answers240 `shouldBe` []
-    it "closes the files before once no question uses them" $ \run ->
-      run.open `shouldBe` ["addresses-base-224", "ids.dat", "spenders.dat", "txids-base-224", "txs.dat", "undo-groups.dat"]
+    it "closes the files before once no question uses them" $ \run -> do
+      -- The kernels read each file through a descriptor for each core, 8 at
+      -- most
+      cores <- getNumCapabilities
+      let forEachCore = replicate (min 8 cores)
+      run.open `shouldBe` concatMap forEachCore ["addresses-base-224", "ids.dat", "spenders.dat", "txids-base-224", "txs.dat", "undo-groups.dat"]
     it "writes the address file of the first build also when it joins it in parts of one block each" $ \run -> do
       written <- onCopy run.builds $ \indexCopy node -> do
         _ <- withFollower ((followerSettings indexCopy) {joinAt = 1, partBytes = 1}) node Nothing joinBeside

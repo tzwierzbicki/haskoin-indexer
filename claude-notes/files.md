@@ -85,6 +85,8 @@ What to know before work on a file of the index or on the modules of
   `Settled.Index`) when the page is in memory, else `findAddress` or
   `candidates`. A counted index has `direct = Nothing` and takes the second
   one only.
+- A kernel reads through a descriptor of its core (`Kernel.Descriptors`): one
+  for all cost 40 % more a read on 4 cores. A `dup` shares the count.
 - A change of the start of an address record changes `findAddress` and
   `cbits/haskoin_indexer_lookup.c`: `Kernel.LookupSpec` compares them.
 - The outputs of `addressDatas` (fewer than 100) all fit in the 4,096 bytes

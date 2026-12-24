@@ -104,8 +104,8 @@ enum { NEAR = 128, WIDEST = 1024, CALL = 140, BUDGET = 64 * CALL };
 /* Writes the ids of transactions into their rows, and gives how many it
  * wrote: the budget can end before them, but not before the first. */
 static size_t fill_ids(const struct haskoin_indexer_rows_chain *chain,
-                       haskoin_indexer_lookup_read read, const uint32_t *txs,
-                       size_t count, row *rows)
+                       haskoin_indexer_lookup_read read, int ids,
+                       const uint32_t *txs, size_t count, row *rows)
 {
     uint8_t near[WIDEST * FILES_ID];
     size_t end, spent = 0;
@@ -125,12 +125,12 @@ static size_t fill_ids(const struct haskoin_indexer_rows_chain *chain,
             return first;
         spent += CALL + (high - low);
         /* One transaction goes straight to its row */
-        uint8_t *ids = low == high ? rows[first].id : near;
+        uint8_t *to_ids = low == high ? rows[first].id : near;
         size_t size = ((size_t)(high - low) + 1) * FILES_ID;
-        if (read(chain->ids, ids, size, (uint64_t)low * FILES_ID) != (int64_t)size)
+        if (read(ids, to_ids, size, (uint64_t)low * FILES_ID) != (int64_t)size)
             return first;
         for (size_t at = first + (low == high); at < end; at++)
-            memcpy(rows[at].id, ids + (size_t)(txs[at] - low) * FILES_ID,
+            memcpy(rows[at].id, to_ids + (size_t)(txs[at] - low) * FILES_ID,
                    FILES_ID);
     }
     return count;
@@ -154,13 +154,13 @@ static uint32_t block_of(const struct haskoin_indexer_rows_chain *chain,
 
 size_t
 haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
-                              haskoin_indexer_lookup_read read,
+                              haskoin_indexer_lookup_read read, int ids,
                               const uint32_t *txs, size_t from, size_t count,
                               row *rows)
 {
     txs += from;
     rows += from;
-    size_t filled = fill_ids(chain, read, txs, count, rows);
+    size_t filled = fill_ids(chain, read, ids, txs, count, rows);
     /* The block of the row before, which has many rows of a busy address:
      * its transactions are from "first" to before "end" */
     uint32_t height = 0, first = 0, end = 0;
@@ -182,12 +182,12 @@ haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
 
 size_t haskoin_indexer_rows_fill_outputs(
     const struct haskoin_indexer_rows_chain *chain,
-    haskoin_indexer_lookup_read read, const uint32_t *txs,
+    haskoin_indexer_lookup_read read, int ids, const uint32_t *txs,
     const uint32_t *positions, const uint64_t *amounts,
     const uint32_t *owners, size_t from, size_t count, row *rows)
 {
-    size_t end = from + haskoin_indexer_rows_fill_txs(chain, read, txs, from,
-                                                      count, rows);
+    size_t end = from + haskoin_indexer_rows_fill_txs(chain, read, ids, txs,
+                                                      from, count, rows);
     for (size_t i = from; i < end; i++) {
         struct files_block block =
             files_block_at(chain->entries + (size_t)rows[i].height * FILES_BLOCK);

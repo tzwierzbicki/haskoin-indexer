@@ -96,8 +96,6 @@ struct haskoin_indexer_rows_chain {
     uint32_t run_bits;
     /* the count of the settled transactions */
     uint32_t txs;
-    /* the descriptor of the table of ids */
-    int32_t ids;
     /* 1 for a network whose outputs can hold tokens, or 0 */
     uint32_t tokens;
 };
@@ -139,11 +137,12 @@ size_t haskoin_indexer_rows_merge(const uint32_t *txs,
  * or above the count of the settled transactions, and an id that "read"
  * does not give whole. The fields of an output are zero.
  *
- * Numbers near each other share a read.
+ * "ids" is a descriptor of the table of ids. Numbers near each other share
+ * a read.
  */
 size_t
 haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
-                              haskoin_indexer_lookup_read read,
+                              haskoin_indexer_lookup_read read, int ids,
                               const uint32_t *txs, size_t from, size_t count,
                               struct haskoin_indexer_rows_row *rows);
 
@@ -156,7 +155,7 @@ haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
  */
 size_t haskoin_indexer_rows_fill_outputs(
     const struct haskoin_indexer_rows_chain *chain,
-    haskoin_indexer_lookup_read read, const uint32_t *txs,
+    haskoin_indexer_lookup_read read, int ids, const uint32_t *txs,
     const uint32_t *positions, const uint64_t *amounts,
     const uint32_t *owners, size_t from, size_t count,
     struct haskoin_indexer_rows_row *rows);

@@ -679,6 +679,28 @@ of the question, and is no longer found again from the script. The unspent
 outputs of 100 addresses take 1.27 ms of processor time in place of 1.34,
 and 4 clients get 2,930 a second in place of 2,670.
 
+**A descriptor for each core, since 2026-12-24.** A program with threads
+counts each read as a use of its open file, and takes it back after. The
+count is one number for all the cores that read through a descriptor, and it
+moves from core to core. A read of an id in memory took 0.32 µs on one core,
+and 0.45 µs on each of 4 cores at once; with the file opened for each core,
+0.32 µs on each. The files of the index, which the kernels read, are now
+opened once for each core, 8 times at most
+(`Haskoin.Indexer.Kernel.Descriptors`). An index with a recent file of each
+kind then holds 8 files more for each core after the first: 56 at most, and
+twice that while a fold ends. After the two changes above:
+
+| Answer | Processor time | Answers a second |
+|---|---|---|
+| 100 transactions of an address, 4 clients | 38.5 to 35.8 µs | 89,700 to 95,500 |
+| 100 transactions of an address, 64 clients | 37.3 to 34.8 µs | 82,400 to 89,700 |
+| Unspent outputs of 100 addresses, 4 clients | 1.33 to 1.21 ms | 2,730 to 3,060 |
+| 100 balances, 4 clients | 215 to 208 µs | 16,300 to 16,700 |
+
+With the three changes, a single client got 24,000 pages of 100
+transactions a second. Before them it got 27,400 in one run and 23,500 in
+another: this figure moves more between runs than the others.
+
 **The turns of the questions, since 2026-12-04.** The gate of the
 server admitted 100 questions, and all of them ran at once. A timer for
 each question queued them in the timer queue of the runtime, and so ran

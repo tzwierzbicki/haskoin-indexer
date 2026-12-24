@@ -37,9 +37,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   are read by a kernel too, and take 40 to 50 % less processor time.
 - Balances, raw transactions and the other questions that look a key up take
   a quarter to 40 % less processor time.
-- Pages of the transactions and of the unspent outputs of addresses are
-  written by a kernel in C, in a quarter to a half of the processor time and
-  a fifth to a third of the memory.
+- Pages of the transactions and of the unspent outputs of addresses are read
+  and written by a kernel in C, in a fifth to a half of the processor time
+  and a tenth to a half of the memory. An index with a recent file of each
+  kind keeps up to 64 files open in place of 8.
 - The package links haskoin-core 5 and haskoin-client, which holds the
   types and the JSON of the answers, and reads and writes its files and all
   its JSON with bytewise. The parts of the index files that know nothing of Bitcoin are
