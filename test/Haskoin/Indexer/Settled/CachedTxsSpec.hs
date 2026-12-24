@@ -21,7 +21,7 @@ import Haskoin.Indexer.Hex (txHash)
 import Haskoin.Indexer.Layers (settledLayers)
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), NodeTx (..), bitcoinRegtest, cashRegtest)
 import Haskoin.Indexer.RegtestIndex (Regtest (..), countedIndex, withCashRegtestIndex, withChangedCopy, withRegtestIndex)
-import Haskoin.Indexer.Settled.CachedTxs (cachedJson, cachedRaw)
+import Haskoin.Indexer.Settled.CachedTxs (LeftOut (..), cachedJson, cachedRaw)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..), settledOnly)
 import Haskoin.Indexer.Web.TxsJson (foundTxsJson)
 import Haskoin.Network.Constants (KnownNetwork)
@@ -57,7 +57,7 @@ everyTransaction fixture left = do
       json <- foundByIds regtest.layers [txid] >>= either (fail . show) (foundTxsJson fixture.network) >>= either (fail . show) (pure . L.toStrict)
       cachedJson (settledOnly regtest.index) (const False) [txid] >>= \case
         [Right written] -> [] <$ (asList written `shouldBe` json)
-        [Left other] -> [place] <$ (other `shouldBe` txid)
+        [Left other] -> [place] <$ (other `shouldBe` LeftOut {txid, cold = False})
         pieces -> fail (show pieces)
     concat leftOut `shouldBe` left
   where
@@ -68,17 +68,17 @@ otherIds = do
   it "gives nothing for an id that no transaction has" $ \regtest ->
     bothOf (settledOnly regtest.index) (const False) unknown `shouldReturn` ([], [])
   it "leaves a transaction that the mempool holds or of which it spends an output" $ \regtest ->
-    bothOf (settledOnly regtest.index) (== tx97f6) tx97f6 `shouldReturn` ([Left tx97f6], [Left tx97f6])
+    bothOf (settledOnly regtest.index) (== tx97f6) tx97f6 `shouldReturn` ([Left left97f6], [Left left97f6])
   it "leaves a transaction that the tip layer may hold" $ \regtest ->
-    bothOf (settledOnly regtest.index) {heldAbove = const True} (const False) tx97f6 `shouldReturn` ([Left tx97f6], [Left tx97f6])
+    bothOf (settledOnly regtest.index) {heldAbove = const True} (const False) tx97f6 `shouldReturn` ([Left left97f6], [Left left97f6])
   it "leaves the JSON of a transaction of which the tip layer spends an output, and gives its raw bytes, which no spender changes" $ \regtest -> do
     (json, raw) <- bothOf (settledOnly regtest.index) {spentAbove = \_ _ -> True} (const False) tx97f6
-    (json, length raw, [() | Left _ <- raw]) `shouldBe` ([Left tx97f6], 1, [])
+    (json, length raw, [() | Left _ <- raw]) `shouldBe` ([Left left97f6], 1, [])
   it "gives the same transaction after the node deleted its block file, which is open, until the file is let go, and then leaves it" $ \regtest -> do
     folder <- newIORef ""
     answer <- withChangedCopy regtest.folder (const (pure ())) (writeIORef folder) $ \index -> do
       let asked = bothOf (settledOnly index) (const False) tx97f6
-          left = ([Left tx97f6], [Left tx97f6])
+          left = ([Left left97f6], [Left left97f6])
       whole <- asked
       readIORef folder >>= mapM_ removeFile . (\node -> [node </> "blk0000" <> show number <> ".dat" | number <- [0 .. 2 :: Int]])
       wrong <- newIORef []
@@ -91,10 +91,12 @@ otherIds = do
   where
     -- Transaction 1 of block 121
     tx97f6 = txHash "97f612f2be1b6a6055a1ecfbbb1faa15258a69eb809a8e5bfff561301cd3dd81"
+    left97f6 = LeftOut {txid = tx97f6, cold = False}
     unknown = txHash "00000000000000000000000000000000000000000000000000000000000000aa"
 
--- | What the kernel gives for one id: the JSON, and the raw bytes.
-bothOf :: Confirmed n -> (TxHash -> Bool) -> TxHash -> IO ([Either TxHash ByteString], [Either TxHash ByteString])
+-- | What the kernel gives for one id, or that it leaves it, though its bytes
+-- are in memory: the JSON, and the raw bytes.
+bothOf :: Confirmed n -> (TxHash -> Bool) -> TxHash -> IO ([Either LeftOut ByteString], [Either LeftOut ByteString])
 bothOf confirmed inPool txid = (,) <$> cachedJson confirmed inPool [txid] <*> cachedRaw confirmed inPool [txid]
 
 -- | The transactions of a chain, each at the height of its block and its

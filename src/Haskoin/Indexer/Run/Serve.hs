@@ -150,7 +150,7 @@ serveBeside tell listen onSignal work app = do
 -- side; held on its core, 72 µs and 89 to 90 µs (2026-12-05). The
 -- threads that a question started for each of its reads had kept every
 -- core awake, at a cost under load: since the reads from memory start
--- none ("Sediment.CacheFirst"), the one client had lost two
+-- none ("Haskoin.Indexer.Cold"), the one client had lost two
 -- thirds of its answers a second. Held, the connections share the cores
 -- by their count; the threads that a question starts for its parts
 -- still move to the cores that have nothing to run. The questions that

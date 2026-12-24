@@ -90,7 +90,7 @@ Read a file before any work on what its line names.
 - `claude-notes/scanner.md`: scanning blocks, the scanner kernel in C and its binding.
 - `claude-notes/files.md`: a file of the index, `Haskoin.Indexer.Files`, `Kernel.Lookup`.
 - `claude-notes/first-build.md`: the first build, `Build`, the router kernel, benchmark `first-build`.
-- `claude-notes/answers.md`: the answers, `Settled`, benchmark `answers`.
+- `claude-notes/answers.md`: the answers, `Settled`, reads not in memory (`Cold`, `FanOut`), benchmark `answers`.
 - `claude-notes/tip.md`: the tip layer, folds, base and recent joined, `Layers`, `Follow`, benchmark `follow`.
 - `claude-notes/faster-blocks.md`: the one-minute blocks of Bitcoin Cash, the subsidy of a block, `FasterBlocks`, `switched`.
 - `claude-notes/web.md`: routes, `Web`, the gate, compression, `app/` and `Run`, timing and load against haskoin-store.

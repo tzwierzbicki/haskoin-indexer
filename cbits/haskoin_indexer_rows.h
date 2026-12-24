@@ -19,10 +19,11 @@
  *   - haskoin_indexer_rows_fill_txs and haskoin_indexer_rows_fill_outputs
  *     fill a row for each transaction or output: its id from the table of
  *     ids, a file, and its block from the table of blocks, in memory. They
- *     read only what is in the memory of the system, and stop at the first
- *     row that they do not decide. The caller then fills these rows itself:
- *     it waits for the drive, and names each defect
- *     ("Haskoin.Indexer.Settled.Rows").
+ *     read only what is in the memory of the system. When an id is not
+ *     there, they note the reads of all the rows left, for the caller to
+ *     wait for them together (haskoin_indexer_cold.h). They stop at the
+ *     first row that they do not decide. The caller then fills these rows
+ *     itself, and names each defect ("Haskoin.Indexer.Settled.Rows").
  *   - haskoin_indexer_rows_order puts the outputs of each transaction in
  *     the order of haskoin-store.
  *   - haskoin_indexer_rows_txs and haskoin_indexer_rows_unspent write the
@@ -137,10 +138,15 @@ size_t haskoin_indexer_rows_merge(const uint32_t *txs,
  * or above the count of the settled transactions, and an id that "read"
  * does not give whole. The fields of an output are zero.
  *
+ * Below 0, the id of the first row is not in memory, and no row is filled:
+ * the call noted so many reads, those of the ids of all the rows left, as
+ * struct haskoin_indexer_cold_read from the first of these rows on. Some of
+ * them may be in memory.
+ *
  * "ids" is a descriptor of the table of ids. Numbers near each other share
  * a read.
  */
-size_t
+int64_t
 haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
                               haskoin_indexer_lookup_read read, int ids,
                               const uint32_t *txs, size_t from, size_t count,
@@ -153,7 +159,7 @@ haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
  * index (Haskoin.Indexer.Scan.OutputIndex), and one that its block cannot
  * have at that position and with that index.
  */
-size_t haskoin_indexer_rows_fill_outputs(
+int64_t haskoin_indexer_rows_fill_outputs(
     const struct haskoin_indexer_rows_chain *chain,
     haskoin_indexer_lookup_read read, int ids, const uint32_t *txs,
     const uint32_t *positions, const uint64_t *amounts,

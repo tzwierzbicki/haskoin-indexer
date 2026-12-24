@@ -6,7 +6,10 @@
  *   - whole files: every transaction is found, its raw bytes are those of
  *     its block, and its JSON fits in the room that is asked for;
  *   - an id that no file has: absent;
- *   - each read in turn from a page that is not in memory: undecided;
+ *   - each read in turn from a page that is not in memory: cold, with that
+ *     read noted;
+ *   - nothing in memory, but for what the calls before noted: 6 calls or
+ *     fewer find the transaction;
  *   - a byte changed in any file or table: any answer, and no access
  *     outside the memory. The id proves the bytes of a transaction with no
  *     witness, and the CRC its undo entry: such a raw transaction is right
@@ -56,6 +59,13 @@ static int failures = 0;
 
 /* The rank of the read that finds its page not in memory, or -1 */
 static int cold = -1;
+/* Whether only the bytes of these reads are in memory */
+static int all_cold = 0;
+static struct haskoin_indexer_cold_read there[256];
+static size_t there_count = 0;
+/* What the last fetch gave, and how many cold reads it noted */
+static struct haskoin_indexer_fetch_place last_place;
+static uint64_t noted;
 static int reads = 0;
 
 static void fail(const char *what, unsigned which)
@@ -113,6 +123,11 @@ static void add_random(struct bytes *b, size_t count)
 static int64_t read_file(int fd, void *buffer, size_t size, uint64_t at)
 {
     if (reads++ == cold)
+        return -1;
+    int found = !all_cold;
+    for (size_t i = 0; i < there_count && !found; i++)
+        found = there[i].file == fd && there[i].at <= at && at + size <= there[i].at + there[i].size;
+    if (!found)
         return -1;
     if (fd < 0 || fd >= FILES) {
         fail("a file that is not open", (unsigned)fd);
@@ -303,31 +318,58 @@ static int raw_of(uint32_t number, const uint8_t *id)
 
 /* The JSON of a transaction, in the room that is asked for, to be freed
  * with free(). */
-static int json_of(const uint8_t *id, struct bytes *json)
+static int json_at(const uint8_t *id, struct bytes *json, struct haskoin_indexer_fetch_place *place)
 {
-    struct haskoin_indexer_fetch_place place;
-    int status = haskoin_indexer_fetch_place(&opened, id, &place);
+    int status = haskoin_indexer_fetch_place(&opened, id, place);
     json->data = NULL;
     json->size = 0;
     if (status != HASKOIN_INDEXER_FETCH_DONE)
         return status;
     uint8_t none;
-    place.used = 0;
-    status = haskoin_indexer_fetch_json(&opened, id, &place, BLOCK_FILE, UNDO_FILE, &none, 0);
+    place->used = 0;
+    status = haskoin_indexer_fetch_json(&opened, id, place, BLOCK_FILE, UNDO_FILE, &none, 0);
     if (status != HASKOIN_INDEXER_FETCH_FULL)
         return status == HASKOIN_INDEXER_FETCH_DONE ? 99 : status;
-    size_t room = place.needed;
+    size_t room = place->needed;
     json->data = exact(room);
     /* From the sixth byte of a buffer that has five more */
     uint8_t *out = exact(room + 5);
-    place.used = 5;
-    status = haskoin_indexer_fetch_json(&opened, id, &place, BLOCK_FILE, UNDO_FILE, out, room + 5);
+    place->used = 5;
+    status = haskoin_indexer_fetch_json(&opened, id, place, BLOCK_FILE, UNDO_FILE, out, room + 5);
     if (status == HASKOIN_INDEXER_FETCH_DONE) {
-        json->size = place.used - 5;
+        json->size = place->used - 5;
         memcpy(json->data, out + 5, json->size);
     }
     free(out);
     return status;
+}
+
+static int json_of(const uint8_t *id, struct bytes *json)
+{
+    int status = json_at(id, json, &last_place);
+    noted = last_place.cold_count;
+    return status;
+}
+
+/* A transaction with nothing in memory at first: after each call, the bytes
+ * that it noted are there. */
+static void by_rounds(unsigned which, const struct bytes *right)
+{
+    int status = HASKOIN_INDEXER_FETCH_COLD, calls = 0;
+    struct bytes json = {0};
+    all_cold = 1;
+    there_count = 0;
+    for (; status == HASKOIN_INDEXER_FETCH_COLD && calls < 20; calls++) {
+        free(json.data);
+        status = json_of(ids[which], &json);
+        for (uint64_t i = 0; status == HASKOIN_INDEXER_FETCH_COLD && i < noted; i++)
+            there[there_count++] = last_place.cold[i];
+    }
+    all_cold = 0;
+    if (status != HASKOIN_INDEXER_FETCH_DONE || calls > 6 ||
+        json.size != right->size || memcmp(json.data, right->data, json.size) != 0)
+        fail("a transaction read by rounds", which);
+    free(json.data);
 }
 
 int main(void)
@@ -347,11 +389,12 @@ int main(void)
         for (cold = 0; cold < all; cold++) {
             struct bytes json;
             reads = 0;
-            if (json_of(ids[i], &json) != HASKOIN_INDEXER_FETCH_UNDECIDED)
+            if (json_of(ids[i], &json) != HASKOIN_INDEXER_FETCH_COLD || noted != 1)
                 fail("a page that is not in memory", i);
             free(json.data);
         }
         cold = -1;
+        by_rounds(i, &right[i]);
         uint8_t other[32];
         memcpy(other, ids[i], 32);
         other[7] ^= 1;

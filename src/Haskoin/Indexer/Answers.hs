@@ -138,7 +138,7 @@ import Haskoin.Indexer.Scan.Summary (Spent (..))
 import Haskoin.Indexer.Scan.Tokens (withoutMark)
 import Haskoin.Indexer.Settled.Addresses
 import Haskoin.Indexer.Settled.Blocks (ChainBlock, TxList (..), blockData)
-import Haskoin.Indexer.Settled.CachedTxs (cachedJson, cachedRaw, withOthers)
+import Haskoin.Indexer.Settled.CachedTxs (cachedJson, cachedRaw, oneJson, oneRaw, withOthers)
 import Haskoin.Indexer.Settled.Confirmed (Confirmed (..))
 import Haskoin.Indexer.Settled.FullTxs (FoundTxs (..), foundTransactions, fullBlock, fullTx)
 import Haskoin.Indexer.Settled.Index
@@ -232,7 +232,7 @@ data AnswerTxs n
 answerByIds :: (KnownNetwork n) => Layers n -> [TxHash] -> IO (Either Failure [AnswerTxs n])
 answerByIds layers txids = runLookup $ do
   cached <- lift (cachedJson (confirmed layers) inPool (nubOrd txids))
-  withOthers layers.settled (fmap (fmap Found) . foundById layers) (map (fmap InJson) cached)
+  withOthers layers.settled (fmap (fmap (fmap InJson)) . oneJson (confirmed layers) inPool) (fmap (fmap Found) . foundById layers) (map (fmap InJson) cached)
   where
     inPool txid = hasTx layers.mempool txid || not (null (spendersOfTx layers.mempool txid))
 
@@ -253,11 +253,13 @@ transactions layers txids = (>>= foundTransactions) <$> foundByIds layers txids
 -- that Bitcoin Core accepts. Nothing is decoded: see 'cachedRaw', and
 -- 'findRaw' for what it leaves.
 rawTransactions :: Layers n -> [TxHash] -> IO (Either Failure [ByteString])
-rawTransactions layers txids = runLookup (withOthers layers.settled raw =<< lift (cachedRaw (confirmed layers) (hasTx layers.mempool) (nubOrd txids)))
+rawTransactions layers txids = runLookup (withOthers layers.settled (oneRaw chain inPool) raw =<< lift (cachedRaw chain inPool (nubOrd txids)))
   where
+    chain = confirmed layers
+    inPool = hasTx layers.mempool
     raw txid = case pooledRaw layers.mempool txid of
       Just bytes -> pure (Just bytes)
-      Nothing -> fmap (\found -> found.raw) <$> findRaw (confirmed layers) txid
+      Nothing -> fmap (\found -> found.raw) <$> findRaw chain txid
 
 -- | A transaction of the mempool, decoded, with what the mempool keeps of
 -- it.

@@ -29,28 +29,43 @@ _Static_assert(sizeof(void *) == 8 && sizeof(index_t) == 29 * 8 &&
                    offsetof(index_t, read) == 23 * 8 &&
                    offsetof(index_t, rules) == 25 * 8,
                "the binding writes an index as 29 words");
-_Static_assert(sizeof(place_t) == 12 * 8, "the binding reads 12 words");
+_Static_assert(sizeof(place_t) == 25 * 8 && offsetof(place_t, cold_count) == 12 * 8,
+               "the binding reads 25 words");
 
-/* Reads bytes of a file, all of them or not at all. */
-static int read_all(const index_t *index, int64_t file, void *out, size_t size,
-                    uint64_t at)
+/* Reads bytes of a file, all of them or not at all: those that are not in
+ * memory are noted in the place. */
+static int read_all(const index_t *index, place_t *place, int64_t file,
+                    void *out, size_t size, uint64_t at)
 {
-    return index->read((int)file, out, size, at) == (int64_t)size;
+    int64_t got = index->read((int)file, out, size, at);
+    if (got == (int64_t)size)
+        return 1;
+    if (place->cold_count < HASKOIN_INDEXER_FETCH_COLD_READS)
+        place->cold_count += (uint64_t)haskoin_indexer_cold_note(
+            &place->cold[place->cold_count], index->read, got, file, at, size);
+    return 0;
+}
+
+/* What a call that found no answer gives. */
+static int unanswered(const place_t *place)
+{
+    return place->cold_count > 0 ? HASKOIN_INDEXER_FETCH_COLD : UNDECIDED;
 }
 
 /* The same from a file of the node, unmasked. */
-static int read_node(const index_t *index, int file, uint8_t *out, size_t size,
-                     uint64_t at)
+static int read_node(const index_t *index, place_t *place, int file,
+                     uint8_t *out, size_t size, uint64_t at)
 {
-    if (!read_all(index, file, out, size, at))
+    if (!read_all(index, place, file, out, size, at))
         return 0;
     haskoin_indexer_scan_unmask(out, size, index->key, at);
     return 1;
 }
 
 /* The number of the one settled transaction whose id starts as this one:
- * DONE, ABSENT, or UNDECIDED for several. */
-static int number_of(const index_t *index, const uint8_t *id, uint32_t *number)
+ * DONE, ABSENT, COLD, or UNDECIDED for several. */
+static int number_of(const index_t *index, const uint8_t *id, place_t *place,
+                     uint32_t *number)
 {
     int found = 0;
     for (int kind = 0; kind < 2; kind++) {
@@ -58,15 +73,22 @@ static int number_of(const index_t *index, const uint8_t *id, uint32_t *number)
         uint32_t numbers[1];
         if (ids->file < 0)
             continue;
-        int count = haskoin_indexer_lookup_ids(ids->keys, ids->blocks, ids->end,
-                                               index->read, (int)ids->file, id,
-                                               numbers, 1);
+        int count = haskoin_indexer_lookup_ids(
+            ids->keys, ids->blocks, ids->end, index->read, (int)ids->file, id,
+            numbers, 1, &place->cold[place->cold_count]);
+        if (count == HASKOIN_INDEXER_COLD) {
+            /* The other file is asked too: both are then read at once */
+            place->cold_count++;
+            continue;
+        }
         if (count < 0 || (found += count) > 1)
             return UNDECIDED;
         if (count == 1)
             *number = numbers[0];
     }
-    return found == 1 ? DONE : ABSENT;
+    return place->cold_count > 0 ? HASKOIN_INDEXER_FETCH_COLD
+           : found == 1          ? DONE
+                                 : ABSENT;
 }
 
 /* The height of the block of a settled transaction: heightOfTx of
@@ -94,7 +116,8 @@ int haskoin_indexer_fetch_place(const index_t *index, const uint8_t id[HASH],
                                 place_t *place)
 {
     uint32_t number = 0;
-    int found = number_of(index, id, &number);
+    place->cold_count = 0;
+    int found = number_of(index, id, place, &number);
     if (found != DONE)
         return found;
     if (number >= index->tx_count || !height_of(index, number, &place->height))
@@ -109,9 +132,9 @@ int haskoin_indexer_fetch_place(const index_t *index, const uint8_t id[HASH],
      * ends, and the block itself for its last one */
     int last = position + 1 == block.tx_count;
     uint8_t records[2 * FILES_TX];
-    if (!read_all(index, index->txs, records, last ? FILES_TX : 2 * FILES_TX,
-                  (uint64_t)number * FILES_TX))
-        return UNDECIDED;
+    if (!read_all(index, place, index->txs, records,
+                  last ? FILES_TX : 2 * FILES_TX, (uint64_t)number * FILES_TX))
+        return unanswered(place);
     struct files_tx start = files_tx_at(records);
     struct files_tx end = {block.block.size, block.output_count};
     if (!last)
@@ -136,29 +159,30 @@ int haskoin_indexer_fetch_place(const index_t *index, const uint8_t id[HASH],
 /* Reads a transaction into memory of its size, and checks that it is the
  * one of the id, with the outputs that the index gives it. */
 static int read_tx(const index_t *index, const uint8_t id[HASH],
-                   const place_t *place, int file, uint8_t *out,
+                   place_t *place, int file, uint8_t *out,
                    struct haskoin_indexer_scan_tx *tx)
 {
     uint32_t stopped_at;
-    return read_node(index, file, out, place->size, place->offset) &&
+    return read_node(index, place, file, out, place->size, place->offset) &&
            haskoin_indexer_scan_tx(out, (uint32_t)place->size, tx,
                                    &stopped_at) == HASKOIN_INDEXER_SCAN_OK &&
            tx->output_count == place->outputs && memcmp(tx->id, id, HASH) == 0;
 }
 
 int haskoin_indexer_fetch_raw(const index_t *index, const uint8_t id[HASH],
-                              const place_t *place, int block_file,
-                              uint8_t *out)
+                              place_t *place, int block_file, uint8_t *out)
 {
     struct haskoin_indexer_scan_tx tx;
-    return read_tx(index, id, place, block_file, out, &tx) ? DONE : UNDECIDED;
+    place->cold_count = 0;
+    return read_tx(index, id, place, block_file, out, &tx) ? DONE
+                                                           : unanswered(place);
 }
 
 /* Reads the group of undo entries of a transaction that is not a coinbase
  * into "group", of BYTES, checks its CRC, and gives where the entry of the
  * transaction starts in it and where the group ends: groupEntry of
  * Haskoin.Indexer.Settled.FullTxs. */
-static int read_undo(const index_t *index, const place_t *place, int file,
+static int read_undo(const index_t *index, place_t *place, int file,
                      uint8_t *group, uint32_t bounds[2])
 {
     const struct files_block block =
@@ -172,8 +196,8 @@ static int read_undo(const index_t *index, const place_t *place, int file,
     size_t wanted = last ? 1 : 2;
     uint8_t records[2 * FILES_UNDO_GROUP];
     if (number + wanted > index->group_count ||
-        !read_all(index, index->undo_groups, records, wanted * FILES_UNDO_GROUP,
-                  number * FILES_UNDO_GROUP))
+        !read_all(index, place, index->undo_groups, records,
+                  wanted * FILES_UNDO_GROUP, number * FILES_UNDO_GROUP))
         return 0;
     struct files_undo_group start = files_undo_group_at(records);
     uint64_t end = last ? place->undo_size
@@ -183,7 +207,8 @@ static int read_undo(const index_t *index, const place_t *place, int file,
         end - start.offset > BYTES)
         return 0;
     uint32_t size = (uint32_t)(end - start.offset);
-    if (!read_node(index, file, group, size, place->undo_offset + start.offset) ||
+    if (!read_node(index, place, file, group, size,
+                   place->undo_offset + start.offset) ||
         haskoin_indexer_crc32c(group, size) != start.crc)
         return 0;
 
@@ -211,8 +236,9 @@ struct near_ids {
 /* Reads the ids of the first of "count" spenders, and of those after it
  * whose numbers are so near that one read takes all: the spenders of a
  * transaction are often transactions of one block. */
-static int read_near(const index_t *index, const struct files_spender *spenders,
-                     uint32_t count, struct near_ids *near)
+static int read_near(const index_t *index, place_t *place,
+                     const struct files_spender *spenders, uint32_t count,
+                     struct near_ids *near)
 {
     uint32_t low = spenders[0].tx, high = low;
     for (uint32_t i = 1; i < count; i++) {
@@ -227,12 +253,13 @@ static int read_near(const index_t *index, const struct files_spender *spenders,
     }
     near->first = low;
     near->count = high - low + 1;
-    return read_all(index, index->tx_ids, near->ids,
+    return read_all(index, place, index->tx_ids, near->ids,
                     (size_t)near->count * FILES_ID, (uint64_t)low * FILES_ID);
 }
 
-/* The settled spenders of the outputs of a transaction, with their ids. */
-static int read_spenders(const index_t *index, const place_t *place,
+/* The settled spenders of the outputs of a transaction, with their ids. Goes
+ * on after ids that are not in memory, to note all of them. */
+static int read_spenders(const index_t *index, place_t *place,
                          struct haskoin_indexer_json_spender *out)
 {
     uint8_t records[OUTPUTS * FILES_SPENDER];
@@ -240,26 +267,31 @@ static int read_spenders(const index_t *index, const place_t *place,
     uint32_t count = (uint32_t)place->outputs;
     if (place->first_output > index->output_count ||
         count > index->output_count - place->first_output ||
-        !read_all(index, index->spenders, records, count * FILES_SPENDER,
-                  place->first_output * FILES_SPENDER))
+        !read_all(index, place, index->spenders, records,
+                  count * FILES_SPENDER, place->first_output * FILES_SPENDER))
         return 0;
     for (uint32_t i = 0; i < count; i++)
         spenders[i] = files_spender_at(records + i * FILES_SPENDER);
 
     struct near_ids near;
+    int all = 1;
     near.first = near.count = 0;
     for (uint32_t i = 0; i < count; i++) {
         uint32_t tx = spenders[i].tx;
         out[i].spent = tx < index->tx_count;
         if (!out[i].spent)
             continue;
-        if ((tx < near.first || tx - near.first >= near.count) &&
-            !read_near(index, spenders + i, count - i, &near))
+        if (tx < near.first || tx - near.first >= near.count)
+            all &= read_near(index, place, spenders + i, count - i, &near);
+        if (!all && (place->cold_count == 0 ||
+                     place->cold_count == HASKOIN_INDEXER_FETCH_COLD_READS))
             return 0;
+        if (!all)
+            continue;
         memcpy(out[i].id, near.ids + (size_t)(tx - near.first) * FILES_ID, FILES_ID);
         out[i].input = spenders[i].input;
     }
-    return 1;
+    return all;
 }
 
 int haskoin_indexer_fetch_json(const index_t *index, const uint8_t id[HASH],
@@ -270,12 +302,15 @@ int haskoin_indexer_fetch_json(const index_t *index, const uint8_t id[HASH],
     struct haskoin_indexer_scan_tx tx;
     struct haskoin_indexer_json_spender spenders[OUTPUTS];
     uint32_t entry[2] = {0, 0};
-    if (place->size > BYTES || place->outputs > OUTPUTS ||
-        !read_tx(index, id, place, block_file, bytes, &tx) ||
-        (place->position > 0 &&
-         !read_undo(index, place, undo_file, undo, entry)) ||
-        !read_spenders(index, place, spenders))
+    place->cold_count = 0;
+    if (place->size > BYTES || place->outputs > OUTPUTS)
         return UNDECIDED;
+    /* All three, so that their cold reads are noted together */
+    int read = read_tx(index, id, place, block_file, bytes, &tx);
+    read &= place->position == 0 || read_undo(index, place, undo_file, undo, entry);
+    read &= read_spenders(index, place, spenders);
+    if (!read)
+        return unanswered(place);
 
     const uint32_t first_outputs[2] = {0, tx.output_count};
     const struct haskoin_indexer_json_run run = {

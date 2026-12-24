@@ -1,5 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE UnliftedFFITypes #-}
 {-# LANGUAGE NoFieldSelectors #-}
@@ -24,11 +25,11 @@
 -- == The design
 --
 -- A t'Row' is 64 bytes of an array. 'txRows' and 'outputRows' fill the array
--- of a part of a page: they read the ids themselves, from the memory of the
--- system only, and find the blocks in the table in memory. What they do not
--- decide is for the path in Haskell of "Haskoin.Indexer.Settled.Rows", which
--- waits for the drive and names each defect, as for the lookups of
--- "Haskoin.Indexer.Kernel.Lookup". 'mergeNewest' joins the outputs of several
+-- of a part of a page: they read the ids themselves, wait for those that are
+-- not in memory by the rule of "Haskoin.Indexer.Cold", and find the blocks in
+-- the table in memory. What they do not decide is for the path in Haskell of
+-- "Haskoin.Indexer.Settled.Rows", which names each defect, as for the
+-- lookups of "Haskoin.Indexer.Kernel.Lookup". 'mergeNewest' joins the outputs of several
 -- addresses before that, 'orderRows' puts the outputs of each transaction
 -- in the order of haskoin-store, and 'txRowsJson' and 'unspentRowsJson'
 -- write the rows as the encoders of "Haskoin.Indexer.Web.Json" write the
@@ -69,6 +70,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (unsafeCreateUptoN)
 import Data.ByteString.Unsafe (unsafeUseAsCString)
+import Data.Int (Int64)
 import Data.Vector.Primitive qualified as VP
 import Data.Vector.Primitive.Mutable qualified as VPM
 import Data.Vector.Storable qualified as VS
@@ -83,6 +85,7 @@ import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (FunPtr, Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable (..))
 import GHC.Exts (ByteArray#, MutableByteArray#, RealWorld)
+import Haskoin.Indexer.Cold (ColdRead (..), mostRounds, waitFor)
 import Haskoin.Indexer.Files.Address.Record (Output (..), columnsOf, outputsOf)
 import Haskoin.Indexer.Files.Blocks (Blocks, HeightSearch (..), blockCount, heightSearch, settledTxCount, tableBytes)
 import Haskoin.Indexer.Kernel.Descriptors (Descriptors, descriptor)
@@ -199,8 +202,8 @@ withChain direct action =
 {-# INLINE withChain #-}
 
 -- | The rows of transactions of a history, by their numbers. 'Nothing'
--- when the kernel leaves one of them: its id is not in the memory of the
--- system, or it is not settled.
+-- when the kernel leaves one of them: it is not settled, or the system
+-- cannot say whether its id is in memory.
 txRows :: DirectIds -> VU.Vector Word32 -> IO (Maybe (VSM.IOVector Row))
 txRows direct txs = filled direct (VU.length txs) (\chain ids -> c_fillTxs chain c_cachedRead ids bytes)
   where
@@ -233,18 +236,31 @@ fromFirst = \case
 
 -- | An array of so many rows that the kernel fills, by calls that are given
 -- the rank of the first row that is left and how many are left. A call that
--- fills none leaves that row to the caller.
-filled :: DirectIds -> Int -> (Ptr Chain -> Fd -> CSize -> CSize -> Ptr Row -> IO CSize) -> IO (Maybe (VSM.IOVector Row))
+-- fills none leaves that row to the caller, or notes the reads of all the
+-- rows left, which are not in memory: they are then waited for together
+-- ("Haskoin.Indexer.Cold").
+filled :: DirectIds -> Int -> (Ptr Chain -> Fd -> CSize -> CSize -> Ptr Row -> IO Int64) -> IO (Maybe (VSM.IOVector Row))
 filled direct count fill = do
   rows <- VSM.unsafeNew count
   ids <- descriptor direct.ids
-  let go chain at from
+  let go rounds chain at from
         | from >= count = pure (Just rows)
         | otherwise = do
-            got <- fill chain ids (fromIntegral from) (fromIntegral (count - from)) at
-            if got > 0 then go chain at (from + fromIntegral got) else pure Nothing
-  VSM.unsafeWith rows $ \at -> withChain direct (\chain _ _ _ -> go chain at 0)
+            got <- fromIntegral <$> fill chain ids (fromIntegral from) (fromIntegral (count - from)) at
+            if
+              | got > 0 -> go rounds chain at (from + got)
+              | got < 0, rounds > 0 -> do
+                  mapM (coldAt (castPtr (at `plusPtr` (64 * from)))) [0 .. negate got - 1] >>= waitFor
+                  go (rounds - 1) chain at from
+              | otherwise -> pure Nothing
+  VSM.unsafeWith rows $ \at -> withChain direct (\chain _ _ _ -> go mostRounds chain at 0)
 {-# INLINE filled #-}
+
+-- | A read that the kernel notes, in the memory of the rows left.
+coldAt :: Ptr Word64 -> Int -> IO ColdRead
+coldAt at rank = ColdRead <$> (fromIntegral <$> field 0) <*> (fromIntegral <$> field 1) <*> (fromIntegral <$> field 2)
+  where
+    field n = peekElemOff at (3 * rank + n)
 
 -- | The unspent outputs of several addresses, each newest first as the
 -- address file holds them, as one list in that order, with the rank of
@@ -341,11 +357,11 @@ foreign import ccall unsafe "haskoin_indexer_rows_order"
 
 -- | @haskoin_indexer_rows_fill_txs@
 foreign import ccall unsafe "haskoin_indexer_rows_fill_txs"
-  c_fillTxs :: Ptr Chain -> FunPtr CachedRead -> Fd -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO CSize
+  c_fillTxs :: Ptr Chain -> FunPtr CachedRead -> Fd -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO Int64
 
 -- | @haskoin_indexer_rows_fill_outputs@
 foreign import ccall unsafe "haskoin_indexer_rows_fill_outputs"
-  c_fillOutputs :: Ptr Chain -> FunPtr CachedRead -> Fd -> ByteArray# -> ByteArray# -> ByteArray# -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO CSize
+  c_fillOutputs :: Ptr Chain -> FunPtr CachedRead -> Fd -> ByteArray# -> ByteArray# -> ByteArray# -> ByteArray# -> CSize -> CSize -> Ptr Row -> IO Int64
 
 -- | @haskoin_indexer_rows_merge@
 foreign import ccall unsafe "haskoin_indexer_rows_merge"

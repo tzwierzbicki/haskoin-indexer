@@ -14,7 +14,8 @@
 --
 -- The fetch kernel in C, @cbits\/haskoin_indexer_fetch.c@: a settled
 -- transaction by its id, from the pages of the files in memory to the JSON
--- or the raw bytes of an answer, in two calls.
+-- or the raw bytes of an answer, in two calls. Either says which reads are
+-- not in memory, and is made again after a wait ("Haskoin.Indexer.Cold").
 --
 -- The C header says why the two calls, and what they leave to the path in
 -- Haskell. "Haskoin.Indexer.Settled.CachedTxs" makes the calls and opens
@@ -54,7 +55,7 @@ module Haskoin.Indexer.Kernel.Fetch
   )
 where
 
-import Control.Monad (forM_)
+import Control.Monad (forM, forM_)
 import Data.Array.Byte (MutableByteArray (..))
 import Data.ByteString (ByteString)
 import Data.ByteString.Internal qualified as BI
@@ -71,6 +72,7 @@ import Foreign.Storable (Storable, pokeByteOff)
 import GHC.Exts (ByteArray#, Int (..), MutableByteArray#, RealWorld, newByteArray#, readWord64Array#, touch#, writeWord64Array#)
 import GHC.IO (IO (..))
 import GHC.Word (Word64 (..))
+import Haskoin.Indexer.Cold (ColdRead (..))
 import Haskoin.Indexer.Files.Blocks (Blocks, HeightSearch (..), blockCount, heightSearch, settledOutputCount, settledTxCount, tableBytes)
 import Haskoin.Indexer.Kernel.Descriptors (Descriptors, countOf, descriptorOf, rankAmong)
 import Haskoin.Indexer.Kernel.Json (AddressRules (..))
@@ -164,9 +166,12 @@ newtype FetchPlace = FetchPlace (MutableByteArray RealWorld)
 data Fetched a
   = -- | the path in Haskell answers: see the C header
     Undecided
+  | -- | nothing yet: these reads are not in memory
+    Cold ![ColdRead]
   | -- | no settled transaction has the id
     Absent
   | Fetched !a
+  deriving (Functor)
 
 -- | A field of the place of a transaction: its rank is the one of the
 -- field in the C structure.
@@ -192,27 +197,44 @@ data PlaceField
     Used
   | -- | the bytes that the JSON may need
     Needed
+  | -- | How many reads are not in memory. The fields after it are the
+    -- descriptor, the offset and the size of each.
+    ColdCount
   deriving (Enum)
 
 -- | A field of a place.
 placeField :: FetchPlace -> PlaceField -> IO Int
-placeField (FetchPlace (MutableByteArray place)) field = case fromEnum field of
+placeField place field = wordOf place (fromEnum field)
+{-# INLINE placeField #-}
+
+-- | The reads that the last call on a place did not find in memory.
+coldOf :: FetchPlace -> IO [ColdRead]
+coldOf place = do
+  count <- placeField place ColdCount
+  forM [0 .. count - 1] $ \rank -> do
+    let field n = wordOf place (fromEnum ColdCount + 1 + 3 * rank + n)
+    ColdRead <$> (fromIntegral <$> field 0) <*> field 1 <*> field 2
+
+-- | The number at a rank of a place.
+wordOf :: FetchPlace -> Int -> IO Int
+wordOf (FetchPlace (MutableByteArray place)) = \case
   I# rank -> IO $ \s -> case readWord64Array# place rank s of
     (# s1, n #) -> (# s1, fromIntegral (W64# n) #)
-{-# INLINE placeField #-}
+{-# INLINE wordOf #-}
 
 -- | Where the settled transaction of an id is, with 2 or 3 reads: its place
 -- in the file of ids, whose other transactions with the same start of id
 -- would be 'Undecided', and its record in the file of transactions.
 placeOf :: FetchIndex -> TxHash -> IO (Fetched FetchPlace)
 placeOf index txid = do
-  place@(MutableByteArray memory) <- IO $ \s -> case newByteArray# 96# s of
+  place@(MutableByteArray memory) <- IO $ \s -> case newByteArray# 200# s of
     (# s1, bytes #) -> (# s1, MutableByteArray bytes #)
   status <- withIndex index (\p -> c_place p id# memory)
-  pure $ case status of
-    1 -> Fetched (FetchPlace place)
-    0 -> Absent
-    _ -> Undecided
+  case status of
+    1 -> pure (Fetched (FetchPlace place))
+    0 -> pure Absent
+    -2 -> Cold <$> coldOf (FetchPlace place)
+    _ -> pure Undecided
   where
     !(SBS id#) = idBytes txid
 
@@ -222,17 +244,20 @@ largestRaw :: Int
 largestRaw = 65536
 
 -- | The bytes of the transaction of an id at its place, of 'largestRaw' at
--- most, from the open block file: checked, or 'Nothing' for the path in
+-- most, from the open block file: checked, or 'Undecided' for the path in
 -- Haskell.
-rawAt :: FetchIndex -> TxHash -> FetchPlace -> Fd -> IO (Maybe ByteString)
+rawAt :: FetchIndex -> TxHash -> FetchPlace -> Fd -> IO (Fetched ByteString)
 rawAt index txid at@(FetchPlace (MutableByteArray place)) file = do
   size <- placeField at Size
   if size > largestRaw
-    then pure Nothing
+    then pure Undecided
     else do
       memory <- BI.mallocByteString size
       status <- withForeignPtr memory $ \out -> withIndex index (\p -> c_raw p id# place file out)
-      pure (if status == 1 then Just (BI.BS memory size) else Nothing)
+      case status of
+        1 -> pure (Fetched (BI.BS memory size))
+        -2 -> Cold <$> coldOf at
+        _ -> pure Undecided
   where
     !(SBS id#) = idBytes txid
 
@@ -242,6 +267,8 @@ data Wrote
     Wrote !Int
   | -- | nothing: so many bytes may be needed, and fewer are left
     NoRoom !Int
+  | -- | nothing: these reads are not in memory
+    WroteCold ![ColdRead]
   | -- | nothing: the path in Haskell answers
     NotWritten
 
@@ -256,6 +283,7 @@ writeJsonAt index txid at@(FetchPlace (MutableByteArray place)) blockFile undoFi
   case status of
     1 -> Wrote <$> placeField at Used
     2 -> NoRoom <$> placeField at Needed
+    -2 -> WroteCold <$> coldOf at
     _ -> pure NotWritten
   where
     !(SBS id#) = idBytes txid

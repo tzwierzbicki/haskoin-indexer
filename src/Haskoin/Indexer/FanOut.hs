@@ -1,3 +1,6 @@
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- |
 -- Module      : Haskoin.Indexer.FanOut
 -- Copyright   : (c) Haskoin Developers
@@ -42,76 +45,161 @@
 --   free cores while many items are left: 1 client got 5 to 8 % fewer
 --   answers of 100 full transactions.
 --
--- The reads keep the rule of "Sediment.CacheFirst": the items run first
--- with their bytes in memory only. Once a read would wait for the drive,
--- the items left run many at a time, each on a thread of its own and
--- whatever the cores do, so that the drive has all their reads at once.
+-- == The reads that wait for the drive
+--
+-- An item whose bytes are not in memory ends at its first such read, which
+-- it names ("Haskoin.Indexer.Cold"), and its thread goes on with the next
+-- items. The thread then waits for what they all miss in one call, so that
+-- the drive has all these reads at once, and runs them again, until none
+-- misses anything. The first reads of an item are made again at each round,
+-- from memory: 100 transactions with nothing in memory take 5 rounds.
+--
+-- Such items inside an item of another question wait for nothing: they end
+-- the item around them with all that they miss, and it runs again with the
+-- others of its question. So the reads of all the levels are on the drive
+-- together, with no thread more than there are free cores.
+--
+-- Where the system cannot say what is in memory, an item ends without a
+-- word on its read ("Sediment.CacheFirst"). The items left then run many at
+-- a time, each on a thread of its own whose reads wait. Until 2026-12-24 all
+-- cold reads were made so.
 module Haskoin.Indexer.FanOut
   ( inParallel,
+    oneByOne,
     onFreeCores,
   )
 where
 
 import Control.Concurrent.Async (replicateConcurrently_)
-import Control.Exception (bracket)
+import Control.Exception (bracket, throwIO, try)
 import Control.Monad (unless, void, when)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (sort)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (partition, sort)
 import Data.Maybe (isNothing)
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
+import Haskoin.Indexer.Cold (ColdRead, ColdReads (..), mostRounds, readTogether)
 import Haskoin.Indexer.Cores (claimFree, release)
-import Sediment.CacheFirst (fromDrive, fromMemory)
+import Sediment.CacheFirst (fromDrive, fromMemory, inMemoryOnly)
 import Sediment.Parallel (inThread, newCounter, pooled, takeNext)
 
 -- | A part for each item, in the order of the items, or the failure of
 -- the first item that has one: see the head of the module. The first
--- argument is the most items at a time that wait for the drive. The part
--- of an item may run its own items several at once too. A single item
--- runs once, in the thread of the caller.
+-- argument is the most items at a time that wait for the drive on threads
+-- of their own. The part of an item may run its own items several at once
+-- too. A single item runs once, in the thread of the caller.
 inParallel :: Int -> (a -> IO (Either e b)) -> [a] -> IO (Either e [b])
-inParallel _ action [one] = fmap (: []) <$> action one
-inParallel readsAtOnce action items = do
+inParallel = fanOut (\count -> if count > inThread then withFreeCores (count - 1) else ($ 1))
+
+-- | 'inParallel' for items of a few hundred nanoseconds, which gain nothing
+-- from another core: all of them in the thread of the caller, but for those
+-- that wait for the drive on threads of their own.
+oneByOne :: Int -> (a -> IO (Either e b)) -> [a] -> IO (Either e [b])
+oneByOne = fanOut (const ($ 1))
+
+-- | The items on as many threads as the first argument gives for their
+-- count.
+fanOut :: (Int -> (Int -> IO ()) -> IO ()) -> Int -> (a -> IO (Either e b)) -> [a] -> IO (Either e [b])
+fanOut _ _ action [one] = fmap (: []) <$> action one
+fanOut threadsFor readsAtOnce action items = do
   results <- MV.new count
   let item rank = MV.write results rank =<< action (work V.! rank)
-  waiting <- fromMemoryFirst count item
+  waiting <- fromMemoryFirst (threadsFor count) count item
   unless (null waiting) $ void (fromDrive (pooled (min readsAtOnce (length waiting)) waiting item))
   sequence . V.toList <$> V.unsafeFreeze results
   where
     work = V.fromList items
     count = V.length work
 
+-- | An item by its rank, and how many times it ran before.
+data Try = Try {rank :: !Int, before :: !Int}
+
+-- | The state of a round of a thread: the item that runs, those of the round
+-- before that did not run again yet, and those that missed bytes.
+data Round = Round {running :: !(IORef Try), again :: !(IORef [Try]), missed :: !(IORef Missed)}
+
+-- | The count of the reads that items missed, and these items, newest first.
+data Missed = Missed !Int [(Try, [ColdRead])]
+
 -- | Runs the items of ranks 0 to the count, less 1, with their bytes in
--- memory only, and gives the ranks of the items that did not run, in
--- order. A thread stops at its first read that would wait for the drive,
--- and the others before their next item: when one read is cold, the next
--- ones mostly are too. At most 'inThread' items stay in the thread of the
--- caller: a thread would cost more than it gains.
+-- memory only, round after round, and gives the ranks of the items left to
+-- threads that wait, in order: when the system does not say what is in
+-- memory, those that did not run, and else those that ran 'mostRounds'
+-- times. In an attempt of the caller, ends it after one round with the
+-- reads that the items miss.
 --
--- Each thread runs its items in one attempt ('fromMemory'), which costs a
--- few hundred nanoseconds.
-fromMemoryFirst :: Int -> (Int -> IO ()) -> IO [Int]
-fromMemoryFirst count item = do
+-- Each thread runs the items of a round in one attempt ('fromMemory'),
+-- which costs a few hundred nanoseconds.
+fromMemoryFirst :: ((Int -> IO ()) -> IO ()) -> Int -> (Int -> IO ()) -> IO [Int]
+fromMemoryFirst onThreads count item = do
   next <- newCounter
-  cold <- newIORef False
-  stopped <- newIORef []
-  let worker = do
-        current <- newIORef 0
-        let walk = do
-              stop <- readIORef cold
-              rank <- if stop then pure count else takeNext next
-              when (rank < count) $ writeIORef current rank >> item rank >> walk
-        done <- fromMemory walk
-        when (isNothing done) $ do
-          writeIORef cold True
-          rank <- readIORef current
-          atomicModifyIORef' stopped (\ranks -> (rank : ranks, ()))
-  let onThreads threads = if threads == 1 then worker else replicateConcurrently_ threads worker
-  if count > inThread then withFreeCores (count - 1) onThreads else worker
+  noAnswer <- newIORef False
+  left <- newIORef []
+  cold <- newIORef []
+  inside <- inMemoryOnly
+  let -- Items that ran before, then new ones until so many reads are missing
+      rounds again = do
+        run <- Round <$> newIORef (Try 0 0) <*> newIORef again <*> newIORef (Missed 0 [])
+        fromMemory (walks run) >>= after run
+      -- An item that misses bytes ends the walk, which goes on with the next
+      -- one: items with their bytes in memory share one 'try'
+      walks run =
+        try (walk run) >>= \case
+          Right () -> pure ()
+          Left (ColdReads reads') -> do
+            one <- readIORef run.running
+            modifyIORef' run.missed (\(Missed count' those) -> Missed (count' + length reads') ((one {before = one.before + 1}, reads') : those))
+            walks run
+      walk run =
+        readIORef run.again >>= \case
+          one : more -> writeIORef run.again more >> start run one
+          [] -> do
+            stop <- readIORef noAnswer
+            Missed reads' _ <- readIORef run.missed
+            rank <- if stop || reads' >= readsARound then pure count else takeNext next
+            when (rank < count) $ start run (Try rank 0)
+      start run one = writeIORef run.running one >> item one.rank >> walk run
+      after run done = do
+        Missed _ missed <- readIORef run.missed
+        let (tries, reads') = concat <$> unzip (reverse missed)
+        if isNothing done
+          then do
+            writeIORef noAnswer True
+            one <- readIORef run.running
+            more <- readIORef run.again
+            add left (one : more <> tries)
+          else unless (null tries) $
+            if inside
+              then add cold reads'
+              else do
+                readTogether reads'
+                let (spent, again) = partition (\one -> one.before >= mostRounds) tries
+                add left spent
+                rounds again
+      -- Neither inlined nor given the fields of the round, so that each keeps
+      -- two or three words of the stack while an item runs. A thread starts
+      -- with 1 KiB of stack, and an item that needs more makes it take 32 KiB:
+      -- the unspent outputs of 100 addresses then took 5 % more processor time
+      {-# OPAQUE walks #-}
+      {-# OPAQUE walk #-}
+      {-# OPAQUE start #-}
+      {-# OPAQUE after #-}
+  onThreads (\threads -> if threads == 1 then rounds [] else replicateConcurrently_ threads (rounds []))
+  missing <- readIORef cold
+  unless (null missing) $ throwIO (ColdReads missing)
   -- The first rank that no thread took
   untaken <- takeNext next
-  ranks <- readIORef stopped
-  pure (sort ranks ++ [untaken .. count - 1])
+  tries <- readIORef left
+  pure (sort (map (.rank) tries) ++ [untaken .. count - 1])
+  where
+    add :: IORef [b] -> [b] -> IO ()
+    add to more = atomicModifyIORef' to (\those -> (more <> those, ()))
+
+-- | How many reads a thread collects before it waits for them: enough for a
+-- drive of flash to give its most reads a second, and few enough to keep
+-- what they bring in the memory of a small machine.
+readsARound :: Int
+readsARound = 128
 
 -- | What an action gives for each of a few large parts of a question, in
 -- their order: on the free cores and the one of the caller, as above, or

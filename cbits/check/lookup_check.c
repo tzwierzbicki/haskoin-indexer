@@ -6,7 +6,8 @@
  *     them: evenly spread keys, keys that are all in one place, and
  *     records of equal keys.
  *   - Files of addresses and of ids made here, with the table of their
- *     blocks: every key of a file, and keys that it does not have.
+ *     blocks: every key of a file, and keys that it does not have. When
+ *     nothing is in memory, the read of the block of the key is noted.
  *   - The same files with a few bytes changed, in the records and in the
  *     table: any answer, and no access outside the memory. A file that is
  *     shorter than its table says is undecided.
@@ -206,6 +207,9 @@ static struct made make_addresses(size_t records, int recent)
     return made;
 }
 
+/* The read that the last call missed */
+static struct haskoin_indexer_cold_read cold;
+
 static int find_address(const struct made *made, int recent,
                         const uint8_t *key, haskoin_indexer_lookup_read read,
                         struct haskoin_indexer_lookup_start *start)
@@ -216,7 +220,7 @@ static int find_address(const struct made *made, int recent,
     file_size = made->size;
     int found = haskoin_indexer_lookup_address(made->keys, made->blocks,
                                                made->size, read, 0, recent,
-                                               own, start, record, ROOM);
+                                               own, start, record, ROOM, &cold);
     if (found == HASKOIN_INDEXER_LOOKUP_FOUND) {
         if (start->held > ROOM || start->place + start->held > made->size ||
             memcmp(record, made->file + start->place, start->held) != 0)
@@ -224,7 +228,7 @@ static int find_address(const struct made *made, int recent,
         struct haskoin_indexer_lookup_start alone;
         if (haskoin_indexer_lookup_address(made->keys, made->blocks,
                                            made->size, read, 0, recent, own,
-                                           &alone, NULL, 0) != found ||
+                                           &alone, NULL, 0, &cold) != found ||
             alone.place != start->place || alone.held != 0)
             fail("a start with no room", start->place);
     }
@@ -254,7 +258,9 @@ static void check_addresses(size_t records, int recent)
             HASKOIN_INDEXER_LOOKUP_ABSENT)
             fail("an address that the file does not have", i);
         if (find_address(&made, recent, key, read_nothing, &start) !=
-            HASKOIN_INDEXER_LOOKUP_UNDECIDED)
+                HASKOIN_INDEXER_COLD ||
+            cold.size > 4096 || cold.at + cold.size > made.size ||
+            cold.at > made.places[i] || made.places[i] >= cold.at + cold.size)
             fail("a page that is not in memory", i);
     }
     /* A file that lost its last byte */
@@ -270,7 +276,7 @@ static void check_addresses(size_t records, int recent)
         size_t last = made.size - made.places[records - 1];
         int found = haskoin_indexer_lookup_address(
             made.keys, made.blocks, made.size, read_file, 0, recent, key,
-            &start, record, ROOM);
+            &start, record, ROOM, &cold);
         if (last <= 4096 && found != HASKOIN_INDEXER_LOOKUP_UNDECIDED)
             fail("a file cut short", records);
         free(record);
@@ -320,7 +326,7 @@ static void check_ids(size_t records, size_t same)
         size_t count = records - first < same ? records - first : same;
         int found = haskoin_indexer_lookup_ids(keys, blocks, file_size,
                                                read_file, 0, bytes + 12 * i,
-                                               numbers, 4);
+                                               numbers, 4, &cold);
         if (count > 4 ? found != HASKOIN_INDEXER_LOOKUP_UNDECIDED
                       : found != (int)count)
             fail("the count of an id", i);
@@ -331,7 +337,7 @@ static void check_ids(size_t records, size_t same)
         memcpy(other, bytes + 12 * i, 8);
         other[7] ^= 1;
         if (haskoin_indexer_lookup_ids(keys, blocks, file_size, read_file, 0,
-                                       other, numbers, 4) !=
+                                       other, numbers, 4, &cold) !=
             HASKOIN_INDEXER_LOOKUP_ABSENT)
             fail("an id that the file does not have", i);
     }
@@ -344,7 +350,7 @@ static void check_ids(size_t records, size_t same)
             keys[in_keys] = (uint8_t)next_random();
         haskoin_indexer_lookup_ids(keys, blocks, file_size, read_file, 0,
                                    bytes + 12 * (next_random() % records),
-                                   numbers, 4);
+                                   numbers, 4, &cold);
         file[at] = old;
         keys[in_keys] = old_key;
     }

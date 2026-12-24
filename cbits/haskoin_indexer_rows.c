@@ -101,39 +101,89 @@ enum { NEAR = 128, WIDEST = 1024, CALL = 140, BUDGET = 64 * CALL };
 #define INDEX_BITS 2047
 #define TOKENS_SHIFT 62
 
+/* Transactions near each other, whose ids one read takes: those before the
+ * rank "end", and the lowest and the highest of their numbers. */
+struct run {
+    size_t end;
+    uint32_t low;
+    uint32_t high;
+};
+
+/* The run that starts at a rank. */
+static inline struct run run_at(const uint32_t *txs, size_t first, size_t count)
+{
+    struct run run = {first + 1, txs[first], txs[first]};
+    for (; run.end < count; run.end++) {
+        uint32_t tx = txs[run.end];
+        uint32_t from = tx < run.low ? tx : run.low;
+        uint32_t to = tx > run.high ? tx : run.high;
+        if (run.low - from > NEAR || to - run.high > NEAR || to - from >= WIDEST)
+            break;
+        run.low = from;
+        run.high = to;
+    }
+    return run;
+}
+
+static inline uint64_t run_bytes(const struct run *run)
+{
+    return ((uint64_t)(run->high - run->low) + 1) * FILES_ID;
+}
+
+_Static_assert(sizeof(struct haskoin_indexer_cold_read) <= sizeof(row),
+               "the rows left have room for a cold read of each");
+
+/* Notes the read of each run, in the memory of their rows, which are not
+ * filled: minus their count. */
+static int64_t note_runs(const struct haskoin_indexer_rows_chain *chain,
+                         int ids, const uint32_t *txs, size_t count, row *rows)
+{
+    struct haskoin_indexer_cold_read *reads = (void *)rows;
+    int64_t noted = 0;
+    struct run run;
+    for (size_t first = 0; first < count; first = run.end) {
+        run = run_at(txs, first, count);
+        if (run.high >= chain->txs)
+            break;
+        reads[noted++] = (struct haskoin_indexer_cold_read){
+            ids, (uint64_t)run.low * FILES_ID, run_bytes(&run)};
+    }
+    return -noted;
+}
+
 /* Writes the ids of transactions into their rows, and gives how many it
- * wrote: the budget can end before them, but not before the first. */
-static size_t fill_ids(const struct haskoin_indexer_rows_chain *chain,
+ * wrote: the budget can end before them, but not before the first. When the
+ * ids of the first are not in memory, it notes all the reads. */
+static int64_t fill_ids(const struct haskoin_indexer_rows_chain *chain,
                        haskoin_indexer_lookup_read read, int ids,
                        const uint32_t *txs, size_t count, row *rows)
 {
     uint8_t near[WIDEST * FILES_ID];
-    size_t end, spent = 0;
-    for (size_t first = 0; first < count; first = end) {
+    size_t spent = 0;
+    struct run run;
+    for (size_t first = 0; first < count; first = run.end) {
         if (spent >= BUDGET)
-            return first;
-        uint32_t low = txs[first], high = low;
-        for (end = first + 1; end < count; end++) {
-            uint32_t tx = txs[end];
-            uint32_t from = tx < low ? tx : low, to = tx > high ? tx : high;
-            if (low - from > NEAR || to - high > NEAR || to - from >= WIDEST)
-                break;
-            low = from;
-            high = to;
-        }
-        if (high >= chain->txs)
-            return first;
-        spent += CALL + (high - low);
+            return (int64_t)first;
+        run = run_at(txs, first, count);
+        if (run.high >= chain->txs)
+            return (int64_t)first;
+        spent += CALL + (run.high - run.low);
         /* One transaction goes straight to its row */
-        uint8_t *to_ids = low == high ? rows[first].id : near;
-        size_t size = ((size_t)(high - low) + 1) * FILES_ID;
-        if (read(ids, to_ids, size, (uint64_t)low * FILES_ID) != (int64_t)size)
-            return first;
-        for (size_t at = first + (low == high); at < end; at++)
-            memcpy(rows[at].id, to_ids + (size_t)(txs[at] - low) * FILES_ID,
+        int one = run.low == run.high;
+        uint8_t *to_ids = one ? rows[first].id : near;
+        uint64_t size = run_bytes(&run), at = (uint64_t)run.low * FILES_ID;
+        int64_t got = read(ids, to_ids, size, at);
+        if (got != (int64_t)size) {
+            struct haskoin_indexer_cold_read cold;
+            return first == 0 && haskoin_indexer_cold_note(&cold, read, got, ids, at, size)
+                       ? note_runs(chain, ids, txs, count, rows)
+                       : (int64_t)first;
+        }
+        for (size_t i = first + (size_t)one; i < run.end; i++)
+            memcpy(rows[i].id, to_ids + (size_t)(txs[i] - run.low) * FILES_ID,
                    FILES_ID);
     }
-    return count;
+    return (int64_t)count;
 }
 
 /* The height of the block of a settled transaction */
@@ -152,7 +202,7 @@ static uint32_t block_of(const struct haskoin_indexer_rows_chain *chain,
     return low;
 }
 
-size_t
+int64_t
 haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
                               haskoin_indexer_lookup_read read, int ids,
                               const uint32_t *txs, size_t from, size_t count,
@@ -160,11 +210,11 @@ haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
 {
     txs += from;
     rows += from;
-    size_t filled = fill_ids(chain, read, ids, txs, count, rows);
+    int64_t filled = fill_ids(chain, read, ids, txs, count, rows);
     /* The block of the row before, which has many rows of a busy address:
      * its transactions are from "first" to before "end" */
     uint32_t height = 0, first = 0, end = 0;
-    for (size_t i = 0; i < filled; i++) {
+    for (int64_t i = 0; i < filled; i++) {
         if (txs[i] < first || txs[i] >= end) {
             height = block_of(chain, txs[i]);
             first = chain->first_txs[height];
@@ -180,27 +230,27 @@ haskoin_indexer_rows_fill_txs(const struct haskoin_indexer_rows_chain *chain,
     return filled;
 }
 
-size_t haskoin_indexer_rows_fill_outputs(
+int64_t haskoin_indexer_rows_fill_outputs(
     const struct haskoin_indexer_rows_chain *chain,
     haskoin_indexer_lookup_read read, int ids, const uint32_t *txs,
     const uint32_t *positions, const uint64_t *amounts,
     const uint32_t *owners, size_t from, size_t count, row *rows)
 {
-    size_t end = from + haskoin_indexer_rows_fill_txs(chain, read, ids, txs,
-                                                      from, count, rows);
-    for (size_t i = from; i < end; i++) {
+    int64_t filled = haskoin_indexer_rows_fill_txs(chain, read, ids, txs, from,
+                                                   count, rows);
+    for (size_t i = from; filled > 0 && i < from + (size_t)filled; i++) {
         struct files_block block =
             files_block_at(chain->entries + (size_t)rows[i].height * FILES_BLOCK);
         uint32_t next = (uint32_t)(amounts[i] >> INDEX_SHIFT) & INDEX_BITS;
         if (next == 0 || next - 1 > positions[i] ||
             positions[i] >= block.output_count)
-            return i - from;
+            return (int64_t)(i - from);
         rows[i].amount = amounts[i] & SATOSHIS;
         rows[i].index = next - 1;
         rows[i].owner = owners[i];
         rows[i].tokens = chain->tokens & (uint32_t)(amounts[i] >> TOKENS_SHIFT);
     }
-    return end - from;
+    return filled;
 }
 
 /* The order of the outputs of a transaction */

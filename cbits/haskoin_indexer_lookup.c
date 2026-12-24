@@ -111,6 +111,20 @@ static int block_of(const uint8_t *keys, size_t blocks, uint64_t end,
     return 1;
 }
 
+/* Reads the page of a block, all of it: 1, UNDECIDED, or COLD with the read
+ * noted. */
+static int read_page(haskoin_indexer_lookup_read read, int fd, uint8_t *page,
+                     size_t size, uint64_t offset,
+                     struct haskoin_indexer_cold_read *cold)
+{
+    int64_t got = read(fd, page, size, offset);
+    if (got == (int64_t)size)
+        return 1;
+    return haskoin_indexer_cold_note(cold, read, got, fd, offset, size)
+               ? HASKOIN_INDEXER_COLD
+               : UNDECIDED;
+}
+
 /* The number of variable length at "*at" of "size" bytes, as
  * Sediment.Vlq.vlqAt reads it. Moves "*at" past it. 0 for bytes that are
  * not such a number, or that are one above "most". */
@@ -171,7 +185,8 @@ int haskoin_indexer_lookup_address(const uint8_t *keys, size_t blocks,
                                    haskoin_indexer_lookup_read read, int fd,
                                    int recent, const uint8_t *key,
                                    struct haskoin_indexer_lookup_start *start,
-                                   uint8_t *record, size_t room)
+                                   uint8_t *record, size_t room,
+                                   struct haskoin_indexer_cold_read *cold)
 {
     enum { KEY = HASKOIN_INDEXER_LOOKUP_ADDRESS_KEY };
     uint8_t page[BLOCK];
@@ -181,8 +196,9 @@ int haskoin_indexer_lookup_address(const uint8_t *keys, size_t blocks,
         return placed == 0 ? ABSENT : UNDECIDED;
     /* A larger block is one record, whose start is in its first bytes */
     size_t size = block < BLOCK ? (size_t)block : BLOCK;
-    if (read(fd, page, size, offset) != (int64_t)size)
-        return UNDECIDED;
+    int there = read_page(read, fd, page, size, offset, cold);
+    if (there != 1)
+        return there;
     const uint64_t sought = first_of(key);
     for (size_t at = 0; at < size;) {
         size_t next = at + KEY;
@@ -216,7 +232,8 @@ int haskoin_indexer_lookup_address(const uint8_t *keys, size_t blocks,
 int haskoin_indexer_lookup_ids(const uint8_t *keys, size_t blocks,
                                uint64_t end, haskoin_indexer_lookup_read read,
                                int fd, const uint8_t *key, uint32_t *numbers,
-                               size_t room)
+                               size_t room,
+                               struct haskoin_indexer_cold_read *cold)
 {
     enum {
         KEY = HASKOIN_INDEXER_LOOKUP_ID_KEY,
@@ -228,9 +245,11 @@ int haskoin_indexer_lookup_ids(const uint8_t *keys, size_t blocks,
     if (placed != 1)
         return placed == 0 ? ABSENT : UNDECIDED;
     /* A larger block has more records of one key than any "room" */
-    if (size > BLOCK || size % RECORD != 0 ||
-        read(fd, page, size, offset) != (int64_t)size)
+    if (size > BLOCK || size % RECORD != 0)
         return UNDECIDED;
+    int there = read_page(read, fd, page, (size_t)size, offset, cold);
+    if (there != 1)
+        return there;
     size_t records = (size_t)size / RECORD, found = 0;
     size_t rank =
         haskoin_indexer_lookup_rank(page, records, RECORD, key, KEY, 0);

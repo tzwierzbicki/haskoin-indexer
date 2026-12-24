@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   are read by a kernel too, and take 40 to 50 % less processor time.
 - Balances, raw transactions and the other questions that look a key up take
   a quarter to 40 % less processor time.
+- Answers whose files are not in the memory of the system, as most on
+  mainnet, take a fifth to two thirds less processor time, and lists of 100
+  come 15 to 90 % faster: the reads of a question wait for the drive
+  together, and no longer on a thread each.
 - Pages of the transactions and of the unspent outputs of addresses are read
   and written by a kernel in C, in a fifth to a half of the processor time
   and a tenth to a half of the memory. An index with a recent file of each

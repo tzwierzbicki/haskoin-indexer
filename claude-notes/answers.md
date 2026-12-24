@@ -19,10 +19,8 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   1. `(height, position)` is the order of the transaction numbers, so an
   offset needs no fact of a transaction: `unspentParts` cuts the merged
   outputs by rank to whole transactions, and `orderRows` orders each.
-- What `hw` does with unspent outputs: it keeps those of its own
-  addresses (`syncCoins` of `Wallet/Sync.hs`) and refuses the answer if a
-  coin's script or value differs from its raw transaction
-  (`checkListedCoins` of `Wallet/Database/Coin.hs`).
+- `hw` refuses unspent outputs if a coin's script or value differs from its
+  raw transaction (`checkListedCoins` of `Wallet/Database/Coin.hs`).
 - `Limits`: limit 0 is all; `AtTx` starts at that transaction, and an
   unknown one gives nothing; `AtBlock h` starts at height h.
 - An unspent output needs no read of the node's files (`unspentParts`): its
@@ -40,10 +38,8 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   `-N24`, whatever the options of the collector. Compare at `-N4`.
 - Whole transactions (`Settled.FullTxs`) are bytes, `TxRun`, until the
   answer is written. The server asks `answerByIds` (`Settled.CachedTxs`, JSON
-  from `Kernel.Fetch`), and `foundByIds` is the path in Haskell for what it
+  from `Kernel.Fetch`, cold bytes too), and `foundByIds` is the path in Haskell for what it
   leaves: a spec reads them with `transactionsFrom`, `foundTransactions`.
-- `answers` prints its median to 10 µs, its `gate` swung 4,607 to 7,537
-  a second for one binary: time a few µs alone, on `Settled.Index.Index`.
 - Compare what two builds allocate for a page at `+RTS -N1`, A B B A: at
   `-N4` one binary swung by 11 MB of 8.3 GB, at `-N1` by 1 kB (once 15 MB).
 - Time the walk to an entry on records seen once: on one record walked
@@ -67,9 +63,14 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   `Confirmed.ids` numbers near each other: one settled read spans the
   lowest to the highest.
 - `inParallel` (`FanOut`) costs on its own: time it alone, on items that do
-  nothing (200,000 on 4 cores: 29 ms). Its header has the ways that lost. A
-  spec makes a read cold with `fromDrive`; tmpfs counts as memory, so a cold
-  file needs a drive and DONTNEED.
+  nothing (200,000 on 4 cores: 29 ms). Its header has the ways that lost.
+- A read that misses its bytes ends its item with `ColdReads` (`Cold`), and
+  `FanOut` runs it again: an item must do no harm when run twice. A new read
+  goes through `Cold.positionedFile`, or `untilRead` for a kernel. Note
+  independent reads together: each round costs all the reads before it.
+- A spec with cold files: `withColdCopy` (`RegtestIndex`), on `/var/tmp`, as
+  tmpfs counts as memory. `fromDrive` ends an attempt with no named read, as a
+  system that cannot say what is in memory: the threads that wait.
 - A page's long parts at once (`togetherFor`) tripled light waits in a mix,
   fewer threads did not help; one item of `inParallel` a part (`txParts`) did.
 - A probe that times a pure computation in rounds: pass the round in and
@@ -79,10 +80,10 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
 - A small `ByteString` kept from many reads, even a `BS.copy`, is pinned
   and keeps the block of memory it shares with the reads: 4 GB of live
   data for 1.5 million scripts. Keep a `ShortByteString` (`toShort`).
-  `+RTS -s` gives the most live data; the census of `-hT` misses pins.
+  The census of `-hT` misses pins.
 - The rows of a page of an address never become values: `addressTxsBy` and
   `unspentsBy` of `Answers` give each part to a writer. `txRows` and `outputRows`
-  of `Kernel.Rows` read a part; what they leave (cold, tip layer, a defect), and
+  of `Kernel.Rows` read a part; what they leave (tip layer, a defect), and
   a counted index, takes `txRowsWaiting`, `outputRowsWaiting` of `Settled.Rows`.
 
 ## The benchmark and the mainnet check
@@ -103,7 +104,6 @@ layer joins the answers through `Settled.Confirmed`: `claude-notes/tip.md`.
   `posix_fadvise`, which reads nothing and writes nothing; its load of 8 to
   10 is the threads of the encrypted drive (`kcryptd`). A place read again
   after the drop comes faster, from the drive: one variant a place.
-- The smallest machine: as in `scanner.md`, "Measuring".
 - `wallet` picks paid addresses with 20 transactions at most: an output
   picked at random pays a busy address more often than not.
   `--join` picks them again at each round, from 500 whole blocks, so a

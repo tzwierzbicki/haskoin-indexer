@@ -16,6 +16,8 @@ module Haskoin.Indexer.RegtestIndex
     withIndexAt,
     withChangedCopy,
     withIndexCopy,
+    withColdCopy,
+    takeFromMemory,
     Reads (..),
     countedIndex,
     settledAt,
@@ -27,26 +29,34 @@ module Haskoin.Indexer.RegtestIndex
   )
 where
 
+import Control.Exception (bracket, try)
 import Control.Monad (forM, forM_)
 import Crypto.Hash (SHA256 (..), hashWith)
 import Data.ByteString qualified as BS
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Haskoin.Indexer.Build.FirstBuild qualified as FirstBuild
 import Haskoin.Indexer.Build.Runs (builtIndexAs, writtenFiles)
+import Haskoin.Indexer.Cold (ColdReads (..))
 import Haskoin.Indexer.CountedFile (countedReads)
 import Haskoin.Indexer.Files.Manifest (checksums, decodeManifest, fileNameText, manifestPath, sortedFiles)
 import Haskoin.Indexer.Follow (FollowSettings (..), followSettings)
 import Haskoin.Indexer.Layers (Layers, settledLayers)
 import Haskoin.Indexer.Node.BlockFiles (Place)
 import Haskoin.Indexer.Node.BlocksFolder (openBlocksFolder)
-import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock, bitcoinRegtest, blocksFolderOf, cashRegtest, loadChainFrom, regtestFiles, withFolderOf)
+import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock, bitcoinRegtest, blocksFolder, blocksFolderOf, cashRegtest, loadChainFrom, regtestFiles, withFolderOf)
 import Haskoin.Indexer.Settled.Index
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (KnownChain, Net (..))
+import Sediment.CacheFirst (fromMemory)
 import Sediment.Checksum (checksumFile)
-import System.Directory (copyFile, listDirectory)
+import Sediment.File (File (..))
+import System.Directory (copyFile, createDirectory, listDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
-import Test.Hspec (SpecWith, it, shouldBe)
+import System.Posix.Fcntl (Advice (AdviceDontNeed), fileAdvise)
+import System.Posix.IO (OpenMode (ReadWrite), closeFd, defaultFileFlags, openFd)
+import System.Posix.Temp (mkdtemp)
+import System.Posix.Unistd (fileSynchronise)
+import Test.Hspec (SpecWith, it, pendingWith, shouldBe)
 
 -- | The index of the regtest chain, open, with what a spec compares it
 -- with.
@@ -123,6 +133,41 @@ withIndexCopy out action =
     names <- listDirectory (out </> "index")
     forM_ names (\name -> copyFile (out </> "index" </> name) (indexCopy </> name))
     action indexCopy
+
+-- | Takes the bytes of a file out of the memory of the system, which may
+-- keep them all the same.
+takeFromMemory :: FilePath -> IO ()
+takeFromMemory file =
+  -- Only bytes that the drive has leave the memory
+  bracket (openFd file ReadWrite defaultFileFlags) closeFd (\fd -> fileSynchronise fd >> fileAdvise fd 0 0 AdviceDontNeed)
+
+-- | 'withChangedCopy' on a drive, for a spec of files that are not in
+-- memory: the action also gets what takes every file of the two copies out
+-- of the memory of the system. In a system that keeps them there, as one
+-- whose @\/var\/tmp@ is itself in memory, the spec is pending.
+withColdCopy ::
+  FilePath ->
+  (FilePath -> IO ()) ->
+  (FilePath -> IO ()) ->
+  (IO () -> Index 'BtcRegTest -> IO ()) ->
+  IO ()
+withColdCopy out changeIndex changeNode action =
+  bracket (mkdtemp "/var/tmp/haskoin-indexer-cold") removeDirectoryRecursive $ \folder -> do
+    let copies = [(folder </> "index", out </> "index"), (folder </> "node", blocksFolder)]
+    forM_ copies $ \(to, from) -> do
+      createDirectory to
+      listDirectory from >>= mapM_ (\name -> copyFile (from </> name) (to </> name))
+    changeIndex (folder </> "index")
+    changeNode (folder </> "node")
+    files <- concat <$> mapM (\(to, _) -> map (to </>) <$> listDirectory to) copies
+    let forget = mapM_ takeFromMemory files
+    node <- openBlocksFolder btcRegTest (folder </> "node")
+    opened <- withIndex (settingsFor (folder </> "index")) node $ \index -> do
+      forget
+      try (fromMemory (index.ids.range 0 32)) >>= \case
+        Left (ColdReads _) -> action forget index
+        Right _ -> pendingWith "the system keeps the files of /var/tmp in memory"
+    either (fail . describeOpenFailure) pure opened
 
 -- | The reads of an index so far, by file: the offset and the count of
 -- bytes of each read of a file of the index, and the place of each read

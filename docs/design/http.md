@@ -650,9 +650,11 @@ seldom has two transactions near each other. The system gives one that is in
 memory in 0.32 µs, and the path in Haskell around that call took four times
 as long. The kernel of the rows now takes the numbers of a part of a page,
 reads their ids from the memory of the system, finds their blocks in the
-table of blocks, and writes the rows. It never waits for the drive: a part
-with an id that is not in memory, or with anything else that the kernel does
-not decide, takes the path in Haskell, which names each defect. The same
+table of blocks, and writes the rows. It never waits for the drive: it names
+the ids of a part that are not in memory, and runs again once they are
+("Cold reads in rounds" in [cost-of-questions.md](cost-of-questions.md)). A
+part with anything that the kernel does not decide takes the path in Haskell,
+which names each defect. The same
 index, 4 clients:
 
 | Answer | Processor time | Allocated | Answers a second |
@@ -666,9 +668,6 @@ A part has 64 rows or more, since the kernel takes less time for them than a
 thread costs. So a page of 100 transactions keeps one core, and a single
 client gets 11 % fewer of them a second (24,400 in place of 27,400), for a
 third less processor time.
-From a cold page cache nothing changes: 100 transactions
-of an address take 0.18 ms at the median and the unspent outputs of 100
-addresses 11 ms, with the same bytes read.
 
 The reads are the same as before. Two numbers share a read when they are 128
 or less apart, and a read has 1,024 ids at most: a call costs as much as the

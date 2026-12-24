@@ -23,9 +23,11 @@
  * wrong answer.
  *
  * What these functions do not decide. A page that is not in the memory of
- * the system, a file of another size, and a record that is not one all
- * give HASKOIN_INDEXER_LOOKUP_UNDECIDED: the caller then asks its own
- * path, which waits for the drive, and which names what is damaged
+ * the system gives HASKOIN_INDEXER_COLD, with the read noted: the caller
+ * waits for it with others and asks again (haskoin_indexer_cold.h). A file
+ * of another size, a record that is not one, and a file system that cannot
+ * say what is in memory give HASKOIN_INDEXER_LOOKUP_UNDECIDED: the caller
+ * then asks its own path, which names what is damaged
  * (Haskoin.Indexer.Files.Address.Lookup and Haskoin.Indexer.Files.Txids).
  * So a call never waits for a drive, and there is one place for the words
  * of each defect.
@@ -42,6 +44,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "haskoin_indexer_cold.h"
+
 /* The most bytes of a block of several keys: Sediment.Run.blockSize. */
 #define HASKOIN_INDEXER_LOOKUP_BLOCK 4096
 
@@ -57,12 +61,12 @@
 
 /*
  * Reads up to "size" bytes at the place "at" of a file into "buffer", from
- * the memory of the system only, and gives their count, or a number below
- * 0 when they are not all there: sediment_cached_read of the library
- * sediment. A parameter, so that a check gives a file of its own.
+ * the memory of the system only, and gives their count, -1 when the first
+ * one is not there, or -2 when the system cannot say: sediment_cached_read
+ * of the library sediment. A parameter, so that a check gives a file of its
+ * own.
  */
-typedef int64_t (*haskoin_indexer_lookup_read)(int fd, void *buffer,
-                                               size_t size, uint64_t at);
+typedef haskoin_indexer_cached_read haskoin_indexer_lookup_read;
 
 /*
  * The rank of the first of "count" sorted records whose key is not below
@@ -107,23 +111,28 @@ struct haskoin_indexer_lookup_start {
  * FOUND fills "start", and writes to "record" the first bytes of the
  * record, those that its block holds and "room" of them at most: "record"
  * may be NULL when "room" is 0. ABSENT when the file has no record of the
- * key.
+ * key. HASKOIN_INDEXER_COLD fills "cold" alone, which may be the memory of
+ * the answer.
  */
 int haskoin_indexer_lookup_address(const uint8_t *keys, size_t blocks,
                                    uint64_t end,
                                    haskoin_indexer_lookup_read read, int fd,
                                    int recent, const uint8_t *key,
                                    struct haskoin_indexer_lookup_start *start,
-                                   uint8_t *record, size_t room);
+                                   uint8_t *record, size_t room,
+                                   struct haskoin_indexer_cold_read *cold);
 
 /*
  * Finds the transactions whose id starts with 8 bytes in a sorted file of
  * ids: gives their count, and writes their numbers in the order of the
  * file, rising. UNDECIDED too when there are more than "room".
+ * HASKOIN_INDEXER_COLD fills "cold" alone, which may be the memory of the
+ * answer.
  */
 int haskoin_indexer_lookup_ids(const uint8_t *keys, size_t blocks,
                                uint64_t end, haskoin_indexer_lookup_read read,
                                int fd, const uint8_t *key, uint32_t *numbers,
-                               size_t room);
+                               size_t room,
+                               struct haskoin_indexer_cold_read *cold);
 
 #endif

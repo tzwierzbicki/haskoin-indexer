@@ -13,8 +13,7 @@
 -- Portability : POSIX
 --
 -- The lookup kernel in C, @cbits\/haskoin_indexer_lookup.c@: the record of
--- a key in the sorted files of the index, in one call, when its page is in
--- the memory of the system.
+-- a key in the sorted files of the index, in one call.
 --
 -- == The problem
 --
@@ -30,9 +29,10 @@
 -- == The design
 --
 -- A call searches the table, reads the page into its own stack and gives
--- the few numbers that the question wants. It answers only what is certain
--- and in memory. For the rest it gives 'Nothing', and the caller takes the
--- path in Haskell, which waits for the drive and names each defect: the
+-- the few numbers that the question wants. A page that is not in memory is
+-- waited for by the rule of "Haskoin.Indexer.Cold", and the call made again.
+-- The kernel answers only what is certain. For the rest it gives 'Nothing',
+-- and the caller takes the path in Haskell, which names each defect: the
 -- rules of what is refused stay in one place, and a test compares both
 -- paths on every address and every id of the regtest chains.
 --
@@ -71,6 +71,7 @@ import Foreign.Ptr (FunPtr, castPtr)
 import GHC.Exts (ByteArray#, Int (..), MutableByteArray#, Ptr (..), RealWorld, copyMutableByteArrayToAddr#, newByteArray#, readWord32Array#, readWord64Array#)
 import GHC.IO (IO (..))
 import GHC.Word (Word32 (..), Word64 (..))
+import Haskoin.Indexer.Cold (Asked (..), ColdRead (..), untilRead)
 import Haskoin.Indexer.Files.Address.Lookup (Found (..))
 import Haskoin.Indexer.Files.Address.Record (Kind (..), Start (..))
 import Haskoin.Indexer.Kernel.Descriptors (Descriptors, descriptor)
@@ -135,14 +136,16 @@ lookupAddress kind file key@(AddressKey (SBS keyBytes)) (MutableByteArray record
   | otherwise = do
       numbers@(MutableByteArray answer) <- newNumbers (13 * 8)
       fd <- descriptor file.descriptors
-      status <- unsafeUseAsCString file.entries $ \entries ->
-        c_address (castPtr entries) (fromIntegral file.blocks) (fromIntegral file.end) c_cachedRead fd (if kind == Recent then 1 else 0) keyBytes answer record (fromIntegral room)
-      case status of
-        1 -> do
-          start <- startFrom numbers
-          Just . Just <$> make start numbers
-        0 -> pure (Just Nothing)
-        _ -> pure Nothing
+      untilRead $ do
+        status <- unsafeUseAsCString file.entries $ \entries ->
+          c_address (castPtr entries) (fromIntegral file.blocks) (fromIntegral file.end) c_cachedRead fd (if kind == Recent then 1 else 0) keyBytes answer record (fromIntegral room) answer
+        case status of
+          1 -> do
+            start <- startFrom numbers
+            Answered . Just <$> make start numbers
+          0 -> pure (Answered Nothing)
+          -2 -> coldIn numbers
+          _ -> pure Undecided
   where
     startFrom numbers = do
       size <- numberAt numbers 0
@@ -169,11 +172,13 @@ numbersIn file (IdPrefix (SBS prefix))
   | otherwise = do
       numbers@(MutableByteArray answer) <- newNumbers (most * 4)
       fd <- descriptor file.descriptors
-      count <- unsafeUseAsCString file.entries $ \entries ->
-        c_ids (castPtr entries) (fromIntegral file.blocks) (fromIntegral file.end) c_cachedRead fd prefix answer (fromIntegral most)
-      if count < 0
-        then pure Nothing
-        else Just <$> forM [fromIntegral count - 1, fromIntegral count - 2 .. 0] (word32At numbers)
+      untilRead $ do
+        count <- unsafeUseAsCString file.entries $ \entries ->
+          c_ids (castPtr entries) (fromIntegral file.blocks) (fromIntegral file.end) c_cachedRead fd prefix answer (fromIntegral most) answer
+        case count of
+          -2 -> coldIn numbers
+          _ | count < 0 -> pure Undecided
+          _ -> Answered <$> forM [fromIntegral count - 1, fromIntegral count - 2 .. 0] (word32At numbers)
   where
     most = 8
 
@@ -196,6 +201,15 @@ recordsOf key@(SBS keyBytes) packed
       | otherwise = []
       where
         record = unsafeTake stride (unsafeDrop (rank * stride) bytes)
+
+-- | The read that a kernel misses, @struct haskoin_indexer_cold_read@: its 24
+-- bytes are in the memory of the answer, which the kernel does not give then.
+coldIn :: MutableByteArray RealWorld -> IO (Asked a)
+coldIn numbers = do
+  file <- numberAt numbers 0
+  offset <- numberAt numbers 1
+  size <- numberAt numbers 2
+  pure (Cold [ColdRead {file = fromIntegral file, offset, size}])
 
 -- | Memory for the numbers of an answer, of so many bytes.
 newNumbers :: Int -> IO (MutableByteArray RealWorld)
@@ -231,10 +245,10 @@ foreign import ccall "&sediment_cached_read"
 data CachedRead
 
 foreign import ccall unsafe "haskoin_indexer_lookup_address"
-  c_address :: Ptr Word8 -> CSize -> Word64 -> FunPtr CachedRead -> Fd -> CInt -> ByteArray# -> MutableByteArray# RealWorld -> MutableByteArray# RealWorld -> CSize -> IO CInt
+  c_address :: Ptr Word8 -> CSize -> Word64 -> FunPtr CachedRead -> Fd -> CInt -> ByteArray# -> MutableByteArray# RealWorld -> MutableByteArray# RealWorld -> CSize -> MutableByteArray# RealWorld -> IO CInt
 
 foreign import ccall unsafe "haskoin_indexer_lookup_ids"
-  c_ids :: Ptr Word8 -> CSize -> Word64 -> FunPtr CachedRead -> Fd -> ByteArray# -> MutableByteArray# RealWorld -> CSize -> IO CInt
+  c_ids :: Ptr Word8 -> CSize -> Word64 -> FunPtr CachedRead -> Fd -> ByteArray# -> MutableByteArray# RealWorld -> CSize -> MutableByteArray# RealWorld -> IO CInt
 
 foreign import ccall unsafe "haskoin_indexer_lookup_rank"
   c_rank :: Ptr Word8 -> CSize -> CSize -> ByteArray# -> CSize -> CInt -> IO CSize

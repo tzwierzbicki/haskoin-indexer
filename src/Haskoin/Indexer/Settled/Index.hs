@@ -29,23 +29,24 @@
 -- first keys, and the first undo group of each block, about 0.5 GB on
 -- mainnet. The six large files are open, and each read is a read at a
 -- place ('positionedFile'), from the page cache first
--- ("Sediment.CacheFirst"): no descriptor has a place of its own
+-- ("Haskoin.Indexer.Cold"): no descriptor has a place of its own
 -- that a read moves, so any count of threads reads the same descriptor
 -- at once. The node's files are opened for each read, as
 -- "Haskoin.Indexer.Node.BlocksFolder" reads them: a node has thousands of
 -- them.
 --
--- A question runs the reads that wait for the drive together,
--- @readsAtOnce@ at a time ('inParallel', 'together'), so that the drive
--- has many of them in its queue: a drive of flash answers 32 reads at
--- once in little more time than one. A question about several items,
--- such as the transactions of several ids, runs its items so many at a
--- time, and each item its own reads so many at a time: @readsAtOnce@
--- squared at most, 1,024 with the default. What serves the questions
--- bounds the count of questions at once, and so the count of reads at
--- once for the whole index. The reads whose bytes are in memory wait for
--- nothing: each part first runs in the thread of the question, and only
--- the parts that would wait for the drive get threads of their own.
+-- A question has the drive work on many of its reads at once
+-- ('inParallel', 'oneByOne', 'together'): a drive of flash answers 100
+-- reads at once in little more time than one. Each part of a question runs
+-- until it misses bytes, and the thread of the question then waits for what
+-- all the parts miss with one call, some 128 reads a thread, and runs them
+-- again ("Haskoin.Indexer.FanOut"). What serves the questions bounds the
+-- count of questions at once, and so the count of reads at once for the
+-- whole index.
+--
+-- Where the system cannot say which bytes are in memory, the parts run on
+-- threads that wait, @readsAtOnce@ at a time, and each part its own reads so
+-- many at a time: @readsAtOnce@ squared at most, 1,024 with the default.
 --
 -- No gate bounds the reads of all questions together. A gate was
 -- measured on mainnet with 100 questions of 135 reads at once
@@ -116,6 +117,7 @@ module Haskoin.Indexer.Settled.Index
     nodeUndo,
     nodeUndoPart,
     inParallel,
+    oneByOne,
     together,
     togetherFor,
     manyTransactions,
@@ -136,6 +138,7 @@ import Data.Bytewise (encode)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeader (..))
+import Haskoin.Indexer.Cold (positionedFile)
 import Haskoin.Indexer.FanOut qualified as FanOut
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, blocksTable, heightOfHash, settledOutputCount, settledTxCount, txCounts)
 import Haskoin.Indexer.Files.IdTable (idRecordSize)
@@ -155,11 +158,10 @@ import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder (..), Kind, readBlock, re
 import Haskoin.Indexer.Node.UndoFiles (checkUndo)
 import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (Net, Network)
-import Sediment.File (Expected (..), positionedFile)
+import Sediment.File (Expected (..))
 import Sediment.File qualified
 import Sediment.Join (Sorted (..), SortedPair (..))
 import Sediment.Parallel (atOnce)
-import Sediment.Parallel qualified
 import Sediment.Run (loadKeys)
 import System.FilePath ((</>))
 import System.IO.Error (ioeGetErrorString, isUserError)
@@ -170,8 +172,9 @@ import System.Posix.Types (Fd (..))
 data Settings = Settings
   { -- | the folder of the index, which holds its manifest
     folder :: !FilePath,
-    -- | The most reads of the disk that one question runs at once: see
-    -- the head of the module.
+    -- | The most threads that wait for the reads of one question, where the
+    -- system cannot say which bytes are in memory: see the head of the
+    -- module.
     readsAtOnce :: !Int
   }
   deriving (Eq, Show)
@@ -483,9 +486,12 @@ reasonOf problem
 
 -- | Opens files of the index for reads at a place, and checks their
 -- sizes ('Sediment.File.openParts'): each file with its descriptor, or
--- none, and the reason.
+-- none, and the reason. The reads are those of "Haskoin.Indexer.Cold".
 openParts :: [(FilePath, Expected)] -> IO (Either OpenFailure [(Fd, File IO)])
-openParts parts = first (uncurry IndexDiffers) <$> Sediment.File.openParts parts
+openParts parts =
+  Sediment.File.openParts parts >>= \case
+    Left (name, why) -> pure (Left (IndexDiffers name why))
+    Right opened -> Right <$> sequence [(\size -> (fd, positionedFile name size fd)) <$> file.size | ((name, _), (fd, file)) <- zip parts opened]
 
 -- | A lookup in an index: reads that can end with a t'Failure'.
 type Lookup = ExceptT Failure IO
@@ -588,17 +594,26 @@ nodeUndoPart :: Index n -> Place -> Lookup ByteString
 nodeUndoPart index place = ExceptT (first (NodeDefect place . show) <$> tryIO (index.node.undoPart place))
 
 -- | A lookup of each item, in the order of the items, or the failure of
--- the first item that has one, @readsAtOnce@ at a time when they wait
--- for the drive, and on the free cores from memory: see
--- "Haskoin.Indexer.FanOut". The lookup of an item may run its own reads
--- several at once too: see the head of the module.
+-- the first item that has one, on the free cores, with the reads that they
+-- miss at once on the drive: see "Haskoin.Indexer.FanOut". The lookup of an
+-- item may have several items of its own: see the head of the module.
 inParallel :: Index n -> (a -> Lookup b) -> [a] -> Lookup [b]
 inParallel index action items = ExceptT (FanOut.inParallel index.readsAtOnce (runLookup . action) items)
 
--- | Two lookups at once, or the failure of the first that has one: see
--- 'Sediment.Parallel.together'.
+-- | 'inParallel' for small lookups, which stay in the thread of the
+-- caller: see 'Haskoin.Indexer.FanOut.oneByOne'.
+oneByOne :: Index n -> (a -> Lookup b) -> [a] -> Lookup [b]
+oneByOne index action items = ExceptT (FanOut.oneByOne index.readsAtOnce (runLookup . action) items)
+
+-- | Two lookups, or the failure of the first that has one: one after the
+-- other in the thread of the caller, with the reads that both miss at once
+-- on the drive ('Haskoin.Indexer.FanOut.oneByOne').
 together :: Lookup a -> Lookup b -> Lookup (a, b)
-together one other = ExceptT (Sediment.Parallel.together (runLookup one) (runLookup other))
+together one other = joined <$> ExceptT (FanOut.oneByOne 2 runLookup [Left <$> one, Right <$> other])
+  where
+    joined = \case
+      [Left a, Right b] -> (a, b)
+      _ -> error "Haskoin.Indexer.Settled.Index.together: not one result for each lookup"
 
 -- | Two lookups about a count of transactions: 'together' for a few, and
 -- for many, two at once, each on a thread of its own. The parts of a

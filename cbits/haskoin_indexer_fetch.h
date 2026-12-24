@@ -26,11 +26,17 @@
  * Haskoin.Indexer.Settled.FullTxs): the places inside their block, the
  * bytes one whole transaction with the id asked and the count of outputs of
  * the index, the CRC of the undo group, an undo entry of one output for
- * each input. Whatever fails one, a page that is not in memory, two
- * transactions with the same start of id, a transaction larger than the
- * bounds below, and one that the writer of the JSON leaves to the encoder
- * all give HASKOIN_INDEXER_FETCH_UNDECIDED. The path in Haskell then
- * answers: it waits for the drive, and it names what is damaged.
+ * each input. Whatever fails one, a file system that cannot say what is in
+ * memory, two transactions with the same start of id, a transaction larger
+ * than the bounds below, and one that the writer of the JSON leaves to the
+ * encoder all give HASKOIN_INDEXER_FETCH_UNDECIDED. The path in Haskell then
+ * answers, and it names what is damaged.
+ *
+ * A page that is not in memory gives HASKOIN_INDEXER_FETCH_COLD, with the
+ * reads noted in the place: the caller waits for them with those of other
+ * transactions, and calls again (haskoin_indexer_cold.h). The second call
+ * notes together all the reads that do not depend on each other: with
+ * nothing in memory, a transaction takes 4 waits for its 7 reads.
  *
  * So a call never waits for a drive, and takes 1 to 6 us, some tens at the
  * bounds: Haskell calls these functions "unsafe". No number read from a
@@ -54,6 +60,11 @@
  * testnet4, 1 in 200 is above one of them. */
 #define HASKOIN_INDEXER_FETCH_BYTES 16384
 #define HASKOIN_INDEXER_FETCH_OUTPUTS 128
+
+/* The most cold reads that a call notes: the transaction, the record of its
+ * undo group and its spenders; or the undo group and the ids of its
+ * spenders, which most often lie in few places. */
+#define HASKOIN_INDEXER_FETCH_COLD_READS 4
 
 /* A sorted file of ids, as haskoin_indexer_lookup_ids takes it. */
 struct haskoin_indexer_fetch_ids {
@@ -126,10 +137,15 @@ struct haskoin_indexer_fetch_place {
     /* out of haskoin_indexer_fetch_json, after FULL: the bytes that the
      * JSON may need */
     uint64_t needed;
+    /* after COLD: the reads whose bytes are not in memory. Those that find
+     * no room here are noted by the next call. */
+    uint64_t cold_count;
+    struct haskoin_indexer_cold_read cold[HASKOIN_INDEXER_FETCH_COLD_READS];
 };
 
 /* What a call answers. */
 enum haskoin_indexer_fetch_status {
+    HASKOIN_INDEXER_FETCH_COLD = HASKOIN_INDEXER_COLD,
     HASKOIN_INDEXER_FETCH_UNDECIDED = -1,
     /* no settled transaction has the id */
     HASKOIN_INDEXER_FETCH_ABSENT = 0,
@@ -138,8 +154,8 @@ enum haskoin_indexer_fetch_status {
     HASKOIN_INDEXER_FETCH_FULL = 2,
 };
 
-/* Finds where the settled transaction of an id is: UNDECIDED, ABSENT, or
- * DONE with "place" filled but its last two fields. That it has the whole
+/* Finds where the settled transaction of an id is: UNDECIDED, COLD, ABSENT,
+ * or DONE with "place" filled up to the position. That it has the whole
  * id is checked by the two functions below, on its bytes. */
 int haskoin_indexer_fetch_place(
     const struct haskoin_indexer_fetch_index *index,
@@ -147,16 +163,15 @@ int haskoin_indexer_fetch_place(
     struct haskoin_indexer_fetch_place *place);
 
 /* Reads the transaction of an id at its place, from the open block file,
- * into "out", which has room for its size: DONE or UNDECIDED. */
+ * into "out", which has room for its size: DONE, COLD or UNDECIDED. */
 int haskoin_indexer_fetch_raw(
     const struct haskoin_indexer_fetch_index *index,
     const uint8_t id[HASKOIN_INDEXER_SCAN_HASH],
-    const struct haskoin_indexer_fetch_place *place, int block_file,
-    uint8_t *out);
+    struct haskoin_indexer_fetch_place *place, int block_file, uint8_t *out);
 
 /* Writes the JSON of the transaction of an id at its place, after a comma,
  * as haskoin_indexer_json_write writes it, into a buffer of "capacity"
- * bytes from the place's "used" on: DONE, FULL or UNDECIDED. Only the
+ * bytes from the place's "used" on: DONE, FULL, COLD or UNDECIDED. Only the
  * settled spenders of its outputs are in it. "undo_file" is not read for a
  * coinbase. */
 int haskoin_indexer_fetch_json(

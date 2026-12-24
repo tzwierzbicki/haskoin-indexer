@@ -19,7 +19,7 @@
 -- "Haskoin.Indexer.Node.ChainMap", which read through the two actions of a
 -- t'File'. Here these actions are a read at a place of a file that is
 -- open for reading only, from the page cache first
--- ("Sediment.CacheFirst"). A block or an undo record at a known
+-- ("Haskoin.Indexer.Cold"). A block or an undo record at a known
 -- place is read through a file kept open between reads, so many files at
 -- most ("Haskoin.Indexer.Node.OpenFiles"), and unmasked where it was
 -- read.
@@ -130,8 +130,8 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
 import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word64, Word8)
-import Foreign.Ptr (Ptr, plusPtr)
+import Data.Word (Word64)
+import Haskoin.Indexer.Cold (fillAt, readRange)
 import Haskoin.Indexer.Kernel.Scan (unmask, unmaskInPlace)
 import Haskoin.Indexer.Networks (NetworkFacts (..), factsOf, networksOfMagic)
 import Haskoin.Indexer.Node.BlockFiles hiding (unmask)
@@ -141,7 +141,6 @@ import Haskoin.Indexer.Node.OpenFiles (OpenFiles, keptBound, newOpenFiles, withO
 import Haskoin.Indexer.Node.UndoFiles
 import Haskoin.Network.Constants (SomeNetwork)
 import Haskoin.Network.Data (Net, Network)
-import Sediment.CacheFirst (readAt)
 import Sediment.Parallel (Counter, newCounter, pooled, takeNext)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
@@ -284,26 +283,6 @@ stampOf status =
 -- system gives the times of a file to the nanosecond.
 nanoseconds :: POSIXTime -> Int64
 nanoseconds time = floor (toRational time * 1000000000)
-
--- | At most this count of bytes of an open file from this offset: fewer
--- at the end of the file, and none past it. The path names the file in
--- the errors.
-readRange :: FilePath -> Fd -> Int -> Int -> IO ByteString
-readRange path descriptor offset count = createAndTrim count (\buffer -> fillAt path descriptor buffer count offset)
-
--- | Reads at most a count of bytes of an open file from an offset into a
--- buffer, and gives the count read: fewer at the end of the file only. A
--- read may give fewer bytes than it was asked for before the end of the
--- file: only a read that gives none says that the file ends.
-fillAt :: FilePath -> Fd -> Ptr Word8 -> Int -> Int -> IO Int
-fillAt path descriptor buffer count offset = fill 0
-  where
-    fill got
-      | got == count = pure got
-      | otherwise =
-          readAt path descriptor (buffer `plusPtr` got) (count - got) (offset + got) >>= \case
-            0 -> pure got
-            more -> fill (got + more)
 
 -- | The bytes of the block at this place, unmasked. Nothing checks them:
 -- the node can still be writing the last block of a file, so the reader

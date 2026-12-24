@@ -45,13 +45,13 @@
 --
 -- The kernel fills the rows of a part, with their reads
 -- ("Haskoin.Indexer.Kernel.Rows"): in Haskell, a read of one id cost four
--- times its call of the system. The kernel leaves a part that has a row it
--- does not decide: an id that is not in the memory of the system, a
--- transaction of the tip layer, an output whose record does not give its
--- index, and every defect. This module then fills the whole part: it takes
--- the transactions by runs of numbers near each other ('nearRunsIn'), with
--- one read of the ids for a run, and waits for the drive for several runs
--- at once.
+-- times its call of the system. It names all the ids of a part that are not
+-- in memory, and runs again once they are ("Haskoin.Indexer.Cold"). It
+-- leaves a part that has a row it does not decide: a transaction of the tip
+-- layer, an output whose record does not give its index, and every defect.
+-- This module then fills the whole part: it takes the transactions by runs
+-- of numbers near each other ('nearRunsIn'), with one read of the ids for a
+-- run.
 --
 -- == The script of an unspent output
 --
@@ -128,7 +128,6 @@ import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..), Unspent (..))
 import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx (..), TxHash, TxOut (..))
 import Haskoin.Util (eitherToMaybe)
-import Sediment.CacheFirst (fromMemory)
 import Text.Printf (printf)
 
 -- | Transactions of the chain by their numbers, in the order of the
@@ -150,7 +149,7 @@ txParts confirmed make numbers = do
 txRowsWaiting :: Confirmed n -> VU.Vector Word32 -> Lookup (VSM.IOVector Row)
 txRowsWaiting confirmed numbers = do
   let runs = nearRunsIn numbers
-  ids <- readRuns confirmed.index (idsOfRun confirmed) runs
+  ids <- oneByOne confirmed.index (idsOfRun confirmed) runs
   fillRows confirmed numbers (zip runs ids) $ \run ofRun _ number block at -> do
     withRecord ofRun run number $ \txid -> pokeRow at txid 0 block.height (number - block.firstTx) 0 0 number False
     pure Nothing
@@ -227,7 +226,7 @@ outputRowsWaiting :: Confirmed n -> VU.Vector Output -> VU.Vector Word32 -> Look
 outputRowsWaiting confirmed outputs owners = do
   let (numbers, _, _) = columnsOf outputs
       runs = nearRunsIn numbers
-  ids <- readRuns confirmed.index (\run -> (,) <$> idsOfRun confirmed run <*> placesOfRun run) runs
+  ids <- oneByOne confirmed.index (\run -> (,) <$> idsOfRun confirmed run <*> placesOfRun run) runs
   fillRows confirmed numbers (zip runs ids) $ \run (ofRun, places) rank number block at -> do
     let output = VU.unsafeIndex outputs rank
     case maybe (indexIn run places number block output.position) (indexGiven number block output.position) (indexOf output.amount) of
@@ -368,13 +367,6 @@ partsOf confirmed most numbers = go 0 atTip <> go atTip count
       | otherwise = let next = until (endsPart from end) (+ 1) (min end (from + rows)) in Ranks {from, size = next - from} : go next end
     endsPart from end at = at >= end || farBefore at || (at - from >= 1024 && startsTx numbers at)
     farBefore at = let before = VU.unsafeIndex numbers (at - 1) in not (joinsRun before before (VU.unsafeIndex numbers at))
-
--- | A read for each run of a part that the kernel left. They run one after
--- the other in the thread of the part, as long as their bytes are in memory:
--- a thread costs more than some tens of such reads. When one waits for the
--- drive, they run again, several at once.
-readRuns :: Index n -> (NearRun -> Lookup a) -> [NearRun] -> Lookup [a]
-readRuns index action runs = lift (fromMemory (runLookup (mapM action runs))) >>= maybe (inParallel index action runs) except
 
 -- | How many records of a file a run spans.
 recordsOf :: NearRun -> Int

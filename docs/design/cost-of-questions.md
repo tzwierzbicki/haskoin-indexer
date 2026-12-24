@@ -184,16 +184,14 @@ thread. Now each read asks the system first for its bytes from the page
 cache only (`preadv2` with `RWF_NOWAIT`, Linux 4.14), in an `unsafe`
 call, which never waits (`Sediment.CacheFirst`). Each part of a
 question first runs in an attempt, in the thread of its caller: a read
-whose bytes are not in memory ends the attempt instead of waiting. The
-part that ended, and those after it, which skip their attempt since the
-next reads are mostly cold too, then run on threads of their own, with
-reads that wait for the drive as before. Warm, a question starts no
+whose bytes are not in memory ends the attempt instead of waiting. What
+happened next until 2026-12-24 was a thread for each part, whose reads
+waited; "Cold reads in rounds" below has what replaced it. Warm, a question starts no
 thread, but for its items when it has more than 8, which share the cores
 that no other question works on ("The items on the free cores only" in
 [http.md](http.md)), each thread with one attempt for all its items: an
 attempt costs a few hundred nanoseconds, as much as a small item, and a page of 200,000
-transactions has tens of thousands of them. Cold, the first part stops at
-its first read, and the parts then run as they did. A lone item, such as
+transactions has tens of thousands of them. A lone item, such as
 the one transaction of a question, runs once, with no attempt: it has no
 other part to wait with. Two halves about more than 1,000 transactions,
 which take milliseconds each, still run at once on two threads
@@ -219,6 +217,53 @@ core ("Each connection held on a core"): one transaction with 1 client,
 8,710, and the same cold within the noise of cold runs. One question at a
 time costs a little more cold, as each part first tries memory: one
 transaction 0.59 to 0.60 ms against 0.51 to 0.54.
+
+**Cold reads in rounds, since 2026-12-24.** The files of mainnet take
+1,060 GB, so most requests there read the drive. A thread for each part whose
+bytes were not in memory ("cold") was dear: 100 full transactions made some
+700 `safe` calls that waited, each of which handed the core of the runtime
+from one thread of the system to another, 8 to 15 µs of processor time a
+read. The system itself needs 3 µs to bring 4 KiB from the drive, and a read
+from memory takes 0.3 µs.
+
+A read that misses its bytes now ends its item and says which bytes it needs,
+in the kernels and in Haskell (`Haskoin.Indexer.Cold`). The thread goes on
+with the other items, then waits for what all of them miss in one `safe`
+call: the system is told of each read first (`posix_fadvise`), so that the
+drive has them all at once, then each is waited for. The items then run
+again (`Haskoin.Indexer.FanOut`). Their first reads now come from memory, and
+each item ends one read further, until it has its answer: a full transaction
+waits 4 times for its 7 reads, since those that do not depend on each other
+are named together. A thread collects 128 reads before it waits, and an
+answer of thousands of reads has at most some 128 on the drive for each core
+that works for it.
+
+The bytes can leave the memory again before their item reads them. After 6
+rounds an item runs on a thread that waits, as before, so every question
+ends. So do the items on a file system that cannot say what is in memory.
+
+The area `cold` of the standard benchmark ([tests.md](tests.md)), on testnet4
+with 4 cores, before and after. Every answer kept its bytes, and the drive
+gave the same or up to 14 % less:
+
+| Answer | Time, 1 client | Processor time, 1 client | Answers a second, 64 clients | Processor time, 64 clients |
+|---|---|---|---|---|
+| One full transaction | 0.33 to 0.29 ms | 0.081 to 0.063 ms | 42,300 to 50,000 | 0.081 to 0.069 ms |
+| 100 full transactions | 2.86 to 1.89 ms | 8.51 to 4.73 ms | 1,050 to 1,690 | 3.01 to 2.02 ms |
+| 100 raw transactions | 1.24 to 1.08 ms | 3.15 to 2.07 ms | 2,850 to 3,750 | 1.08 to 0.86 ms |
+| Balances of 100 addresses | 0.61 to 0.49 ms | 1.61 to 0.88 ms | 2,700 to 4,460 | 1.23 to 0.71 ms |
+| Unspent outputs of 100 addresses | 5.35 to 2.77 ms | 17.4 to 7.3 ms | 530 to 950 | 6.16 to 3.46 ms |
+| 100 transactions of an address | 0.34 to 0.30 ms | 0.65 to 0.21 ms | 9,050 to 19,900 | 0.37 to 0.17 ms |
+| The sync of a wallet | 0.64 to 0.51 ms | 1.31 to 0.77 ms | 4,060 to 6,220 | 0.79 to 0.52 ms |
+
+The figures of 64 clients count the reads of the drive less: the files leave
+the memory once, before a series of requests. With all bytes in memory, the
+lists of 100 kept their speed and their processor time within 0.4 %.
+
+Rejected: to tell the system of a read in the kernel itself, which saves a
+call, as `posix_fadvise` can wait for the queue of the drive or for the file
+system, and a collection of the memory waits for an `unsafe` call; and
+`io_uring`, which many containers forbid.
 
 **The node's files kept open, since 2026-12-05.** A full transaction
 reads 4.3 places of the node's block and undo files on testnet4 and 5.0

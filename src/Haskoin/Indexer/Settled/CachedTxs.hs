@@ -9,8 +9,7 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The settled transactions of an answer whose bytes are all in the memory
--- of the system: from their ids to the JSON ('cachedJson') or to the raw
+-- The settled transactions of an answer, read by a kernel: from their ids to the JSON ('cachedJson') or to the raw
 -- bytes ('cachedRaw') of the answer, with no value between.
 --
 -- == The problem
@@ -33,22 +32,34 @@
 -- What the kernel or this module does not decide comes back as an id, at
 -- its place in the list, for the readers in Haskell
 -- ("Haskoin.Indexer.Settled.FullTxs", "Haskoin.Indexer.Settled.Txs"): they
--- wait for the drive, join the layers and name each defect, so the rules
--- stay in one place. Such an id costs the calls that did not decide: a page
--- that is not in memory ends them at once.
+-- join the layers and name each defect, so the rules stay in one place.
+--
+-- A transaction with bytes that are not in memory comes back as an id too,
+-- with a mark, so that the others of the list go into large buffers with no
+-- wait. 'withOthers' then asks the kernel for each such id by itself, round
+-- after round with what the others miss ("Haskoin.Indexer.FanOut"), and the
+-- readers in Haskell only for those that it leaves again. A first version
+-- left them all to these readers: 100 transactions with nothing in memory
+-- took twice the processor time.
 module Haskoin.Indexer.Settled.CachedTxs
-  ( cachedJson,
+  ( LeftOut (..),
+    cachedJson,
+    oneJson,
     cachedRaw,
+    oneRaw,
     withOthers,
   )
 where
 
 import Control.Exception (IOException, try)
+import Control.Monad.Trans.Class (lift)
 import Data.ByteString (ByteString)
 import Data.ByteString.Internal qualified as BI
 import Data.Either (lefts)
 import Data.Word (Word8)
 import Foreign.ForeignPtr (ForeignPtr, plusForeignPtr, withForeignPtr)
+import Haskoin.Indexer.Cold (Asked (Answered), untilRead)
+import Haskoin.Indexer.Cold qualified as Cold
 import Haskoin.Indexer.FanOut (onFreeCores)
 import Haskoin.Indexer.Files.Txids (idPrefix)
 import Haskoin.Indexer.Kernel.Fetch
@@ -59,59 +70,99 @@ import Haskoin.Indexer.Settled.Index
 import Haskoin.Transaction.Common (TxHash)
 import System.Posix.Types (Fd)
 
+-- | An id that the first calls of the kernel leave.
+data LeftOut = LeftOut
+  { txid :: !TxHash,
+    -- | whether bytes that are not in memory are the reason, so that the
+    -- kernel can answer once they are
+    cold :: !Bool
+  }
+  deriving (Eq, Show)
+
+leftOut :: TxHash -> Fetched a -> LeftOut
+leftOut txid = \case
+  Cold _ -> LeftOut {txid, cold = True}
+  _ -> LeftOut {txid, cold = False}
+
 -- | The JSON of the transactions of ids, in the order of the ids: pieces of
 -- text that hold one transaction or more, each after a comma, and between
--- them the ids that are left to the readers in Haskell. An id that no block
+-- them the ids that are left, each a t'LeftOut'. An id that no block
 -- has gives nothing. The function says whether the mempool holds a
 -- transaction or spends an output of it.
-cachedJson :: Confirmed n -> (TxHash -> Bool) -> [TxHash] -> IO [Either TxHash ByteString]
+cachedJson :: Confirmed n -> (TxHash -> Bool) -> [TxHash] -> IO [Either LeftOut ByteString]
 cachedJson confirmed inPool = overParts confirmed (go noText)
   where
     go text direct = \case
       [] -> pure (reverse (piecesOf text))
       txid : rest ->
-        fetched confirmed inPool direct txid (jsonAt text direct txid (length rest)) >>= \case
+        fetched confirmed inPool direct txid (jsonAt confirmed text direct txid (length rest)) >>= \case
           Fetched after -> go after direct rest
           Absent -> go text direct rest
-          Undecided -> go text {pieces = Left txid : piecesOf text, from = text.used} direct rest
-    jsonAt text direct txid others place = do
-      size <- placeField place Size
-      outputs <- placeField place Outputs
-      first <- placeField place FirstOutput
-      if confirmed.spentAbove (fromIntegral first) outputs
-        then pure Undecided
-        else do
-          let guess = roomFor size outputs
-          roomy <- if guess <= text.size - text.used then pure text else newBuffer (min bufferSize (guess * (others + 1))) text
-          withFilesOf direct place (writeInto roomy direct txid place)
-    writeInto text direct txid place blockFile undoFile = do
-      wrote <- withForeignPtr text.memory $ \out -> writeJsonAt direct.fetch txid place blockFile undoFile out text.size text.used
+          other -> go text {pieces = Left (leftOut txid other) : piecesOf text, from = text.used} direct rest
+
+-- | The JSON of the settled transaction of an id, after a comma: 'Nothing'
+-- inside for an id that no block has, and outside for a transaction that is
+-- left to the readers in Haskell. It waits for the drive, by the rule of
+-- "Haskoin.Indexer.Cold".
+oneJson :: Confirmed n -> (TxHash -> Bool) -> TxHash -> IO (Maybe (Maybe ByteString))
+oneJson confirmed inPool = untilFetched confirmed $ \direct txid ->
+  fmap textOf <$> fetched confirmed inPool direct txid (jsonAt confirmed noText direct txid 0)
+  where
+    textOf text = BI.BS text.memory text.used
+
+-- | Adds the JSON of the transaction of an id at its place to a text, which
+-- so many others may follow.
+jsonAt :: Confirmed n -> Text -> Direct -> TxHash -> Int -> FetchPlace -> IO (Fetched Text)
+jsonAt confirmed text direct txid others place = do
+  size <- placeField place Size
+  outputs <- placeField place Outputs
+  first <- placeField place FirstOutput
+  if confirmed.spentAbove (fromIntegral first) outputs
+    then pure Undecided
+    else do
+      let guess = roomFor size outputs
+      roomy <- if guess <= text.size - text.used then pure text else newBuffer (min bufferSize (guess * (others + 1))) text
+      withFilesOf direct place (writeInto roomy)
+  where
+    writeInto roomy blockFile undoFile = do
+      wrote <- withForeignPtr roomy.memory $ \out -> writeJsonAt direct.fetch txid place blockFile undoFile out roomy.size roomy.used
       case wrote of
-        Wrote used -> pure (Fetched text {used})
-        NoRoom needed -> newBuffer needed text >>= \larger -> writeInto larger direct txid place blockFile undoFile
+        Wrote used -> pure (Fetched roomy {used})
+        NoRoom needed -> newBuffer needed roomy >>= \larger -> writeInto larger blockFile undoFile
+        WroteCold reads' -> pure (Cold reads')
         NotWritten -> pure Undecided
 
 -- | The raw transactions of ids, as 'cachedJson' gives the JSON. The
 -- function says whether the mempool holds a transaction.
-cachedRaw :: Confirmed n -> (TxHash -> Bool) -> [TxHash] -> IO [Either TxHash ByteString]
+cachedRaw :: Confirmed n -> (TxHash -> Bool) -> [TxHash] -> IO [Either LeftOut ByteString]
 cachedRaw confirmed inPool = overParts confirmed (\direct -> fmap concat . mapM (rawOf direct))
   where
     rawOf direct txid =
       fetched confirmed inPool direct txid (rawIn direct txid) >>= \case
         Fetched raw -> pure [Right raw]
         Absent -> pure []
-        Undecided -> pure [Left txid]
-    rawIn direct txid place = do
-      file <- placeField place InBlockFile
-      withNodeFileOf direct BlockFile file (fmap (maybe Undecided Fetched) . rawAt direct.fetch txid place)
+        other -> pure [Left (leftOut txid other)]
 
--- | What the ids that are left give through a reader, at their places
--- among what is there already, or the failure of the first that has one.
-withOthers :: Index n -> (TxHash -> Lookup (Maybe a)) -> [Either TxHash a] -> Lookup [a]
-withOthers index readOne items = joined items <$> inParallel index readOne (lefts items)
+-- | A raw transaction, as 'oneJson' gives the JSON.
+oneRaw :: Confirmed n -> (TxHash -> Bool) -> TxHash -> IO (Maybe (Maybe ByteString))
+oneRaw confirmed inPool = untilFetched confirmed $ \direct txid -> fetched confirmed inPool direct txid (rawIn direct txid)
+
+-- | The bytes of the transaction of an id at its place.
+rawIn :: Direct -> TxHash -> FetchPlace -> IO (Fetched ByteString)
+rawIn direct txid place = do
+  file <- placeField place InBlockFile
+  withNodeFileOf direct BlockFile file (rawAt direct.fetch txid place)
+
+-- | What the ids that are left give, at their places among what is there
+-- already, or the failure of the first that has one: for one whose bytes
+-- were not in memory, from the kernel once they are ('oneJson', 'oneRaw'),
+-- and else from a reader in Haskell.
+withOthers :: Index n -> (TxHash -> IO (Maybe (Maybe a))) -> (TxHash -> Lookup (Maybe a)) -> [Either LeftOut a] -> Lookup [a]
+withOthers index fromKernel readOne items = joined items <$> inParallel index one (lefts items)
   where
+    one LeftOut {txid, cold} = maybe (readOne txid) pure =<< if cold then lift (fromKernel txid) else pure Nothing
     joined (Right item : rest) found = item : joined rest found
-    joined (Left _ : rest) (one : found) = maybe id (:) one (joined rest found)
+    joined (Left _ : rest) (item : found) = maybe id (:) item (joined rest found)
     joined _ _ = []
 
 -- | Gives the ids to a function in parts, on the free cores when there is
@@ -119,13 +170,26 @@ withOthers index readOne items = joined items <$> inParallel index readOne (left
 -- part of 32 transactions takes some 150 µs, and a thread a few.
 --
 -- An index without the files for the kernels leaves every id.
-overParts :: Confirmed n -> (Direct -> [TxHash] -> IO [Either TxHash a]) -> [TxHash] -> IO [Either TxHash a]
+overParts :: Confirmed n -> (Direct -> [TxHash] -> IO [Either LeftOut a]) -> [TxHash] -> IO [Either LeftOut a]
 overParts confirmed part txids = case confirmed.index.direct of
-  Nothing -> pure (map Left txids)
+  Nothing -> pure [Left LeftOut {txid, cold = False} | txid <- txids]
   Just direct -> concat <$> onFreeCores (chunks txids) (part direct)
   where
     chunks [] = []
     chunks ids = let (some, rest) = splitAt 32 ids in some : chunks rest
+
+-- | What a call of the kernel for an id gives once what it reads is in
+-- memory.
+untilFetched :: Confirmed n -> (Direct -> TxHash -> IO (Fetched a)) -> TxHash -> IO (Maybe (Maybe a))
+untilFetched confirmed call txid = case confirmed.index.direct of
+  Nothing -> pure Nothing
+  Just direct -> untilRead $ asked <$> call direct txid
+  where
+    asked = \case
+      Fetched found -> Answered (Just found)
+      Absent -> Answered Nothing
+      Cold reads' -> Cold.Cold reads'
+      Undecided -> Cold.Undecided
 
 -- | What an action makes of the place of the transaction of an id.
 -- 'Undecided' too for one that a layer above the settled files may hold,
@@ -138,6 +202,7 @@ fetched confirmed inPool direct txid action
       placeOf direct.fetch txid >>= \case
         Fetched place -> either (\(_ :: IOException) -> Undecided) id <$> try (action place)
         Absent -> pure Absent
+        Cold reads' -> pure (Cold reads')
         Undecided -> pure Undecided
 {-# INLINE fetched #-}
 
@@ -154,7 +219,7 @@ withFilesOf direct place action = do
 -- | The JSON of a part so far.
 data Text = Text
   { -- | the pieces that are done, newest first
-    pieces :: ![Either TxHash ByteString],
+    pieces :: ![Either LeftOut ByteString],
     -- | the buffer that is being filled
     memory :: !(ForeignPtr Word8),
     size :: !Int,
@@ -167,7 +232,7 @@ noText :: Text
 noText = Text {pieces = [], memory = BI.nullForeignPtr, size = 0, from = 0, used = 0}
 
 -- | The pieces of a part, with what its buffer holds, newest first.
-piecesOf :: Text -> [Either TxHash ByteString]
+piecesOf :: Text -> [Either LeftOut ByteString]
 piecesOf text
   | text.used == text.from = text.pieces
   | otherwise = Right (BI.BS (text.memory `plusForeignPtr` text.from) (text.used - text.from)) : text.pieces

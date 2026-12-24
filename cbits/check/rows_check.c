@@ -299,12 +299,15 @@ static void check_fill(uint32_t blocks, uint32_t largest)
                 positions[at] = UINT32_MAX;
         }
         for (int outputs = 0; outputs < 2; outputs++) {
-            size_t filled = 0, more = count > 0;
+            size_t filled = 0;
+            int64_t more = count > 0;
             while (more > 0) {
                 more = outputs ? haskoin_indexer_rows_fill_outputs(&chain, read_ids, 7, page, positions, amounts, owners,
                                                                    from + filled, count - filled, rows)
                                : haskoin_indexer_rows_fill_txs(&chain, read_ids, 7, page, from + filled, count - filled, rows);
-                filled += more;
+                if (more < 0)
+                    fail("a cold read of a file in memory", count, from);
+                filled += more > 0 ? (size_t)more : 0;
                 more = filled < count ? more : 0;
             }
             /* A read that takes in the row to leave leaves those before it
@@ -326,8 +329,20 @@ static void check_fill(uint32_t blocks, uint32_t largest)
                     fail("the output of a row", count, i);
             }
         }
-        if (haskoin_indexer_rows_fill_txs(&chain, read_nothing, 0, page, from, count, rows) != 0)
-            fail("rows with no id in memory", count, 0);
+        /* Nothing in memory: the reads take in each id up to a number past
+         * the chain */
+        int64_t cold = -haskoin_indexer_rows_fill_txs(&chain, read_nothing, 7, page, from, count, rows);
+        const struct haskoin_indexer_cold_read *reads = (const void *)(rows + from);
+        int64_t at = 0;
+        for (size_t i = from; i < from + count && at < cold; i++) {
+            uint64_t id = (uint64_t)page[i] * 32;
+            while (at < cold && (id < reads[at].at || id + 32 > reads[at].at + reads[at].size))
+                at++;
+            if (at == cold && page[i] < txs && wrong != 0)
+                fail("an id that no cold read takes in", count, i);
+        }
+        if (cold < 0 || (cold == 0 && count > 0 && wrong != 0))
+            fail("rows with no id in memory", count, (size_t)-cold);
         free(page), free(positions), free(owners), free(amounts), free(rows);
     }
     free(first_txs), free(height_of), free(runs), free(entries);

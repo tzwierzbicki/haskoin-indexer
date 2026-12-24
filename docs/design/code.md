@@ -90,7 +90,7 @@ src/Haskoin/Indexer/
   Settled/     the answers of the settled files: what the tip and the mempool join
     Index        input/output: the open index, its checks, its reads at a place, its failures
     Confirmed    the facts of the chain that the readers take, from one layer or two
-    CachedTxs    the settled transactions of an answer whose bytes are all in memory, through one kernel
+    CachedTxs    the settled transactions of an answer, through one kernel
     Txs          a transaction by number or by id, the outputs it spends, its spenders
     Blocks       a block as haskoin-store gives it, and its transactions
     Addresses    the record of an address, its history, its unspent outputs
@@ -99,7 +99,8 @@ src/Haskoin/Indexer/
   Networks     pure: the facts of each network, its files, its node and the blocks that prove its chain
   Options      the command line of the program
   Cores        input/output: the cores of the runtime that work for a question
-  FanOut       input/output: the items of a question on the cores that have nothing to do
+  FanOut       input/output: the items of a question on the cores that have nothing to do, again after each wait for the bytes that they miss
+  Cold         input/output: the reads whose bytes are not in memory, and one wait for many of them
   FolderLock   input/output: one indexer at a time on a folder, by the lock of the system in two places
   CheckDatabase  the check of the files of an index (`--check-database`)
   Exceptions   input/output: the failures that the program catches, apart from its stops
@@ -183,7 +184,7 @@ src/Haskoin/Indexer/
 app/           the program: its options, its terminal, its exit code
   Main           the settings of a run from the options and the home folder, the run, its exit code (`exitCodeOf`: 78 for an index that must be built again, else 1)
   Lines          the lines that it says, warns, logs and asks, each written within a second or given up
-cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, lookup, segwit, bytes_hex, memory, open_file, signal, spawn (the start of the node)
+cbits/         the C files, `haskoin_indexer_*.c`: sha256, crc32c, scan (the scanner), json (the JSON of transactions), route (the router), spend (the join), ids, gzip (the encoder of the answers), mark, match, seen, walk, lookup, cold (the wait for the drive), segwit, bytes_hex, memory, open_file, signal, spawn (the start of the node)
 bench/         tools of the developers: the scans, the steps of the build and the answers, measured
   standard.py    the standard benchmark, which compares two builds ("The standard benchmark" of tests.md)
 vendor/        packages with a fix that no release has yet, linked by stack.yaml: recv

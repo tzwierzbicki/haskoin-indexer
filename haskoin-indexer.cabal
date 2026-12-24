@@ -26,6 +26,7 @@ tested-with:
 extra-source-files:
     cbits/haskoin_indexer_bech32.h
     cbits/haskoin_indexer_bytes_hex.h
+    cbits/haskoin_indexer_cold.h
     cbits/haskoin_indexer_crc32c.h
     cbits/haskoin_indexer_fetch.h
     cbits/haskoin_indexer_files.h
@@ -172,6 +173,7 @@ library
       Haskoin.Indexer.Build.UnspentBits
       Haskoin.Indexer.Build.UnspentMark
       Haskoin.Indexer.CheckDatabase
+      Haskoin.Indexer.Cold
       Haskoin.Indexer.Cores
       Haskoin.Indexer.Embedded
       Haskoin.Indexer.Exceptions
@@ -356,6 +358,7 @@ library
       cbits
   c-sources:
       cbits/haskoin_indexer_bytes_hex.c
+      cbits/haskoin_indexer_cold.c
       cbits/haskoin_indexer_crc32c.c
       cbits/haskoin_indexer_fetch.c
       cbits/haskoin_indexer_hex.c
@@ -597,6 +600,7 @@ test-suite spec
       Haskoin.Indexer.Settled.AddressesSpec
       Haskoin.Indexer.Settled.BlocksSpec
       Haskoin.Indexer.Settled.CachedTxsSpec
+      Haskoin.Indexer.Settled.ColdSpec
       Haskoin.Indexer.Settled.ConfirmedSpec
       Haskoin.Indexer.Settled.IndexSpec
       Haskoin.Indexer.Settled.RowsSpec
