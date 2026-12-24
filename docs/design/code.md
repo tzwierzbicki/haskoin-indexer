@@ -175,6 +175,7 @@ src/Haskoin/Indexer/
     Failure      why a run ended: typed failures, their sentences, the exception that carries them
     Node         the locks of the folders that a run keeps, the node that it runs up to its start, the version of a node
     Serve        the port taken before the node, the server beside the work that keeps its answers up to date, and their stop
+    Connections  Warp on the socket of the server, with a cheaper send
     Whole        the whole index: the first build with its progress, the follower
     Wallet       wallet mode: its accounts, its questions, the follower of the wallet index
     Progress     pure: the lines of the first build

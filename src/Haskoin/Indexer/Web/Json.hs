@@ -120,7 +120,8 @@ import Control.Monad ((>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (Builder, byteString, byteStringHex, char7, int64Dec, intDec, integerDec, word32Dec, word64Dec)
-import Data.ByteString.Builder.Extra (defaultChunkSize, toLazyByteStringWith, untrimmedStrategy)
+import Data.ByteString.Builder.Extra (defaultChunkSize)
+import Data.ByteString.Builder.Internal (bufferSize, customStrategy, newBuffer, toLazyByteStringWith)
 import Data.ByteString.Builder.Prim qualified as P
 import Data.ByteString.Builder.Prim.Internal qualified as PI
 import Data.ByteString.Internal qualified as BI
@@ -668,7 +669,13 @@ hexJson bytes = lit "\"" <> bytesHex bytes <> lit "\""
 -- | The bytes of an answer. The first buffer is of 2 kB, under the size
 -- (some 3.2 kB) from which the garbage collector takes a buffer of pinned
 -- memory under the lock of its storage manager, as the 4 kB of
--- 'Data.ByteString.Builder.toLazyByteString' are; the next ones are of 32 kB. The buffers are not
--- trimmed: the body lives only until it is sent.
+-- 'Data.ByteString.Builder.toLazyByteString' are; the next one is of 32
+-- kB, and each one after it is 8 times the one before, up to 256 kB:
+-- Warp sends each buffer with calls of the system of its own. The buffers
+-- are not trimmed: the body lives only until it is sent.
 rendered :: Builder -> L.ByteString
-rendered = toLazyByteStringWith (untrimmedStrategy 2048 defaultChunkSize) L.empty
+rendered = toLazyByteStringWith (customStrategy next 2048 (\_ _ -> False)) L.empty
+  where
+    next = \case
+      Nothing -> newBuffer 2048
+      Just (buffer, least) -> newBuffer (max least (min (8 * defaultChunkSize) (max defaultChunkSize (8 * bufferSize buffer))))
