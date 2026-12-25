@@ -91,6 +91,10 @@ release build is the one to time (`## Build and test` of `CLAUDE.md`).
   program with `+RTS -hT -i5 -SFILE -RTS` (run from a scratch folder: the
   `.hp` goes to the current one; its times are processor seconds). Live data
   of `-S` counts a pinned block whole: queued 33-byte ZeroMQ bodies held 2 kB each.
+- A peak of resident memory that the live data do not explain: `LazyFree` of
+  `/proc/PID/smaps_rollup` is memory that the runtime gave back (150 MiB of a
+  first sync); `+RTS --disable-delayed-os-memory-return` shows the rest. Heap,
+  live data and memory returned at each collection: the event log, `+RTS -l-ag`.
 - Wallet mode behind its own downloading node (step P) in 4 minutes:
   testnet4, `--node-data DIR --bitcoind ~/.local/bin/bitcoind`, and
   `[testnet4]` `connect=127.0.0.1:48333` in `DIR/bitcoin.conf`. Compare its

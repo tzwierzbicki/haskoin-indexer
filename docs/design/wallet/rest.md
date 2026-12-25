@@ -149,18 +149,38 @@ hundreds of megabytes of dead arrays waited for the next one. The runtime
 of GHC then gave their memory back to the system, which cleared it again,
 page by page, for the next blocks.
 
-So the arrays of a range are used again. A `Room` holds the five arrays of
-one block, and each serves the next block from its start, and grows when a
-block needs more. A reader takes a room for each block, and the room is
-free again when the action returns. A range has then as many rooms as
-blocks in memory at once, 7 with 6 connections, and they end with the
-range: nothing is held between two readings at the tip. One buffer for
-each connection would not do: a connection reads its next block while the
-action has the one before. An array above 4 MiB is new, and not kept, so a
-block of 32 MB of Bitcoin Cash leaves nothing behind. No block of Bitcoin
-needs one, but for spent scripts of a size that nobody uses. The memory
-stays that of the collector, not of the C heap: no code has to free it,
-and a mistake could show wrong bytes but never memory that is gone.
+So the arrays of a range are used again. A `Room` holds the memory of the
+five arrays of one block, and each serves the next block from its start. A
+reader takes a room for each block, and the room is free again when the
+action returns. A range has then as many rooms as blocks in memory at once,
+7 with 6 connections, and they end with the range, so nothing is held for
+long between two readings at the tip. One buffer for each connection would
+not do: a connection reads its next block while the action has the one
+before. An array above 4 MiB is new, and not kept, so a block of 32 MB of
+Bitcoin Cash leaves nothing behind. No block of Bitcoin needs one, but for
+spent scripts of a size that nobody uses.
+
+The memory of a room is outside the heap of the collector (`malloc`). The
+runtime of GHC takes room for garbage in proportion to the live data: the
+old generation grows to twice its live data before a full collection, and
+the runtime keeps three to four times the live data after one. So rooms in
+the heap cost more than their size. Measured on 2026-12-25 on 40,000 blocks
+of mainnet from 878,000 on (6 connections, 4 cores), in MiB; "given back" is
+memory that the runtime gave back with `MADV_FREE`, which the system takes
+only when it needs it, and counts as resident until then:
+
+| Arrays of a block | Time | Live data | Heap | Given back | Resident memory, mean | Peak |
+|---|---|---|---|---|---|---|
+| New for each block | 73.1 and 73.9 s | 76 | 373 | 150 | 465 and 476 | 544 and 559 |
+| Rooms in the heap | 63.3 to 63.8 s | 115 | 438 | 91 | 476 to 536 | 629 to 662 |
+| Rooms outside the heap | 63.6 and 64.3 s | 73 | 332 | 138 | 476 and 479 | 583 and 586 |
+
+The live data, the heap and the memory given back are means of one run each,
+with the event log of the collector. A room takes memory for an array in
+powers of two, so it grows a few times at most in a whole sync. The collector
+frees it, by the finalizer of its pointer, once nothing points to it: also
+after an exception, and never while a slice of a block still points there.
+A mistake could then show wrong bytes, but never memory that is gone.
 
 Such a mistake is a value that still reads a block after the room has the
 next one, which is easy in a lazy language and shows no failure. So the

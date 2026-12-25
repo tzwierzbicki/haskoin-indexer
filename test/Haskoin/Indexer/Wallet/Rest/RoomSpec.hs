@@ -16,11 +16,12 @@ spec = do
       memory <- newMemory
       earlier <- bytes memory 1000
       bytes memory 600 `shouldReturn` earlier
-    it "gives a larger use new memory, and the uses after it the same" $ do
+    it "gives a use that does not fit larger memory, and the uses after it the same" $ do
       memory <- newMemory
       small <- bytes memory 1000
-      large <- bytes memory 5000
-      later <- bytes memory 3000
+      -- More than the 65,536 bytes that a memory starts with
+      large <- bytes memory 70000
+      later <- bytes memory 66000
       (large == small, later) `shouldBe` (False, large)
     it "does not keep the memory of a use above 4 MiB: the next one gets that of the use before" $ do
       memory <- newMemory

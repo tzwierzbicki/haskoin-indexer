@@ -1,3 +1,4 @@
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE NoFieldSelectors #-}
 
@@ -26,22 +27,31 @@
 -- == The design
 --
 -- A t'Room' holds the memory of the five large arrays of one block. Each
--- t'Memory' grows to the largest array that it served, and serves the
--- next one from its start: nothing is allocated for a block that fits. A
--- reading of a range takes a room for each block that it reads ahead
--- ('takeRoom') and gives it back once the block was used ('giveRoom'), so
--- it has as many rooms as blocks in memory at once, and the rooms go with
--- it at its end.
+-- t'Memory' serves one array after another from its start, and gets larger
+-- memory when an array does not fit. A reading of a range takes a room for
+-- each block that it reads ahead ('takeRoom') and gives it back once the
+-- block was used ('giveRoom'), so it has as many rooms as blocks in memory
+-- at once, and the rooms go with it at its end.
 --
--- A use above 'largestKept' gets memory of its own, which the room does
--- not keep: one block of 32 MB of Bitcoin Cash would otherwise leave its
--- size behind in each room until the end of the reading.
+-- The memory is outside the heap of the collector (@malloc@). In the heap,
+-- the rooms would count as live data of the old generation, and the
+-- collector takes room for garbage in proportion to that: it lets the
+-- generation grow to twice its live data before the next full collection,
+-- and keeps three to four times the live data after one. When the rooms
+-- of a first sync, about 40 MiB, were in the heap, it was 106 MiB larger
+-- (@docs\/design\/wallet\/rest.md@, "The memory of a block").
 --
--- The memory is of the collector, pinned, and not of the C heap: a room
--- that nothing holds any more is freed with no action to run, also after
--- an exception, and bytes that someone kept by mistake after the room was
--- given back are wrong, but never memory that is gone. What keeps such a
--- mistake away is t'Haskoin.Indexer.Wallet.Rest.Lent.Lent'.
+-- A use above 'largestKept' gets memory of its own, in the heap, which the
+-- room does not keep: one block of 32 MB of Bitcoin Cash would otherwise
+-- leave its size behind in each room until the end of the reading.
+--
+-- The collector frees the memory of a room, by the finalizer of its pointer,
+-- once nothing points to it: after the end of the reading, by an exception
+-- too, and after larger memory took its place. No code frees it at a set
+-- moment. So a slice of a block that someone kept by mistake keeps the
+-- memory alive: it shows wrong bytes, but never memory that is gone, as with
+-- memory of the heap. What keeps such a mistake away is
+-- t'Haskoin.Indexer.Wallet.Rest.Lent.Lent'.
 module Haskoin.Indexer.Wallet.Rest.Room
   ( -- * Memory used again
     Memory,
@@ -61,10 +71,11 @@ module Haskoin.Indexer.Wallet.Rest.Room
   )
 where
 
-import Control.Monad (when)
+import Control.Exception (mask_)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Word (Word8)
-import Foreign.ForeignPtr (ForeignPtr, castForeignPtr, mallocForeignPtrBytes)
+import Foreign.ForeignPtr (ForeignPtr, castForeignPtr, mallocForeignPtrBytes, newForeignPtr)
+import Foreign.Marshal.Alloc (finalizerFree, mallocBytes)
 import Foreign.Storable (Storable, sizeOf)
 
 -- | Memory for one array after another, of one user at a time: the array
@@ -77,19 +88,29 @@ data Held = Held !(ForeignPtr Word8) !Int
 newMemory :: IO Memory
 newMemory = Memory <$> (mallocForeignPtrBytes 0 >>= \none -> newIORef (Held none 0))
 
--- | Pinned memory for so many values, which the use before may have
--- written: the array that the use before got is lost.
+-- | Memory that does not move for so many values, which the use before may
+-- have written: the array that the use before got is lost.
 memoryFor :: forall a. (Storable a) => Memory -> Int -> IO (ForeignPtr a)
 memoryFor (Memory held) count = do
   Held kept room <- readIORef held
-  if size <= room
-    then pure (castForeignPtr kept)
-    else do
-      new <- mallocForeignPtrBytes size
-      when (size <= largestKept) (writeIORef held (Held new size))
-      pure (castForeignPtr new)
+  if
+    | size <= room -> pure (castForeignPtr kept)
+    | size > largestKept -> castForeignPtr <$> mallocForeignPtrBytes size
+    | otherwise -> do
+        let larger = roomFor size
+        new <- mask_ (mallocBytes larger >>= newForeignPtr finalizerFree)
+        writeIORef held (Held new larger)
+        pure (castForeignPtr new)
   where
     size = count * sizeOf (undefined :: a)
+
+-- | The bytes that a t'Memory' takes for an array that does not fit: the
+-- next power of two, from 64 KiB to 'largestKept'. So it grows six times at
+-- most, however slowly the blocks of a chain grow, and the memory that it
+-- leaves each time waits for the collector. The part of it that no array
+-- reaches costs an address, not memory.
+roomFor :: Int -> Int
+roomFor size = until (>= size) (* 2) (64 * 1024)
 
 -- | The most bytes that a t'Memory' keeps for its next use: 4 MiB. No
 -- block of Bitcoin has more than 4,000,000 bytes, and 4 MiB hold the
