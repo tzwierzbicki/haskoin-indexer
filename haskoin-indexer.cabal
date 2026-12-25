@@ -427,7 +427,7 @@ executable haskoin-indexer
       Paths_haskoin_indexer
   hs-source-dirs:
       app
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -C0.001 -n256k"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -C0.001 -n256k --disable-delayed-os-memory-return"
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -735,7 +735,7 @@ benchmark answers
       Measure
   hs-source-dirs:
       bench
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k --disable-delayed-os-memory-return"
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -837,7 +837,7 @@ benchmark first-build
       Measure
   hs-source-dirs:
       bench
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k --disable-delayed-os-memory-return"
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -879,7 +879,7 @@ benchmark follow
       Measure
   hs-source-dirs:
       bench
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k --disable-delayed-os-memory-return"
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -921,7 +921,7 @@ benchmark scan-chain
       Measure
   hs-source-dirs:
       bench
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k --disable-delayed-os-memory-return"
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -963,7 +963,7 @@ benchmark seen-set
       Measure
   hs-source-dirs:
       bench
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k --disable-delayed-os-memory-return"
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -1003,7 +1003,7 @@ benchmark serve-index
   main-is: ServeIndex.hs
   hs-source-dirs:
       bench
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k --disable-delayed-os-memory-return"
   build-depends:
       async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -1123,7 +1123,7 @@ benchmark wallet-index
   hs-source-dirs:
       bench
       test
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -C0.001 -n256k --disable-delayed-os-memory-return"
   build-depends:
       QuickCheck >=2.16 && <2.18
     , async >=2.2.6 && <2.3

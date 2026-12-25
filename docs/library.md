@@ -79,7 +79,9 @@ The runs of each pair overlap, and the difference of the requests is
 within the spread of their runs, 2 to 5 %. A program that embeds the
 indexer needs no option of the runtime for it. With `-n256k`, which is read
 at the start of a process too, it gives some 2 to 5 % more answers of a
-wallet's sync a second.
+wallet's sync a second. With `--disable-delayed-os-memory-return`, which
+the program also sets, a first sync shows about 100 MiB less memory at its
+peak.
 
 ## The order of the calls
 

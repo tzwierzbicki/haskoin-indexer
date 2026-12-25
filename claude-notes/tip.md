@@ -99,7 +99,7 @@ the chain"; each module header says why it is built as it is.
   9 GB per quarter of buckets. Most is buffers of what it reads and writes.
 - A join or a fold on 24 cores is slower than on 4: each collection of
   the runtime stops every core (`+RTS -qn4` takes most of it back: "Why
-  the runtime keeps its default options, all but two", in
+  the runtime keeps its default options, all but three", in
   `docs/design/choices.md`). Time both.
 
 ## Traps that cost a measure

@@ -112,7 +112,7 @@
   nothing else spends. A record that the drive damaged gives a wrong
   spender, as a damaged history gives a wrong transaction (the decision
   above).
-- **Why the runtime keeps its default options, all but two.** On
+- **Why the runtime keeps its default options, all but three.** On
   2026-12-01 the options of the collector that the GHC user guide
   suggests were measured against the defaults on mainnet, on 24 cores and
   inside 4 cores and 8 GB, with the benches of the join, the fold, the
@@ -154,7 +154,7 @@
   the mempool. So the defaults stay: what the forks of the transactions
   cost is for the code to remove. Neither `-n` nor `-I` was measured then.
 
-  The slice is the first of two exceptions. Since 2026-12-06 the program runs with a
+  The slice is the first of three exceptions. Since 2026-12-06 the program runs with a
   time slice of 1 ms, in place of GHC's 20 ms: `package.yaml` links it
   with `-N -C0.001`. A thread runs for a slice before the next thread of
   its core. Only `-C` counts: the runtime ticks as often as the slice
@@ -215,3 +215,27 @@
   place of 3.3, and 1.2 in place of 1.0. That is 2 to 6 % of a build,
   which a server runs once: the answers count for more. `+RTS -n4m -RTS`
   gives a first build the whole area back.
+
+  Memory that goes back to the system at once is the third one, since
+  2026-12-25 (`--disable-delayed-os-memory-return`). After a full
+  collection the runtime gives back the memory that it has no use for. By
+  default it tells the system that it may take the pages when it needs
+  them (`MADV_FREE`), and until then they count as memory of the program:
+  150 MiB on average in a first sync of wallet mode. A user, or a limit of
+  a container, sees them as used. With the option the pages go at once
+  (`MADV_DONTNEED`), and the system clears new ones when the heap grows
+  again. On 40,000 blocks of mainnet from 878,000 on, two runs each:
+
+  | | At its leisure | At once |
+  |---|---|---|
+  | Time | 63.6 and 64.3 s | 64.6 and 64.9 s |
+  | Largest resident memory | 583 and 586 MiB | 482 and 489 MiB |
+  | Mean resident memory | 476 and 479 MiB | 348 and 352 MiB |
+
+  The server does not pay for it. The standard benchmark of 2026-12-25 compared
+  the program of 5a2f893 with one that has this option and the faster first
+  sync, on testnet4 inside 4 cores: the small requests moved by -0.3 %, the
+  lists of 100 by +0.7 % and the huge pages by +1.6 %, all within its noise.
+  While 300 new blocks came, the program held 231 MiB at most in place of 283.
+  `+RTS` has no word that turns the option off again: a user who wants GHC's
+  default builds the program without it.

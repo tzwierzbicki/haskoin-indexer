@@ -21,12 +21,17 @@
 -- comes to the core of a page of 200,000 items waits until the slice of
 -- the page ends. The shorter slice cut the 99th percentile of such
 -- requests to about a third, for an idle server that wakes more often
--- ("Why the runtime keeps its default options, all but two" of
+-- ("Why the runtime keeps its default options, all but three" of
 -- @docs\/design\/choices.md@). @+RTS -C0.02 -RTS@ gives GHC's slice back.
 --
 -- __The allocation area.__ It is cut into pieces of 256 kB (@-n256k@), so
 -- that a core with a large answer allocates in what the others leave, and
 -- all of them collect less often (the same part of @choices.md@).
+--
+-- __The memory given back.__ What the heap no longer uses goes back to the
+-- system at once (@--disable-delayed-os-memory-return@), not when the system
+-- asks for it: until then it would count as memory of the program (the same
+-- part of @choices.md@).
 module Main (main) where
 
 import Control.Exception (handle)

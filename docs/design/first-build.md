@@ -565,7 +565,7 @@ run from an empty folder. The small machine is simulated with
 first. On 24 cores with a budget of 30 GB (2026-12-05), the whole build
 took 573.1 seconds: map 3.8, step 2 396.8, step 3 54.9, step 5 23.4,
 step 4 91.1; the first of the builds of 2026-12-06 took 475 seconds
-("Why the runtime keeps its default options, all but two" has the
+("Why the runtime keeps its default options, all but three" has the
 eight builds). Inside 4 cores and 8 GB (2026-12-04) it took 710 seconds,
 of which step 2 464, with 4.6 GB at most, in step 5. Every run wrote the
 same bytes, and so did a build that was stopped with SIGINT inside step 2

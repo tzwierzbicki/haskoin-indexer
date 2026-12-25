@@ -44,4 +44,6 @@ Idle, the program wakes about 70 times a second in place of 15. Started
 with `+RTS -C0.02 -RTS` among its options, it runs with GHC's slice. The
 memory that the cores allocate in is cut into pieces of 256 kB
 (`-n256k`), so that a core with a large answer uses what the others
-leave.
+leave. Memory that the program no longer uses goes back to the system at
+once (`--disable-delayed-os-memory-return`), so that the memory you see is
+the memory it uses.
