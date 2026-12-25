@@ -26,10 +26,10 @@
 -- of the unspent outputs of the chain and two numbers for each block
 -- ('heldOnce'). The rest of the budget is shared by the tasks
 -- ('sharedMemory'). The task of a bucket takes the bytes of its two
--- files, which the marker of step 2 gives exactly, in the memory of
--- their readers past the cache of the system
--- ('Sediment.Drive.partReaderMemory', a few kB more), and
--- room for its address records ('bucketNeed'). So as many buckets run at once as fit
+-- files as records in memory, whose count the marker of step 2 gives,
+-- the reader of the files, which holds a part of one at a time
+-- ("Haskoin.Indexer.Build.BucketRecords", 1.4 MB), and room for its
+-- address records ('bucketNeed'). So as many buckets run at once as fit
 -- by their true sizes, up to the processors. A bucket that needs more
 -- than an even share of the memory runs with fewer others beside it,
 -- and one that needs nearly all of it runs alone.
@@ -89,6 +89,7 @@ module Haskoin.Indexer.Build.AddressesPlan
 where
 
 import Data.Vector.Unboxed qualified as VU
+import Haskoin.Indexer.Build.BucketRecords (partBytes)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.SpendersFiles (unspentBytes)
 import Haskoin.Indexer.Files.Address.Build (fundingSize, historySize)
@@ -113,26 +114,26 @@ heldOnce outputs chainBlocks = partReaderMemory (unspentBytes outputs) + 12 * ch
 sharedMemory :: Machine -> Int -> Int -> Int
 sharedMemory machine outputs chainBlocks = max 0 (machine.memory - heldOnce outputs chainBlocks)
 
--- | The bytes of the two files of a bucket, from the counts of its
--- funding records and of its history records.
+-- | The bytes that the records of the two files of a bucket have in
+-- memory, from the counts of its funding records and of its history
+-- records.
 bucketInputs :: Int -> Int -> Int
 bucketInputs fundings histories = fundingSize * fundings + historySize * histories
 
 -- | The room, in bytes, that a task takes for the address records of a
--- bucket whose files have this count of bytes: half of them.
+-- bucket whose records have this count of bytes: half of them.
 recordsRoom :: Int -> Int
 recordsRoom inputs = inputs `div` 2
 
 -- | What the task of a bucket takes of the shared memory, from the
--- counts of its funding records and of its history records: the readers
--- of its two files, and the room of its address records, which the
--- function gives from the bytes of the files. The step gives
+-- counts of its funding records and of its history records: these
+-- records, the reader of its files, and the room of its address records,
+-- which the function gives from the bytes of the records. The step gives
 -- 'recordsRoom', and a test another room.
 bucketNeed :: (Int -> Int) -> Int -> Int -> Int
-bucketNeed room fundings histories =
-  partReaderMemory (fundingSize * fundings)
-    + partReaderMemory (historySize * histories)
-    + room (bucketInputs fundings histories)
+bucketNeed room fundings histories = inputs + partReaderMemory partBytes + room inputs
+  where
+    inputs = bucketInputs fundings histories
 
 -- | The room for the address records of a bucket whose room was too
 -- small: from the room that it had, the bytes that are written, and the

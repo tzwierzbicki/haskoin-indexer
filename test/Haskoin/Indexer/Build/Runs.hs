@@ -17,6 +17,9 @@ module Haskoin.Indexer.Build.Runs
     recordsOf,
     writtenFiles,
     overwriteAt,
+    bucketRecords,
+    changeRecords,
+    overwriteRecords,
 
     -- * Step 2
     planWith,
@@ -87,6 +90,7 @@ import Haskoin.Indexer.Build.Spenders qualified as Spenders
 import Haskoin.Indexer.Build.Step (Settings (..), Step)
 import Haskoin.Indexer.Build.Txids qualified as Txids
 import Haskoin.Indexer.Files.Manifest (Manifest)
+import Haskoin.Indexer.Kernel.Chunk (chunkOf, recordsOfChunks)
 import Haskoin.Indexer.Node.BlocksFolder (BlocksFolder, Survey (..), openBlocksFolder)
 import Haskoin.Indexer.Node.ChainMap (Pairing (..), bestChain)
 import Haskoin.Indexer.RegtestData
@@ -119,6 +123,40 @@ overwriteAt :: FilePath -> Int -> ByteString -> IO ()
 overwriteAt path at bytes = do
   file <- BS.readFile path
   BS.writeFile path (BS.take at file <> bytes <> BS.drop (at + BS.length bytes) file)
+
+-- | The records of a bucket file of step 2, in the order of the file.
+bucketRecords :: (Storable a) => ScanFolders -> RecordKind -> Int -> IO [a]
+bucketRecords folders kind bucket =
+  maybe (fail "a bucket file does not hold records of this type") (pure . VS.toList) . storedRecords =<< bucketBytesOf folders kind bucket
+
+-- | Changes the records of a bucket file, one byte string of whole
+-- records, to one record at least. The marker of step 2 is given the
+-- bytes that the file then has, and keeps its count of records: for a
+-- test of the step after it on a record that is not what it should be.
+changeRecords :: ScanFolders -> RecordKind -> Int -> (ByteString -> ByteString) -> IO ()
+changeRecords folders kind bucket change = do
+  chunk <- chunkOf kind . change <$> bucketBytesOf folders kind bucket
+  BS.writeFile (bucketFile folders kind bucket) chunk
+  marker <- maybe (fail "step 2 left no marker") pure =<< readMarker folders
+  let now sizes = sizes VU.// [(bucket, BS.length chunk)]
+  BS.writeFile (markerFile folders) . encodeMarker $ case kind of
+    Spends -> marker {spendBytes = now marker.spendBytes}
+    Fundings -> marker {fundingBytes = now marker.fundingBytes}
+    Histories -> marker {historyBytes = now marker.historyBytes}
+
+-- | Puts these bytes at an offset of the records of a bucket file, as
+-- 'overwriteAt' does for a file ('changeRecords').
+overwriteRecords :: ScanFolders -> RecordKind -> Int -> Int -> ByteString -> IO ()
+overwriteRecords folders kind bucket at bytes =
+  changeRecords folders kind bucket (\records -> BS.take at records <> bytes <> BS.drop (at + BS.length bytes) records)
+
+-- | The bytes that the records of a bucket file have in memory. The
+-- regtest chain has fewer than 10,000 records of a kind.
+bucketBytesOf :: ScanFolders -> RecordKind -> Int -> IO ByteString
+bucketBytesOf folders kind bucket =
+  maybe (fail (path <> " does not hold whole chunks")) pure . recordsOfChunks kind 10000 =<< BS.readFile path
+  where
+    path = bucketFile folders kind bucket
 
 -- | A plan of three scans, with this count of buckets of keys, these
 -- ranges of heights and these bytes for each buffer.

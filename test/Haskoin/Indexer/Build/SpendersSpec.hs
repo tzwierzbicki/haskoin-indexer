@@ -55,6 +55,7 @@ spec = do
     tipSpec
   markerSpec
   refusedSpec
+  damagedSpec
   twinsSpec
   messagesSpec
 
@@ -226,12 +227,12 @@ tasksSpec = describe "the ranges and the tasks of spendersToFiles" $ do
       result <- spendersToFiles settings folder survey.tree survey.pairing (\range -> modifyIORef' told (range :))
       result `shouldSatisfy` isRight
       sort <$> readIORef told `shouldReturn` [0, 1, 2]
-  it "reads 26,872 bytes of the files of step 2 and writes 51,606" $ \_ ->
+  it "reads 19,591 bytes of the files of step 2 and writes 51,606" $ \_ ->
     -- Read: the ids and the places, 2 × 8 × 530 = 8,480, and the spend
-    -- records, 22 × 836 = 18,392. Written: 43,380 of blocks.dat, 8,058
-    -- of spenders.dat and 168 of bits.
-    spent plain 2 ample $ \_ done ->
-      fmap (\cost -> (cost.bytesRead, cost.bytesWritten)) done.cost `shouldBe` Just (26872, 51606)
+    -- records, 11,111 ('damagedSpec'). Written: 43,380 of blocks.dat,
+    -- 8,058 of spenders.dat and 168 of bits.
+    spent inOrder 2 ample $ \_ done ->
+      fmap (\cost -> (cost.bytesRead, cost.bytesWritten)) done.cost `shouldBe` Just (19591, 51606)
   it "finds no twins in the regtest chain" $ \_ ->
     spent plain 2 ample $ \_ done ->
       fmap (\cost -> (cost.twins, cost.twinSpends)) done.cost `shouldBe` Just (0, 0)
@@ -368,35 +369,58 @@ refusedSpec :: Spec
 refusedSpec = describe "a spend record that spendersToFiles refuses" $ do
   it "is not one of the scan of the regtest chain, whose first two records are those of transactions 122 and 124" $
     scanned (ordered [0]) blocksFolder $ \folders _ ->
-      take 2 <$> recordsOf (bucketFile folders Spends 0)
+      take 2 <$> bucketRecords folders Spends 0
         `shouldReturn` [SpendRecord "a91df09c9aacb4d6" 1 0 122 0, SpendRecord "22488efb894b3fa9" 2 0 124 0]
   it "is one that names, in block 2, the coinbase of block 1: the build stops, and names the spend and its spender" $
-    afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 0 (hex "00000002"))
+    afterChange (ordered [0]) (\folders -> overwriteRecords folders Spends 0 0 (hex "00000002"))
       `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 2 0 122 0) NoTransaction (Just (TxPosition 121 1)) Nothing)), False)
   it "is one that names output 2 of the coinbase of block 1, which has 2 outputs" $
-    afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 12 (hex "00000002"))
+    afterChange (ordered [0]) (\folders -> overwriteRecords folders Spends 0 12 (hex "00000002"))
       `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 2 122 0) NoOutput (Just (TxPosition 121 1)) Nothing)), False)
   it "is the second record of an output: the one of transaction 124, for the output that transaction 122 spends" $
     -- The height and the start of id of the second record become those
     -- of the first
-    afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 22 (hex "00000001" <> hex "a91df09c9aacb4d6"))
+    afterChange (ordered [0]) (\folders -> overwriteRecords folders Spends 0 22 (hex "00000001" <> hex "a91df09c9aacb4d6"))
       `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 124 0) (SpentTwice 122) (Just (TxPosition 122 1)) (Just (TxPosition 121 1)))), False)
   it "is one of an output of block 100 in the file of the heights below 100" $
     -- 100 = 64
-    afterChange (ordered [0, 100, 200]) (\folders -> overwriteAt (bucketFile folders Spends 0) 0 (hex "00000064"))
+    afterChange (ordered [0, 100, 200]) (\folders -> overwriteRecords folders Spends 0 0 (hex "00000064"))
       `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 100 0 122 0) HeightOutside (Just (TxPosition 121 1)) Nothing)), False)
   it "is one whose spender is transaction number 530 of a chain of 530 transactions, which are numbered from 0" $
     -- 530 = 0212
-    afterChange (ordered [0]) (\folders -> overwriteAt (bucketFile folders Spends 0) 16 (hex "00000212"))
+    afterChange (ordered [0]) (\folders -> overwriteRecords folders Spends 0 16 (hex "00000212"))
       `shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 530 0) UnknownSpender Nothing Nothing)), False)
   it "stops the build also when it is missing: a file of 835 records where the marker of the scan counts 836" $
     withFolderOf [] $ \out -> do
-      let file = bucketFile (foldersIn out) Spends 0
+      let folders = foldersIn out
       _ <- scanInto out (ordered [0]) blocksFolder >>= either (fail . describeFailure) pure
-      -- 835 × 22 = 18,370, where 836 × 22 = 18,392
-      cutFile file 18370
+      -- A record has 22 bytes
+      changeRecords folders Spends 0 (BS.dropEnd 22)
       result <- spendersInto out 2 ample blocksFolder
-      fmap (const ()) result `shouldBe` Left (ScanFilesDiffer (file <> " has 18370 bytes, and the markers of the build say 18392"))
+      fmap (const ()) result `shouldBe` Left (ScanFilesDiffer (bucketFile folders Spends 0 <> " holds 835 records, and the marker of the scan says 836"))
+
+-- | A file of spend records that is not the one that step 2 wrote. With
+-- one bucket of each kind and buffers of 4,096 bytes, it has 11,111 bytes
+-- on the regtest chain, in 5 chunks of 186 records at most, of which the
+-- first one has 2,435: a separate program in Python made the same bytes
+-- from chain.json.
+damagedSpec :: Spec
+damagedSpec = describe "a file of spend records that was changed after the scan, for spendersToFiles" $ do
+  it "stops the build when it is one byte shorter than the marker says" $
+    withFolderOf [] $ \out -> do
+      let file = bucketFile (foldersIn out) Spends 0
+      _ <- scanInto out inOrder blocksFolder >>= either (fail . describeFailure) pure
+      cutFile file 11110
+      result <- spendersInto out 2 ample blocksFolder
+      fmap (const ()) result `shouldBe` Left (ScanFilesDiffer (file <> " has 11110 bytes, and the markers of the build say 11111"))
+  it "stops the build when a byte of the start of an id changed: the message says which file, and at which byte the chunk with the change starts" $
+    withFolderOf [] $ \out -> do
+      let file = bucketFile (foldersIn out) Spends 0
+      _ <- scanInto out inOrder blocksFolder >>= either (fail . describeFailure) pure
+      -- Byte 3,000 is in the second chunk
+      changeByte file 3000
+      result <- spendersInto out 2 ample blocksFolder
+      fmap (const ()) result `shouldBe` Left (ScanFilesDiffer (file <> " is damaged at byte 2435"))
 
 -- | Two transactions of block 127 with the same start of id: the file
 -- of the starts of the ids is changed after step 2, so that the
@@ -422,17 +446,17 @@ twinsSpec = describe "two transactions of a block with the same start of id, for
     (`shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "f697acc97c05d5b2" 127 0 143 0) (SpentTwice 143) (Just (TxPosition 127 2)) (Just (TxPosition 127 2)))), False)) . afterChange (ordered [0]) $ \folders -> do
       makeTwins folders
       rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
-      overwriteAt (bucketFile folders Spends 0) (22 * rank + 12) (hex "00000000" <> hex "0000008f" <> hex "0000")
+      overwriteRecords folders Spends 0 (22 * rank + 12) (hex "00000000" <> hex "0000008f" <> hex "0000")
   it "stop the build for a record whose input does not spend the output: output 0, for input 1 of transaction 144, which spends output 1" $
     (`shouldReturn` (Left (SpendRefused (RefusedSpend (SpendRecord "f697acc97c05d5b2" 127 0 144 1) NoTransaction (Just (TxPosition 127 3)) Nothing)), False)) . afterChange (ordered [0]) $ \folders -> do
       makeTwins folders
       rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
-      overwriteAt (bucketFile folders Spends 0) (22 * rank + 12) (hex "00000000")
+      overwriteRecords folders Spends 0 (22 * rank + 12) (hex "00000000")
   where
     -- Transaction 141 gets the start of id of transaction 142
     makeTwins folders = overwriteAt (txIdsFile folders) (8 * 141) (hex "f697acc97c05d5b2")
     rankOf folders record =
-      maybe (fail "the scan did not write the record") pure . elemIndex record =<< recordsOf (bucketFile folders Spends 0)
+      maybe (fail "the scan did not write the record") pure . elemIndex record =<< bucketRecords folders Spends 0
 
 messagesSpec :: Spec
 messagesSpec = describe "describeSpendersFailure" $ do

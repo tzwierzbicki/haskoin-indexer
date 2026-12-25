@@ -26,6 +26,7 @@ tested-with:
 extra-source-files:
     cbits/haskoin_indexer_bech32.h
     cbits/haskoin_indexer_bytes_hex.h
+    cbits/haskoin_indexer_chunk.h
     cbits/haskoin_indexer_cold.h
     cbits/haskoin_indexer_crc32c.h
     cbits/haskoin_indexer_fetch.h
@@ -152,6 +153,7 @@ library
       Haskoin.Indexer.Build.AddressesFiles
       Haskoin.Indexer.Build.AddressesPlan
       Haskoin.Indexer.Build.BlocksFile
+      Haskoin.Indexer.Build.BucketRecords
       Haskoin.Indexer.Build.Doubt
       Haskoin.Indexer.Build.FirstBuild
       Haskoin.Indexer.Build.Machine
@@ -205,6 +207,7 @@ library
       Haskoin.Indexer.Follow.Summaries
       Haskoin.Indexer.Follow.Watch
       Haskoin.Indexer.Kernel.BytesHex
+      Haskoin.Indexer.Kernel.Chunk
       Haskoin.Indexer.Kernel.Crc32c
       Haskoin.Indexer.Kernel.Descriptors
       Haskoin.Indexer.Kernel.Fetch
@@ -359,6 +362,7 @@ library
       cbits
   c-sources:
       cbits/haskoin_indexer_bytes_hex.c
+      cbits/haskoin_indexer_chunk.c
       cbits/haskoin_indexer_cold.c
       cbits/haskoin_indexer_crc32c.c
       cbits/haskoin_indexer_fetch.c
@@ -467,6 +471,7 @@ test-suite spec
       Haskoin.Indexer.Build.AddressesPlanSpec
       Haskoin.Indexer.Build.AddressesSpec
       Haskoin.Indexer.Build.BlocksFileSpec
+      Haskoin.Indexer.Build.BucketRecordsSpec
       Haskoin.Indexer.Build.DoubtSpec
       Haskoin.Indexer.Build.FirstBuildSpec
       Haskoin.Indexer.Build.MachineSpec
@@ -522,6 +527,7 @@ test-suite spec
       Haskoin.Indexer.IdOrderSpec
       Haskoin.Indexer.JsonRecordSpec
       Haskoin.Indexer.Kernel.BytesHexSpec
+      Haskoin.Indexer.Kernel.ChunkSpec
       Haskoin.Indexer.Kernel.Crc32cSpec
       Haskoin.Indexer.Kernel.DescriptorsSpec
       Haskoin.Indexer.Kernel.GzipSpec

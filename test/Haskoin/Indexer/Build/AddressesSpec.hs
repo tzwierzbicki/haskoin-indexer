@@ -98,8 +98,9 @@ fileSpec = describe "addressesToFiles, on the regtest chain" $ do
       readAddressesMarker (foldersIn out) `shouldReturn` Just written.marker
   it "reads the 922 funding records and the 450 history records, and writes the file and its table" $
     addressed inOrder 1 ample $ \_ written ->
-      -- 922 × 28 + 450 × 16 = 33,016, and 4,647 + 36
-      fmap (\cost -> (cost.bytesRead, cost.bytesWritten, cost.buckets)) written.cost `shouldBe` Just (33016, 4683, 1)
+      -- 19,686 + 6,338 bytes of bucket files, which a separate program in
+      -- Python made from chain.json, and 4,647 + 36
+      fmap (\cost -> (cost.bytesRead, cost.bytesWritten, cost.buckets)) written.cost `shouldBe` Just (26024, 4683, 1)
   it "reads the whole id of no transaction: no two transactions of the chain share the start of their id" $
     addressed inOrder 1 ample $ \_ written ->
       fmap (.idsRead) written.cost `shouldBe` Just 0
@@ -193,20 +194,19 @@ plansSpec = describe "addressesToFiles, with other buckets, tasks and memory" $ 
   it "writes the same file when the tasks share no more memory than the largest of 4 buckets needs, which is three times an even share for 3 tasks" $
     addressed inOrder 1 ample $ \one _ ->
       -- The buckets have 507, 95, 250 and 70 funding records and 168,
-      -- 49, 200 and 33 history records. The first one has 507 × 28 =
-      -- 14,196 and 168 × 16 = 2,688 bytes of files, whose readers take
-      -- 14,196 + 4,095 and 2,688 + 4,095 rounded up to 4,096: 20,480 and
-      -- 8,192. With half of the 16,884 bytes for its records, it takes
-      -- 37,114. The step holds once the reader of 168 bytes of bits for
+      -- 49, 200 and 33 history records. The first one has 507 × 28 +
+      -- 168 × 16 = 16,884 bytes of records. With half of that for its
+      -- address records, and 1,445,888 for the reader of its files, it
+      -- takes 1,471,214. The step holds once the reader of 168 bytes of bits for
       -- 1,343 outputs, 8,192, and 12 × 241 + 8 bytes for 241 blocks:
       -- 11,092.
-      addressed plain 3 (11092 + 37114) $ \tight written -> do
-        fmap (\cost -> (cost.shared, cost.largestBucket)) written.cost `shouldBe` Just (37114, 37114)
+      addressed plain 3 (11092 + 1471214) $ \tight written -> do
+        fmap (\cost -> (cost.shared, cost.largestBucket)) written.cost `shouldBe` Just (1471214, 1471214)
         indexOf tight `shouldReturnSame` indexOf one
   it "refuses a bucket that needs one byte more than the tasks share, before it writes a file" $
     withFolderOf [] $ \out -> do
       beforeAddresses plain out
-      fmap (.marker) <$> addressesInto out 3 (11092 + 37113) `shouldReturn` Left (BucketTooLarge 0 37114 37113)
+      fmap (.marker) <$> addressesInto out 3 (11092 + 1471213) `shouldReturn` Left (BucketTooLarge 0 1471214 1471213)
       doesFileExist (addressesFile (foldersIn out)) `shouldReturn` False
   it "writes the same file when each task starts with room for one byte of records, and borrows the rest" $
     addressed inOrder 1 ample $ \one _ ->
@@ -335,8 +335,18 @@ failureSpec = describe "a step 4 that stops" $ do
       fmap (.marker) <$> addressesInto out 1 ample `shouldReturn` Left TxidsNotComplete
   it "stops when a file of funding records has one record less than the marker of step 2 says" $
     afterSteps $ \out -> do
-      -- 922 records of 28 bytes
-      cutFile (bucketFile (foldersIn out) Fundings 0) (921 * 28)
+      -- A record has 28 bytes
+      changeRecords (foldersIn out) Fundings 0 (BS.dropEnd 28)
+      differs =<< addressesInto out 1 ample
+  it "stops when a file of history records is one byte shorter than the marker of step 2 says" $
+    afterSteps $ \out -> do
+      let file = bucketFile (foldersIn out) Histories 0
+      size <- BS.length <$> BS.readFile file
+      cutFile file (size - 1)
+      differs =<< addressesInto out 1 ample
+  it "stops when a byte of a file of funding records changed" $
+    afterSteps $ \out -> do
+      changeByte (bucketFile (foldersIn out) Fundings 0) 3000
       differs =<< addressesInto out 1 ample
   it "stops when the bits of the unspent outputs have one byte more than the outputs of the chain need" $
     afterSteps $ \out -> do
@@ -350,15 +360,15 @@ failureSpec = describe "a step 4 that stops" $ do
   it "stops when a funding record names transaction 530, which the chain does not have" $
     afterSteps $ \out -> do
       -- The transaction number is bytes 12 to 15 of a record. 530 = 0x212
-      overwriteAt (bucketFile (foldersIn out) Fundings 0) 12 (hex "00000212")
+      overwriteRecords (foldersIn out) Fundings 0 12 (hex "00000212")
       differs =<< addressesInto out 1 ample
   it "stops when a funding record names position 1 of the first block, which has one output" $
     afterSteps $ \out -> do
-      overwriteAt (bucketFile (foldersIn out) Fundings 0) 12 (hex "0000000000000001")
+      overwriteRecords (foldersIn out) Fundings 0 12 (hex "0000000000000001")
       differs =<< addressesInto out 1 ample
   it "stops when a history record has a key that no funding record has" $
     afterSteps $ \out -> do
-      overwriteAt (bucketFile (foldersIn out) Histories 0) 0 (hex "000000000000000000000001")
+      overwriteRecords (foldersIn out) Histories 0 0 (hex "000000000000000000000001")
       differs =<< addressesInto out 1 ample
   it "stops when the file of the transactions that share the start of their id is not there" $
     afterSteps $ \out -> do

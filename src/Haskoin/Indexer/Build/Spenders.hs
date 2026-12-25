@@ -145,6 +145,7 @@ import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (peekByteOff, sizeOf)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Build.BlocksFile (blockEntries, runningCounts)
+import Haskoin.Indexer.Build.BucketRecords (ReadCost (..), readRecords)
 import Haskoin.Indexer.Build.ScanFiles (Marker (..), RecordKind (Spends), ScanFolders (..), ScanPart (..), bucketFile, partFiles, readMarker, readSettled, storedRecords, totalsFile, txIdsFile, txsFile)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.SpendJoin (IndexError, RangeBlocks (..), SpendRefusal (..), Stop (..))
@@ -189,6 +190,9 @@ data SpendersCost = SpendersCost
     bytesWritten :: !Int,
     -- | the time of the reads of the files of step 2
     reading :: !Double,
+    -- | the time of the chunk kernel, which gives the spend records back
+    -- from the bytes of their files
+    decoding :: !Double,
     -- | the time of the indexes of the transactions
     indexing :: !Double,
     -- | the time of the join of the spend records, with the fill of
@@ -229,6 +233,7 @@ instance Semigroup SpendersCost where
       { bytesRead = a.bytesRead + b.bytesRead,
         bytesWritten = a.bytesWritten + b.bytesWritten,
         reading = a.reading + b.reading,
+        decoding = a.decoding + b.decoding,
         indexing = a.indexing + b.indexing,
         joining = a.joining + b.joining,
         packing = a.packing + b.packing,
@@ -245,7 +250,7 @@ instance Semigroup SpendersCost where
 
 -- | The cost of nothing.
 instance Monoid SpendersCost where
-  mempty = SpendersCost 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  mempty = SpendersCost 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 
 -- | Where a transaction is in the chain, for a message.
 data TxPosition = TxPosition
@@ -421,7 +426,7 @@ readInputs folders scanned chain = do
       firstOutputs = runningCounts (.outputCount) totals
   forM_ [("transactions", VU.last firstTxs, scanned.transactions), ("outputs", VU.last firstOutputs, scanned.outputs), ("spend records", VS.foldl' (\total block -> total + block.spendCount) 0 totals, VU.sum scanned.spendCounts)] $ \(what, summed, marked) ->
     unless (summed == marked) . differ $ printf "the totals of the blocks have %d %s, and the marker of the scan %d" summed (what :: String) marked
-  works <- either differ pure (rangeWorks scanned.heightRanges scanned.spendCounts firstTxs firstOutputs)
+  works <- either differ pure (rangeWorks scanned.heightRanges scanned.spendCounts scanned.spendBytes firstTxs firstOutputs)
   pure Inputs {totals, entries, firstTxs, firstOutputs, works}
   where
     differ :: String -> IO a
@@ -572,12 +577,12 @@ joinRange ::
   IORef SpendersCost ->
   IO ()
 joinRange run work blocks table slots part cost =
-  withPartReader path (spendSize * pieceRecords) $ \reader ->
-    forM_ [0, pieceRecords .. work.spends - 1] $ \from -> do
-      let count = min pieceRecords (work.spends - from)
-      (piece, reading) <- timed (readPart reader (spendSize * from) (spendSize * count))
-      (twinSpends, joining) <- timed (joinPiece piece count 0 0)
-      modifyIORef' cost (<> mempty {bytesRead = spendSize * count, reading, joining, twinSpends})
+  withMemory (spendSize * pieceRecords) $ \piece -> do
+    found <- readRecords Spends path work.spendBytes work.spends (const (piece, pieceRecords)) $ \records count -> do
+      (twinSpends, joining) <- timed (joinPiece records count 0 0)
+      modifyIORef' cost (<> mempty {joining, twinSpends})
+    ReadCost {reading, decoding} <- either (throwIO . ScanFilesDiffer) pure found
+    modifyIORef' cost (<> mempty {bytesRead = work.spendBytes, reading, decoding})
   where
     path = bucketFile run.folders Spends work.range
     -- Joins the records of a piece from a rank, and gives the count of

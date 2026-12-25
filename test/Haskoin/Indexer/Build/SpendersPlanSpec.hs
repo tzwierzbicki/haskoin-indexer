@@ -25,53 +25,56 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "rangeWorks" $ do
-    it "gives each range its blocks, its transactions, its outputs and its spend records" $
-      rangeWorks (VU.fromList [0, 2, 4]) (VU.fromList [3, 4, 1]) firstTxs firstOutputs
+    it "gives each range its blocks, its transactions, its outputs, its spend records and the bytes of their file" $
+      rangeWorks (VU.fromList [0, 2, 4]) (VU.fromList [3, 4, 1]) (VU.fromList [59, 73, 31]) firstTxs firstOutputs
         `shouldBe` Right
-          [ RangeWork {range = 0, firstHeight = 0, blocks = 2, firstTx = 0, txs = 3, firstOutput = 0, outputs = 5, spends = 3},
-            RangeWork {range = 1, firstHeight = 2, blocks = 2, firstTx = 3, txs = 4, firstOutput = 5, outputs = 5, spends = 4},
-            RangeWork {range = 2, firstHeight = 4, blocks = 1, firstTx = 7, txs = 3, firstOutput = 10, outputs = 5, spends = 1}
+          [ RangeWork {range = 0, firstHeight = 0, blocks = 2, firstTx = 0, txs = 3, firstOutput = 0, outputs = 5, spends = 3, spendBytes = 59},
+            RangeWork {range = 1, firstHeight = 2, blocks = 2, firstTx = 3, txs = 4, firstOutput = 5, outputs = 5, spends = 4, spendBytes = 73},
+            RangeWork {range = 2, firstHeight = 4, blocks = 1, firstTx = 7, txs = 3, firstOutput = 10, outputs = 5, spends = 1, spendBytes = 31}
           ]
     it "gives one range the whole chain" $
-      rangeWorks (VU.fromList [0]) (VU.fromList [8]) firstTxs firstOutputs
-        `shouldBe` Right [RangeWork {range = 0, firstHeight = 0, blocks = 5, firstTx = 0, txs = 10, firstOutput = 0, outputs = 15, spends = 8}]
+      rangeWorks (VU.fromList [0]) (VU.fromList [8]) (VU.fromList [129]) firstTxs firstOutputs
+        `shouldBe` Right [RangeWork {range = 0, firstHeight = 0, blocks = 5, firstTx = 0, txs = 10, firstOutput = 0, outputs = 15, spends = 8, spendBytes = 129}]
     it "refuses ranges that do not start with the first block" $
-      rangeWorks (VU.fromList [1, 2]) (VU.fromList [3, 4]) firstTxs firstOutputs
+      rangeWorks (VU.fromList [1, 2]) (VU.fromList [3, 4]) (VU.fromList [59, 73]) firstTxs firstOutputs
         `shouldBe` Left "the first range of heights of the scan does not start with the first block"
     it "gives no block to a range that starts after the last block, which is at height 4: step 2 leaves an empty file for it" $
-      rangeWorks (VU.fromList [0, 7]) (VU.fromList [8, 0]) firstTxs firstOutputs
+      rangeWorks (VU.fromList [0, 7]) (VU.fromList [8, 0]) (VU.fromList [129, 0]) firstTxs firstOutputs
         `shouldBe` Right
-          [ RangeWork {range = 0, firstHeight = 0, blocks = 5, firstTx = 0, txs = 10, firstOutput = 0, outputs = 15, spends = 8},
-            RangeWork {range = 1, firstHeight = 5, blocks = 0, firstTx = 10, txs = 0, firstOutput = 15, outputs = 0, spends = 0}
+          [ RangeWork {range = 0, firstHeight = 0, blocks = 5, firstTx = 0, txs = 10, firstOutput = 0, outputs = 15, spends = 8, spendBytes = 129},
+            RangeWork {range = 1, firstHeight = 5, blocks = 0, firstTx = 10, txs = 0, firstOutput = 15, outputs = 0, spends = 0, spendBytes = 0}
           ]
     it "refuses two ranges that start at the same height" $
-      rangeWorks (VU.fromList [0, 2, 2]) (VU.fromList [3, 4, 1]) firstTxs firstOutputs
+      rangeWorks (VU.fromList [0, 2, 2]) (VU.fromList [3, 4, 1]) (VU.fromList [59, 73, 31]) firstTxs firstOutputs
         `shouldBe` Left "the ranges of heights of the scan do not follow each other"
     it "refuses 2 counts of spend records for 3 ranges" $
-      rangeWorks (VU.fromList [0, 2, 4]) (VU.fromList [3, 4]) firstTxs firstOutputs
+      rangeWorks (VU.fromList [0, 2, 4]) (VU.fromList [3, 4]) (VU.fromList [59, 73]) firstTxs firstOutputs
+        `shouldBe` Left "the marker of the scan does not count the spend records of each range of heights"
+    it "refuses 2 sizes of files for 3 ranges" $
+      rangeWorks (VU.fromList [0, 2, 4]) (VU.fromList [3, 4, 1]) (VU.fromList [59, 73]) firstTxs firstOutputs
         `shouldBe` Left "the marker of the scan does not count the spend records of each range of heights"
     it "refuses a chain with no block" $
-      rangeWorks (VU.fromList [0]) (VU.fromList [0]) (VU.fromList [0]) (VU.fromList [0])
+      rangeWorks (VU.fromList [0]) (VU.fromList [0]) (VU.fromList [0]) (VU.fromList [0]) (VU.fromList [0])
         `shouldBe` Left "the totals of the blocks are not those of a chain"
 
   describe "blocksOfRange" $
     it "counts the transactions and the outputs of each block of a range from the first of the range: the range of heights 2 and 3 has 4 transactions and 5 outputs" $
-      blocksOfRange firstTxs firstOutputs RangeWork {range = 1, firstHeight = 2, blocks = 2, firstTx = 3, txs = 4, firstOutput = 5, outputs = 5, spends = 4}
+      blocksOfRange firstTxs firstOutputs RangeWork {range = 1, firstHeight = 2, blocks = 2, firstTx = 3, txs = 4, firstOutput = 5, outputs = 5, spends = 4, spendBytes = 73}
         `shouldBe` RangeBlocks 2 (VS.fromList [0, 3, 4]) (VS.fromList [0, 4, 5])
 
   describe "rangeMemory" $ do
-    it "counts the index, the part of the file of spenders with the reader of one piece of records, and the arrays of the blocks: 2,929,872 bytes for 1,000 transactions with 3,000 outputs in 10 blocks" $
-      -- Index: 16 × (1,000 + 500 + 1) = 24,016. Part and reader: 6 ×
-      -- 3,000 + 2,887,680 = 2,905,680, where the reader holds 22 ×
-      -- 131,072 = 2,883,584 bytes and 4,095 more, rounded up to 4,096 ×
-      -- 705. It is above the 8 × 1,000 places and the reader of the
+    it "counts the index, the part of the file of spenders with a piece of the records and the reader of their file, and the arrays of the blocks: 2,929,872 bytes for 1,000 transactions with 3,000 outputs in 10 blocks" $
+      -- Index: 16 × (1,000 + 500 + 1) = 24,016. Part, piece and reader:
+      -- 6 × 3,000 + 22 × 65,536 + 1,445,888 = 2,905,680, where the reader
+      -- holds 1,441,792 bytes and 4,095 more, rounded up to 4,096 × 353.
+      -- It is above the 8 × 1,000 places and the reader of the
       -- 8 × 1,000 bytes of ids, 12,288. Blocks: 16 × 11 = 176.
       rangeMemory (work 10 1000 3000) `shouldBe` 2929872
     it "counts the ids and the places when they are larger than the part and the piece: 40,009,312 bytes for 1,000,000 transactions with 1,000,000 outputs in 100 blocks" $
       -- Index: 16 × 1,500,001 = 24,000,016. Ids and places: 8 ×
       -- 1,000,000 places, and the reader of the 8,000,000 bytes of ids
       -- and 4,095 more, rounded up to 4,096 × 1,955 = 8,007,680: above 6
-      -- × 1,000,000 + 2,887,680. Blocks: 16 × 101 = 1,616.
+      -- × 1,000,000 + 1,441,792 + 1,445,888. Blocks: 16 × 101 = 1,616.
       rangeMemory (work 100 1000000 1000000) `shouldBe` 40009312
 
   describe "heldOnce" $
@@ -95,5 +98,5 @@ spec = do
   where
     firstTxs = VU.fromList [0, 1, 3, 6, 7, 10]
     firstOutputs = VU.fromList [0, 2, 5, 9, 10, 15]
-    work blocks txs outputs = RangeWork {range = 0, firstHeight = 0, blocks, firstTx = 0, txs, firstOutput = 0, outputs, spends = 0}
+    work blocks txs outputs = RangeWork {range = 0, firstHeight = 0, blocks, firstTx = 0, txs, firstOutput = 0, outputs, spends = 0, spendBytes = 0}
     machine processors memory = Machine {processors, memory, openFiles = 1024}

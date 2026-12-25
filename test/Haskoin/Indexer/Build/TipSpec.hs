@@ -95,6 +95,9 @@ spec = beforeAll (surveyOf blocksFolder) $ do
           spendCounts = VU.fromList [0],
           fundingCounts = VU.fromList [0],
           historyCounts = VU.fromList [0],
+          spendBytes = VU.fromList [0],
+          fundingBytes = VU.fromList [0],
+          historyBytes = VU.fromList [0],
           idBuckets = 1,
           released = []
         }

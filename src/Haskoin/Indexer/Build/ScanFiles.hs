@@ -46,11 +46,13 @@
 --   ("Haskoin.Indexer.Files.UndoGroups").
 -- * @totals.dat@ is flat too: the record of a block is at 56 times its
 --   height, a t'Haskoin.Indexer.Scan.BuildRecord.BlockResult'.
--- * A bucket file holds whole records of its kind, in no order: 22 bytes
---   for a spend record, 28 for a funding record and 16 for a history
---   record ('recordSize'), as "Haskoin.Indexer.Scan.BuildRecord" lays
---   them out, every number with its most significant byte first. The
---   sort kernel sorts a bucket by the first bytes of its records.
+-- * A bucket file holds the records of its kind, in no order, in chunks
+--   of fewer bytes than the records have ("Haskoin.Indexer.Kernel.Chunk").
+--   Read back ("Haskoin.Indexer.Build.BucketRecords"), a spend record has
+--   22 bytes, a funding record 28 and a history record 16 ('recordSize'),
+--   as "Haskoin.Indexer.Scan.BuildRecord" lays them out, every number with
+--   its most significant byte first. The sort kernel sorts a bucket by the
+--   first bytes of its records.
 -- * @settled.dat@ is there only when the chain has a block of a doubt
 --   ('Haskoin.Indexer.Node.ChainMap.Doubt'): it names the undo record
 --   that the scan chose for each such block, a t'SettledUndo'.
@@ -70,7 +72,8 @@
 -- from a plan that they would compute again, since the memory that is
 -- given to the build can change between two runs. It has the count of
 -- the records of each bucket file, so a later step knows the size of
--- its work, and sees a file that is not the one that was written. It
+-- its work, and the bytes of each, so it sees a file that is not the one
+-- that was written: neither can be computed from the other. It
 -- has the digest of the places of the chain in the node's files, so a
 -- later run sees a node that was reindexed
 -- ("Haskoin.Indexer.Build.Tip").
@@ -98,6 +101,7 @@ module Haskoin.Indexer.Build.ScanFiles
     kindFolder,
     bucketFile,
     bucketFileSizes,
+    bucketBytes,
 
     -- * The undo records of the doubts
     SettledUndo (..),
@@ -275,7 +279,7 @@ data RecordKind
 kinds :: [RecordKind]
 kinds = [minBound .. maxBound]
 
--- | Bytes of a record of a kind.
+-- | Bytes of a record of a kind in memory: in its file it has fewer.
 recordSize :: RecordKind -> Int
 recordSize = \case
   Spends -> sizeOf (undefined :: SpendRecord)
@@ -295,14 +299,21 @@ kindFolder folders kind = scanFolder folders </> name
 bucketFile :: ScanFolders -> RecordKind -> Int -> FilePath
 bucketFile folders kind bucket = kindFolder folders kind </> printf "%05d.dat" bucket
 
--- | The bucket files of a kind, each with its count of bytes, from the
--- count of records of each bucket that the marker gives.
-bucketFileSizes :: ScanFolders -> RecordKind -> VU.Vector Int -> [(FilePath, Int)]
-bucketFileSizes folders kind counts = [(bucketFile folders kind bucket, recordSize kind * count) | (bucket, count) <- zip [0 ..] (VU.toList counts)]
+-- | The bucket files of a kind, each with its count of bytes, which the
+-- marker gives.
+bucketFileSizes :: ScanFolders -> Marker -> RecordKind -> [(FilePath, Int)]
+bucketFileSizes folders marker kind = [(bucketFile folders kind bucket, bytes) | (bucket, bytes) <- zip [0 ..] (VU.toList (bucketBytes marker kind))]
+
+-- | The bytes of each bucket file of a kind.
+bucketBytes :: Marker -> RecordKind -> VU.Vector Int
+bucketBytes marker = \case
+  Spends -> marker.spendBytes
+  Fundings -> marker.fundingBytes
+  Histories -> marker.historyBytes
 
 -- | A part of the temporary files of step 2 that the first build
 -- deletes as soon as the steps that read it are complete, before the
--- index is: 72 GB of spend records and 12 GB of @txids.dat@ on mainnet,
+-- index is: 50 GB of spend records and 12 GB of @txids.dat@ on mainnet,
 -- which leave room for the files of steps 5 and 4
 -- ("Haskoin.Indexer.Build.FirstBuild"). The other temporary files go
 -- when the index is complete.
@@ -323,7 +334,7 @@ partPaths folders = \case
 -- gives it: for a step that looks at its inputs before it starts.
 partFiles :: ScanFolders -> Marker -> ScanPart -> [(FilePath, Int)]
 partFiles folders marker = \case
-  SpendRecords -> bucketFileSizes folders Spends marker.spendCounts
+  SpendRecords -> bucketFileSizes folders marker Spends
   IdStarts -> [(txIdsFile folders, idPrefixSize * marker.transactions)]
 
 -- | What a part is, for a message.
@@ -375,6 +386,12 @@ data Marker = Marker
     -- | the history records in the file of each bucket of keys, which
     -- are the same buckets
     historyCounts :: !(VU.Vector Int),
+    -- | the bytes of the file of each range of heights
+    spendBytes :: !(VU.Vector Int),
+    -- | the bytes of the file of funding records of each bucket of keys
+    fundingBytes :: !(VU.Vector Int),
+    -- | the bytes of the file of history records of each bucket of keys
+    historyBytes :: !(VU.Vector Int),
     -- | the buckets that the plan gives step 5 for the ids
     idBuckets :: !Int,
     -- | the parts of the temporary files that the build deleted, in
@@ -402,7 +419,9 @@ magic = "haskoin-indexer scan 2\n"
 -- runs again ("Haskoin.Indexer.Build.Marker"): the spend records gained
 -- the index of the input on 2026-12-05, and the totals what the coinbase
 -- mints on 2026-12-24, which the version of the marker does not show
--- before the first release.
+-- before the first release. Nor does it show the chunks of the bucket
+-- files, of 2026-12-25: a marker from before has no bytes of these files,
+-- so its fields are not where this decoder looks, and it does not decode.
 encodeMarker :: Marker -> ByteString
 encodeMarker marker = markerBytes magic $ do
   putLE @Word32 marker.tipHeight
@@ -411,6 +430,7 @@ encodeMarker marker = markerBytes magic $ do
   mapM_ number [marker.transactions, marker.inputs, marker.outputs, marker.groupSize, marker.groups]
   list (putLE @Word32) marker.heightRanges
   mapM_ (list number) [marker.spendCounts, marker.fundingCounts, marker.historyCounts]
+  mapM_ (list number) [marker.spendBytes, marker.fundingBytes, marker.historyBytes]
   number marker.idBuckets
   number (sizeOf (undefined :: SpendRecord))
   number (sizeOf (undefined :: BlockResult))
@@ -432,13 +452,14 @@ decodeMarker = markerFields magic "step 2" $ do
   [transactions, inputs, outputs, groupSize, groups] <- replicateM 5 number
   heightRanges <- list (getLE @Word32)
   [spendCounts, fundingCounts, historyCounts] <- replicateM 3 (list number)
+  [spendBytes, fundingBytes, historyBytes] <- replicateM 3 (list number)
   idBuckets <- number
   spendSize <- number
   unless (spendSize == sizeOf (undefined :: SpendRecord)) (fail "the marker is of spend records of another size")
   totalsSize <- number
   unless (totalsSize == sizeOf (undefined :: BlockResult)) (fail "the marker is of totals of blocks of another size")
   released <- mapM part . VU.toList =<< list (get @Word8)
-  pure Marker {tipHeight, tipHash, places, transactions, inputs, outputs, groupSize, groups, heightRanges, spendCounts, fundingCounts, historyCounts, idBuckets, released}
+  pure Marker {tipHeight, tipHash, places, transactions, inputs, outputs, groupSize, groups, heightRanges, spendCounts, fundingCounts, historyCounts, spendBytes, fundingBytes, historyBytes, idBuckets, released}
   where
     number :: Get Int
     number = fromIntegral <$> getLE @Word64
@@ -470,7 +491,7 @@ readDecodedOrRedo decoder path =
     Left (Undecodable why) -> Nothing <$ hPutStrLn stderr (path <> " does not decode, so its work runs again: " <> why)
 
 -- | The records of the bytes of a file that holds whole records of one
--- kind, such as a bucket file: a copy. 'Nothing' when the bytes are not
+-- kind, such as the totals of the blocks: a copy. 'Nothing' when the bytes are not
 -- a whole count of records. For a file that fits in memory twice.
 storedRecords :: forall a. (Storable a) => ByteString -> Maybe (VS.Vector a)
 storedRecords bytes

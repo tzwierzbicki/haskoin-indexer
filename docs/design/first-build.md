@@ -78,21 +78,23 @@ A funding record holds the position of its output in the block and not its
 index in the transaction. With the first output number of the block, which
 the table of blocks holds, the position gives the output number. So step 4
 finds the bit of an output with no read of `txs.dat`, which is 12 GB and
-does not fit in the memory of a small machine. The numbers of a record of a
-bucket file have their most significant byte first, so that the first bytes
-of a record are a sort key as they are.
+does not fit in the memory of a small machine. The numbers of a record have
+their most significant byte first in memory, so that the first bytes of a
+record are a sort key as they are.
 
 The scanner fills arrays, and a fourth small kernel in C, the router,
-copies each record of an array to the buffer of its bucket. A full buffer is
-appended to the file of its bucket with one write. Each bucket has one
+copies each record of an array to the buffer of its bucket. The records of a
+full buffer are made smaller ("Smaller bucket files" below) and appended to
+the file of their bucket with one write. Each bucket has one
 file, which every task appends to. Readers load block files ahead of the
 scans, so that no core waits for the drive. This matters on a small
 machine: a task that reads, then scans, leaves its core idle while it
 reads, and 8 tasks on 4 cores were 42% faster than 4.
 
 The step writes a marker last, after its files are on the drive: the tip of
-the chain, the counts, the ranges of height, and the count of records of
-each bucket file. A run that finds the marker of the same tip does nothing.
+the chain, the counts, the ranges of height, and the count of records and
+the bytes of each bucket file. A run that finds the marker of the same tip
+does nothing.
 Any other run deletes the files of step 2 and starts the step again.
 
 Step 2 on the whole chain (height 978,170, machine idle, files written to
@@ -148,6 +150,52 @@ the threads, against 7.8, 7.6 and 8.6). A comparison with all of them would
 cost a transaction of thousands of inputs the square of their count. The
 counts of history records of the whole chain above and below are from
 before.
+
+**Smaller bucket files.** The bucket files are the most that a first build
+writes, and the drive limits the step. So the records of a full buffer are
+written as one chunk (2026-12-25), in which a record has fewer bytes:
+
+- the first number of a record, the height of a spend record or the first 4
+  bytes of an address key, is less the smallest one of the chunk, in the
+  bytes that the largest one needs: a bucket is a range of these numbers;
+- a transaction number is less the one of the record before, in 2 bytes: a
+  buffer has the records of one task in the order of its scan;
+- the index of the output and of the input of a spend record take 1 byte
+  each, and the position of a funding record 2;
+- the amount of a funding record has no byte for its leading zeros;
+- a number that does not fit follows in full, after a mark.
+
+The rest of a record is a hash, and stays as it is. A chunk has the size,
+the count and the kind of its records before them and a CRC-32C after them,
+and is decoded alone. `cbits/haskoin_indexer_chunk.h` has the layout byte by
+byte. On the records of 120 files of mainnet from 5,000 and from 2,500, on
+one core:
+
+| Record | In memory | In its file | Encode | Decode |
+|---|---|---|---|---|
+| Spend | 22 bytes | 14.1 and 14.6 | 4.1 ns | 3.5 ns |
+| Funding | 28 bytes | 18.7 and 19.4 | 7.1 ns | 5.2 ns |
+| History | 16 bytes | 13.0 and 13.0 | 2.7 ns | 2.6 ns |
+
+The records are the ones of before in memory, so the join, the marks and the
+sorts do not change. A reader takes a part of 1.4 MB of a file at a time and
+decodes it: step 4 to the array that it sorts, step 3 to 65,536 records that
+it joins at once, in the memory that a piece of its file took before. A
+buffer larger than 16,384 records is written as several chunks, so that a
+reader needs no more memory for the files of a machine with large buffers.
+
+The size of a file no longer says how many records it holds, so the marker
+has both. A step refuses, before it writes, a file that has not its size.
+While it reads, it refuses a chunk that is cut or whose checksum is wrong,
+and a file with another count of records. A changed byte in a bucket file
+now stops the build, where a changed key gave a wrong index before. The
+marker of a scan that wrote its records in full does not decode, so the
+build starts the scan again.
+
+Rejected without a measure: numbers of 7 bits a byte, whose lengths vary
+from one record to the next, so that the processor guesses them wrong; the
+records of a chunk in the order of their keys, for a shorter key and a sort
+in the scan; and a general compressor, which finds little in hashes.
 
 The plan of the step is computed from the processors, the memory budget
 and the open files that the system allows. A later task gets an equal share
@@ -207,7 +255,8 @@ follows them when the build is complete.
 
 **Step 4: addresses.** The step has one task for each bucket of address
 keys of step 2. A task loads the funding records and the history records
-of its bucket, marks the funding records whose output is unspent, sorts
+of its bucket, a part of a file at a time, marks the funding records whose
+output is unspent, sorts
 both kinds with the sort kernel, and writes one record for each address.
 The buckets are in key order, so the file is the records of the buckets
 one after the other.
@@ -227,8 +276,9 @@ entries to the table of first keys, then it passes the turn and writes its
 records itself. No thread writes for the others. The file and its table
 are the same bytes on every machine.
 
-A task takes the memory of its two files, and half as much for its
-records, from the memory of the step. Over the whole chain the buckets are
+A task takes the memory of the records of its two files, half as much for
+its address records, and 1.4 MB for the parts of the files, from the memory
+of the step. Over the whole chain the buckets are
 fairly even, and the largest needs 1.0 GB. A bucket that needs more than
 the memory of the step is refused before any file is written: with a
 budget of 5 GB, that is a bucket of 2.9 GB of records, 4 times the largest
@@ -336,9 +386,10 @@ holds its block file, its undo file and its arrays: 170 MB with records.
 **Steps 3, 4 and 5 past the cache.** Steps 3, 4 and 5 read the large files
 that step 2 wrote past the cache of the system too, by parts
 (`Sediment.Drive.withPartReader` and `readPart`): step 3 the spend records of
-a range, in pieces of 2.6 MB, and the starts of its ids; step 5 the chunks
+a range, in parts of 1.4 MB (2.9 MB in the measures below, of files with
+the records in full), and the starts of its ids; step 5 the parts
 of 32 MiB of `txids.dat`, in each pass; step 4 the two files of a bucket,
-whole, and the bits of the unspent outputs. A read starts at the place
+in parts of 1.4 MB too (whole in these measures), and the bits of the unspent outputs. A read starts at the place
 asked rounded down to 4 kB and ends at a multiple of 4 kB, so a reader
 holds 4 kB more than its largest part, and the plans count it. The reads of
 `txs.dat` and `blocks.dat`, files of the index, go through the cache. The

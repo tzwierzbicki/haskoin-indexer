@@ -334,11 +334,11 @@ printSpendersCost marker cost time = do
   line "spenders: spend records settled by whole ids" cost.twinSpends
   printf "spenders: GB read per second: %.3f\n" (fromIntegral cost.bytesRead / 1e9 / time)
   printf "spenders: million spend records per second: %.1f\n" (fromIntegral marker.spent / 1e6 / time)
-  forM_ [("reading", cost.reading), ("indexing", cost.indexing), ("joining", cost.joining), ("packing", cost.packing), ("writing", cost.writing)] $ \(name, part) -> do
+  forM_ [("reading", cost.reading), ("decoding", cost.decoding), ("indexing", cost.indexing), ("joining", cost.joining), ("packing", cost.packing), ("writing", cost.writing)] $ \(name, part) -> do
     seconds (printf "spenders: %s, seconds summed over the threads" name) part
     printf "spenders: share of %s, of the time of the threads: %.1f%%\n" (name :: String) (100 * part / max 1e-9 threads)
   where
-    threads = cost.reading + cost.indexing + cost.joining + cost.packing + cost.writing
+    threads = cost.reading + cost.decoding + cost.indexing + cost.joining + cost.packing + cost.writing
 
 -- | Step 5, on what step 2 left: runs it, and prints its counts and its
 -- cost. Nothing here calls step 2.
@@ -415,11 +415,11 @@ printAddressesCost marker cost time = do
   printf "addresses: bytes written for each byte read: %.3f\n" (fromIntegral cost.bytesWritten / max 1 (fromIntegral cost.bytesRead) :: Double)
   printf "addresses: GB read per second: %.3f\n" (fromIntegral cost.bytesRead / 1e9 / time)
   printf "addresses: million address keys per second: %.2f\n" (fromIntegral marker.addresses / 1e6 / time)
-  forM_ [("reading", cost.reading), ("marking", cost.marking), ("sorting", cost.sorting), ("encoding", cost.packing), ("waiting for the turn", cost.waiting), ("tabling", cost.tabling), ("writing", cost.writing), ("waiting for the checksum", cost.summing)] $ \(name, part) -> do
+  forM_ [("reading", cost.reading), ("decoding", cost.decoding), ("marking", cost.marking), ("sorting", cost.sorting), ("encoding", cost.packing), ("waiting for the turn", cost.waiting), ("tabling", cost.tabling), ("writing", cost.writing), ("waiting for the checksum", cost.summing)] $ \(name, part) -> do
     seconds (printf "addresses: %s, seconds summed over the threads" name) part
     printf "addresses: share of %s, of the time of the threads: %.1f%%\n" (name :: String) (100 * part / max 1e-9 threads)
   where
-    threads = cost.reading + cost.marking + cost.sorting + cost.packing + cost.waiting + cost.tabling + cost.writing + cost.summing
+    threads = cost.reading + cost.decoding + cost.marking + cost.sorting + cost.packing + cost.waiting + cost.tabling + cost.writing + cost.summing
 
 -- | The files that the process has open.
 openFiles :: IO Int
@@ -436,13 +436,13 @@ printMarker marker = do
   line "files: bytes of ids.dat" (idRecordSize * marker.transactions)
   forM_ [(Spends, marker.spendCounts), (Fundings, marker.fundingCounts), (Histories, marker.historyCounts)] $ \(kind, counts) -> do
     let name = show kind
-        bytes = recordSize kind
+        bytes = bucketBytes marker kind
     line (printf "files: %s, records" name) (VU.sum counts)
-    line (printf "files: %s, bytes" name) (bytes * VU.sum counts)
+    line (printf "files: %s, bytes" name) (VU.sum bytes)
     line (printf "files: %s, files" name) (VU.length counts)
     unless (VU.null counts) $ do
-      line (printf "files: %s, bytes of the smallest file" name) (bytes * VU.minimum counts)
-      line (printf "files: %s, bytes of the largest file" name) (bytes * VU.maximum counts)
+      line (printf "files: %s, bytes of the smallest file" name) (VU.minimum bytes)
+      line (printf "files: %s, bytes of the largest file" name) (VU.maximum bytes)
 
 -- | What the step cost: its time, its speed, and the share of each kind
 -- of work in the time that the threads spent, summed.
@@ -457,11 +457,11 @@ printCost cost time = do
   printf "speed: GB of blocks per second: %.3f\n" (fromIntegral cost.blocksRead / 1e9 / time)
   printf "speed: GB read per second, with the undo files: %.3f\n" (fromIntegral (cost.blocksRead + cost.undoRead) / 1e9 / time)
   printf "speed: GB written per second: %.3f\n" (fromIntegral (cost.bucketsWritten + cost.flatWritten) / 1e9 / time)
-  forM_ [("reading", cost.reading), ("unmasking", cost.unmasking), ("scanning", cost.scanning), ("routing", cost.routing), ("writing", cost.writing)] $ \(name, part) -> do
+  forM_ [("reading", cost.reading), ("unmasking", cost.unmasking), ("scanning", cost.scanning), ("routing", cost.routing), ("coding", cost.coding), ("writing", cost.writing)] $ \(name, part) -> do
     seconds (printf "time: %s, summed over the threads" name) part
     printf "share: %s, of the time of the threads: %.1f%%\n" (name :: String) (100 * part / max 1e-9 threads)
   where
-    threads = cost.reading + cost.unmasking + cost.scanning + cost.routing + cost.writing
+    threads = cost.reading + cost.unmasking + cost.scanning + cost.routing + cost.coding + cost.writing
 
 -- | The options from the arguments, or what is wrong with them.
 parseOptions :: [String] -> Either String Options

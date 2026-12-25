@@ -59,6 +59,7 @@ import Control.Monad (unless)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Indexer.Build.BucketRecords (partBytes)
 import Haskoin.Indexer.Build.ScanPlan (Machine (..))
 import Haskoin.Indexer.Build.SpendJoin (RangeBlocks (..))
 import Haskoin.Indexer.Build.SpendersFiles (unspentBytes)
@@ -84,13 +85,15 @@ data RangeWork = RangeWork
     -- of spenders
     outputs :: !Int,
     -- | the count of the spend records of its file
-    spends :: !Int
+    spends :: !Int,
+    -- | the bytes of that file
+    spendBytes :: !Int
   }
   deriving (Eq, Show)
 
 -- | The ranges of a chain, in their order, from the first height of
--- each range and the count of the spend records of each, as the marker
--- of step 2 has them, and from the number of the first transaction and
+-- each range, the count of the spend records of each and the bytes of
+-- their file, as the marker of step 2 has them, and from the number of the first transaction and
 -- of the first output of each block, with the count of the whole chain
 -- after the last one
 -- ('Haskoin.Indexer.Build.BlocksFile.runningCounts').
@@ -102,14 +105,14 @@ data RangeWork = RangeWork
 -- Refused, with the reason: ranges that do not start at height 0 or do
 -- not rise, and counts that are not one for each range. Such a marker
 -- is not one that step 2 writes.
-rangeWorks :: VU.Vector BlockHeight -> VU.Vector Int -> VU.Vector Int -> VU.Vector Int -> Either String [RangeWork]
-rangeWorks starts spendCounts firstTxs firstOutputs = do
+rangeWorks :: VU.Vector BlockHeight -> VU.Vector Int -> VU.Vector Int -> VU.Vector Int -> VU.Vector Int -> Either String [RangeWork]
+rangeWorks starts spendCounts spendBytes firstTxs firstOutputs = do
   unless (VU.length firstTxs == VU.length firstOutputs && chainBlocks >= 1) $ Left "the totals of the blocks are not those of a chain"
-  unless (VU.length spendCounts == count) $ Left "the marker of the scan does not count the spend records of each range of heights"
+  unless (VU.length spendCounts == count && VU.length spendBytes == count) $ Left "the marker of the scan does not count the spend records of each range of heights"
   unless (count >= 1 && VU.head starts == 0) $ Left "the first range of heights of the scan does not start with the first block"
   unless (VU.and (VU.zipWith (<) starts (VU.drop 1 starts))) $
     Left "the ranges of heights of the scan do not follow each other"
-  pure (zipWith work [0 ..] (VU.toList spendCounts))
+  pure (zipWith3 work [0 ..] (VU.toList spendCounts) (VU.toList spendBytes))
   where
     count = VU.length starts
     chainBlocks = VU.length firstTxs - 1
@@ -117,7 +120,7 @@ rangeWorks starts spendCounts firstTxs firstOutputs = do
     -- a range that starts after the last block, and for the one after
     -- the last range
     startOf range = if range < count then min chainBlocks (fromIntegral (starts VU.! range)) else chainBlocks
-    work range spends =
+    work range spends bytes =
       RangeWork
         { range,
           firstHeight = fromIntegral from,
@@ -126,7 +129,8 @@ rangeWorks starts spendCounts firstTxs firstOutputs = do
           txs = firstTxs VU.! to - firstTxs VU.! from,
           firstOutput = firstOutputs VU.! from,
           outputs = firstOutputs VU.! to - firstOutputs VU.! from,
-          spends
+          spends,
+          spendBytes = bytes
         }
       where
         from = startOf range
@@ -146,16 +150,14 @@ blocksOfRange firstTxs firstOutputs work =
     from = fromIntegral work.firstHeight
     starts numbers first = VS.generate (work.blocks + 1) (\block -> fromIntegral (numbers VU.! (from + block) - first))
 
--- | The spend records that a task reads from its file at once: 131,072,
--- which are 2.6 MB. The file of a range is hundreds of MB and is never
--- in memory whole: the join takes the records in the order of the file,
--- so a piece is all that it needs. A piece of this size is a read that
--- the drive serves in one go, past the cache of the system
--- ('Sediment.Drive.readPart'), and stays in the cache of
--- the processor while it is joined. It is 704 units of 4,096 bytes, so
--- each read starts at a multiple of 4,096 bytes of the file.
+-- | The most spend records that a task holds at once, 65,536, which are
+-- 1.4 MB. The file of a range is hundreds of MB and is never in memory
+-- whole: the join takes the records in the order of the file, so a piece
+-- is all that it needs, and one of this size stays in the cache of the
+-- processor while it is joined. It has room for the largest chunk of a
+-- bucket file ('Haskoin.Indexer.Build.BucketRecords.mostRecords').
 pieceRecords :: Int
-pieceRecords = 131072
+pieceRecords = 65536
 
 -- | The memory, in bytes, that the task of a range holds at its peak.
 --
@@ -164,13 +166,13 @@ pieceRecords = 131072
 -- ids, 8 bytes for each transaction in the memory of their reader
 -- ('partReaderMemory'), and the places of the transactions, 8 bytes for
 -- each. After that, it holds its part of the file of spenders, 6 bytes
--- for each output ('spenderSize'), and the reader of its spend records,
--- with one piece.
+-- for each output ('spenderSize'), one piece of its spend records, and
+-- the reader of their file ('partBytes').
 -- The arrays of the blocks are 16 bytes for each block.
 rangeMemory :: RangeWork -> Int
 rangeMemory work =
   slotSize * slotCount work.txs
-    + max (partReaderMemory (8 * work.txs) + 8 * work.txs) (spenderSize * work.outputs + partReaderMemory (spendSize * pieceRecords))
+    + max (partReaderMemory (8 * work.txs) + 8 * work.txs) (spenderSize * work.outputs + spendSize * pieceRecords + partReaderMemory partBytes)
     + 16 * (work.blocks + 1)
 
 -- | The memory, in bytes, that step 3 holds once, whatever its tasks:
