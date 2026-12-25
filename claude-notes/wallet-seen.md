@@ -20,7 +20,9 @@ says why.
   a group waits wrote no file. Pass 1 where a case needs each run written
   as soon as it is gathered.
 - After each fold, call `writeStep` until it gives `Nothing`, or a few
-  times only: a merge of several steps goes on at the next call.
+  times only: a merge of several steps goes on at the next call. Its first
+  argument is the parts written at once: 1 to see each step alone. In the
+  specs of the follower, `smallSettings` sets `partsAtOnce = 1` for that.
 - A step written in another thread: `Store.writeSeenStep`, then
   `commitSeenStep` on the current store, or `discardStep` of a step that never
   commits. Their specs: `StoreSpec.withPlannedStep` gives the wallets before
@@ -62,6 +64,10 @@ says why.
 - The property of `settle` (`StateSpec.modelCases`) goes on with each step
   committed alone: a fold beside every step flushes so often that no merge
   ends early. Early ends need fanIn 3, flushShare 1, keys in a 64th.
+- A change of `plan` moves the commits that `SeenMergesSpec` counts. To see
+  them, print `zip run.commits run.beside` and run the spec program itself:
+  `haskell-dev test` hides what a spec prints. A rule for runs that do not
+  fit in a part moved 26 cases there, the same beside a long merge only, 3.
 - The `writeStep` spec of `WriterSpec` (a flush with merges of one step
   between its steps) counts on folds of 50 keys being one block at 56
   bits, and on the order of `plan`: a change to either moves its steps.
