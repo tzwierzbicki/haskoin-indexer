@@ -149,7 +149,7 @@ measure and how it was taken.
 | Whole index, Bitcoin | about 6.5 minutes | 24 cores |
 | Whole index, Bitcoin | about 11 minutes | 4 cores and 8 GB |
 | Whole index, Bitcoin Cash | 1 minute 40 seconds | 24 cores |
-| Wallet mode, Bitcoin, 3 accounts, from a node that has the chain | 23 minutes, on about 2 cores | 24 cores |
+| Wallet mode, Bitcoin, 3 accounts, from a node that has the chain | 17 minutes, on about 2 cores | 24 cores |
 
 With a node that the indexer runs, the first start waits for the node's
 download of the chain, which takes much longer. In wallet mode, the

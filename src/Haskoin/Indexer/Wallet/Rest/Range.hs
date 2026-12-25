@@ -95,8 +95,8 @@
 -- whole before they hand it to the action beside the block: work that
 -- depends on the block alone then runs on those cores too, not in the
 -- thread of the action. The follower of wallet mode sorts there the ids
--- and the key sets of each block, as its thread of the steps is the
--- limit of a first sync. The function is not part of 'readBlock', which
+-- and the key sets of each block, as every block goes through its one
+-- thread of the steps. The function is not part of 'readBlock', which
 -- also serves single reads whose callers do not want that work. What it
 -- makes must hold no part of the block, whose memory a later block uses.
 module Haskoin.Indexer.Wallet.Rest.Range

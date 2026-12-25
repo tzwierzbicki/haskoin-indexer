@@ -156,7 +156,7 @@ spent output whether the window watches its key, and of each input
 whether a table of ids holds the first 12 bytes of its outpoint: about
 30,000 lookups for a late block of Bitcoin, nearly all of them no. One
 by one in Haskell they took 1.65 ms a block of mainnet in the thread
-that applies the blocks, the limit of a first sync. So a pass first asks
+that applies the blocks, the limit of a first sync then. So a pass first asks
 the same lookups of a kernel in C, for the whole block in one call. When
 no key and no id is in a table, and the kinds before hold no wallet
 transaction, the pass gives back the kinds before: the pass in Haskell

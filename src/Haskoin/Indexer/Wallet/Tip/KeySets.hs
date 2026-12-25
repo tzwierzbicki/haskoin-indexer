@@ -69,8 +69,8 @@
 -- The sort and the write are two steps. 'sortedKeySets' is pure: the
 -- follower runs it in the reader thread that read the block
 -- ("Haskoin.Indexer.Wallet.Follow.Steps", t'Haskoin.Indexer.Wallet.Follow.Steps.BlockSorts'),
--- so that the thread of the steps, the limit of a first sync, does not
--- sort. 'mappedKeySets' writes the sets, in the thread of the steps, by
+-- so that the thread of the steps, which every block goes through, does
+-- not sort. 'mappedKeySets' writes the sets, in the thread of the steps, by
 -- the rule of the failures below. The sorted sets stay in memory only
 -- until that write: a few blocks at most, those that the readers hold
 -- ahead.
@@ -140,7 +140,7 @@ import System.Posix.Types (COff (..), Fd (..))
 -- the keys of its outputs, and those of the outputs that it spends. Built
 -- apart from their write to the drive ('mappedKeySets') so that a reader
 -- thread of the first sync can sort them while the thread of the steps,
--- the limit of a first sync, only writes them
+-- which every block goes through, only writes them
 -- ("Haskoin.Indexer.Wallet.Follow.Steps").
 data KeySets = KeySets
   { outputs :: !ByteString,

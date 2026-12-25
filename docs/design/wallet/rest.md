@@ -130,8 +130,8 @@ function of the caller to each block, whose result they evaluate whole
 before the action gets it beside the block. The follower of wallet mode
 makes there what depends on the block alone: the sorted ids of its
 transactions and its sorted key sets ("The tip layer"), with the sort
-kernel of the first build. Its thread of the steps, the limit of a
-first sync (below), then only inserts the ids and writes the key sets.
+kernel of the first build. Its thread of the steps, which every block
+goes through, then only inserts the ids and writes the key sets.
 The function is not part of the checks of a block, which also serve
 the reads of one block of the tip layer again: those sort nothing that
 they would drop. The reading stops
@@ -295,12 +295,18 @@ timed by whole syncs of the release build ("Checked on mainnet"):
   the journal"): 1,421 s. Each alone took 81 ms a fold.
 - The runs of the seen set of a fold are sorted and coded in threads at the
   same time ("The seen set"): 1,361 and 1,351 s, with 2,928 s of processor.
+  The same program took 1,245 s on 2026-12-24.
+- The memory of a block is used again ("The memory of a block"), its spent
+  outputs are asked before its check ("A request sent before the check"),
+  the blocks share the files of their key sets ("The tip layer"), and a
+  merge of the seen set that the thread waits for writes up to 4 parts at
+  once ("The seen set"): 991 s, with 2,186 s of processor (2026-12-25).
 
-So the last whole sync of Bitcoin (2026-12-12, 6 connections, 4 cores) took
-1,351 s, and its largest resident memory moved between 852 and 950 MB from
-one run to the next. With the timers, the thread of the action waited for a
-block 570 s of 1,515 s, and the readers spent most of their time in the wait
-for the node's two answers of each block.
+The largest resident memory of a sync moves by up to 100 MB from one run to
+the next: 852 to 950 MB on 2026-12-12, and 791 MB on 2026-12-25. The readers
+and the thread of the action are now close to each other: with the timers,
+and before the memory of a block was used again, blocks 853,000 to 893,000
+took 92 s, in which that thread worked 50 s and waited 40 s for a block.
 
 The readers alone, with an action that throws each block away, show how
 much of a sync is theirs. Measured on 2026-12-25 with the release build, 6

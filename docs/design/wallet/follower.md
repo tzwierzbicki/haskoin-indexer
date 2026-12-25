@@ -248,7 +248,7 @@ and a step of a merge is mostly work of the processor: it reads files
 that no one changes, merges, and writes one new file. Run in line after
 each fold, the steps took 42 s of the 146 s that the thread of the
 steps worked over blocks 855,663 to 895,583 of Bitcoin, with folds of
-144 blocks (2026-12-11), and that thread is the limit of a first sync.
+144 blocks (2026-12-11), and that thread was the limit of a first sync.
 So while the follower reads a range of blocks, a worker thread writes
 the file of a step, and the thread of the steps connects the next
 blocks. The worker lives for the read of one range: every way out of it,
@@ -467,6 +467,23 @@ the test wallet of BIP 39 and `--yes`:
 The speed costs memory: more blocks wait for the thread of the action,
 with their sorted arrays; the tip layer is larger before a fold of 432
 blocks; and the worker writes a step while the blocks go on.
+
+On 2026-12-25 the same sync, to height 980,305 of a node with its network
+off, compared the program of 5a2f893 with the one whose readers use the
+memory of a block again ("The memory of a block"), ask earlier, and whose
+merges do not wait ("The merges of the seen set"). One run each:
+
+| What | Before | After |
+|---|---|---|
+| First sync | 1,245 s | 991 s (17 minutes) |
+| Processor during the sync | 2,808 s | 2,186 s |
+| Largest resident memory | 915 MB | 791 MB |
+| Mean resident memory | 687 MB | 461 MB |
+| Longest time with no new block | 40 s | 8.5 s |
+
+The files of the wallet index had the same bytes, but for the runs of the
+seen set, which merge in another order now, and the manifest that names
+them.
 
 Then it followed the node for a minute, and stopped on SIGTERM with
 the exit code 0. The node kept its blocks and its network in each of

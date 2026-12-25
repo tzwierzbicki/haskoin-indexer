@@ -42,7 +42,7 @@
 -- ('blockTxids', then 'withBlockTxids'), with the sort kernel in C: the
 -- follower sorts them in the reader thread that read the block
 -- ("Haskoin.Indexer.Wallet.Follow.Steps"), so that the thread of the
--- steps, the limit of a first sync, does not. The kernel sorts the ids
+-- steps, which every block goes through, does not. The kernel sorts the ids
 -- where they are, with no value on the heap for an id; a sort of a list
 -- of 'ByteString' would allocate several for each.
 module Haskoin.Indexer.Wallet.Follow.TipTxids

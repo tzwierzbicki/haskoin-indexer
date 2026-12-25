@@ -918,9 +918,8 @@ connectBlock hooks source wallet block = connectBlockWith hooks source wallet (l
 
 -- | 'connectBlock' with the key sets of the block, sorted
 -- ('sortedKeySets'): a reader thread of the follower sorts them, so that
--- the thread that runs the steps, the limit of a first sync, only writes
--- them. Key sets of another block would make the tip layer search the
--- wrong keys.
+-- the one thread that runs the steps of every block only writes them. Key
+-- sets of another block would make the tip layer search the wrong keys.
 --
 -- The block is lent: nearly every block of a first sync holds nothing of
 -- the wallet, which the match kernel says ('blockMatch'), and the wallet
