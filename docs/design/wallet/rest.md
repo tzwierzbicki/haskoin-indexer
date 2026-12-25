@@ -93,8 +93,8 @@ the request takes is refused before any memory is taken for it. The
 buffer is new, or memory of the caller (`getInto`, for the blocks of a
 range: "The memory of a block"). A block
 may have 256 MiB, eight times the 32 MB of Bitcoin Cash today. Its spent
-outputs are asked once the block is checked, and may have 10,300 bytes
-for each of its inputs (`largestSpent`): a spent script has 10,000 bytes
+outputs may have 10,300 bytes for each of its inputs (`largestSpent`),
+which are known once the block is checked: a spent script has 10,000 bytes
 at most, and one bound for all blocks would be too low for a block of
 Bitcoin Cash of 32 MB, whose inputs can spend 7.8 GB. Every wait has a
 bound (60 s). The
@@ -104,6 +104,18 @@ No library: `http-client`, which the RPC uses, gives a body in pieces to
 join, and keeps its connections open until the collector finds them,
 while Bitcoin Cash Node waits for every open connection before it stops:
 the indexer must close them first (`closeConnection`).
+
+**A request sent before the check.** The spent outputs are asked as soon as
+the bytes of the block are there. The reader then checks the block while the
+node looks for them, and reads the answer after the check, which gives its
+bound. Asked after the check, the node would wait for the reader, and then
+the reader for the node. `getWhile` of the client does this in one call,
+with the check as an action inside. A send and a receive that a caller could
+part would leave a danger: an answer that nobody read is the answer that the
+next request on the connection gets. So a block that the check refuses, or a
+stop of the program during the check, closes the connection. Each connection
+still has one request at a time. The answer waits in the buffers of the
+system and of the node, not in memory of the indexer.
 
 **A range.** `readRange` reads the blocks from a height with one thread
 for each connection, each taking the next height, and gives them to an
@@ -289,6 +301,20 @@ So the last whole sync of Bitcoin (2026-12-12, 6 connections, 4 cores) took
 one run to the next. With the timers, the thread of the action waited for a
 block 570 s of 1,515 s, and the readers spent most of their time in the wait
 for the node's two answers of each block.
+
+The readers alone, with an action that throws each block away, show how
+much of a sync is theirs. Measured on 2026-12-25 with the release build, 6
+connections on 4 cores, blocks 880,000 to 899,999, two runs each:
+
+| Spent outputs asked | Node reads its drive | Node's files in memory |
+|---|---|---|
+| after the check of the block | 1.21 and 1.18 ms a block | 0.84 ms (one run) |
+| before it | 1.03 and 1.02 ms | 0.70 ms (one run) |
+
+A sync gains less, since the readers may be only 6 blocks ahead of the
+action, and wait for it: blocks 878,000 to 918,000 took 63.3 to 63.8 s with
+the request after the check, and 58.7 to 63.3 s with it before (three runs
+each). On the small blocks of testnet4 the early request gains no time.
 
 The program reads with 6 connections. Since the sorts of each block moved
 into the readers, they are the limit between two folds: on blocks 856,000 to

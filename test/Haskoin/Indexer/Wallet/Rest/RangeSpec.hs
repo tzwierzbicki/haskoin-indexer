@@ -182,6 +182,25 @@ spec = do
       (heights, end) <- readHeightsAnswering rest (constantly (mainView rest)) closing 4 firstPosition
       (heights, end) `shouldBe` ([0 .. 240], (positionAt 241 "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", AtTip))
 
+    it "reads to the end of the chain when the node closes each connection after the bytes of each block" $ do
+      rest <- loadRestChain bitcoinRegtest
+      let closing path answer = if "/rest/block/" `BS.isPrefixOf` path then ClosingAfter answer else answer
+      (heights, end) <- readHeightsAnswering rest (constantly (mainView rest)) closing 4 firstPosition
+      (heights, end) `shouldBe` ([0 .. 240], (positionAt 241 "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", AtTip))
+
+  describe "readBlock" $
+    it "reads a block on a connection on which the block before was refused" $ do
+      -- At the path of block 50, the node sends block 49: the spent
+      -- outputs of block 50 are asked, and nobody reads them
+      rest <- loadRestChain bitcoinRegtest
+      let answers path = pure (if path == "/rest/block/5570e69f3f7afbee2c83b5f35ed883207fca8b9e8487c10c5f7ded0326b68060.bin" then Answer 200 (rest.blocks Map.! hashOfHeight rest 49) else nodeAnswer rest (mainView rest) path)
+          block51 = hashOfHeight rest 51
+      withServer answers $ \server ->
+        bracket (newConnection defaultSettings "127.0.0.1" server.port) closeConnection $ \connection -> do
+          let readHash = fmap (fmap (.hash)) . readBlock connection (addressKinds rest.fixture.network)
+          readHash (hashOfHeight rest 50) `shouldReturn` Left (Refused (HashDiffers (blockHash "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee")))
+          readHash block51 `shouldReturn` Right block51
+
   describe "readRange when an answer is refused" $ do
     it "stops at a block whose bytes the checks refuse, with the refusal" $ do
       -- At the path of block 50, the node sends block 49

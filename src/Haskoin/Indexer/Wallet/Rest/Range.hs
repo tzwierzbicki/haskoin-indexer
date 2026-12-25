@@ -60,6 +60,14 @@
 -- whose connection the node had closed (the client sends it again on a new
 -- connection): what to do then, wait or stop, is the caller's.
 --
+-- The node and the reader of a block work at the same time where they can:
+-- the reader asks for the spent outputs as soon as it has the bytes of the
+-- block, and checks the block while the node looks for them
+-- ('Haskoin.Indexer.Node.Rest.Client.getWhile'). Asked after the check, each
+-- of the two would wait for the other. The price is paid for a block that
+-- the check refuses only, which is rare: a request for nothing, and a
+-- connection closed with its answer unread.
+--
 -- == What a 404 says
 --
 -- The node answers 404 for a height above its chain, and for a block or
@@ -112,7 +120,7 @@ import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTV
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
 import Control.Monad (forever)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, withExceptT)
 import Data.Bifunctor (first)
 import Data.ByteString qualified as BS
 import Data.Bytewise (decode)
@@ -121,7 +129,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
-import Haskoin.Indexer.Node.Rest (ChainInfo (..), blockBytes, chainInfo, hashAtHeight, spentBytes)
+import Haskoin.Indexer.Node.Rest (ChainInfo (..), blockBytes, chainInfo, hashAtHeight, spentBytesWhile)
 import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), describeFailure)
 import Haskoin.Indexer.Wallet.Rest.Block (BlockFailure, CheckedBlock (..), checkBytesIn, checkSpentIn, describeBlockFailure, largestSpent)
 import Haskoin.Indexer.Wallet.Rest.Lent (Lent, lend)
@@ -192,10 +200,11 @@ describeReadFailure = \case
   Refused failure -> describeBlockFailure failure
 
 -- | The block of a hash and its spent outputs, checked. The spent outputs
--- are asked once the block is checked, with the bound that its inputs
--- give ('largestSpent'). The checks run, and the arrays of the block are
--- built, before it returns: in the thread that read the block, not in the
--- one that takes it.
+-- are asked once the bytes of the block are there, and read once the block
+-- is checked, with the bound that its inputs give ('largestSpent'). The
+-- checks run, and the arrays of the block are built, before it returns: in
+-- the thread that read the block, not in the one that takes it. A block
+-- that the check refuses leaves the connection closed.
 readBlock :: Connection -> AddressKinds -> BlockHash -> IO (Either ReadFailure CheckedBlock)
 readBlock connection kinds hash = newRoom >>= \room -> readBlockIn room connection kinds hash
 
@@ -204,8 +213,8 @@ readBlock connection kinds hash = newRoom >>= \room -> readBlockIn room connecti
 readBlockIn :: Room -> Connection -> AddressKinds -> BlockHash -> IO (Either ReadFailure CheckedBlock)
 readBlockIn room connection kinds hash = runExceptT $ do
   bytes <- withExceptT Failed (ExceptT (blockBytes (memoryFor room.bytes) connection hash))
-  scanned <- withExceptT Refused (ExceptT (checkBytesIn room hash bytes))
-  spent <- withExceptT Failed (ExceptT (spentBytes (memoryFor room.spentBytes) connection (largestSpent scanned) hash))
+  (scanned, answer) <- withExceptT Refused (ExceptT (spentBytesWhile (memoryFor room.spentBytes) connection largestSpent hash (checkBytesIn room hash bytes)))
+  spent <- withExceptT Failed (except answer)
   withExceptT Refused (ExceptT (checkSpentIn room kinds scanned spent))
 
 -- | Reads the blocks of the node's chain from a position on, in order,

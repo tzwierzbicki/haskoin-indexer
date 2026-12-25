@@ -58,7 +58,7 @@
 -- MB on Bitcoin, and 32 MB on Bitcoin Cash until its adaptive limit grows.
 -- The outputs that a block spends have no bound of their own, so the bound
 -- of their answer follows from the inputs of the block, which is read
--- first ('spentBytes').
+-- first ('spentBytesWhile').
 module Haskoin.Indexer.Node.Rest
   ( -- * The calls
     ChainInfo (..),
@@ -66,7 +66,7 @@ module Haskoin.Indexer.Node.Rest
     restIsOff,
     hashAtHeight,
     blockBytes,
-    spentBytes,
+    spentBytesWhile,
     headerOf,
     txOf,
     unspentOf,
@@ -107,7 +107,7 @@ import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanTx)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Layers.Outputs (Coin (..))
 import Haskoin.Indexer.Node.BlockFiles (compactSize)
-import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), get, getInto)
+import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), get, getInto, getWhile)
 import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Network.Data (KnownChain, Net (..))
 import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx (..), TxHash, TxOut (..), decodeTx, txHashToHex)
@@ -178,12 +178,19 @@ blockBytes :: (Int -> IO (ForeignPtr Word8)) -> Connection -> BlockHash -> IO (E
 blockBytes memory connection hash = getInto memory connection largestAnswer ("/rest/block/" <> hex hash <> ".bin")
 
 -- | The outputs that the inputs of a block spend, in the binary form of
--- the node, unchecked, if the answer has this many bytes at most: what the
--- inputs of the block can spend
--- ('Haskoin.Indexer.Wallet.Rest.Block.largestSpent'). In memory given, as
--- 'blockBytes'.
-spentBytes :: (Int -> IO (ForeignPtr Word8)) -> Connection -> Int -> BlockHash -> IO (Either Failure ByteString)
-spentBytes memory connection largest hash = getInto memory connection largest ("/rest/spenttxouts/" <> hex hash <> ".bin")
+-- the node, unchecked, in memory given, as 'blockBytes'. The node looks for
+-- them while an action checks the bytes of the block ('getWhile'). The most
+-- bytes that the answer may have follow from the block checked: what its
+-- inputs can spend ('Haskoin.Indexer.Wallet.Rest.Block.largestSpent').
+-- After a refusal of the action, nothing is read.
+spentBytesWhile ::
+  (Int -> IO (ForeignPtr Word8)) ->
+  Connection ->
+  (checked -> Int) ->
+  BlockHash ->
+  IO (Either refusal checked) ->
+  IO (Either refusal (checked, Either Failure ByteString))
+spentBytesWhile memory connection largest hash = getWhile memory connection largest ("/rest/spenttxouts/" <> hex hash <> ".bin")
 
 -- | The header of a block, if the node's chain holds the block: the node
 -- gives no header for a block that it does not know, or that is not in its

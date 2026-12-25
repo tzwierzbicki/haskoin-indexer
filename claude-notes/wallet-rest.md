@@ -70,6 +70,10 @@ through REST"; the answers and the words of the nodes are in
 
 - A throwaway against the release library (working notes, "For a
   timing"); the node's CPU is `utime + stime` of `/proc/PID/stat`.
+- The readers alone (is the reader or the action the limit of a sync?):
+  `readRange` with `Follow.Steps.blockSorts` and an action that does nothing.
+  First put the node's `blk` and `rev` files out of the page cache
+  (`posix_fadvise`, DONTNEED), or a second reading is a third faster.
 - Mainnet ranges: `blocks.dat` of a whole index gives the size and the
   counts of each block (`Files.Blocks`), to pick the heaviest 500 blocks
   and to check the counts that a reading gives.

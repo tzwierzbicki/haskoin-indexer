@@ -6,10 +6,15 @@
 -- each way that a connection can end.
 module Haskoin.Indexer.Node.Rest.ClientSpec (spec) where
 
+import Control.Concurrent.Async (cancel, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket)
+import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (atomicModifyIORef', newIORef)
+import Data.ByteString.Internal (mallocByteString)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Text.Encoding (encodeUtf8)
+import Haskoin.Indexer.Backoff (hang, waitUntil)
 import Haskoin.Indexer.Node.Rest.Client
 import Haskoin.Indexer.Programs (freePort)
 import Haskoin.Indexer.RestNode (Answer (..), Server (..), withServer)
@@ -83,7 +88,54 @@ spec = do
       port <- freePort
       connection <- newConnection defaultSettings "127.0.0.1" port
       get connection 1000 "/rest/a.bin" `shouldReturn` Left (Unreachable "Connection refused")
+
+  describe "getWhile" $ do
+    it "runs the action once the node has the request, and gives what the action made with the answer" $ do
+      asked <- newIORef []
+      let answers path = Answer 200 "the spent outputs" <$ modifyIORef' asked (path :)
+      withServer answers $ \server ->
+        withConnection server $ \connection ->
+          getting connection "/rest/a.bin" (Right "made" <$ waitUntil "the request to reach the node" (elem "/rest/a.bin" <$> readIORef asked))
+            `shouldReturn` Right ("made", Right "the spent outputs")
+    it "gives the refusal of the action, and the next request gets its own answer, on a new connection" $
+      withServer (pure . Answer 200) $ \server -> do
+        withConnection server $ \connection -> do
+          getting connection "/rest/a.bin" (pure (Left "refused")) `shouldReturn` Left "refused"
+          get connection 1000 "/rest/b.bin" `shouldReturn` Right "/rest/b.bin"
+        server.connections `shouldReturn` 2
+    it "gives the refusal of the action, not the failure of the request, when nothing listens at the port" $ do
+      port <- freePort
+      connection <- newConnection defaultSettings "127.0.0.1" port
+      getting connection "/rest/a.bin" (pure (Left "refused")) `shouldReturn` Left "refused"
+    it "sends the request again, on a new connection, but runs the action once, when the node closed the connection after the answer before" $ do
+      answers <- answersInTurn [ClosingAfter (Answer 200 "first"), Answer 200 "second"]
+      runs <- newIORef (0 :: Int)
+      withServer answers $ \server -> do
+        withConnection server $ \connection -> do
+          get connection 1000 "/rest/a.bin" `shouldReturn` Right "first"
+          getting connection "/rest/b.bin" (Right "made" <$ modifyIORef' runs (+ 1)) `shouldReturn` Right ("made", Right "second")
+        server.connections `shouldReturn` 2
+      readIORef runs `shouldReturn` 1
+    it "fails when the node closes the new connection too" $ do
+      answers <- answersInTurn [ClosingAfter (Answer 200 "first"), Silent]
+      withServer answers $ \server -> do
+        withConnection server $ \connection -> do
+          get connection 1000 "/rest/a.bin" `shouldReturn` Right "first"
+          getting connection "/rest/b.bin" (pure (Right "made")) `shouldReturn` Right ("made", Left (Closed "no answer"))
+        server.connections `shouldReturn` 2
+    it "gives the next request its own answer, on a new connection, after a stop during the action" $
+      withServer (pure . Answer 200) $ \server -> do
+        withConnection server $ \connection -> do
+          running <- newEmptyMVar
+          withAsync (getting connection "/rest/a.bin" (putMVar running () >> hang)) $ \request ->
+            takeMVar running >> cancel request
+          get connection 1000 "/rest/b.bin" `shouldReturn` Right "/rest/b.bin"
+        server.connections `shouldReturn` 2
   where
+    -- A request for at most 1000 bytes, with an action that refuses or
+    -- makes a text
+    getting :: Connection -> ByteString -> IO (Either String String) -> IO (Either String (String, Either Failure ByteString))
+    getting connection = getWhile mallocByteString connection (const 1000)
     withConnection = withConnectionOf defaultSettings
     withConnectionOf settings server = bracket (newConnection settings "127.0.0.1" server.port) closeConnection
 

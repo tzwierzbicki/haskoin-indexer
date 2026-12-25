@@ -58,6 +58,27 @@
 -- after one GET, and 0.15 s with none). So the indexer closes its
 -- connections before it stops a node that it runs.
 --
+-- == A request sent before the caller computes
+--
+-- The node needs time for an answer, and a caller that has other work to do
+-- can use that time: 'getWhile' sends the request, runs an action of the
+-- caller, and then reads the answer. The bound of the answer may come from
+-- that action, since the body is read only after it. The outputs that a
+-- block spends are asked so, while the block is checked
+-- ("Haskoin.Indexer.Wallet.Rest.Range"): that hides 0.8 to 1 ms of the 5 to
+-- 7 ms that a reader takes for a late block of Bitcoin
+-- (@docs\/design\/wallet\/rest.md@, "Reading through REST").
+--
+-- It is one call with the action inside, and not a send and a receive that
+-- a caller could part: an answer that nobody read would be taken for the
+-- answer to the next request on the connection. So whatever ends the call
+-- before the answer is whole, a refusal of the action or a stop, closes the
+-- connection. The connection still has one request at a time: the next one
+-- waits until the action and the answer have ended.
+--
+-- The waits of the settings start after the action. The node may give up a
+-- connection whose answer nobody takes for 30 s: the action must be short.
+--
 -- == Why no library
 --
 -- The package links @http-client@ for the RPC. Its @Manager@ keeps
@@ -82,6 +103,7 @@ module Haskoin.Indexer.Node.Rest.Client
     -- * Requests
     get,
     getInto,
+    getWhile,
     Failure (..),
     describeFailure,
 
@@ -106,6 +128,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8Lenient)
+import Data.Void (absurd)
 import Data.Word (Word8)
 import Foreign.ForeignPtr (ForeignPtr, withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
@@ -211,30 +234,77 @@ get = getInto BI.mallocByteString
 -- caller writes to it again.
 getInto :: (Int -> IO (ForeignPtr Word8)) -> Connection -> Int -> ByteString -> IO (Either Failure ByteString)
 getInto memory connection largest path =
+  either absurd snd <$> getWhile memory connection (const largest) path (pure (Right ()))
+
+-- | 'getInto' with an action of the caller that runs while the node makes
+-- the answer: once the request is sent, and before the answer is read. The
+-- largest body follows from what the action gives. An action that refuses
+-- ('Left') wants no answer any more: the connection is closed, and the
+-- refusal is given, also when the request could not be sent. The action
+-- must not use the connection.
+getWhile ::
+  (Int -> IO (ForeignPtr Word8)) ->
+  Connection ->
+  (made -> Int) ->
+  ByteString ->
+  IO (Either refusal made) ->
+  IO (Either refusal (made, Either Failure ByteString))
+getWhile memory connection largest path action =
   -- Whatever stops a request, its socket is in a state that nobody knows:
   -- it is closed
-  withMVar connection.turn (const (ask `onException` dropSocket connection))
+  withMVar connection.turn $ const $ flip onException (dropSocket connection) $ do
+    sent <- send connection request
+    action >>= \case
+      Left refusal -> Left refusal <$ dropSocket connection
+      Right made -> Right . (made,) <$> either (pure . Left) (receive memory connection (largest made) request) sent
   where
-    ask =
-      readIORef connection.open >>= \case
-        Nothing -> fresh
-        Just sock ->
-          exchange memory connection.settings sock request largest >>= \case
-            -- The node closed the connection while it waited
-            Left Nothing -> dropSocket connection >> fresh
-            other -> finish other
-    fresh =
-      openSocket connection >>= \case
-        Left failure -> pure (Left failure)
-        Right sock -> exchange memory connection.settings sock request largest >>= finish
+    request = BS.concat ["GET ", path, " HTTP/1.1\r\nHost: ", C.pack connection.host, ":", C.pack (show connection.port), "\r\n\r\n"]
+
+-- | A request that was sent, and whose answer was not read.
+data Sent = Sent
+  { sock :: !Socket,
+    -- | Whether the socket was open before the request: the node may have
+    -- closed it while it waited.
+    kept :: !Bool
+  }
+
+-- | Sends a request on the open socket, or on a new one.
+send :: Connection -> ByteString -> IO (Either Failure Sent)
+send connection request =
+  readIORef connection.open >>= \case
+    Nothing -> sendAnew connection request
+    Just sock ->
+      try (sendAll sock request) >>= \case
+        Left (_ :: IOException) -> sendAnew connection request
+        Right () -> pure (Right Sent {sock, kept = True})
+
+-- | Sends a request on a new socket, in the place of the one that is open.
+sendAnew :: Connection -> ByteString -> IO (Either Failure Sent)
+sendAnew connection request = do
+  dropSocket connection
+  openSocket connection >>= \case
+    Left failure -> pure (Left failure)
+    Right sock ->
+      try (sendAll sock request) >>= \case
+        Left (_ :: IOException) -> Left unanswered <$ dropSocket connection
+        Right () -> pure (Right Sent {sock, kept = False})
+
+-- | The answer to a request that was sent. When the node closed a kept
+-- socket before any byte of it, the request is sent again, on a new one.
+receive :: (Int -> IO (ForeignPtr Word8)) -> Connection -> Int -> ByteString -> Sent -> IO (Either Failure ByteString)
+receive memory connection largest request sent =
+  answerFrom memory connection.settings sent.sock largest >>= \case
+    Left Nothing | sent.kept -> sendAnew connection request >>= either (pure . Left) (receive memory connection largest request)
     -- A failure of the connection closes it; an answer, whatever its
     -- status, leaves it as the answer says
-    finish = \case
-      Left failure -> dropSocket connection >> pure (Left (fromMaybe (Closed "no answer") failure))
-      Right (keep, status, body) -> do
-        unless keep (dropSocket connection)
-        pure (bodyOf status body)
-    request = BS.concat ["GET ", path, " HTTP/1.1\r\nHost: ", C.pack connection.host, ":", C.pack (show connection.port), "\r\n\r\n"]
+    Left failure -> Left (fromMaybe unanswered failure) <$ dropSocket connection
+    Right (keep, status, body) -> do
+      unless keep (dropSocket connection)
+      pure (bodyOf status body)
+
+-- | The failure of a request whose new connection the node closed.
+unanswered :: Failure
+unanswered = Closed "no answer"
 
 -- | The body of an answer with this status, or the failure that the status
 -- says.
@@ -279,22 +349,19 @@ dropSocket connection = mask_ $ do
 reason :: IOException -> String
 reason e = if null e.ioe_description then show e else e.ioe_description
 
--- | One request on a socket: whether the socket stays open after it, the
--- status and the body; or 'Nothing' when the connection ended before any
--- byte of the answer came, or a failure.
-exchange :: (Int -> IO (ForeignPtr Word8)) -> Settings -> Socket -> ByteString -> Int -> IO (Either (Maybe Failure) (Bool, Int, ByteString))
-exchange memory settings sock request largest =
-  try (sendAll sock request) >>= \case
-    Left (_ :: IOException) -> pure (Left Nothing)
-    Right () ->
-      readHeadFrom settings sock >>= \case
-        Left failure -> pure (Left failure)
-        Right (head', rest) ->
-          -- The words of a node that refuses are a line: a request for 32
-          -- bytes still takes them whole. They are read when the failure
-          -- is told, so they are never in the memory of the caller
-          let (into, bound) = if head'.status == 200 then (memory, largest) else (BI.mallocByteString, largestWords)
-           in fmap (\body -> (head'.keep, head'.status, body)) <$> readBody into settings sock bound head'.size rest
+-- | The answer to the request that was sent on a socket: whether the
+-- socket stays open after it, the status and the body; or 'Nothing' when
+-- the connection ended before any byte of the answer came, or a failure.
+answerFrom :: (Int -> IO (ForeignPtr Word8)) -> Settings -> Socket -> Int -> IO (Either (Maybe Failure) (Bool, Int, ByteString))
+answerFrom memory settings sock largest =
+  readHeadFrom settings sock >>= \case
+    Left failure -> pure (Left failure)
+    Right (head', rest) ->
+      -- The words of a node that refuses are a line: a request for 32
+      -- bytes still takes them whole. They are read when the failure is
+      -- told, so they are never in the memory of the caller
+      let (into, bound) = if head'.status == 200 then (memory, largest) else (BI.mallocByteString, largestWords)
+       in fmap (\body -> (head'.keep, head'.status, body)) <$> readBody into settings sock bound head'.size rest
 
 -- | The head of an answer from the socket, and the bytes after it, which
 -- start its body.
