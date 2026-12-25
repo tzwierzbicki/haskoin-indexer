@@ -25,6 +25,10 @@ kernel does and what it refuses.
   significant first, read and written byte by byte (`Scan/BuildRecord.hs`).
   A funding record holds the position of the output in its block, not its
   index in the transaction.
+- A history record that is one of the last 8 of its transaction is left out:
+  `HASKOIN_INDEXER_SCAN_REPEATS` in C and `withoutRepeats` of the reference
+  hold the same 8. A spec that compares with the node takes `nub`. The C
+  compares the scripts: the keys are written only when the walk has ended.
 - `scanChainRecords` reports a refused undo record as a failed block. The
   doubts are settled one level up, in `Build.Scan` (`Build/Doubt.hs`).
 - `withBlockScans` frees the records when its action ends: the action must

@@ -92,14 +92,14 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
   it "writes to totals.dat the totals that the reference gives each block, with the counts of its records" $ \reference ->
     scanned plain blocksFolder $ \folders _ ->
       recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
-  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 55,488 bytes of records and 39,232 of flat files" $ \_ ->
+  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 51,408 bytes of records and 39,232 of flat files" $ \_ ->
     scanned plain blocksFolder $ \_ done ->
-      -- Records: 836 × 22 + 922 × 28 + 705 × 16 = 18,392 + 25,816 +
-      -- 11,280. Flat files: 2 × 530 × 8 + 530 × 32 + 241 × 56 + 37 × 8
+      -- Records: 836 × 22 + 922 × 28 + 450 × 16 = 18,392 + 25,816 +
+      -- 7,200. Flat files: 2 × 530 × 8 + 530 × 32 + 241 × 56 + 37 × 8
       -- = 8,480 + 16,960 + 13,496 + 296: places and starts of ids,
       -- whole ids, totals, and 37 groups of undo entries.
       fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
-        `shouldBe` Just (239090, 39525, 55488, 39232)
+        `shouldBe` Just (239090, 39525, 51408, 39232)
   it "tells the caller each of the five block files once" $ \_ ->
     withFolderOf [] $ \out -> do
       (folder, survey) <- surveyed blocksFolder
@@ -127,17 +127,19 @@ bucketsSpec = describe "the bucket files of scanWithPlan" $ do
       forM_ [0 .. 3] $ \quarter ->
         bucketFile folders Fundings quarter
           `shouldHold` [funding | block <- reference.records, funding <- VS.toList block.fundings, firstByte funding.key `div` 64 == quarter]
-  it "puts each history record in the file of the quarter of the keys that its key is in, and no other record: 422, 49, 200 and 34" $ \reference ->
+  it "puts each history record in the file of the quarter of the keys that its key is in, and no other record: 168, 49, 200 and 33" $ \reference ->
     scanned plain blocksFolder $ \folders done -> do
       -- Counter(sha256(bytes.fromhex(outs[i["txid"], i["vout"]]["script"])).digest()[0] >> 6
-      -- for i in ins if outs[i["txid"], i["vout"]]["address"] is not None)
-      VU.toList done.marker.historyCounts `shouldBe` [422, 49, 200, 34]
+      -- for i in ins if outs[i["txid"], i["vout"]]["address"] is not None),
+      -- where an address that is one of the last 8 kept of its transaction
+      -- is left out
+      VU.toList done.marker.historyCounts `shouldBe` [168, 49, 200, 33]
       forM_ [0 .. 3] $ \quarter ->
         bucketFile folders Histories quarter
           `shouldHold` [history | block <- reference.records, history <- VS.toList block.histories, firstByte history.key `div` 64 == quarter]
   it "writes the records of the reference, and no other, with one bucket of each kind" $ \reference ->
     scanned (planWith 1 [0] 4096) blocksFolder $ \folders done -> do
-      (VU.toList done.marker.spendCounts, VU.toList done.marker.fundingCounts, VU.toList done.marker.historyCounts) `shouldBe` ([836], [922], [705])
+      (VU.toList done.marker.spendCounts, VU.toList done.marker.fundingCounts, VU.toList done.marker.historyCounts) `shouldBe` ([836], [922], [450])
       everyRecord folders done.marker `shouldReturn` recordsOfReference reference
   it "writes the same records with 64 buckets of keys, 25 ranges of 10 heights and buffers of one record" $ \reference ->
     -- A buffer of 28 bytes holds one record of any kind: each record is

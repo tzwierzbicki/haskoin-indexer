@@ -282,7 +282,8 @@ uint32_t haskoin_indexer_scan_tx(const uint8_t *bytes, uint32_t size,
  *   - for each input but the one of the coinbase, a spend record;
  *   - for each output whose script has an address, a funding record;
  *   - for each input but the one of the coinbase that spends an output
- *     whose script has an address, a history record;
+ *     whose script has an address, a history record, but for a repeat of
+ *     one of the last HASKOIN_INDEXER_SCAN_REPEATS of its transaction;
  *   - for each group of undo entries, where the group starts in the undo
  *     data and the CRC-32C of its bytes (struct
  *     haskoin_indexer_scan_undo_group);
@@ -570,10 +571,25 @@ struct haskoin_indexer_scan_funding {
 };
 
 /*
+ * How many history records of a transaction an input is compared with
+ * before it gets one: the last ones. A transaction often spends several
+ * outputs of one address, whose records would be the same bytes, and the
+ * history of an address holds each transaction once. A record that is not
+ * written is not routed, not written to the drive, not read back and not
+ * sorted.
+ *
+ * Only the last ones are compared, so that a transaction of thousands of
+ * inputs costs no more an input than another. Step 4 of the first build
+ * drops the repeats that are left.
+ */
+#define HASKOIN_INDEXER_SCAN_REPEATS 8
+
+/*
  * A transaction that spends an output of an address. 16 bytes, with no
  * gap between the fields: the first 16 bytes of a funding record, and a
  * sort key as they are. An address that a transaction spends from with
- * several inputs has one record for each input.
+ * several inputs has one record or more, and fewer than inputs when they
+ * are near each other (HASKOIN_INDEXER_SCAN_REPEATS).
  */
 struct haskoin_indexer_scan_history {
     uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY];

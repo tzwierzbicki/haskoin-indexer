@@ -59,8 +59,8 @@ a value for it, and computes its id. It writes:
   in its transaction plus one, for the first 2,047 outputs. On Bitcoin Cash,
   the amount of an output that holds tokens has bit 62 set (edge case 11). For each input that spends an
   output with an address, a history record of 16 bytes: address key and
-  transaction number. Both go to bucket files by the first bits of the
-  address key;
+  transaction number, but for a repeat ("Repeated history records" below).
+  Both go to bucket files by the first bits of the address key;
 - the totals of each block, for `blocks.dat`, in a temporary flat file by
   height: 56 bytes, with the sum of the outputs of its coinbase, which the
   scanner kernel takes as it reads the first transaction;
@@ -128,6 +128,26 @@ The chain gave 3.58 billion spend records, 3.74 billion funding records
 (92.5% of the outputs have an address) and 3.58 billion history records.
 Over the whole chain the buckets of address keys are fairly even: the
 largest file of funding records has 448 MB and the smallest 216 MB.
+
+**Repeated history records.** A transaction often spends several outputs of
+one address. Their history records are the same 16 bytes, and the history
+of an address holds each transaction once: step 4 drops the repeats. So the
+scanner writes no record that is one of the last 8 of its transaction
+(2026-12-25), and there is less to route, to write, to read back and to
+sort. The history records that are left, of three groups of 50 block files
+of mainnet, by the count of records that an input is compared with:
+
+| Block files | None | 1 | 8 | All |
+|---|---|---|---|---|
+| 5,000 to 5,049 | 31.70 million | 23.85 | 23.44 | 23.04 |
+| 2,500 to 2,549 | 31.15 million | 28.86 | 28.29 | 27.32 |
+| 800 to 849 | 30.71 million | 27.06 | 26.25 | 25.72 |
+
+The time of the scanner did not change with 8 (7.8, 7.9 and 8.7 seconds of
+the threads, against 7.8, 7.6 and 8.6). A comparison with all of them would
+cost a transaction of thousands of inputs the square of their count. The
+counts of history records of the whole chain above and below are from
+before.
 
 The plan of the step is computed from the processors, the memory budget
 and the open files that the system allows. A later task gets an equal share

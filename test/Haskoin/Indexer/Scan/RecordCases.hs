@@ -36,6 +36,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.Function ((&))
+import Data.List (nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -144,16 +145,22 @@ recordsAgainstTheNode scan = do
                      | (position, (number, index, output)) <- zip [0 ..] [(number, index, output) | (number, tx) <- numbered asked node, (index, output) <- zip [0 ..] tx.outputs],
                        Just _ <- [output.address]
                      ]
-    it "gives a history record to each input that spends an output that the node gives an address, and to no other" $ do
+    it "gives a transaction a history record for each address that it spends from, as the node gives them, in the order of its inputs, and for no other" $ do
       outputs <- loadOutputs
       everyBlock scan $ \node asked scanned ->
-        VS.toList scanned.histories
-          `shouldBe` [ HistoryRecord (keyOf spent.script) number
-                     | (number, tx) <- numbered asked node,
-                       NodeInput {txid = Just txid, vout = Just vout} <- tx.inputs,
-                       let spent = outputs Map.! (txid, vout),
-                       Just _ <- [spent.address]
-                     ]
+        -- An address that comes back after many others has another record
+        nub (VS.toList scanned.histories)
+          `shouldBe` nub
+            [ HistoryRecord (keyOf spent.script) number
+            | (number, tx) <- numbered asked node,
+              NodeInput {txid = Just txid, vout = Just vout} <- tx.inputs,
+              let spent = outputs Map.! (txid, vout),
+              Just _ <- [spent.address]
+            ]
+    it "never gives a transaction a history record that is one of the 8 before it" $
+      everyBlock scan $ \_ _ scanned -> do
+        let histories = VS.toList scanned.histories
+        [history | (rank, history) <- zip [0 ..] histories, history `elem` take 8 (drop (rank - 8) (take rank histories))] `shouldBe` []
     it "gives each block the sum of the fees that the node gives for its transactions" $
       everyBlock scan $ \node _ scanned ->
         scanned.totals.fees `shouldBe` sum [fee | NodeTx {fee = Just fee} <- node.transactions]
@@ -293,9 +300,12 @@ recordsAgainstTheNode scan = do
                      FundingRecord "4a2b680cbe48804e84277348" 140 19 (2500000000 & atIndex 17),
                      FundingRecord "eb0aa8f67bbe40a743e0ece8" 140 20 (123456789 & atIndex 18)
                    ]
-    it "gives 161 history records for the 280 inputs of tx 1 of block 130, and its fee of 54,321 satoshis" $ do
+    it "gives 161 history records for the 280 inputs of tx 1 of block 130, which spend from 11 addresses in turn, and its fee of 54,321 satoshis" $ do
       Just scanned <- scan <$> askedAt 130
       (scanned.totals.spendCount, scanned.totals.historyCount, scanned.totals.fees) `shouldBe` (280, 161, 54321)
+    it "gives one history record for the 255 inputs of tx 1 of block 209, which spend from one address" $ do
+      Just scanned <- scan <$> askedAt 209
+      (scanned.totals.spendCount, scanned.totals.historyCount) `shouldBe` (255, 1)
     it "gives the last of the 280 inputs of tx 1 of block 130, transaction 149, the index 279, past what 1 byte holds" $ do
       -- It spends output 280 of fd2fe552...8fd87402, of block 126
       Just scanned <- scan <$> askedAt 130
@@ -325,16 +335,17 @@ tokensAgainstTheNode scan = do
                      | (position, (number, index, output)) <- zip [0 ..] [(number, index, output) | (number, tx) <- numbered asked node, (index, output) <- zip [0 ..] tx.outputs],
                        hasAddress output.kind
                      ]
-    it "gives a history record with the key of the locking script to each input that spends an output whose locking script pays to a key hash or to a script hash, with tokens or without, and to no other" $ do
+    it "gives a transaction a history record for each locking script that it spends from and that pays to a key hash or to a script hash, with tokens or without, and for no other" $ do
       outputs <- loadOutputsFrom cashRegtest
       everyCashBlock scan $ \node asked scanned ->
-        VS.toList scanned.histories
-          `shouldBe` [ HistoryRecord (keyOf spent.script) number
-                     | (number, tx) <- numbered asked node,
-                       NodeInput {txid = Just txid, vout = Just vout} <- tx.inputs,
-                       let spent = outputs Map.! (txid, vout),
-                       hasAddress spent.kind
-                     ]
+        nub (VS.toList scanned.histories)
+          `shouldBe` nub
+            [ HistoryRecord (keyOf spent.script) number
+            | (number, tx) <- numbered asked node,
+              NodeInput {txid = Just txid, vout = Just vout} <- tx.inputs,
+              let spent = outputs Map.! (txid, vout),
+              hasAddress spent.kind
+            ]
   describe "on the cases of the tokens" $ do
     it "gives tx 1 of block 111, transaction 112, a marked funding record for its output of 1 token on a key hash, one for its change, and none for the fields ef00 and ef, nor for the forms of witness programs" $ do
       -- Block 111 has 111 blocks of one transaction below it. Its

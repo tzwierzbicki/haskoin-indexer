@@ -31,8 +31,8 @@
 -- records and the same totals. The undo data, decoded here, gives the
 -- amount and the address of each spent output, which a balance needs and
 -- a spend record does not hold. The address key of each spent output is
--- checked against the history record of the kernel for the same input,
--- so that the two never disagree.
+-- checked against the history records of the kernel for the same
+-- transaction, so that the two never disagree.
 --
 -- A spend record names the output that it spends by the first 8 bytes of
 -- the id of its transaction, the height of its block and its index. The
@@ -95,6 +95,7 @@ import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (toShort)
 import Data.Bytewise (getBE, runGet)
+import Data.Set qualified as Set
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word16, Word32, Word64)
 import Foreign.ForeignPtr (castForeignPtr)
@@ -173,9 +174,10 @@ scanSummary kinds groupSize at bytes undo = do
   let spent = zipWith spentOutput stored (VS.toList records.spends)
   unless (length stored == VS.length records.spends) $
     Left (printf "the undo data has %d spent outputs, and the block %d inputs that spend" (length stored) (VS.length records.spends))
-  -- The keys of the kernel are those of the address file: each spent
-  -- output with a key here has the history record of its input there
-  unless ([(key, spend.spender) | (SpentOutput {key = Just key}, spend) <- zip spent (VS.toList records.spends)] == [(history.key, history.tx) | history <- VS.toList records.histories]) $
+  -- The keys of the kernel are those of the address file: a spent
+  -- output with a key here has a history record of its transaction
+  -- there, and no other key has one. The kernel leaves out repeats.
+  unless (Set.fromList [(key, spend.spender) | (SpentOutput {key = Just key}, spend) <- zip spent (VS.toList records.spends)] == Set.fromList [(history.key, history.tx) | history <- VS.toList records.histories]) $
     Left "the address keys of the spent outputs are not those of the scan"
   pure Scanned {at, records, spent, bytes}
   where

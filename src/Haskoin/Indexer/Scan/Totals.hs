@@ -212,7 +212,7 @@ data RecordTotals = RecordTotals
     -- | the funding records: the outputs that have an address
     fundings :: !Int,
     -- | the history records: the inputs that spend an output that has an
-    -- address
+    -- address, without most repeats of an address in one transaction
     histories :: !Int
   }
   deriving (Eq, Show)

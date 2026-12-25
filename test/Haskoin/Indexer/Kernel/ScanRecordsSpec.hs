@@ -126,6 +126,14 @@ spec = do
         it ("gives " <> what) $
           fmap (map (.key) . VS.toList . (.histories)) (kernelRecords btc (spending ("06" <> "00" <> "32" <> stored)))
             `shouldBe` Right keys
+      it "gives one history record to a transaction whose inputs 0, 1 and 3 spend from one address and input 2 from another, for each of the two" $
+        fmap (map (\history -> (history.key, history.tx)) . VS.toList . (.histories)) (kernelRecords btc (spendingFrom ["aa", "aa", "bb", "aa"]))
+          `shouldBe` Right [("0ea5aa996d9cffea9ddd4202", 11), ("eb2f5c94dedce91ecba6c798", 11)]
+      it "gives no second history record to an address that comes back after 7 others, and gives one after 8 others" $ do
+        let count others = fmap (VS.length . (.histories)) (kernelRecords btc (spendingFrom (["aa"] <> take others ["01", "02", "03", "04", "05", "06", "07", "08"] <> ["aa"])))
+        -- The address and the 7 others, then the address twice and the 8
+        -- others
+        (count 7, count 8) `shouldBe` (Right 8, Right 10)
       it "takes an output of the block itself: height 5 for a block of height 5" $
         -- 5 × 2 = 10
         fmap (VS.toList . (.spends)) (kernelRecords btc (spending ("0a" <> "00" <> "32" <> keyHash)))
@@ -347,6 +355,22 @@ keyHash = "00" <> T.replicate 40 "a"
 -- first transaction the number 10.
 spending :: Text -> Asked
 spending stored = withUndo ("01" <> "01" <> stored)
+
+-- | The block of these tests with one input for each of these bytes, 4, 9
+-- or 10 of them: each spends 50 coins of the key hash of that byte, 20
+-- times. All the inputs spend the same output, which no scan compares.
+spendingFrom :: [Text] -> Asked
+spendingFrom hashes =
+  (withUndo ("01" <> count <> foldMap (\byte -> "06" <> "00" <> "32" <> "00" <> T.replicate 20 byte) hashes))
+    { headerRoot = root,
+      blockBytes = block [plainTx "00000000", txWith (count <> T.replicate (length hashes) (spendingInput "11")) ("01" <> payment) "00000000"]
+    }
+  where
+    -- The double SHA-256 of the two ids, from Python's hashlib
+    (count, root) = case length hashes of
+      4 -> ("04", "d9d90d332113cb0ee8c9743bf5c48109fa6b5ed18ad390c28fedbbe01b973d2e")
+      9 -> ("09", "9f9f377d338badf2229df06284c9b6168b97cbbca42b77394571f4fcce9be1d0")
+      _ -> ("0a", "c51d6cc6a79dbe23d1c984e744199342cbf878a6ed9e81105d3bad2359801bd1")
 
 -- | The block of these tests with this undo data.
 withUndo :: Text -> Asked

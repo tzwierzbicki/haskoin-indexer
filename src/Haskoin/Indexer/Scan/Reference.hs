@@ -88,6 +88,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.Bytewise (Get, encode, get, remaining, runGet)
+import Data.Maybe (mapMaybe)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
@@ -249,7 +250,7 @@ scanRecords network groupSize expected height firstTx previous root bytes undoRe
   entries <- sequence [entry height number tx at.offset outputs | ((number, tx, at), outputs) <- zip spenders spent]
   fees <- in64Bits "the fees" (sum (map (.fee) entries))
   let spends = concatMap (.spends) entries
-      histories = concat [[HistoryRecord key number | Just key <- map (storedKey network) outputs] | ((number, _, _), outputs) <- zip spenders spent]
+      histories = concat [[HistoryRecord key number | key <- withoutRepeats (mapMaybe (storedKey network) outputs)] | ((number, _, _), outputs) <- zip spenders spent]
       -- The position of an output is its rank among the outputs of the
       -- block
       fundings =
@@ -324,6 +325,14 @@ entry height number tx offset outputs = do
     at = "the transaction at offset " <> show offset
     spent = sum [toInteger output.amount | output <- outputs]
     paid = sum [toInteger output.value.get | output <- tx.outputs]
+
+-- | The keys of the outputs that a transaction spends, in the order of
+-- its inputs, but those that are one of the last 8 before them that were
+-- kept: each key of the answer is a history record of the transaction.
+withoutRepeats :: [AddressKey] -> [AddressKey]
+withoutRepeats = reverse . foldl' keep []
+  where
+    keep kept key = if key `elem` take 8 kept then kept else key : kept
 
 -- | The address key of a spent output, from its script as the undo data
 -- stores it. A key hash and a script hash are the two short forms of a

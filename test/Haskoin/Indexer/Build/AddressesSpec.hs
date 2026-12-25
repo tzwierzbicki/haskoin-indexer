@@ -96,10 +96,10 @@ fileSpec = describe "addressesToFiles, on the regtest chain" $ do
             keysChecksum = Checksum 0x1bf5612aae2bc726
           }
       readAddressesMarker (foldersIn out) `shouldReturn` Just written.marker
-  it "reads the 922 funding records and the 705 history records, and writes the file and its table" $
+  it "reads the 922 funding records and the 450 history records, and writes the file and its table" $
     addressed inOrder 1 ample $ \_ written ->
-      -- 922 × 28 + 705 × 16 = 37,096, and 4,647 + 36
-      fmap (\cost -> (cost.bytesRead, cost.bytesWritten, cost.buckets)) written.cost `shouldBe` Just (37096, 4683, 1)
+      -- 922 × 28 + 450 × 16 = 33,016, and 4,647 + 36
+      fmap (\cost -> (cost.bytesRead, cost.bytesWritten, cost.buckets)) written.cost `shouldBe` Just (33016, 4683, 1)
   it "reads the whole id of no transaction: no two transactions of the chain share the start of their id" $
     addressed inOrder 1 ample $ \_ written ->
       fmap (.idsRead) written.cost `shouldBe` Just 0
@@ -192,21 +192,21 @@ plansSpec = describe "addressesToFiles, with other buckets, tasks and memory" $ 
         indexOf three `shouldReturnSame` indexOf one
   it "writes the same file when the tasks share no more memory than the largest of 4 buckets needs, which is three times an even share for 3 tasks" $
     addressed inOrder 1 ample $ \one _ ->
-      -- The buckets have 507, 95, 250 and 70 funding records and 422,
-      -- 49, 200 and 34 history records. The first one has 507 × 28 =
-      -- 14,196 and 422 × 16 = 6,752 bytes of files, whose readers take
-      -- 14,196 + 4,095 and 6,752 + 4,095 rounded up to 4,096: 20,480 and
-      -- 12,288. With half of the 20,948 bytes for its records, it takes
-      -- 43,242. The step holds once the reader of 168 bytes of bits for
+      -- The buckets have 507, 95, 250 and 70 funding records and 168,
+      -- 49, 200 and 33 history records. The first one has 507 × 28 =
+      -- 14,196 and 168 × 16 = 2,688 bytes of files, whose readers take
+      -- 14,196 + 4,095 and 2,688 + 4,095 rounded up to 4,096: 20,480 and
+      -- 8,192. With half of the 16,884 bytes for its records, it takes
+      -- 37,114. The step holds once the reader of 168 bytes of bits for
       -- 1,343 outputs, 8,192, and 12 × 241 + 8 bytes for 241 blocks:
       -- 11,092.
-      addressed plain 3 (11092 + 43242) $ \tight written -> do
-        fmap (\cost -> (cost.shared, cost.largestBucket)) written.cost `shouldBe` Just (43242, 43242)
+      addressed plain 3 (11092 + 37114) $ \tight written -> do
+        fmap (\cost -> (cost.shared, cost.largestBucket)) written.cost `shouldBe` Just (37114, 37114)
         indexOf tight `shouldReturnSame` indexOf one
   it "refuses a bucket that needs one byte more than the tasks share, before it writes a file" $
     withFolderOf [] $ \out -> do
       beforeAddresses plain out
-      fmap (.marker) <$> addressesInto out 3 (11092 + 43241) `shouldReturn` Left (BucketTooLarge 0 43242 43241)
+      fmap (.marker) <$> addressesInto out 3 (11092 + 37113) `shouldReturn` Left (BucketTooLarge 0 37114 37113)
       doesFileExist (addressesFile (foldersIn out)) `shouldReturn` False
   it "writes the same file when each task starts with room for one byte of records, and borrows the rest" $
     addressed inOrder 1 ample $ \one _ ->

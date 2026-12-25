@@ -280,6 +280,13 @@ static int spent_has_address(struct spent_output *spent, uint32_t kinds)
 
 /* ---- The records ---- */
 
+/* A script that has an address: 42 bytes at most, for a witness program of
+ * 40 bytes (has_address). */
+struct address_script {
+    size_t size;
+    uint8_t bytes[42];
+};
+
 /*
  * What a scan with records adds to the walk of a block: the cursor of its
  * undo data, the arrays of the records, and what the records of the
@@ -309,6 +316,12 @@ struct emitter {
     int coinbase;
     /* the sum of the amounts that the transaction at the cursor spends */
     uint64_t spent;
+    /* the count of the history records of the transaction at the cursor */
+    uint32_t history_count;
+    /* The scripts of the last of them: script N at N modulo the length. The
+     * records cannot be compared, as the walk ends before their keys are
+     * written. */
+    struct address_script last_scripts[HASKOIN_INDEXER_SCAN_REPEATS];
     /* the count of undo entries of a group, 0 for no group */
     uint32_t group_size;
     /* the first entry of the group of undo entries that the scan is in,
@@ -328,11 +341,39 @@ static int has_room(struct cursor *c, size_t count, size_t capacity)
     return ok(c);
 }
 
+/* Whether a script with an address is the one of one of the last history
+ * records of the transaction at the cursor. */
+static int is_repeat(const struct emitter *e, const uint8_t *script, size_t size)
+{
+    uint32_t end = e->history_count, from = 0;
+    if (end > HASKOIN_INDEXER_SCAN_REPEATS)
+        from = end - HASKOIN_INDEXER_SCAN_REPEATS;
+    /* The last one first: most repeats are of the input before */
+    for (uint32_t i = end; i > from; i--) {
+        const struct address_script *last =
+            &e->last_scripts[(i - 1) % HASKOIN_INDEXER_SCAN_REPEATS];
+        if (last->size == size && memcmp(last->bytes, script, size) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Keeps the script of a history record that the transaction at the cursor
+ * just got, for is_repeat. */
+static void keep_script(struct emitter *e, const uint8_t *script, size_t size)
+{
+    struct address_script *kept =
+        &e->last_scripts[e->history_count++ % HASKOIN_INDEXER_SCAN_REPEATS];
+    kept->size = size;
+    memcpy(kept->bytes, script, size);
+}
+
 /*
  * Reads from the undo data the output that the input at "outpoint", of
  * index "input" in its transaction, spends (read_spent). Adds its amount
  * to the amounts that the transaction spends, and writes the spend record
- * of the input, and its history record when the output has an address.
+ * of the input, and its history record when the output has an address and
+ * the record is no repeat.
  */
 static void emit_spend(struct emitter *e, const uint8_t *outpoint, uint32_t input)
 {
@@ -362,10 +403,12 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint, uint32_t inpu
     write_big_endian(spend->input, input, sizeof spend->input);
 
     if (spent_has_address(&spent, e->kinds) &&
+        !is_repeat(e, spent.script, spent.size) &&
         has_room(c, out->count.histories, out->capacity.histories)) {
         struct haskoin_indexer_scan_history *history =
             &out->histories[out->count.histories++];
         add_key(e->hashes, spent.script, spent.size, history->key);
+        keep_script(e, spent.script, spent.size);
         write_big_endian(history->tx, e->tx, sizeof history->tx);
     }
 }
@@ -840,6 +883,7 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
             e->first_output = output_count;
             e->coinbase = i == 0;
             e->spent = 0;
+            e->history_count = 0;
             start_group(&c, e, i);
         }
         if (!scan_tx(&c, block, tx, &parts, &amount, e))

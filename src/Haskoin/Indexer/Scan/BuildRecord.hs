@@ -277,8 +277,9 @@ instance Storable FundingRecord where
 -- | A transaction that spends an output of an address. @struct
 -- haskoin_indexer_scan_history@, 16 bytes: the address key, then the
 -- transaction with its most significant byte first. An address that a
--- transaction spends from with several inputs has one record for each
--- input: the step that writes the history of an address keeps one.
+-- transaction spends from with several inputs has one record or more: the
+-- scan leaves out a record that is one of the last 8 of its transaction,
+-- and the step that writes the history of an address keeps one.
 --
 -- A transaction that pays to an address is in its history too, and has
 -- no record of this kind: its t'FundingRecord' says so.
@@ -480,8 +481,9 @@ data BlockRecords = BlockRecords
     spends :: !(VS.Vector SpendRecord),
     -- | one for each output that has an address
     fundings :: !(VS.Vector FundingRecord),
-    -- | one for each input, but the one of the coinbase, that spends an
-    -- output that has an address
+    -- | One for each input, but the one of the coinbase, that spends an
+    -- output that has an address, without most repeats of an address in
+    -- one transaction: see t'HistoryRecord'.
     histories :: !(VS.Vector HistoryRecord),
     -- | the groups of the undo entries, as many as 'groupCount' gives
     undoGroups :: !(VS.Vector UndoGroup)

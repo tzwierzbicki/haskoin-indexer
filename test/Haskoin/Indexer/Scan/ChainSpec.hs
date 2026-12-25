@@ -53,7 +53,7 @@ recordsSpec = describe "scanChainRecords" $ do
           atomicModifyIORef' seen $ \(places, ids, spends, fundings, histories) ->
             ((places + VS.length batch.txPlaces, ids + VS.length batch.txIds, spends + VS.length batch.spends, fundings + VS.length batch.fundings, histories + VS.length batch.histories), ())
     _ <- scanRecordsOf 4 blocksFolder count =<< filesOf blocksFolder
-    readIORef seen `shouldReturn` (530, 530, 836, 922, 705)
+    readIORef seen `shouldReturn` (530, 530, 836, 922, 450)
   it "reports block 121, whose undo record has a byte changed since the map was made, as refused for its checksum, and counts the others" $ do
     -- The map of the whole folder: a survey of the damaged copy would
     -- find no undo record for block 121, and end the chain below it
@@ -71,7 +71,7 @@ recordsSpec = describe "scanChainRecords" $ do
             fees = 845784,
             spends = 835,
             fundings = 918,
-            histories = 704
+            histories = 449
           }
   it "scans a chain of one block in a folder that has no undo file" $
     -- The first block of the chain has no undo record. It is 285 bytes
@@ -188,7 +188,7 @@ chainRecordTotals =
       -- sum(o["address"] is not None for t in txs for o in t["outputs"])
       fundings = 922,
       -- sum(outs[i["txid"], i["vout"]]["address"] is not None for i in ins)
-      histories = 705
+      histories = 450
     }
 
 -- | The totals of @chain.json@ without block 121: two transactions with
