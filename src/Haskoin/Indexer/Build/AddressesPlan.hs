@@ -8,8 +8,8 @@
 -- Portability : POSIX
 --
 -- The memory of step 4 of the first build, the address file: what the
--- step holds once, what the task of a bucket takes, and how many tasks
--- run at once.
+-- step holds once, what the task of a bucket takes, how many tasks run
+-- at once, and how many of them read at once.
 --
 -- == The problem
 --
@@ -85,6 +85,7 @@ module Haskoin.Indexer.Build.AddressesPlan
 
     -- * The tasks
     taskCount,
+    readersAtOnce,
   )
 where
 
@@ -177,3 +178,26 @@ tooLarge room shared fundings histories =
 -- many of them have a bucket at once.
 taskCount :: Machine -> Int -> Int
 taskCount machine buckets = max 1 (min machine.processors buckets)
+
+-- | How many of this count of tasks read their files at once: a third of
+-- them, rounded up, and three at least. The others have their records and
+-- work on them, or wait
+-- ("Haskoin.Indexer.Build.Addresses", "Reads beside the work").
+--
+-- Too many readers bring back the waves, in which all the tasks read and
+-- then all of them work. Too few leave the drive idle while a reader
+-- decodes its records, and tasks without records. The work on a bucket
+-- takes the time of a processor several times as long as its reads take
+-- when the drive is not the limit: the reads were a fifth of the time
+-- of the threads inside 4 cores. So a third of the tasks bring records
+-- faster than the others use them, and the gate holds a task back only
+-- when the drive is the limit. A slower drive is busy with fewer
+-- readers, and no reader more would make it faster.
+--
+-- Three at least. With 4 cores the processors are the limit, and the gate
+-- has nothing to win. A gate of two there took as long as no gate, 159 s
+-- on mainnet, but 0.5 GB more of memory at the peak; one of three took
+-- neither more time nor more memory. So with three tasks or fewer the
+-- gate is always open.
+readersAtOnce :: Int -> Int
+readersAtOnce tasks = max 3 ((tasks + 2) `div` 3)

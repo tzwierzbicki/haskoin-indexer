@@ -415,11 +415,11 @@ printAddressesCost marker cost time = do
   printf "addresses: bytes written for each byte read: %.3f\n" (fromIntegral cost.bytesWritten / max 1 (fromIntegral cost.bytesRead) :: Double)
   printf "addresses: GB read per second: %.3f\n" (fromIntegral cost.bytesRead / 1e9 / time)
   printf "addresses: million address keys per second: %.2f\n" (fromIntegral marker.addresses / 1e6 / time)
-  forM_ [("reading", cost.reading), ("decoding", cost.decoding), ("marking", cost.marking), ("sorting", cost.sorting), ("encoding", cost.packing), ("waiting for the turn", cost.waiting), ("tabling", cost.tabling), ("writing", cost.writing), ("waiting for the checksum", cost.summing)] $ \(name, part) -> do
+  forM_ [("waiting to read", cost.queuing), ("reading", cost.reading), ("decoding", cost.decoding), ("marking", cost.marking), ("sorting", cost.sorting), ("encoding", cost.packing), ("waiting for the turn", cost.waiting), ("tabling", cost.tabling), ("writing", cost.writing), ("waiting for the checksum", cost.summing)] $ \(name, part) -> do
     seconds (printf "addresses: %s, seconds summed over the threads" name) part
     printf "addresses: share of %s, of the time of the threads: %.1f%%\n" (name :: String) (100 * part / max 1e-9 threads)
   where
-    threads = cost.reading + cost.decoding + cost.marking + cost.sorting + cost.packing + cost.waiting + cost.tabling + cost.writing + cost.summing
+    threads = cost.queuing + cost.reading + cost.decoding + cost.marking + cost.sorting + cost.packing + cost.waiting + cost.tabling + cost.writing + cost.summing
 
 -- | The files that the process has open.
 openFiles :: IO Int

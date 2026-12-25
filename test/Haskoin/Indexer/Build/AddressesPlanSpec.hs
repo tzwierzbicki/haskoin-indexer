@@ -76,3 +76,9 @@ spec = do
       taskCount (Machine 4 0 1024) 3 `shouldBe` 3
     it "is one at least" $
       taskCount (Machine 4 0 1024) 0 `shouldBe` 1
+
+  describe "readersAtOnce" $ do
+    it "lets a third of the tasks read at once, rounded up: 4 of 10, 6 of 16 and 8 of 24" $
+      map readersAtOnce [10, 16, 24] `shouldBe` [4, 6, 8]
+    it "lets three tasks at least read at once, so that no task waits when there are three or fewer" $
+      map readersAtOnce [1, 2, 3, 4, 9] `shouldBe` [3, 3, 3, 3, 3]

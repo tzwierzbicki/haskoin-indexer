@@ -191,6 +191,10 @@ plansSpec = describe "addressesToFiles, with other buckets, tasks and memory" $ 
     addressed plain 1 ample $ \one _ ->
       addressed plain 3 ample $ \three _ ->
         indexOf three `shouldReturnSame` indexOf one
+  it "writes the same file and the same table with 40 buckets and 12 tasks, of which 4 may read at once, as with 1 bucket and 1 task" $
+    addressed inOrder 1 ample $ \one _ ->
+      addressed (planWith 40 [0, 100, 200] 64) 12 ample $ \forty _ ->
+        indexOf forty `shouldReturnSame` indexOf one
   it "writes the same file when the tasks share no more memory than the largest of 4 buckets needs, which is three times an even share for 3 tasks" $
     addressed inOrder 1 ample $ \one _ ->
       -- The buckets have 507, 95, 250 and 70 funding records and 168,

@@ -265,6 +265,17 @@ both kinds with the sort kernel, and writes one record for each address.
 The buckets are in key order, so the file is the records of the buckets
 one after the other.
 
+A third of the tasks read at once, and three at least; the others wait at a
+gate until one of them has its records. Without the gate, all the tasks
+read together and then sort together, in waves, and the drive and the
+processors take turns to wait for each other. A task holds its place at the
+gate for its reads only, and waits for no other task there, so the gate
+cannot lock the step up. It changes neither the memory that a task takes
+nor the bytes of the files. In whole builds of mainnet with 24 tasks the
+step took 58 to 64 s with a gate of 6 or 8 (five builds), and 66 to 69 s
+without it (three builds, 2026-12-25). With 4 tasks it gains nothing, as the
+processors are the limit there.
+
 The mark comes before the sort. A funding record names its output by
 transaction number and position in its block, and the bit of step 3 is by
 output number. Before the sort, the records are in the order of the scan,
