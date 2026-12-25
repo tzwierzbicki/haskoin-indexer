@@ -31,9 +31,9 @@ its node deletes each block once the indexer has read it.
 - Linux. With Landlock, in Linux 5.13 or later, the indexer confines the
   node that it runs.
 - Room on the drive. For mainnet of Bitcoin in December 2026: 910 GB for
-  the node, and 152 GB for the index, with 338 GB at the peak of its first
+  the node, and 152 GB for the index, with 265 GB at the peak of its first
   build. For mainnet of Bitcoin Cash: 254 GB for the node, and 41 GB for
-  the index, with 113 GB at the peak. Testnet4 of Bitcoin takes 15 GB for
+  the index, with 76 GB at the peak. Testnet4 of Bitcoin takes 15 GB for
   the node, and 1.6 GB for the index:
   [Room on the drive](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/managed-node.md#room-on-the-drive).
 - Memory. 8 GB is enough for the indexer, with the whole index of
@@ -116,7 +116,7 @@ $ haskoin-indexer --net btctest4
 The indexer runs a node of its own. It asks first when the machine already
 has a node of that network, and before it downloads Bitcoin Core. The first start waits until the node has downloaded the
 chain, then builds the index from the node's files. On mainnet, the build
-took about 8 minutes on a machine of 24 cores with a drive of flash. The
+took about 6.5 minutes on a machine of 24 cores with a drive of flash. The
 indexer then answers on `127.0.0.1:3000`, the port of haskoin-store, and
 follows the node's blocks and mempool. Its index is in
 `~/.haskoin-indexer/btctest4`.
@@ -146,9 +146,9 @@ measure and how it was taken.
 
 | Index | Time | Machine |
 |---|---|---|
-| Whole index, Bitcoin | about 8 minutes | 24 cores |
+| Whole index, Bitcoin | about 6.5 minutes | 24 cores |
 | Whole index, Bitcoin | about 12 minutes | 4 cores and 8 GB |
-| Whole index, Bitcoin Cash | a little over 2 minutes | 24 cores |
+| Whole index, Bitcoin Cash | 1 minute 40 seconds | 24 cores |
 | Wallet mode, Bitcoin, 3 accounts, from a node that has the chain | 23 minutes, on about 2 cores | 24 cores |
 
 With a node that the indexer runs, the first start waits for the node's

@@ -347,8 +347,8 @@ chain of mainnet, for one sentence.
 
 **The room.** Before the first start of its node, the indexer refuses a
 drive with less room than the network took when it was measured (`needOf`):
-910 GB for the node of mainnet and 338 GB for the first build, and on
-Bitcoin Cash 254 GB and 113 GB ("Room on the drive"). These are lower
+910 GB for the node of mainnet and 265 GB for the first build, and on
+Bitcoin Cash 254 GB and 76 GB ("Room on the drive"). These are lower
 bounds, which the chain outgrows: they refuse for
 certain, and accept without a promise.
 

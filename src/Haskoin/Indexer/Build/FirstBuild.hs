@@ -38,16 +38,15 @@
 --
 -- == The room on the drive
 --
--- The temporary files of step 2 are 253 GB on mainnet. The build
+-- The temporary files of step 2 are 174 GB on mainnet. The build
 -- deletes each part as soon as the steps that read it are complete: the
--- spend records (79 GB) when step 3 is, and @txids.dat@ (12 GB) when
+-- spend records (51 GB) when step 3 is, and @txids.dat@ (12 GB) when
 -- steps 3 and 5 are ("Haskoin.Indexer.Build.Scan.releaseParts"). The
--- funding records and the history records (162 GB), the bits of the
+-- funding records and the history records (111 GB), the bits of the
 -- unspent outputs and the markers go with the build folder when the
--- manifest is on the drive. The most room is at the end of step 3:
--- every temporary file of step 2, the bits, and the first 85 GB of the
--- index, of which 48 GB are the table of ids and 24 GB the file of
--- spenders: 338 GB. 'KeepTemporaryFiles' deletes nothing, for measures.
+-- manifest is on the drive. The most room is at the end of step 4: the
+-- whole index, 153 GB, with the funding records, the history records and
+-- the bits, 265 GB in all. 'KeepTemporaryFiles' deletes nothing, for measures.
 --
 -- == A build that stops
 --

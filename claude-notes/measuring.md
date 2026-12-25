@@ -17,9 +17,19 @@ release build is the one to time (`## Build and test` of `CLAUDE.md`).
   from a cool drive (whole builds: 475 to 777 s in 2 hours): run A B B A.
   One whole build just after the user's `fstrim` (root), drive at 45 °C,
   compares with another such run: 475 s at 40249c2, 488.5 s at 5a066b2.
-- Before each whole build of mainnet, which writes 410 GB, trim the drive:
+- Before each whole build of mainnet, which writes 330 GB, trim the drive:
   `sudo -n /usr/local/sbin/trim-as-root` (maintainer's machine only, no
   argument, 42 s or more). Never during a timed run: take the lock of the runs.
+- A first build with no `--memory` plans with half of the memory that is free
+  then, so its peak and its speed change from run to run (13.8 and 15.5 GiB
+  on 2026-12-25): compare two programs with the same `--memory`.
+- The room of a first build at its peak: add the sizes of the files (the index
+  and the bucket files of step 4). Samples of the free room every 3 s missed
+  the end of a step by 3 GB.
+- Whole builds and whole wallet syncs of mainnet, with their memory and the
+  checksums of their files: `whole.py`; a sync from a kept index: `stretch.py`,
+  in `where-time-goes-syncs/tools` of the maintainer's benchmark reports. From
+  block 875,000 it repeats within 1 %, from 850,000 only within 7 %.
 - On a processor of performance and efficiency cores, a run's threads land
   on either (a call: 28 or 33 ms): `taskset -c` to `/sys/devices/cpu_core/cpus`.
 - The program and the benchmarks run with a time slice of 1 ms (`-C0.001`);

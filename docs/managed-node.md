@@ -316,20 +316,19 @@ with what the network took when it was measured:
 
 | Network | The node | The first build of the index, at its peak | Measured |
 |---|---|---|---|
-| `btc` | 910 GB | 338 GB | December 2026, height 978,160 |
-| `btctest4` | 15 GB | 4 GB | December 2026, height 164,707 |
+| `btc` | 910 GB | 265 GB | December 2026, heights 978,160 and 980,205 |
+| `btctest4` | 15 GB | 3 GB | December 2026, heights 164,707 and 167,856 |
 | `btcreg` | nothing | nothing | |
-| `bch` | 254 GB | 113 GB | December 2026, heights 980,580 and 980,550 |
+| `bch` | 254 GB | 76 GB | December 2026, heights 980,580 and 981,658 |
 | `bchtest4` | 1 GB | 1 GB | December 2026, height 335,523 |
 | `bchreg` | nothing | nothing | |
 
-The figures are rounded up to whole gigabytes. The peak of the build of
-`bch` was measured with its temporary files kept to the end, so it is
-higher than the real one. The chain only grows: a drive with less cannot hold it, and the indexer
-ends with the numbers, such as `The drive of /home/u/.haskoin-indexer/btc/node
-has 719 GB free. The node of btc needs 910 GB there or more, and the first
-build of the index 338 GB: 1248 GB in all. Free some room, or give folders
-on other drives with --node-data and --dir.` A drive with a little more
-may still fill up later. When the node and the index are on two drives,
-each drive is compared with its part. After the build, the index of
+The figures are rounded up to whole gigabytes. The chain only grows: a
+drive with less cannot hold it, and the indexer ends with the numbers,
+such as `The drive of /home/u/.haskoin-indexer/btc/node has 719 GB free.
+The node of btc needs 910 GB there or more, and the first build of the
+index 265 GB: 1175 GB in all. Free some room, or give folders on other
+drives with --node-data and --dir.` A drive with a little more may still
+fill up later. When the node and the index are on two drives, each drive
+is compared with its part. After the build, the index of
 mainnet keeps 152 GB: see `--dir`.

@@ -527,35 +527,27 @@ place of the tip alone would be cheaper, but a reindex can leave the last
 block where it was and move the others.
 
 **Room on the drive.** The build deletes each temporary file as soon as no
-step needs it. A setting keeps them all, for measures. Measured on mainnet
-to height 978,084, with the files of the build and of the index on one
-drive, the room that the build took above what the drive held before. The
-rows are the first measure, before `undo-groups.dat`, `ids.dat` and the
-wider `spenders.dat`:
+step needs it. A setting keeps them all, for measures. The room that the
+build of mainnet to height 980,205 takes above what the drive held before,
+with the files of the build and of the index on one drive (2026-12-25,
+from the sizes of the files, and the free room of the drive agrees):
 
 | After | Room | What changed |
 |---|---|---|
-| Step 2 | 257.4 GB | the bucket files, `txids.dat`, `totals.dat` and `txs.dat` |
-| Step 3 | 273.7 GB, the peak | `blocks.dat`, `spenders.dat` and the bits |
-| Step 5 | 220.4 GB | the spend records deleted, 71.6 GB; the file of ids written |
-| Deletion of `txids.dat` | 208.6 GB | |
-| Step 4 | 257.6 GB | the address file and its table |
-| The manifest | 95.2 GB | the build folder deleted: the index alone |
+| Step 2 | 235.1 GB | the bucket files, 162.4 GB; `ids.dat`, 47.9 GB; `txs.dat` and `txids.dat`, 12.0 GB each; `undo-groups.dat`, 0.8 GB |
+| Step 3 | 260.6 GB | `blocks.dat`, `spenders.dat` and the bits |
+| Step 5 | 227.6 GB | the spend records deleted, 51.1 GB; the file of ids written, 18.0 GB |
+| Deletion of `txids.dat` | 215.6 GB | |
+| Step 4 | 264.7 GB, the peak | the address file and its table, 49.2 GB |
+| The manifest | 152.9 GB | the build folder deleted: the index alone |
 
-Three files grew the rows since, each from step 2 to the end:
-`undo-groups.dat` (2026-12-02), 0.75 GB; `ids.dat`, the table of ids
-(2026-12-04), 47.6 GB (1,488,907,589 transactions × 32 bytes); and
-`spenders.dat` at 6 bytes for each output in place of 4, with the index of
-the input in a spend record of 22 bytes in place of 20 (2026-12-05), 7.2 GB
-more in step 2 (3.58 billion records × 2 bytes) and 8.1 GB more in the
-index (4.04 billion outputs × 2 bytes). A build of 2026-12-05 peaked at
-337.3 GB above its start, at the end of step 3, where 322.6 + 7.2 + 8.1 =
-337.9 GB was expected. The index alone is 151.7 GB
-(151,667,219,247 bytes), of which `spenders.dat` is 24,230,952,678 bytes.
-On testnet4 at 164,538, the build peaks at 3.71 GB and the index is 1.59
-GB. A build that keeps its temporary files needs about 405 GB at its end,
-with the file of ids and the address file; with the 897 GB of the node's
-blocks folder, the build needs 1.23 TB at its peak.
+Before the chunks of "Smaller bucket files", the bucket files had 241.8 GB,
+and the peak was 338 GB, at the end of step 3. The peak is now at the end
+of step 4: the funding and the history records, 111.3 GB, are there until
+the manifest is on the drive, since a build that stops inside step 4 starts
+the step again. On testnet4 at 167,856 the build peaks at 2.8 GB, and the
+index has 1.6 GB. With the 901 GB of the node's block and undo files, the
+build needs 1.17 TB.
 
 **Measures of the whole build.** Measured on mainnet to height 978,084:
 978,085 blocks, 1,488,907,589 transactions and 4,038,492,113 outputs, each
@@ -576,6 +568,27 @@ process: 0.83 GB after step 2 on the small machine, which is not memory of
 the collector. So each step gets the budget less what the process holds
 beyond what it held when the build read the machine. Without this, step 5
 held 5.5 GB on the small machine.
+
+**The build of 2026-12-25.** Four whole builds of mainnet to height 980,205
+on 24 cores, one after the other, each right after a trim. The program of
+before is the one of 5a2f893, and the ten files of the index have the same
+bytes in all four:
+
+| | Before | With the checksums beside the writes and two hashes at once | With the block totals and the smaller bucket files | The same, with the budget of the first |
+|---|---|---|---|---|
+| Whole build | 501.0 s | 446.3 | 400.1 | 385.0 |
+| Step 2 | 310.5 s | 319.3 | 269.1 | 253.1 |
+| Step 3 | 47.0 s | 42.6 | 44.4 | 44.0 |
+| Step 5 | 28.4 s | 16.9 | 17.4 | 17.4 |
+| Step 4 | 109.7 s | 61.9 | 64.7 | 64.9 |
+| Processor time | 2,927 s | 2,681 | 2,840 | 2,869 |
+| Budget of a step | 16.6 GB | 16.2 | 18.6 | 16.0 |
+| Most memory | 14.5 GB | 14.3 | 16.2 | 14.0 |
+| Written | 407 GB | 407 | 328 | 328 |
+
+A build with no `--build-memory` takes half of what is free, so its memory
+follows the machine: the last column is the fair comparison. The build of
+Bitcoin Cash, to height 981,658, took 102 seconds.
 
 **The drive decides step 2.** The same build on 24 cores took 279 to 535
 seconds in step 2, the 897 GB of the node's files read at 1.7 to 3.2 GB a
@@ -660,18 +673,17 @@ each thread, and are not measured again with one.
 | | Amount |
 |---|---|
 | Read from the node's files | 897 GB |
-| Temporary files, written then read | 257.4 GB from step 2 and 0.5 GB from step 3, measured; 7.2 GB more from step 2 since 2026-12-05 |
-| Final files written | 151.7 GB, measured |
+| Temporary files, written then read | 174.4 GB from step 2 and 0.5 GB from step 3, measured |
+| Final files written | 152.9 GB, measured |
 | Processor time | about 1 to 2 hours of one core, so a few minutes on 24 cores |
 
-The disk decides the time: about 1.5 TB of sequential reads and writes. At
+The disk decides the time: about 1.4 TB of sequential reads and writes. At
 2 to 3 GB per second this is 10 to 15 minutes, when every step keeps the
 disk busy. No build does that all the time, hence my estimate of 15 to 30
 minutes for the whole build. The measure on the development machine (24
-cores, an encrypted drive that receives TRIM) is 475 seconds, 7.9 minutes,
-for the first of the builds of 2026-12-06, with the table of ids and the
-index of the spending input; the same drive after a night of builds
-without TRIM took up to 12 minutes, and inside 4 cores and 8 GB the build
+cores, an encrypted drive that receives TRIM) is 385 seconds, 6.4 minutes
+("The build of 2026-12-25"); the same drive after a night of builds
+without TRIM took up to 12 minutes with the build of 2026-12-06, and inside 4 cores and 8 GB the build
 takes 12 minutes ("The table of ids in the build"). A slower drive or fewer
 cores make the build longer in proportion, and an encrypted drive can
 lower the rate. The rate of the reads is measured: on the development
