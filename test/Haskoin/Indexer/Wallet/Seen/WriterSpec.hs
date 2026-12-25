@@ -11,7 +11,8 @@
 -- when folds and merges of one step come between them; a snapshot reads
 -- its state while merges delete its files; the state holds the checksum
 -- of each file, and the first step of a merge refuses a damaged input,
--- which the steps after it do not look for; linked files survive the
+-- which the steps after it do not look for; the parts of a merge written
+-- at once are those of its steps in turn, and all or none are left; linked files survive the
 -- merges and the deletions of the other folder; a check reads one block
 -- of each file at most; and the false alarms are the keys that share a
 -- fingerprint with one that the set holds.
@@ -25,7 +26,7 @@ import Data.ByteString.Short (toShort)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.List.NonEmpty qualified as NE
-import Data.Maybe (fromJust, isJust)
+import Data.Maybe (catMaybes, fromJust, isJust)
 import Data.Set qualified as Set
 import Haskoin.Indexer.CountedFile (countedReads)
 import Haskoin.Indexer.Files.Damage (DamagedFile (..))
@@ -78,6 +79,8 @@ spec = do
       -- 900 keys at most 256 a run: runs of 256, 256, 256 and 132, in
       -- two groups of 2
       crashes 2 testPolicy defaultWidth maxBound (fixedFolds 3 900 <> drop 3 (fixedFolds 8 300))
+    it "sees the same when a step writes 2 parts of a merge at once" $
+      crashesBy 2 serverAtOnce testPolicy defaultWidth maxBound (fixedFolds 3 900 <> drop 3 (fixedFolds 8 300))
 
   describe "writeFold" $ do
     it "adds only the keys of the blocks that it is given" $ withFolderOf [] $ \folder -> do
@@ -247,7 +250,7 @@ spec = do
               checksum <- checksumFile (folder </> name)
               pure Run {number, tier, files = [RunFile {name = fromJust (fileName name), part = wholeRange, count, blocks = 1, checksum}]}
         planned <- openNew width56 folder >>= \w -> foldAllWith serverAtOnce 0 w one ignore (const (pure ())) (const (pure ()))
-        (step, reserved) <- maybe (fail "no step is due") pure (planStep planned)
+        (step, reserved) <- maybe (fail "no step is due") pure (planStep 1 planned)
         written <- writePlanned planned step >>= either fail pure
         folded <- foldAllWith serverAtOnce 0 reserved two ignore (const (pure ())) (const (pure ()))
         afterBeside <- either fail pure (settleChange folded step written) >>= commitChange folded
@@ -267,29 +270,52 @@ spec = do
         any (\run -> run.tier /= Fresh 0) (writerState finished).runs `shouldBe` True
 
   describe "a flush of 4 parts" $ do
-    it "throws DamagedFile at its first step when an input has one bit changed, which names the file, and nothing in the folder changes" $
+    forM_ [(1, "at its first step"), (4, "at a first step that writes its 4 parts at once")] $ \(parts, words') -> it ("throws DamagedFile " <> words' <> " when an input has one bit changed, which names the file, and nothing in the folder changes") $
       withFolderOf [] $ \folder -> do
         writer <- beforeFlush folder
-        (planned, _) <- maybe (fail "no step is due") pure (planStep writer)
-        (planned.step.starts, planned.step.ends) `shouldBe` (True, False)
+        (planned, _) <- maybe (fail "no step is due") pure (planStep parts writer)
+        ((NE.head planned.steps).starts, length planned.steps) `shouldBe` (True, parts)
         let file = folder </> lastInput planned
         wanted <- checksumFile file
         changeByte file 0
         found <- checksumFile file
         old <- contentsOf folder
-        thrown <- try (writeStep writer ignorePoint)
+        thrown <- try (writeStep parts writer ignorePoint)
         new <- contentsOf folder
         (either (\(DamagedFile damaged) -> Just damaged) (const Nothing) thrown, new == old)
           `shouldBe` (Just Damaged {file, wanted, found}, True)
     it "compares no checksum at its second step, which finds an input emptied after the first only as it reads its blocks" $
       withFolderOf [] $ \folder -> do
         writer <- beforeFlush folder
-        started <- writeStep writer ignorePoint >>= either fail (maybe (fail "no step is due") (commitChange writer))
-        (planned, _) <- maybe (fail "no second step is due") pure (planStep started)
-        planned.step.starts `shouldBe` False
+        started <- writeStep 1 writer ignorePoint >>= either fail (maybe (fail "no step is due") (commitChange writer))
+        (planned, _) <- maybe (fail "no second step is due") pure (planStep 1 started)
+        (NE.head planned.steps).starts `shouldBe` False
         BS.writeFile (folder </> lastInput planned) BS.empty
-        refused <- writeStep started ignorePoint
+        refused <- writeStep 1 started ignorePoint
         either id (const "written") refused `shouldBe` "a file of the seen set ends before its blocks"
+    it "written with its parts at once, in one change, leaves the files and the state of its 4 steps, byte for byte" $
+      withFolderOf [] $ \alone -> withFolderOf [] $ \together -> do
+        let step parts w = writeStep parts w ignorePoint >>= either fail (maybe (fail "no step is due") (commitChange w))
+        inTurn <- beforeFlush alone >>= step 1 >>= step 1 >>= step 1 >>= step 1
+        atOnce <- beforeFlush together >>= step 4
+        [length run.files | run <- (writerState atOnce).runs, run.tier == Base] `shouldBe` [4]
+        writerState atOnce `shouldBe` writerState inTurn
+        inTurnFiles <- contentsOf alone
+        contentsOf together `shouldReturn` inTurnFiles
+    it "leaves no file of the parts written at once when one of them is refused" $
+      withFolderOf [] $ \folder -> do
+        writer <- beforeFlush folder
+        started <- writeStep 1 writer ignorePoint >>= either fail (maybe (fail "no step is due") (commitChange writer))
+        (planned, _) <- maybe (fail "no second step is due") pure (planStep 3 started)
+        length planned.steps `shouldBe` 3
+        -- The last file of the base holds the upper half of the range: the
+        -- third and fourth parts read it, and the second does not
+        BS.writeFile (folder </> last [fileNameText file.name | run <- (NE.head planned.steps).inputs, run.tier == Base, file <- run.files]) BS.empty
+        old <- listDirectory folder
+        refused <- writeStep 3 started ignorePoint
+        either id (const "written") refused `shouldBe` "a file of the seen set ends before its blocks"
+        new <- listDirectory folder
+        sort new `shouldBe` sort old
 
   describe "a snapshot" $
     it "finds every key of its state after the merges delete its files" $
@@ -467,9 +493,14 @@ foldAll writer folds tell = foldAllWith serverAtOnce maxBound writer folds tell 
 -- so many steps of merges after each fold, so that a merge of several
 -- steps runs beside the folds and the merges of one step, an action after
 -- each fold is committed, given its blocks, and a check after each
--- change.
+-- change. Each step writes one part of a merge.
 foldAllWith :: Int -> Int -> Writer -> [[ByteString]] -> (Event -> IO ()) -> ([ByteString] -> IO ()) -> (Writer -> IO ()) -> IO Writer
-foldAllWith atOnce cadence writer folds tell folded check = foldM one writer folds
+foldAllWith = foldAllBy 1
+
+-- | 'foldAllWith', with steps that write so many parts of a merge at once
+-- at most.
+foldAllBy :: Int -> Int -> Int -> Writer -> [[ByteString]] -> (Event -> IO ()) -> ([ByteString] -> IO ()) -> (Writer -> IO ()) -> IO Writer
+foldAllBy parts atOnce cadence writer folds tell folded check = foldM one writer folds
   where
     one w blocks = do
       change <- writeFold atOnce w (piecesOf blocks) (tell . At) >>= either fail pure
@@ -480,7 +511,7 @@ foldAllWith atOnce cadence writer folds tell folded check = foldM one writer fol
     steps :: Int -> Writer -> IO Writer
     steps 0 w = pure w
     steps left w =
-      writeStep w (tell . At) >>= either fail pure >>= \case
+      writeStep parts w (tell . At) >>= either fail pure >>= \case
         Nothing -> pure w
         Just change -> commit w change CommittedStep >>= \w' -> check w' >> steps (left - 1) w'
     commit w change event = do
@@ -503,11 +534,11 @@ foldBeside writer folds tell check = go writer Nothing folds
       w' <- commit w change CommittedFold
       check w'
       w'' <- settled w' untaken
-      case planStep w'' of
+      case planStep 1 w'' of
         Nothing -> go w'' Nothing rest
         Just (step, reserved) -> do
           written <- writePlanned w'' step >>= either fail pure
-          mapM_ (tell . At . FileWritten . (.name) . fst) written
+          mapM_ (tell . At . FileWritten . (.name) . fst) (catMaybes written)
           go reserved (Just (step, written)) rest
     settled w = \case
       Nothing -> pure w
@@ -534,7 +565,7 @@ beforeFlush folder = do
 
 -- | The name of the last file that the merge of a planned step reads.
 lastInput :: Planned -> FilePath
-lastInput planned = last [fileNameText file.name | run <- planned.step.inputs, file <- run.files]
+lastInput planned = last [fileNameText file.name | run <- (NE.head planned.steps).inputs, file <- run.files]
 
 -- | The bytes of each file of a folder, by its name.
 contentsOf :: FilePath -> IO [(FilePath, ByteString)]
@@ -552,7 +583,12 @@ commitChange w change = commitAlone (writerFolder w) change.state >> applyChange
 -- folds go on, every key is seen. The folds must pass through a merge of
 -- several steps, whose crashes leave a merge half done.
 crashes :: Int -> Policy -> Width -> Int -> [[ByteString]] -> IO ()
-crashes atOnce policy width cadence = crashesWith (\w folds tell check -> foldAllWith atOnce cadence w folds tell (const (pure ())) check) policy width
+crashes = crashesBy 1
+
+-- | 'crashes', with steps that write so many parts of a merge at once at
+-- most.
+crashesBy :: Int -> Int -> Policy -> Width -> Int -> [[ByteString]] -> IO ()
+crashesBy parts atOnce policy width cadence = crashesWith (\w folds tell check -> foldAllBy parts atOnce cadence w folds tell (const (pure ())) check) policy width
 
 -- | 'crashes', with the folds and the steps that a way of running them
 -- gives.

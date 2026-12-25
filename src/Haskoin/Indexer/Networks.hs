@@ -378,8 +378,12 @@ fromBitcoin = Split {height = 478559, block = "000000000000000000651ef99cb9fcbe0
 --   the peak, its block index 0.19 GB, 3.4 GB of blocks kept at the
 --   peak, 0.3 GB of other files), the wallet index 9 GB (its seen set
 --   7.33 GB at the peak, @blocks.dat@ 0.18 GB, up to 0.75 GB for the
---   rest, 0.72 GB of key sets: 8.98 GB). The folder of a first sync of
---   three accounts ended at 7.42 GB, 7.11 GB of it the seen set.
+--   rest, 0.72 GB of key sets: 8.98 GB). A merge of the seen set that the
+--   follower waits for writes up to 4 parts at once
+--   ('Haskoin.Indexer.Wallet.Index.mergeSeenStep'), 0.2 GB more for some
+--   seconds: not counted, as the key sets of the blocks of today take less
+--   than 0.1 GB of their 0.72. The folder of a first sync of three
+--   accounts ended at 7.42 GB, 7.11 GB of it the seen set.
 --   Measured on 2026-12-14, a whole first sync of the node that the
 --   indexer runs, to height 980,124: the node's folder 19.32 GB at its
 --   peak, the wallet index 7.42 GB, 26.67 GB together.

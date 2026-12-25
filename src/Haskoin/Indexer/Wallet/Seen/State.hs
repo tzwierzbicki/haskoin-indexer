@@ -48,7 +48,10 @@
 -- time; merges of one step go on beside it, first ('plan'), and leave
 -- it as it was, at the same part and with the same inputs
 -- ('afterStep'): folds and their merges can come between two steps of a
--- long merge, and it still ends after its own steps.
+-- long merge, and it still ends after its own steps. The steps of one
+-- merge write parts that do not overlap, from files that do not change:
+-- the next ones may be written at once and committed together
+-- ('planParts').
 --
 -- The rules that keep every key:
 --
@@ -183,12 +186,14 @@ module Haskoin.Indexer.Wallet.Seen.State
     defaultPolicy,
     Step (..),
     plan,
+    planParts,
     afterStep,
     pileOf,
 
     -- * A step and the folds beside it
     reserve,
     settle,
+    settleParts,
     onlyFoldsSince,
     outOfReach,
   )
@@ -590,6 +595,23 @@ plan policy state = small <|> continued <|> started
           ends = bits == 0
         }
 
+-- | The next step of a merge that is due ('plan'), then the steps after
+-- it of the same merge, so many in all at most: none when no merge is
+-- due, and one for a merge of one step. Each is the step that 'plan'
+-- would give once the ones before it committed ('afterStep'), but for
+-- its inputs, which may name files that those drop: files below its part,
+-- which it does not read. So the steps may be written at once, from the
+-- files of this state, and 'settleParts' commits them together.
+planParts :: Int -> Policy -> SeenState -> [Step]
+planParts most policy state = case plan policy state of
+  Nothing -> []
+  Just step -> step : takeWhile inside (map (after step) [1 .. most - 1])
+  where
+    after step i = step {name = nameAt state.lineage (state.nextFile + i), part = partOf step i, starts = False, ends = (partOf step i).index + 1 == partsOf step} :: Step
+    partOf step i = Part step.part.bits (step.part.index + toInteger i)
+    partsOf step = 1 `shiftL` step.part.bits
+    inside step = step.part.index < partsOf step
+
 -- | The runs that the merge of several steps that runs reads or writes:
 -- none when no such merge runs.
 busyRuns :: SeenState -> [Int]
@@ -667,6 +689,16 @@ settle step written state = (state {runs, merging}, dropped)
       | otherwise = (\m -> m {next = m.next + 1, inputs = inputsLeft}) <$> state.merging
     writes run = Just run.number == fmap (.output) merging
     runs = filter (\run -> not (null run.files) || writes run) everyRun
+
+-- | 'settle' of steps that were planned together ('planParts'), in their
+-- order, each with the file that it wrote: the state after the last, and
+-- the files that they drop. When the merge ends before the last, since
+-- its inputs have no file left, the parts after are empty, and change
+-- nothing.
+settleParts :: [(Step, Maybe RunFile)] -> SeenState -> (SeenState, [FileName])
+settleParts parts state = foldl' next (state, []) parts
+  where
+    next (now, dropped) (step, written) = (dropped <>) <$> settle step written now
 
 -- | Whether a state is the state of the plan of a step, with its numbers
 -- reserved ('reserve'), after folds alone: the same width, lineage and

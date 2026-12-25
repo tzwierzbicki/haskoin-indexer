@@ -268,7 +268,9 @@ one step in flight, and decides by a pure function (`decide`):
 3. after a block, while the pile, the runs outside the merge of several
    steps that runs, holds more than 32 runs, it waits for the step in
    flight, commits it, and runs the steps that are due in line: a check
-   of a key reads one block of 4 kB in each run;
+   of a key reads one block of 4 kB in each run. The next blocks wait
+   for these steps, so up to 4 parts of a merge are written at once, one
+   a core, and committed together ("The seen set");
 4. for the last block of a range it gives no step: near the tip each
    block is a range of its own, and its merges run in line after it, as
    before;

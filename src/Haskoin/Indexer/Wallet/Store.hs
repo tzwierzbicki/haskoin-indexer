@@ -232,7 +232,7 @@ module Haskoin.Indexer.Wallet.Store
     -- * Merges of the seen set
     mergeSeen,
     PlannedStep,
-    plannedFile,
+    plannedFiles,
     planSeenStep,
     WrittenStep,
     writeSeenStep,
@@ -260,10 +260,10 @@ import Data.Bytewise (decode, encode, putBE, runPut)
 import Data.Foldable (toList)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sort, sortOn)
+import Data.List (intercalate, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, listToMaybe, maybeToList)
+import Data.Maybe (catMaybes, listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
@@ -289,7 +289,7 @@ import Haskoin.Indexer.Wallet.Record qualified as Record
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot)
 import Haskoin.Indexer.Wallet.Seen.State (Policy, RunFile (..), SeenState (..), Step (..), fileBytes, outOfReach, pileOf, stateNames)
-import Haskoin.Indexer.Wallet.Seen.Writer (Change (..), Planned (..), SeenPoint (..), Writer, applyChange, openWriter, piecesOf, planStep, runsAtOnce, settleChange, stepDue, writeFoldUnsynced, writePlanned, writerState)
+import Haskoin.Indexer.Wallet.Seen.Writer (Change (..), PartFile, Planned (..), SeenPoint (..), Writer, applyChange, openWriter, piecesOf, planStep, runsAtOnce, settleChange, stepDue, writeFoldUnsynced, writePlanned, writerState)
 import Haskoin.Indexer.Wallet.Store.Manifest
 import Haskoin.Indexer.Wallet.Tip (Funding (..), Spending (..))
 import Haskoin.Transaction.Common (TxHash)
@@ -1237,15 +1237,16 @@ undoEntry store entry line hook = do
           Right <$> reopened store m' store.seen (VU.take m'.blocks store.firstTxs) line' (store.generation.undos + 1)
 
 -- | Runs the next step of a merge of the seen set of a store that is
--- due, and commits it: 'Nothing' when none is due. The store after it is
+-- due, with the steps after it of the same merge, so many parts written at
+-- once at most, and commits them together: 'Nothing' when none is due. The store after it is
 -- a new generation, whose snapshot holds the merged runs: the runs that
 -- the merge deletes stay open for the readers of the store before. The
 -- plan ('planSeenStep'), the write ('writeSeenStep') and the commit
 -- ('commitSeenStep') in one call, in the thread of the caller: the path
 -- of a step in another thread, with nothing between. Refused, it leaves
 -- the store given the current one, and no file.
-mergeSeen :: Store -> (StorePoint -> IO ()) -> IO (Either String (Maybe Store))
-mergeSeen store hook = case planSeenStep store of
+mergeSeen :: Int -> Store -> (StorePoint -> IO ()) -> IO (Either String (Maybe Store))
+mergeSeen atOnce store hook = case planSeenStep atOnce store of
   Nothing -> pure (Right Nothing)
   Just (planned, reserved) ->
     writeSeenStep planned >>= \case
@@ -1253,7 +1254,8 @@ mergeSeen store hook = case planSeenStep store of
       Right written -> Right . Just <$> commitSeenStep reserved written hook
 
 -- | A step of a merge of the seen set planned on a store
--- ('planSeenStep'): the folder of the store, the writer of the plan,
+-- ('planSeenStep'), with those after it that are written beside it, if any
+-- ('Haskoin.Indexer.Wallet.Seen.Writer.Planned'): the folder of the store, the writer of the plan,
 -- whose files and tables the step reads, and the step with the state of
 -- its plan.
 data PlannedStep = PlannedStep
@@ -1262,42 +1264,42 @@ data PlannedStep = PlannedStep
     planned :: !Planned
   }
 
--- | The name of the file that a planned step writes.
-plannedFile :: PlannedStep -> FileName
-plannedFile step = step.planned.step.name
+-- | The names of the files that a planned step writes, one for each part.
+plannedFiles :: PlannedStep -> [FileName]
+plannedFiles step = map (.name) (toList step.planned.steps)
 
 -- | A step of a merge of the seen set, written and not committed: the
--- folder of the store that it was planned on, the step, and its file
--- with the table of the file, if its part holds a fingerprint.
+-- folder of the store that it was planned on, the step, and the file of
+-- each of its parts.
 data WrittenStep = WrittenStep
   { folder :: !FilePath,
     planned :: !Planned,
-    written :: !(Maybe (RunFile, ByteString))
+    written :: ![PartFile]
   }
 
 -- | The next step of a merge of the seen set of a store that is due, if
--- any, and the store whose writer holds its numbers reserved
+-- any, with so many parts of the merge at most, and the store whose writer holds its numbers reserved
 -- ('Haskoin.Indexer.Wallet.Seen.Writer.planStep'): the caller goes on
 -- with that store, so that a fold commits beside the step under later
 -- names. The reservation lives in the writer alone: the manifest of the
 -- store stays the one on the drive, and the next commit writes the
 -- counters.
-planSeenStep :: Store -> Maybe (PlannedStep, Store)
-planSeenStep store = do
-  (planned, reserved) <- planStep store.seen
+planSeenStep :: Int -> Store -> Maybe (PlannedStep, Store)
+planSeenStep atOnce store = do
+  (planned, reserved) <- planStep atOnce store.seen
   -- The manifest, a field of the store alone, names the type of the
   -- update: the manifest of a store has a field seen too
   pure (PlannedStep {folder = store.folder, writer = store.seen, planned}, store {manifest = store.manifest, seen = reserved})
 
--- | Writes the file of a planned step, and does not commit it. Refused
--- (its inputs do not read as the state says), it leaves no file; thrown
--- (a full drive, a read that fails), neither, but for a sync that fails
--- after the write, which leaves the file to the next start: no state
--- names it. Safe in any thread while folds
+-- | Writes the files of a planned step, one for each part, and does not
+-- commit it. Refused (its inputs do not read as the state says), it
+-- leaves no file; thrown (a full drive, a read that fails), neither, but
+-- for a delete that fails then, which leaves the file to the next start:
+-- no state names it. Safe in any thread while folds
 -- commit: it reads only files that the state of the plan names, which
--- stay until the step commits, and writes one file under the name that
--- the plan reserved. So it tells no point: the commit tells the point of
--- its file.
+-- stay until the step commits, and writes files under the names that
+-- the plan reserved. So it tells no point: the commit tells the points
+-- of its files.
 writeSeenStep :: PlannedStep -> IO (Either String WrittenStep)
 writeSeenStep step = fmap (WrittenStep step.folder step.planned) <$> writePlanned step.writer step.planned
 
@@ -1339,7 +1341,7 @@ stepRefusal store written
         then pure (Left "the store is not the one whose manifest is on the drive")
         else case settleChange store.seen written.planned written.written of
           Left why -> pure (Left why)
-          Right change -> maybe (Right change) Left . listToMaybe . catMaybes <$> mapM (wrongSize change.state.width) [file | (file, _) <- maybeToList written.written]
+          Right change -> maybe (Right change) Left . listToMaybe . catMaybes <$> mapM (wrongSize change.state.width . fst) (catMaybes written.written)
   where
     wrongSize width file = do
       let path = store.folder </> fileNameText file.name
@@ -1350,26 +1352,26 @@ stepRefusal store written
           then Nothing
           else Just (path <> " is not on the drive with its " <> show (fileBytes width file) <> " bytes")
 
--- | Deletes the file of a planned step that will never commit, from the
+-- | Deletes the files of a planned step that will never commit, from the
 -- folder of a store that the step's plan or a later commit made, once
--- no manifest can name it: the state of the store does not name it, its
--- next name is past it ('Haskoin.Indexer.Wallet.Seen.State.outOfReach'),
--- and the manifest on the drive does not name it. Refused when a check
--- fails: the file is kept, since it may hold the keys of a committed
--- run, and the next start deletes it if no state names it. A manifest on
+-- no manifest can name them: the state of the store names none, its
+-- next name is past them ('Haskoin.Indexer.Wallet.Seen.State.outOfReach'),
+-- and the manifest on the drive names none. Refused when a check
+-- fails: the files are kept, since they may hold the keys of a committed
+-- run, and the next start deletes them if no state names them. A manifest on
 -- the drive that does not decode is a refusal; one that cannot be read,
 -- or an unlink that fails, throws.
 discardStep :: Store -> PlannedStep -> IO (Either String ())
 discardStep store step
   | step.folder /= store.folder = pure (Left ("the step was planned in " <> step.folder <> ", and the store is in " <> store.folder))
-  | not (outOfReach step.planned.reserved step.planned.step (writerState store.seen)) = pure (Left (name <> " may still be named by the seen set"))
+  | not (all (\part -> outOfReach step.planned.reserved part (writerState store.seen)) step.planned.steps) = pure (Left (names <> " may still be named by the seen set"))
   | otherwise = do
       onDrive <- decodeStoreManifest <$> BS.readFile (storeManifestPath store.folder)
       case onDrive of
-        Right m | plannedFile step `notElem` stateNames m.seen -> Right <$> removeIfThere (store.folder </> name)
-        _ -> pure (Left (name <> " may be named by the manifest on the drive"))
+        Right m | all (`notElem` stateNames m.seen) (plannedFiles step) -> Right <$> mapM_ (\name -> removeIfThere (store.folder </> fileNameText name)) (plannedFiles step)
+        _ -> pure (Left (names <> " may be named by the manifest on the drive"))
   where
-    name = fileNameText (plannedFile step)
+    names = intercalate ", " (map fileNameText (plannedFiles step))
 
 -- | Whether a step of a merge of the seen set of a store is due.
 seenMergeDue :: Store -> Bool

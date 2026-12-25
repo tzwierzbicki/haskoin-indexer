@@ -51,7 +51,9 @@
 --    ('Haskoin.Indexer.Wallet.Index.walletPile') is over its bound, it
 --    waits for the step in flight, commits it, and runs the steps that
 --    are due in line: the merges then fall behind the folds, and each
---    run that a check of a key reads costs it a read of 4 kB;
+--    run that a check of a key reads costs it a read of 4 kB. The next
+--    blocks wait for these steps, so each writes several parts of its
+--    merge at once ('Haskoin.Indexer.Wallet.Index.mergeSeenStep');
 -- 4. for the last block of a range, it gives no step to the worker:
 --    near the tip each block is a range of its own, and its merges run
 --    in line after it, as before the worker;
@@ -94,7 +96,8 @@
 -- the file of the step in flight.
 --
 -- The cost: a fold and the write of a step now overlap, so the heap can
--- hold the memory of one step more at its peak, up to about 30 MB.
+-- hold the memory of one step more at its peak, up to about 30 MB. The
+-- steps in line hold up to 4 times that, and no fold runs beside them.
 --
 -- The rejected ways: every step due ended before the next fold, which
 -- hides almost nothing of a flush of the base, about 100 s on Bitcoin;
@@ -125,9 +128,8 @@
 -- manifest of the commit: a step that was taken keeps its file, whatever
 -- comes after, since its manifest may be on the drive. A write that is
 -- refused has deleted its own file already. One that throws has too,
--- unless the sync of the file or of the folder failed after the write:
--- the follower then stops for good, and the next start deletes the file,
--- which no state names. A step whose result
+-- unless that delete failed: the follower then stops for good, and the
+-- next start deletes the file, which no state names. A step whose result
 -- was never put or never taken (a worker that ended, or a range that ends
 -- by a failure or a stop while the step is in flight) never commits: once
 -- the worker has been joined, 'withWorker' deletes its

@@ -64,7 +64,7 @@
 -- would read again the whole set for one part. Nor does an opening or a
 -- lookup.
 --
--- A step is itself three parts, so that folds may commit while its file
+-- A step goes in three calls, so that folds may commit while its file
 -- is written in another thread: 'planStep' takes its numbers out of the
 -- counters of the writer's state at once
 -- ('Haskoin.Indexer.Wallet.Seen.State.reserve'), and the caller keeps
@@ -72,6 +72,14 @@
 -- plan, any time later; 'settleChange' gives the change on the writer of
 -- that moment, once the folds alone came between. 'writeStep' is the
 -- three in turn.
+--
+-- A caller that waits for the steps may have the next parts of a merge of
+-- several steps written at once, each in a thread of its own, and
+-- committed in one change ('planStep', with the most parts at once): the
+-- files are those that one step after the other writes, byte for byte.
+-- The price is the memory of a step for each part, and the room of the
+-- parts beside the set until the commit: a step of one part drops the
+-- inputs that it covers before the next one is written.
 --
 -- The memory of the writer is bounded, whatever the size of the set and
 -- of its blocks. A merge reads its inputs by ranges of about
@@ -115,6 +123,7 @@ module Haskoin.Indexer.Wallet.Seen.Writer
 
     -- * A step written beside the folds
     Planned (..),
+    PartFile,
     planStep,
     writePlanned,
     settleChange,
@@ -143,13 +152,16 @@ import Data.Bits (shiftL, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeIndex)
-import Data.Either (isRight)
+import Data.Either (isLeft, isRight)
+import Data.Foldable (toList)
 import Data.Functor ((<&>))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sortOn)
+import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
+import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, maybeToList)
+import Data.Maybe (catMaybes, isJust)
 import Data.Set qualified as Set
 import Haskoin.Indexer.Exceptions (trySync)
 import Haskoin.Indexer.Files.Damage (refuseDamaged)
@@ -484,54 +496,74 @@ feedSlices size bytes feed
 stepDue :: Writer -> Bool
 stepDue writer = isJust (plan writer.policy writer.state)
 
--- | Writes the next step of a merge that is due, if any ('plan'), and
--- gives its change: 'Nothing' when no merge is due. 'planStep',
--- 'writePlanned' and 'settleChange' in turn, with the point of the file
--- once it is whole.
-writeStep :: Writer -> (SeenPoint -> IO ()) -> IO (Either String (Maybe Change))
-writeStep writer tell = case planStep writer of
+-- | Writes the next step of a merge that is due, if any ('plan'), with
+-- the steps after it of the same merge, so many parts at once at most, and
+-- gives their change: 'Nothing' when no merge is due. 'planStep',
+-- 'writePlanned' and 'settleChange' in turn, with the point of each file
+-- once all are whole.
+writeStep :: Int -> Writer -> (SeenPoint -> IO ()) -> IO (Either String (Maybe Change))
+writeStep atOnce writer tell = case planStep atOnce writer of
   Nothing -> pure (Right Nothing)
   Just (planned, reserved) -> runExceptT $ do
     written <- ExceptT (writePlanned writer planned)
-    lift (mapM_ (tell . FileWritten . (.name) . fst) written)
+    lift (mapM_ (tell . FileWritten . (.name) . fst) (catMaybes written))
     Just <$> except (settleChange reserved planned written)
 
--- | A step of a merge planned on the state of a writer: the step, and
--- that state with the numbers of the step reserved
--- ('Haskoin.Indexer.Wallet.Seen.State.reserve'), which 'settleChange'
--- compares the state of its commit with.
+-- | The file that a step wrote with its table, or none when its part
+-- holds no fingerprint.
+type PartFile = Maybe (RunFile, ByteString)
+
+-- | A step of a merge planned on the state of a writer, with the steps
+-- after it that are written beside it
+-- ('Haskoin.Indexer.Wallet.Seen.State.planParts'), and that state with
+-- their numbers reserved ('Haskoin.Indexer.Wallet.Seen.State.reserve'),
+-- which 'settleChange' compares the state of their commit with.
 data Planned = Planned
-  { step :: !Step,
+  { steps :: !(NonEmpty Step),
     reserved :: !SeenState
   }
 
--- | The next step of a merge that is due, if any ('plan'), and the writer
--- whose state holds its numbers reserved: the caller goes on with that
+-- | The next step of a merge that is due, if any ('plan'), with those
+-- after it of the same merge, so many in all at most, and the writer
+-- whose state holds their numbers reserved: the caller goes on with that
 -- writer, so that the changes after the plan take later numbers, and a
--- fold may commit while the step is written.
-planStep :: Writer -> Maybe (Planned, Writer)
-planStep writer = do
-  step <- plan writer.policy writer.state
-  let reserved = reserve step writer.state
-  pure (Planned {step, reserved}, Writer {folder = writer.folder, policy = writer.policy, state = reserved, tables = writer.tables})
+-- fold may commit while the steps are written.
+planStep :: Int -> Writer -> Maybe (Planned, Writer)
+planStep atOnce writer = do
+  steps <- nonEmpty (planParts atOnce writer.policy writer.state)
+  let reserved = foldl' (flip reserve) writer.state steps
+  pure (Planned {steps, reserved}, Writer {folder = writer.folder, policy = writer.policy, state = reserved, tables = writer.tables})
 
--- | Writes the file of a planned step from the files and the tables of a
--- writer whose state names its inputs, such as the writer of the plan:
--- the file and its table, or 'Nothing' when its part holds no
--- fingerprint, and then no file is left. The first step of a merge
--- compares the inputs of the whole merge with their checksums first.
+-- | Writes the file of each planned step, all at once, from the files and
+-- the tables of a writer whose state names their inputs, such as the
+-- writer of the plan: the files, in the order of the steps. The first
+-- step of a merge compares the inputs of the whole merge with their
+-- checksums before any is written.
 -- Refused (an input does not read as the state says), it leaves no
 -- file; an input whose checksum differs throws
 -- 'Haskoin.Indexer.Files.Damage.DamagedFile' before any write; thrown (a full drive, a read
--- that fails), neither, but for a sync that fails after the write, whose
+-- that fails, a stop), neither, but for a delete that fails then, whose
 -- file 'openWriter' deletes at the next opening. It reads only files that the state names until the
--- step commits, and writes one file under the name that the plan
+-- steps commit, and writes files under the names that the plan
 -- reserved, which no other change takes: another thread may run it while
 -- folds commit. It tells no point: its caller does.
-writePlanned :: Writer -> Planned -> IO (Either String (Maybe (RunFile, ByteString)))
-writePlanned writer planned = runExceptT $ do
-  let step = planned.step
-      width = writer.state.width
+writePlanned :: Writer -> Planned -> IO (Either String [PartFile])
+writePlanned writer planned = do
+  let first = NE.head planned.steps
+      path name = writer.folder </> fileNameText name
+      -- Thrown, a delete that fails would take the place of the refusal or
+      -- of the exception, a stop included
+      removeAll = forM_ planned.steps (\step -> trySync (removeIfThere (path step.name)))
+  when first.starts $
+    refuseDamaged [(path file.name, file.checksum, checksumFile (path file.name)) | run <- first.inputs, file <- run.files]
+  written <- (sequence <$> forConcurrently (toList planned.steps) (writePart writer)) `onException` removeAll
+  when (isLeft written) removeAll
+  pure written
+
+-- | Writes the file of one step, as 'writePlanned' says.
+writePart :: Writer -> Step -> IO (Either String PartFile)
+writePart writer step = runExceptT $ do
+  let width = writer.state.width
       low = partLow width step.part
       high = partHigh width step.part
       overlapping = [file | run <- step.inputs, file <- run.files, partLow width file.part < high, partHigh width file.part > low]
@@ -540,8 +572,6 @@ writePlanned writer planned = runExceptT $ do
       hint = fromIntegral (sum [toInteger file.count * overlap file `div` partSize file | file <- overlapping])
       partSize file = partHigh width file.part - partLow width file.part
       overlap file = min high (partHigh width file.part) - max low (partLow width file.part)
-  when step.starts $
-    lift (refuseDamaged [(path, file.checksum, checksumFile path) | run <- step.inputs, file <- run.files, let path = writer.folder </> fileNameText file.name])
   tables <- forM overlapping $ \file -> maybe (throwE ("the seen set has no table of " <> fileNameText file.name)) pure (Map.lookup file.name writer.tables)
   ExceptT . withInputs writer.folder overlapping $ \files ->
     writeRunFile writer.folder width step.name step.part hint $ \feed -> runExceptT $ do
@@ -551,18 +581,18 @@ writePlanned writer planned = runExceptT $ do
         merged <- except (mergeFingerprints width pieces)
         ExceptT (feed merged)
 
--- | The change of a planned step whose file is written, on the state of
--- a writer now: the step settled there
--- ('Haskoin.Indexer.Wallet.Seen.State.settle'), with the table of its
--- file. Refused when more than folds came since the plan
--- ('Haskoin.Indexer.Wallet.Seen.State.onlyFoldsSince'): the step would
+-- | The change of planned steps whose files are written, on the state of
+-- a writer now: the steps settled there
+-- ('Haskoin.Indexer.Wallet.Seen.State.settleParts'), with the tables of
+-- their files. Refused when more than folds came since the plan
+-- ('Haskoin.Indexer.Wallet.Seen.State.onlyFoldsSince'): the steps would
 -- name files or keys that are gone, a defect of the caller.
-settleChange :: Writer -> Planned -> Maybe (RunFile, ByteString) -> Either String Change
+settleChange :: Writer -> Planned -> [PartFile] -> Either String Change
 settleChange writer planned written
   | not (onlyFoldsSince planned.reserved writer.state) = Left "the seen set changed since the step was planned, by more than folds"
   | otherwise =
-      let (state, dropped) = settle planned.step (fst <$> written) writer.state
-       in Right Change {state, added = [(file.name, table) | (file, table) <- maybeToList written], dropped}
+      let (state, dropped) = settleParts (zip (toList planned.steps) (map (fmap fst) written)) writer.state
+       in Right Change {state, added = [(file.name, table) | (file, table) <- catMaybes written], dropped}
 
 -- | Runs an action with each of these files open, to be read at a
 -- place, and closes them.

@@ -111,6 +111,15 @@ kernel run at each width.
   part, whatever the size of the set: the drive holds at most the base,
   the fresh runs and one part. The fresh runs hold mostly keys that the
   base does not, so the peak is little above the set.
+- When the caller has to wait for the steps (the follower that is over
+  the bound of its pile, or level with its node), it writes the next
+  parts of the merge at once, each in a thread of its own: 4 at most, and
+  one for each core that `--cores` gives. The parts do not overlap and
+  their inputs do not change, so the files are those that one step after
+  the other writes, byte for byte. One rename commits them all
+  (`planParts`, `settleParts`). The price is up to 30 MB of memory for
+  each part more, and room on the drive for 3 parts more, 192 MiB, until
+  the commit.
 - At most one merge of several steps runs at a time. A merge into one
   file, such as that of four small runs of tier 0, is done in one step,
   and goes first: it can come between two steps of the merge that runs,

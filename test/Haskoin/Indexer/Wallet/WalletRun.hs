@@ -108,10 +108,10 @@ watching given =
 -- | Settings small enough for cases worked by hand: a lookahead of 3,
 -- a step of 3 and a growth of 1, a tip layer of 3 blocks after a fold
 -- of 3, or of 6 while the newest block is more than 10 blocks below the
--- node's best block, and a journal of the 7 newest blocks, which the
--- node keeps.
+-- node's best block, a journal of the 7 newest blocks, which the node
+-- keeps, and one part of a merge of the seen set for each step.
 smallSettings :: Network n -> WalletSettings n
-smallSettings network = (walletSettings network) {window = WindowSettings {lookahead = 3, gap = 3, growth = 1}, keep = 3, foldSize = 3, farFoldSize = 6, farBehind = 10, journalKeep = Newest 7, cores = 1}
+smallSettings network = (walletSettings network) {window = WindowSettings {lookahead = 3, gap = 3, growth = 1}, keep = 3, foldSize = 3, farFoldSize = 6, farBehind = 10, journalKeep = Newest 7, cores = 1, partsAtOnce = 1}
 
 -- | What the node does next.
 data Step

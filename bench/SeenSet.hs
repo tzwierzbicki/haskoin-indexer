@@ -285,7 +285,7 @@ build folder given = do
         commitAlone folder change.state
         applyChange w change ignore
       stepAll height w = do
-        (result, time) <- timed (writeStep w ignore >>= either die pure >>= traverse (commit height stepKind w))
+        (result, time) <- timed (writeStep 1 w ignore >>= either die pure >>= traverse (commit height stepKind w))
         case result of
           Nothing -> pure (w, 0)
           Just w' -> do

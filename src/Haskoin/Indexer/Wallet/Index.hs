@@ -295,6 +295,7 @@ module Haskoin.Indexer.Wallet.Index
 where
 
 import Control.Applicative ((<|>))
+import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.STM (TVar, atomically, newTVar, readTVar, readTVarIO, writeTVar)
 import Control.Exception (bracket, onException)
 import Control.Monad (foldM, forM, forM_, unless, when)
@@ -370,6 +371,11 @@ data WalletSettings (n :: Net) = WalletSettings
     -- 'defaultPolicy'; the specs set it small, to reach merges of several
     -- steps and flushes with a few blocks
     seenPolicy :: !Policy,
+    -- | The most parts of a merge of the seen set that a step run in line
+    -- writes at once ('mergeSeenStep'), each in a thread and with some 30
+    -- MB of its own: 4, and no more than the cores that the program may
+    -- use. The specs set 1, to know each step.
+    partsAtOnce :: !Int,
     -- | The most runs of the seen set in the pile ('walletPile') with
     -- which the follower of wallet mode goes on while a step of a merge
     -- is written beside it: 32. Over it, the follower runs the steps that
@@ -380,7 +386,7 @@ data WalletSettings (n :: Net) = WalletSettings
 
 -- | The settings of wallet mode, for a network and its kinds of address.
 walletSettings :: Network n -> WalletSettings n
-walletSettings network = WalletSettings {network, window = windowSettings, keep = 100, foldSize = 144, farFoldSize = 432, farBehind = 4032, journalKeep = ToPruneHeight, kinds = addressKinds network, cores = 4, seenPolicy = defaultPolicy, pileBound = 32}
+walletSettings network = WalletSettings {network, window = windowSettings, keep = 100, foldSize = 144, farFoldSize = 432, farBehind = 4032, journalKeep = ToPruneHeight, kinds = addressKinds network, cores = 4, seenPolicy = defaultPolicy, partsAtOnce = 4, pileBound = 32}
 
 -- | A chain that the caller follows: its label, which names it in the
 -- file @window@ (no space, no line break), its keys, and the script of
@@ -1014,12 +1020,17 @@ forgetFolded hooks ids wallet = do
   pure wallet {recent, left}
 
 -- | Runs the next step of a merge of the seen set that is due, and
--- commits it, in the thread of the caller: the wallet of the commit,
+-- commits it, while the caller waits: the wallet of the commit,
 -- 'Nothing' when no step is due, or why the step failed, before its
 -- commit. That wallet reads a new snapshot of the seen set, and those
--- before stay readable for the readers that hold them.
+-- before stay readable for the readers that hold them. As the caller has
+-- nothing else to do, several parts of a merge of several steps are
+-- written at once, one a core ('partsAtOnce' of the settings), and
+-- committed together.
 mergeSeenStep :: Hooks -> Wallet n -> IO (Either String (Maybe (Wallet n)))
-mergeSeenStep hooks wallet = fmap (fmap (\store -> wallet {store})) <$> mergeSeen wallet.store (hooks.point . StoreAt)
+mergeSeenStep hooks wallet = do
+  atOnce <- min wallet.settings.partsAtOnce <$> getNumCapabilities
+  fmap (fmap (\store -> wallet {store})) <$> mergeSeen atOnce wallet.store (hooks.point . StoreAt)
 
 -- | Runs the merges of the seen set that are due, each step committed
 -- alone ('mergeSeenStep'): the wallet of the last commit, and why the
@@ -1038,9 +1049,11 @@ mergeSeenSteps hooks wallet =
 -- any, and the wallet whose store holds the names of the step reserved
 -- ('Haskoin.Indexer.Wallet.Store.planSeenStep'): the caller goes on with
 -- that wallet, and gives it to the readers before the step goes to
--- another thread, so that the folds after the plan take later names.
+-- another thread, so that the folds after the plan take later names. It
+-- writes one part: the caller goes on beside it, and more parts would
+-- take cores and memory from it.
 planMergeStep :: Wallet n -> Maybe (PlannedStep, Wallet n)
-planMergeStep wallet = (\(planned, store) -> (planned, wallet {store})) <$> planSeenStep wallet.store
+planMergeStep wallet = (\(planned, store) -> (planned, wallet {store})) <$> planSeenStep 1 wallet.store
 
 -- | Commits a step of a merge of the seen set that was planned on a
 -- wallet before this one ('planMergeStep'), and written in another
