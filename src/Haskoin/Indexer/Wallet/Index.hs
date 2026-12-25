@@ -312,6 +312,7 @@ import Data.Sequence qualified as Seq
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), headerHash)
+import Haskoin.Indexer.Exceptions (closeEach)
 import Haskoin.Indexer.Files.Address.Record (AddressData (..))
 import Haskoin.Indexer.Files.Blocks (BlockEntry (..))
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds, addressKinds)
@@ -326,7 +327,7 @@ import Haskoin.Indexer.Wallet.Seen.State (Policy, defaultPolicy)
 import Haskoin.Indexer.Wallet.Store
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Tip
-import Haskoin.Indexer.Wallet.Tip.KeySets (KeySets, mappedKeySets, sortedKeySets)
+import Haskoin.Indexer.Wallet.Tip.KeySets (KeySetRoom, KeySets, closeKeySetRoom, mappedKeySets, newKeySetRoom, sortedKeySets)
 import Haskoin.Indexer.Wallet.Tip.Match (Match (..), blockMatch)
 import Haskoin.Indexer.Wallet.Window
 import Haskoin.Network.Data (KnownChain, Net, Network)
@@ -401,6 +402,8 @@ data Wallet (n :: Net) = Wallet
     unknown :: !(Map AddressKey Unknown),
     -- | the blocks above the folded height, oldest first
     tip :: !(Seq TipBlock),
+    -- | where the key sets of the next blocks of the tip layer go
+    keySetRoom :: !KeySetRoom,
     -- | the first 12 bytes of the ids of the wallet transactions of the
     -- tip layer
     tipIds :: !KeyTable,
@@ -606,9 +609,10 @@ startWallet settings folder chains hooks store = do
   lift . when (recent /= saved) $ writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
   lift . when (left /= savedLeft) $ writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids")
   addresses <- ExceptT (allAddresses store)
+  keySetRoom <- lift (newKeySetRoom folder)
   -- A stop inside 'endCarry' left the carried ids among the recent ones
   let waiting = maybe recent (\c -> Set.difference recent c.ids) carried
-      wallet = Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, tipIds = emptyTable, prunedBelow = -1, recent = waiting, left, carried, firstSync}
+      wallet = Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, keySetRoom, tipIds = emptyTable, prunedBelow = -1, recent = waiting, left, carried, firstSync}
       grown = noteUses widened [address.key | address <- addresses]
       marked = wallet {watched = grown.window, unknown = seenWhenEntered [key | key <- seen, not (isWatched window key)] unknown}
       entering = Entered {new = [], joined = joining} <> grown.entered
@@ -623,7 +627,7 @@ writeWindowOf folder labels window = writeWindow folder [ChainLine {label, used 
 -- | Closes the files of a wallet, those that older wallets of its store
 -- read too: after the last reader.
 closeWallet :: Wallet n -> IO ()
-closeWallet wallet = closeStore wallet.store
+closeWallet wallet = closeEach [closeKeySetRoom wallet.keySetRoom, closeStore wallet.store]
 
 -- | What the readers are given: the caller's value of one moment, of
 -- which a wallet is part, and the function that finds the wallet in it.
@@ -929,7 +933,7 @@ connectBlockWith hooks source wallet lent sorted = runExceptT $ do
   (hash, prev) <- lift (look lent (\block -> (block.hash, block.header.prev)))
   unless (Just prev == newestHash wallet || (newestHash wallet == Nothing && newestHeight wallet == -1)) $
     throwE "the block does not follow the newest block of the wallet"
-  (outputKeys, spentKeys) <- lift (mappedKeySets (storeFolder wallet.store) sorted)
+  (outputKeys, spentKeys) <- lift (mappedKeySets wallet.keySetRoom sorted)
   entry <- lift (look lent (blockEntryOf (newestEntry wallet)))
   match <- lift (look lent (blockMatch (windowTable wallet.watched) (walletIdTables wallet)))
   let height = newestHeight wallet + 1
