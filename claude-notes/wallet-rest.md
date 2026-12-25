@@ -55,6 +55,10 @@ through REST"; the answers and the words of the nodes are in
   (`Rest.Room`): what the reader's function or `look` of `Rest.Lent` gives
   must hold no part of the block, lazily neither. A failure shows only when
   records are read after the action: `RangeSpec`'s `readKept`.
+- The hand-over of `readRange` (`Rest.HandOver`) uses `MVar`s, not STM:
+  with small blocks STM took half of the processor time
+  (`remove_watch_queue_entries_for_trec` in a profile). A stretch of large
+  blocks hides such a cost: time a change of the sync with `--area wallet` too.
 - The work for each output and input must not allocate: with the old
   cereal and lists, testnet4 with 4 connections took 66 s and 117 s of processor (46 s
   in the collector); loops into arrays, 41 s and 53 s. Since then it is the

@@ -16,6 +16,7 @@ module Haskoin.Indexer.Backoff
     backstop,
     backstopSeconds,
     blockedOnStm,
+    blockedOnMVar,
     childOf,
     newChildOf,
     asleep,
@@ -76,13 +77,16 @@ waitUntil what condition = () <$ waitFor what id condition
 -- has ended: whether it waits. A thread that waits for a lock of STM, as
 -- a take of a room or a reader's hold does, waits there and nowhere else.
 blockedOnStm :: (HasCallStack) => ThreadId -> IO Bool
-blockedOnStm thread = (== ThreadBlocked BlockedOnSTM) <$> waitFor "a thread to wait in STM or to end" settled (threadStatus thread)
+blockedOnStm = blockedOn BlockedOnSTM
+
+-- | 'blockedOnStm' for a thread that waits for an 'MVar'.
+blockedOnMVar :: (HasCallStack) => ThreadId -> IO Bool
+blockedOnMVar = blockedOn BlockedOnMVar
+
+blockedOn :: (HasCallStack) => BlockReason -> ThreadId -> IO Bool
+blockedOn reason thread = (== ThreadBlocked reason) <$> waitFor ("a thread to wait (" <> show reason <> ") or to end") settled (threadStatus thread)
   where
-    settled = \case
-      ThreadBlocked BlockedOnSTM -> True
-      ThreadFinished -> True
-      ThreadDied -> True
-      _ -> False
+    settled status = status `elem` [ThreadBlocked reason, ThreadFinished, ThreadDied]
 
 -- | A child process of a process now, if it has one, as the system names
 -- it in @\/proc\/PID\/task\/PID\/children@; 'Nothing' too once the process

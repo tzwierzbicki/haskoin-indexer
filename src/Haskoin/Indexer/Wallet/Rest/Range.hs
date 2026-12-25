@@ -35,7 +35,8 @@
 -- action takes next. So at most that many blocks wait in memory, besides
 -- the one that the action has: the memory is bounded by the count of
 -- connections and the size of the largest blocks, whatever the speed of
--- the action.
+-- the action. How the threads share the heights and hand the blocks over
+-- is in "Haskoin.Indexer.Wallet.Rest.HandOver".
 --
 -- That memory is used again from block to block, and not left to the
 -- collector ("Haskoin.Indexer.Wallet.Rest.Room"): each block is read into
@@ -116,7 +117,6 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently_, race)
-import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, retry, writeTVar)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
 import Control.Monad (forever)
@@ -124,7 +124,6 @@ import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, withExceptT
 import Data.Bifunctor (first)
 import Data.ByteString qualified as BS
 import Data.Bytewise (decode)
-import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex)
@@ -132,6 +131,7 @@ import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Node.Rest (ChainInfo (..), blockBytes, chainInfo, hashAtHeight, spentBytesWhile)
 import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), describeFailure)
 import Haskoin.Indexer.Wallet.Rest.Block (BlockFailure, CheckedBlock (..), checkBytesIn, checkSpentIn, describeBlockFailure, largestSpent)
+import Haskoin.Indexer.Wallet.Rest.HandOver (giveOutcome, newHandOver, takeHeight, takeOutcome)
 import Haskoin.Indexer.Wallet.Rest.Lent (Lent, lend)
 import Haskoin.Indexer.Wallet.Rest.Room (Room (..), giveRoom, memoryFor, newRoom, newRooms, takeRoom)
 
@@ -307,53 +307,33 @@ inOrder ::
   (BlockHeight -> Lent -> made -> IO ()) ->
   IO (Position, Stop)
 inOrder connections kinds start top make deliver = do
-  next <- newTVarIO start.height
-  given <- newTVarIO start.height
-  -- No thread takes a height at or above one whose reading failed
-  limit <- newTVarIO maxBound
-  done <- newTVarIO Map.empty
+  handOver <- newHandOver (length connections) start.height
   -- One room for each block in memory: those that wait, those that are
   -- read, and the one that the action has
   rooms <- newRooms
-  let window = fromIntegral (length connections)
-      reader connection = do
-        taken <- atomically $ do
-          height <- readTVar next
-          bound <- readTVar limit
-          lowest <- readTVar given
-          let stops = height >= bound || height > top
-          check (stops || height < lowest + window)
-          if stops then pure Nothing else Just height <$ writeTVar next (height + 1)
-        case taken of
+  let reader connection =
+        takeHeight handOver top >>= \case
           Nothing -> pure ()
           Just height -> do
-            -- Evaluated here, before the store: in this thread, and not
-            -- inside the transaction
             room <- takeRoom rooms
+            -- Evaluated here, in this thread, and not in the giver's
             result <- fetch room connection kinds height >>= traverse (\block -> (room, block,) <$> evaluate (force (make block)))
-            atomically $ do
-              modifyTVar' done (Map.insert height result)
-              either (const (modifyTVar' limit (min height))) (const (pure ())) result
+            giveOutcome handOver height result
             reader connection
       giver position
         | position.height > top = pure (position, Ended AtBest)
-        | otherwise = giving position
-      giving position = do
-        result <- atomically $ do
-          found <- Map.lookup position.height <$> readTVar done
-          maybe retry (\one -> one <$ modifyTVar' done (Map.delete position.height)) found
-        case result of
-          Left stop -> pure (position, stop)
-          Right (room, block, made)
-            | block.header.prev /= position.previous -> pure (position, Unlinked block.header.prev)
-            | otherwise -> do
-                -- The readers go on while the action has the block
-                atomically (writeTVar given (position.height + 1))
-                deliver position.height (lend block) made
-                giveRoom rooms room
-                giver Position {height = position.height + 1, previous = block.hash}
-  -- The readers end when they reach the limit; the giver ends the pass,
-  -- which stops the readers that still run
+        | otherwise =
+            -- The readers go on while the action has the block
+            takeOutcome handOver position.height >>= \case
+              Left stop -> pure (position, stop)
+              Right (room, block, made)
+                | block.header.prev /= position.previous -> pure (position, Unlinked block.header.prev)
+                | otherwise -> do
+                    deliver position.height (lend block) made
+                    giveRoom rooms room
+                    giver Position {height = position.height + 1, previous = block.hash}
+  -- The readers end when no height is left to take; the giver ends the
+  -- pass, which stops the readers that still run
   either id id <$> race (mapConcurrently_ reader connections >> forever (threadDelay maxBound)) (giver start)
 
 -- | The block at a height and its spent outputs, checked, in a room.
