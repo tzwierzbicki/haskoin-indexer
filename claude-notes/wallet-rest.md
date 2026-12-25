@@ -39,7 +39,8 @@ through REST"; the answers and the words of the nodes are in
 - The node in the test process: `Haskoin.Indexer.RestNode` (Warp).
   `nodeAnswer` answers as the recorded node for a `View`; `withServer`
   takes any answer, `ClosingAfter`, `CutAfter`, `Silent`, `Stalled`.
-  A raw answer of Warp (`responseRaw`) ends the connection after it.
+  A raw answer of Warp (`responseRaw`) ends the connection after it; for a
+  reset, which Warp cannot give, `withResettingNode`.
 - A change of view between two requests is deterministic with one
   connection only: it asks hash, block, spent outputs, one height after the
   other. While the action has block H, block H+2 is asked: the action can

@@ -17,7 +17,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Haskoin.Indexer.Backoff (hang, waitUntil)
 import Haskoin.Indexer.Node.Rest.Client
 import Haskoin.Indexer.Programs (freePort)
-import Haskoin.Indexer.RestNode (Answer (..), Server (..), withServer)
+import Haskoin.Indexer.RestNode (Answer (..), Server (..), withResettingNode, withServer)
 import Test.Hspec
 
 spec :: Spec
@@ -159,6 +159,12 @@ spec = do
       withAnswersInTurn [CutAfter 10 (Answer 200 (BS.replicate 285 1)), Answer 200 (BS.replicate 285 1)] $ \server -> do
         askedAhead server `shouldReturn` Right (BS.replicate 285 1)
         server.connections `shouldReturn` 2
+    it "asks again, on a new connection, for an answer whose connection the node reset inside its body" $
+      withResettingNode 10 (Answer 200 (BS.replicate 285 1)) $ \port waitForReset ->
+        bracket (newConnection defaultSettings "127.0.0.1" port) closeConnection $ \connection -> do
+          askAhead connection "/rest/a.bin"
+          waitForReset
+          get connection 1000 "/rest/a.bin" `shouldReturn` Right (BS.replicate 285 1)
     it "asks again, on a new connection, for an answer of which no byte came before the node closed the connection" $
       withAnswersInTurn [Silent, Answer 200 "the bytes"] $ \server -> do
         askedAhead server `shouldReturn` Right "the bytes"

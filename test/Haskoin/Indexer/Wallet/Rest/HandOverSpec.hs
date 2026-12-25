@@ -56,6 +56,23 @@ spec = do
         _ <- takeOutcome handOver 10
         backstop "the turn of 12" (waitForTurn handOver 12)
         blockedOnMVar (asyncThreadId second') `shouldReturn` True
+    it "gives a height above the window no turn, while the turn of a lower height waits for its reader" $ do
+      -- Three readers. The first has 10, then 11 ahead; the second has 12.
+      -- Once 10 is taken, the window is 11 to 13. The third has 13, and the
+      -- last two have 14 and 15 ahead, above the window. Nobody has come for
+      -- the turn of 11 yet: it must not go to the reader of 15
+      handOver <- ahead 3 10
+      first' <- takeHeight handOver 99
+      next <- takeNext handOver 99
+      second' <- takeHeight handOver 99
+      giveOutcome handOver 10 (Right "ten")
+      _ <- takeOutcome handOver 10
+      third <- takeHeight handOver 99
+      others <- replicateM 2 (takeNext handOver 99)
+      withAsync (waitForTurn handOver 15) $ \turn -> do
+        waits <- blockedOnMVar (asyncThreadId turn)
+        backstop "the turn of 11" (waitForTurn handOver 11)
+        ([first', next, second', third], others, waits) `shouldBe` ([Just 10, Just 11, Just 12, Just 13], [Just 14, Just 15], True)
     it "gives no height above the top" $ do
       handOver <- ahead 2 10
       _ <- takeHeight handOver 11

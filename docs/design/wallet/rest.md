@@ -170,8 +170,9 @@ There are two bounds:
   is read only for the K heights from the lowest one that the action has not
   taken. The memory of the indexer does not change.
 - **Requests ahead: one unread answer for each connection.** These answers
-  wait in the buffers of the system and in the node: with 6 connections,
-  the bytes of 6 blocks at most, 24 MB on Bitcoin. So there is at most one
+  wait in the buffers of the system and in the node. With 6 connections,
+  these are the bytes of 6 blocks at most: 24 MB on Bitcoin, and 192 MB if 6
+  blocks in a row have the 32 MB of Bitcoin Cash. So there is at most one
   height for each reader above the window, and no request goes out for a
   height more than 2K − 1 above the lowest one not taken. No code counts
   this distance: it follows from the one unread answer.

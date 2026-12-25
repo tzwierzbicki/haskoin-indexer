@@ -57,6 +57,13 @@ spec = do
       sameAsTheWholeIndex bitcoinRegtest 4
     it "gives every block of the Bitcoin Cash Node regtest chain, with one connection, with the facts that the whole index scans from the block and undo files" $
       sameAsTheWholeIndex cashRegtest 1
+    it "reads the whole chain on the four connections that it has, and opens no other" $ do
+      rest <- loadRestChain bitcoinRegtest
+      withServer (pure . nodeAnswer rest (mainView rest)) $ \server -> do
+        end <- withConnections server.port 4 $ \connections ->
+          readRange connections (addressKinds rest.fixture.network) firstPosition 240 (const ()) (\_ _ () -> pure ())
+        opened <- server.connections
+        (snd end, opened) `shouldSatisfy` (\(why, count) -> why == AtBest && count <= 4)
 
   describe "readRange with a function of each block" $
     it "gives the action, with the block of each height, what the function made of that block" $ do
@@ -151,6 +158,31 @@ spec = do
           readRange connections (addressKinds rest.fixture.network) (positionAt 48 "711534db73025121e68af6b8ad8bb5c2d0a4d16ef0d84c5aa81133b7ca46a7d6") 240 (const ()) (\_ _ () -> backstop "the request for block 50" (takeMVar askedFor50) >> throwIO (userError "the action failed"))
             `shouldThrow` (== userError "the action failed")
           waitUntil "the server to see the connection closed" ((== 0) <$> server.open)
+
+  describe "readRange while the action reads on the connections of the readers" $
+    it "gives every block in order, and the action the blocks that it asks for" $ do
+      -- Two connections. The action reads block 10 on each of them for each
+      -- block that it gets, as a merge of late keys does. It starts once a
+      -- reader has asked ahead: block 52 is above the window of block 48
+      rest <- loadRestChain bitcoinRegtest
+      askedFor52 <- newEmptyMVar
+      let kinds = addressKinds rest.fixture.network
+          block52 = "/rest/block/" <> encodeUtf8 (blockHashToHex (hashOfHeight rest 52)) <> ".bin"
+          answers path = do
+            when (path == block52) $ void (tryPutMVar askedFor52 ())
+            pure (nodeAnswer rest (mainView rest) path)
+      given <- newIORef []
+      aside <- newIORef []
+      (_, end) <- withServer answers $ \server -> withConnections server.port 2 $ \connections ->
+        readRange connections kinds (positionAt 48 "711534db73025121e68af6b8ad8bb5c2d0a4d16ef0d84c5aa81133b7ca46a7d6") 240 (const ()) $ \height _ () -> do
+          when (height == 48) $ backstop "the request for block 52" (takeMVar askedFor52)
+          asked <- mapM (\connection -> fmap (.hash) <$> readBlock connection kinds (hashOfHeight rest 10)) connections
+          modifyIORef' aside (asked <>)
+          modifyIORef' given (height :)
+      heights <- reverse <$> readIORef given
+      others <- readIORef aside
+      -- 193 blocks × 2 connections = 386 reads of block 10
+      (heights, end, others) `shouldBe` ([48 .. 240], AtBest, replicate 386 (Right (hashOfHeight rest 10)))
 
   describe "readRange at the end of the chain" $ do
     it "gives the blocks up to the best block, then stops at the height after it, with the hash of the best block" $ do
