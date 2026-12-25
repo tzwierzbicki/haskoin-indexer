@@ -41,7 +41,7 @@ heading that explains it.
 - The **first build** reads every block once, in parallel on all cores, and
   never writes at a random place. On mainnet it took about 6.5 minutes
   on the machine it is developed on (24 cores, 60 GB of memory, NVMe),
-  and 12 minutes when it may use 4 cores and 8 GB only ("Expected cost of
+  and 11 minutes when it may use 4 cores and 8 GB only ("Expected cost of
   the first build"). The indexer is not made for that machine (principle 7).
 - A **question of the wallet** costs a fixed, small number of disk reads:
   2 for the balance of an address, about 10 for a full transaction.

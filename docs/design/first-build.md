@@ -598,6 +598,10 @@ A build with no `--build-memory` takes half of what is free, so its memory
 follows the machine: the last column is the fair comparison. The build of
 Bitcoin Cash, to height 981,658, took 102 seconds.
 
+The same program inside 4 cores and 8 GB, with no `--build-memory`, took 631
+seconds: step 2 377.0, step 3 57.6, step 5 29.2 and step 4 164.0. Its budget
+was 4.0 GB, and it held 3.9 GB at most, in step 5.
+
 **The drive decides step 2.** The same build on 24 cores took 279 to 535
 seconds in step 2, the 897 GB of the node's files read at 1.7 to 3.2 GB a
 second, while steps 3 and 4 stayed within 43 to 47 and 96 to 123 seconds.
@@ -691,10 +695,10 @@ disk busy. No build does that all the time, hence my estimate of 15 to 30
 minutes for the whole build. The measure on the development machine (24
 cores, an encrypted drive that receives TRIM) is 385 seconds, 6.4 minutes
 ("The build of 2026-12-25"); the same drive after a night of builds
-without TRIM took up to 12 minutes with the build of 2026-12-06, and inside 4 cores and 8 GB the build
-takes 12 minutes ("The table of ids in the build"). A slower drive or fewer
-cores make the build longer in proportion, and an encrypted drive can
-lower the rate. The rate of the reads is measured: on the development
+without TRIM took up to 12 minutes with the build of 2026-12-06. Inside 4
+cores and 8 GB the build takes 10.5 minutes. A slower drive or fewer cores
+make the build longer in proportion, and an encrypted drive can lower the
+rate. The rate of the reads is measured: on the development
 machine, whose drive is encrypted, the scan of ids read the 787 GB of the
 block files at 4.0 GB a second, with 24 tasks. The rate
 of the writes is not measured yet. The folder of the temporary files is an

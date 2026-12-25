@@ -37,7 +37,7 @@ its node deletes each block once the indexer has read it.
   the node, and 1.6 GB for the index:
   [Room on the drive](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/managed-node.md#room-on-the-drive).
 - Memory. 8 GB is enough for the indexer, with the whole index of
-  mainnet: the first build of Bitcoin took 12 minutes inside 4 cores and
+  mainnet: the first build of Bitcoin took 11 minutes inside 4 cores and
   8 GB. By default the
   first build uses half of the memory available (`--build-memory`). Once
   it serves mainnet of Bitcoin, the indexer holds 1 to 2.5 GB, and about
@@ -147,7 +147,7 @@ measure and how it was taken.
 | Index | Time | Machine |
 |---|---|---|
 | Whole index, Bitcoin | about 6.5 minutes | 24 cores |
-| Whole index, Bitcoin | about 12 minutes | 4 cores and 8 GB |
+| Whole index, Bitcoin | about 11 minutes | 4 cores and 8 GB |
 | Whole index, Bitcoin Cash | 1 minute 40 seconds | 24 cores |
 | Wallet mode, Bitcoin, 3 accounts, from a node that has the chain | 23 minutes, on about 2 cores | 24 cores |
 

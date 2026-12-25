@@ -5,7 +5,7 @@ node of mainnet of Bitcoin for itself, and the first start waits until that node
 downloaded the chain: [The node that the indexer runs](managed-node.md). The first start
 then builds the
 index from the files of the node. For mainnet this took about 6.5
-minutes on a machine of 24 cores with a drive of flash, and 12 minutes
+minutes on a machine of 24 cores with a drive of flash, and 11 minutes
 inside 4 cores and 8 GB of the same machine. A drive of flash that
 receives no TRIM, such as one under disk encryption without discards,
 gets slower from one build to the next.
