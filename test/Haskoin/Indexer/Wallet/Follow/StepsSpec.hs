@@ -11,7 +11,8 @@
 -- w2 at first. Block 0 pays 50 coins to x0, which no chain watches.
 module Haskoin.Indexer.Wallet.Follow.StepsSpec (spec) where
 
-import Control.Monad (when)
+import Control.Exception (IOException, throwIO, try)
+import Control.Monad (forM, when)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
@@ -176,6 +177,45 @@ spec = do
       state <- currentState later >>= \follower -> fst <$> replaceStep later follower Map.empty >>= firstSyncStep later
       closeFollower later.readers
       walletLeft state.wallet `shouldBe` Set.fromList [coinbaseOfBlock 3 "w2", txHash payW0]
+  describe "the recent ids of a new first sync that carries no id" $ do
+    -- The same blocks and mempool as the first sync above
+    it "are in the file at the end: the transaction of the tip layer and that of the mempool" $ withFolderOf [] $ \folder -> do
+      newSyncEndedIn folder
+      readIds folder "recent-ids" `shouldReturn` Right (Set.fromList [coinbaseOfBlock 3 "w2", txHash payW0])
+    it "are known to a start that finds the file of the carried ids back, which a loss of power may do, and named left when their block left the chain" $ withFolderOf [] $ \folder -> do
+      newSyncEndedIn folder
+      writeCarried folder noneCarried
+      -- The node now has blocks 0 to 2 only, and no mempool
+      later <- followerIn folder noLookups (\_ -> pure ()) (madeSource syncedChain)
+      state <- currentState later >>= \follower -> fst <$> replaceStep later follower Map.empty >>= carryStep later
+      closeFollower later.readers
+      walletLeft state.wallet `shouldBe` Set.fromList [coinbaseOfBlock 3 "w2", txHash payW0]
+  describe "the end of a new first sync that a write stops, run again by the same follower" $ do
+    -- The sync carries the id of payW5, which nothing holds. Its end makes
+    -- four writes: the recent ids, the deletion of the carried ids, the
+    -- left ids, the recent ids again
+    it "ends as an end that no write stopped, wherever the first try failed" $ do
+      ends <- forM [1 .. 4 :: Int] $ \failing -> withFolderOf [] $ \folder -> do
+        writeCarried folder Carried {reach = 2, ids = Set.fromList [txHash payW5]}
+        armed <- newIORef False
+        count <- newIORef (0 :: Int)
+        let failsOnce _ = do
+              on <- readIORef armed
+              when on $ do
+                modifyIORef' count (+ 1)
+                n <- readIORef count
+                when (n == failing) (throwIO (userError "the drive is full"))
+        steps <- followerIn folder (noLookups {coins = \_ -> pure (Right (coinsOf [coinbase0]))}) failsOnce (madeSource syncedChain)
+        mapM_ (\one -> follows steps one.checked) (take 6 syncedChain)
+        _ <- currentState steps >>= \follower -> replaceStep steps follower (entriesOf [payW0])
+        writeIORef armed True
+        first <- try (currentState steps >>= carryStep steps)
+        ended <- currentState steps >>= carryStep steps
+        closeFollower steps.readers
+        saved <- readIds folder "recent-ids"
+        file <- readCarried folder
+        pure (either (\(_ :: IOException) -> True) (const False) first, walletCarried ended.wallet, Set.toList (walletLeft ended.wallet), saved, file)
+      ends `shouldBe` replicate 4 (True, Nothing, [txHash payW5], Right (Set.fromList [coinbaseOfBlock 3 "w2", txHash payW0]), Right Nothing)
   describe "a node that was behind the index" $ do
     it "makes the follower hold no block while it is behind, so that each block that it connects wakes the follower" $ withRun $ \run -> do
       state <- peekReaders run.readers
@@ -224,6 +264,17 @@ spec = do
       mapM_ (\one -> follows steps one.checked) (take 6 syncedChain)
       _ <- currentState steps >>= \follower -> replaceStep steps follower (entriesOf [payW0])
       action FirstSync {folder, steps, writes, end = () <$ (currentState steps >>= firstSyncStep steps)}
+      closeFollower steps.readers
+    noneCarried = Carried {reach = 2, ids = Set.empty}
+    -- A new first sync that carries no id, read to block 5 with the node's
+    -- mempool, which holds payW0, then ended
+    newSyncEndedIn :: FilePath -> IO ()
+    newSyncEndedIn folder = do
+      writeCarried folder noneCarried
+      steps <- followerIn folder (noLookups {coins = \_ -> pure (Right (coinsOf [coinbase0]))}) (\_ -> pure ()) (madeSource syncedChain)
+      mapM_ (\one -> follows steps one.checked) (take 6 syncedChain)
+      _ <- currentState steps >>= \follower -> replaceStep steps follower (entriesOf [payW0])
+      _ <- currentState steps >>= carryStep steps
       closeFollower steps.readers
     paysW1 = block1 "w1" []
     coinbaseW1 = coinbaseOf 1 0 "w1" 5000000000

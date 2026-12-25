@@ -465,8 +465,10 @@ blocks. The end of the sync writes the file whole, then deletes the mark
 of the sync (`first-sync`, or `carried-ids`), then gives the wallet to
 the answers. So:
 
-- A folder without a mark has a whole `recent-ids`. After a stop between
-  the write and the deletion, the next start ends the sync again.
+- In a folder without a mark, `recent-ids` holds every id that a client
+  can have learnt. After a stop between the write and the deletion, the
+  next start ends the sync again. So does the follower itself, after a
+  pause, when a write of the end fails, on a full drive for example.
 - A start during a sync finds the file missing or old. It reads the
   blocks above the store again, which brings their ids back. The id of a
   block that left the chain during the stop does not come back, and is

@@ -201,9 +201,10 @@
 -- * An id that a client learnt before a new first sync is among its
 --   carried ids or its left ids, which stay on the drive.
 -- * The left ids are written at each step, as ever.
--- * No mark on the drive means that @recent-ids@ is whole. The opposite
---   may fail: the deletion of the mark is not synced, so a loss of power
---   may bring the mark back once clients have learnt ids. Those are in
+-- * No mark on the drive means that @recent-ids@ holds every id that a
+--   client can have learnt. The opposite may fail: the deletion of the
+--   mark is not synced, so a loss of power may bring the mark back once
+--   clients have learnt ids. Those are in
 --   the file, so a start reads it during a sync too, and no step of the
 --   sync that then goes on takes them out of it.
 --
@@ -779,6 +780,7 @@ endCarry hooks wallet = case wallet.carried of
   Nothing -> pure wallet
   Just carried -> do
     let joined = wallet {recent = Set.union wallet.recent carried.ids}
+    -- Always, also when no id was carried: the sync wrote none of its own
     saveRecent hooks joined
     removeIfThere (storeFolder wallet.store </> carriedName) >> hooks.point (WroteFile carriedName)
     pure joined {carried = Nothing}
