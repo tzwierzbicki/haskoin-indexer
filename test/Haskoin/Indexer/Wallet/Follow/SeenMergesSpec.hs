@@ -103,13 +103,16 @@ spec = do
         run.end `shouldBe` fixtureEnd
     -- The step in flight under the late and the held schedules is taken
     -- at the end of each range: the folds beside it make the next flush
-    -- take the runs of tier 0 that a merge of tier 1 takes in the others
-    forM_ [(Early, everyKind, 16), (Late, [OneStep, SeveralSteps Base], 14), (Held, [OneStep, SeveralSteps Base], 14), (Beside, everyKind, 16)] $ \(schedule, kinds, commits) ->
+    -- take the runs of tier 0 that a merge of tier 1 takes in the first.
+    -- Under the last, two folds beside the flush leave 4 runs of tier 0
+    -- of one block, more than the 3 blocks of a part: the oldest 3 merge
+    -- in one step beside the flush, and no merge of tier 1 needs several
+    forM_ [(Early, everyKind, 16), (Late, [OneStep, SeveralSteps Base], 14), (Held, [OneStep, SeveralSteps Base], 14), (Beside, [OneStep, SeveralSteps Base], 15)] $ \(schedule, kinds, commits) ->
       beforeAll (withFolderOf [] (\folder -> scheduled schedule >>= \gate -> mergingRun gate mergingChain mergingRanges folder)) $ describe (scheduleWords schedule) $ do
         it (kindsWords kinds) $ \run ->
           Set.fromList (map kindOf (catMaybes run.commits)) `shouldBe` Set.fromList kinds
         it ("numbers its " <> show commits <> " commits 1 to " <> show commits <> ": a commit starts from the wallet of the commit before") $ \run ->
-          -- 7 folds, and 9 or 7 steps of merges
+          -- 7 folds, and 9, 7 or 8 steps of merges
           run.numbers `shouldBe` [1 .. commits]
         it "ends with the answers of the fixture, the key of every folded block seen, no merge due, and one base run" $ \run ->
           run.end `shouldBe` fixtureEnd
@@ -118,9 +121,9 @@ spec = do
     beforeAll (withFolderOf [] (\folder -> scheduled Beside >>= \gate -> mergingRun gate besideChain besideRanges folder)) $ do
       it "commits after a fold beside it a merge of one step, and the first, a middle and the last step of a flush of the base" $ \run ->
         Set.fromList [place | (Just (place, _), True) <- zip run.commits run.beside] `shouldBe` Set.fromList [Whole, First, Middle, Last]
-      it "numbers its 16 commits 1 to 16: a commit starts from the wallet of the commit before" $ \run ->
-        -- 7 folds and 9 steps of merges
-        run.numbers `shouldBe` [1 .. 16]
+      it "numbers its 15 commits 1 to 15: a commit starts from the wallet of the commit before" $ \run ->
+        -- 7 folds and 8 steps of merges
+        run.numbers `shouldBe` [1 .. 15]
       it "ends with the answers of the fixture, the key of every folded block seen, no merge due, and one base run" $ \run ->
         run.end `shouldBe` fixtureEnd
 

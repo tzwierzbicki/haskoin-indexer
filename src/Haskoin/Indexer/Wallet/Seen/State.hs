@@ -29,7 +29,9 @@
 -- tree. Each fold writes a run of tier 0 for each 'foldKeys' keys, most
 -- often one. Runs of one tier merge, as soon as 'fanIn' of them are
 -- there, into one run of the next tier: a check reads one block of each
--- run, and the tiers keep them few. The /base/ is the one large run; it
+-- run, and the tiers keep them few. A merge takes every run of its tier,
+-- but for one beside a merge of several steps: see "The small merges
+-- beside a long one", below. The /base/ is the one large run; it
 -- is cut in /parts/ by the first bits of the fingerprint, each part a
 -- file of about 'partBytes'. When the fresh runs, those of the tiers,
 -- pass a share of the base, half in 'defaultPolicy' ('flushShare'), they
@@ -56,6 +58,21 @@
 --   in the files that the next state names.
 -- * A check reads every file whose range holds the fingerprint, inputs
 --   and outputs of a merge alike: a fingerprint in both is found twice.
+--
+-- == The small merges beside a long one
+--
+-- The runs of a tier that are too large for one part together merge in
+-- several steps, and one such merge runs at a time. Beside a flush, they
+-- would wait for its end, and each fold would only add to them. So beside
+-- a merge of several steps, the oldest runs of a tier that fit in a part
+-- merge in one step, when 'fanIn' of them do.
+--
+-- Without this rule, a first sync of Bitcoin stood still for 40 seconds at
+-- block 838,179 (2026-12-24). The first step of a flush compares the
+-- whole set with its checksums, some 5 seconds, and more runs of folds
+-- came meanwhile than fit in a part of 64 MiB. No merge of them was due
+-- any more, they passed the bound of the follower, and the thread that
+-- applies the blocks did the rest of the flush itself.
 --
 -- == A step and the folds beside it
 --
@@ -513,8 +530,8 @@ data Step = Step
   deriving (Eq, Show)
 
 -- | The next step of a merge that is due, if any: a merge of one step
--- of 'fanIn' runs of a tier, smallest tier first; else the next step of
--- the merge of several steps that runs; else the first step of a flush
+-- of 'fanIn' runs of a tier or more, smallest tier first; else the next
+-- step of the merge of several steps that runs; else the first step of a flush
 -- that is due, or of a merge of a tier too large for one part.
 plan :: Policy -> SeenState -> Maybe Step
 plan policy state = small <|> continued <|> started
@@ -525,7 +542,13 @@ plan policy state = small <|> continued <|> started
     tiers = sort (nub [t | Run {tier = Fresh t} <- state.runs])
     freshOf t = [run | run <- state.runs, run.tier == Fresh t, available run]
     due t = let runs = freshOf t in [runs | length runs >= policy.fanIn]
-    small = listToMaybe [begin (Fresh (t + 1)) 0 runs | t <- tiers, runs <- due t, bytesOf' runs <= policy.partBytes]
+    small = listToMaybe [begin (Fresh (t + 1)) 0 runs | t <- tiers, let runs = inOneStep (freshOf t), length runs >= policy.fanIn]
+    -- The runs of a tier that one step may merge: all of them, if they fit
+    -- in a part, or the oldest that fit beside a merge of several steps
+    inOneStep runs
+      | bytesOf' runs <= policy.partBytes = runs
+      | isNothing state.merging = []
+      | otherwise = [run | (run, upTo) <- zip runs (drop 1 (scanl (+) 0 (map (runBytes width) runs))), upTo <= policy.partBytes]
     continued = do
       merging <- state.merging
       let runOf n = listToMaybe [run | run <- state.runs, run.number == n]

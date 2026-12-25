@@ -99,7 +99,7 @@ kernel run at each width.
   never taken out: its keys stay "seen", which can refuse an address for
   nothing, where a key taken out that another block paid would be a
   wrong answer.
-- Four runs of one tier merge into one of the next tier.
+- Four runs of one tier or more merge into one of the next tier.
 - The base is one large run, cut in parts by the first bits of the
   fingerprint, each a file of 64 MiB at most. When the fresh runs, those
   of the tiers, pass half of the base, they merge with it into a new
@@ -121,6 +121,15 @@ kernel run at each width.
   wallet mode", "The merges of the seen set"). The merge still ends
   after its own steps, whatever folds and merges of one step come
   between them.
+- Beside a merge of several steps, a merge of one step takes the oldest
+  runs of its tier that fit in a part, not all or none. More may wait:
+  the first step of a flush compares the whole set with its checksums, 5
+  s or so on Bitcoin, and the folds go on. All of them together would be
+  a second merge of several steps, which waits for the end of the flush.
+  Before this rule, they then passed the bound of the follower, and its
+  thread of the steps did the rest of the flush in line: 40 s with every
+  reader of the node idle, at block 838,179 of a first sync of Bitcoin
+  (2026-12-24).
 - One step at a time, and each name given once. A step and a fold take
   the name of their file and the number of their run from the same
   counters of the state (`next-file`, `next-run`). So the plan of a step

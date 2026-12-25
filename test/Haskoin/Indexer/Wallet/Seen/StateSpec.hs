@@ -112,6 +112,11 @@ spec = do
 
     it "merges four runs of tier 0 in one step before the next part of a flush" $
       plan policy (foldedBeside (afterFirst flushDue)) `shouldBe` Just oneStepBeside
+    it "merges the oldest five of six runs of tier 0 beside a flush, as many as fit in a part, in one step" $
+      -- Six runs of 2 blocks of 4,103 bytes: five hold 41,030 bytes, a
+      -- part, and all six 49,236
+      plan policy sixFoldsBeside
+        `shouldBe` Just Step {output = 11, tier = Fresh 1, name = named "seen-0-12", inputs = take 5 sixFolds, part = Part 0 0, starts = True, ends = True}
     it "goes on with a flush whose first part was empty once no merge of one step is due" $
       plan policy emptyFirstMerged
         `shouldBe` Just Step {output = 4, tier = Base, name = named "seen-0-11", inputs = take 4 flushDue.runs, part = Part 4 1, starts = False, ends = False}
@@ -417,6 +422,17 @@ foldedBeside state = state {nextRun = 9, nextFile = 10, runs = state.runs <> fou
 -- | The runs of the four folds of 'foldedBeside'.
 fourFolds :: [Run]
 fourFolds = [freshRun n [file ("seen-0-" <> show (n + 1)) wholeRange 100 1] | n <- [5 .. 8]]
+
+-- | A flush after its first part, with six runs of tier 0 more: runs 5 to
+-- 10, of two blocks each, in files 6 to 11.
+sixFoldsBeside :: SeenState
+sixFoldsBeside = begun {nextRun = 11, nextFile = 12, runs = begun.runs <> sixFolds}
+  where
+    begun = afterFirst flushDue
+
+-- | The runs of the six folds of 'sixFoldsBeside'.
+sixFolds :: [Run]
+sixFolds = [freshRun n [file ("seen-0-" <> show (n + 1)) wholeRange 200 2] | n <- [5 .. 10]]
 
 -- | The merge of the four runs of 'foldedBeside' into run 9 of tier 1:
 -- 4 blocks of 4,103 bytes, 16,412, fit in one part of 41,030.
