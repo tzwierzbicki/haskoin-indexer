@@ -25,6 +25,19 @@ spec = do
     it "gives no memory when the map holds more than the setting" $
       budgetOf (Just 1000) 1200 8000 `shouldBe` 0
 
+  describe "groupRoom" $ do
+    it "counts the pages of files that a group holds as room, since the system takes them back: 7,662,000,000 bytes of 8 GiB with 927,934,592 in use by programs" $
+      -- The limit is 8,589,934,592 bytes, all in use, of which 5,000,000,000
+      -- and 2,662,000,000 are pages of files
+      groupRoom "anon 556000000\nfile 7700000000\nshmem 38000000\ninactive_file 5000000000\nactive_file 2662000000\n" 8589934592 8589934592 `shouldBe` 7662000000
+    it "does not count the files of a tmpfs as room: they stay in memory" $
+      -- 8,000 − 6,000; the 3,000 of file are the 3,000 of shmem
+      groupRoom "anon 3000\nfile 3000\nshmem 3000\ninactive_file 0\nactive_file 0\n" 8000 6000 `shouldBe` 2000
+    it "gives no more room than the limit, when the pages of files grew between two reads of the system" $
+      groupRoom "inactive_file 500\nactive_file 0\n" 8000 400 `shouldBe` 8000
+    it "gives no room for a group that holds more than its limit" $
+      groupRoom "inactive_file 0\nactive_file 0\n" 8000 9000 `shouldBe` 0
+
   describe "kibField" $ do
     it "gives a size of /proc in bytes: 1,234 kB are 1,263,616 bytes" $
       -- 1,234 × 1,024

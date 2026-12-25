@@ -97,6 +97,13 @@ spec = do
       -- buffers of 16,384 bytes
       let plan = planScan (Machine 4 200000000 1024) mainnet evenBlocks
       (plan.scanners, plan.filesInMemory, plan.bufferBytes, planMemory plan mainnet) `shouldBe` (1, 1, 16384, 533918336)
+    it "keeps the smallest buffers of a scan within half of the memory, however many files may be open: 21,362 bucket files at most for 700 MB" $ do
+      -- 700 MB are less than the 776 MB that a later step holds once, so
+      -- its tasks have no share left, and want more buckets than there
+      -- can be. 350,000,000 / 16,384 = 21,362.3
+      let plan = planScan (Machine 4 700000000 524288) mainnet evenBlocks
+      (plan.scanners, plan.bufferBytes) `shouldBe` (1, 16384)
+      bucketFiles plan `shouldSatisfy` (\files -> files > 21000 && files <= 21362)
     it "plans the regtest chain with one bucket of each kind for each task of a later step: 8 for each of 2 processors" $ do
       chain <- chainOf blocksFolder
       let numbers = firstTxNumbers chain

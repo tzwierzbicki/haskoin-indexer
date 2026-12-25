@@ -65,6 +65,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   is `Settings n`, with `network :: Network n`
   ([Using the indexer as a library](https://github.com/tzwierzbicki/haskoin-indexer/blob/master/docs/library.md)).
 
+### Fixed
+- Under a memory limit, as in a container or a systemd unit of 8 GB, the
+  first build of mainnet no longer runs out of memory without
+  `--build-memory`: the cached pages of files count as memory that is free.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

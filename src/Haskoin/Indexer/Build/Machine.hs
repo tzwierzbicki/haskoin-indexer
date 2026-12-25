@@ -37,6 +37,13 @@
 -- Only version 2 of the control groups is read, the one of the systemd
 -- of today.
 --
+-- What a group uses (@memory.current@) has the pages of the files that
+-- its processes read, which the system keeps as long as nothing else
+-- wants the memory. They are room ('groupRoom'), as @MemAvailable@ counts
+-- them for the whole machine. The map reads the block files through this
+-- cache, and fills any limit of a few gigabytes with it: when these pages
+-- counted as used, the budget of a build under a limit of 8 GB was 2 MB.
+--
 -- A setting can give the memory of the whole build instead, the map
 -- included. The budget is then that less what the process grew by
 -- during the map: its resident memory (@VmRSS@ of
@@ -79,6 +86,7 @@ module Haskoin.Indexer.Build.Machine
     giveBackFreeMemory,
 
     -- * The files of the system, read
+    groupRoom,
     kibField,
     controlGroup,
     groupsAbove,
@@ -136,9 +144,24 @@ groupRooms =
     room group = do
       limit <- number (group <> "/memory.max")
       used <- number (group <> "/memory.current")
-      pure ((-) <$> limit <*> used)
+      counts <- fromMaybe "" <$> file (group <> "/memory.stat")
+      pure (groupRoom counts <$> limit <*> used)
     -- A limit of "max" is no number, and no limit
-    number file = (>>= readMaybe) <$> readText ("/sys/fs/cgroup" <> file)
+    number name = (>>= readMaybe) <$> file name
+    file name = readText ("/sys/fs/cgroup" <> name)
+
+-- | The memory that a control group can still give, in bytes, from the
+-- text of its @memory.stat@, its limit and what it uses: the limit less
+-- what it uses, without the pages of files, which the system takes back
+-- when a process needs memory. These are the two lists of such pages,
+-- @active_file@ and @inactive_file@, and not @file@, which also has the
+-- files of a @tmpfs@: those have no other place than the memory. The
+-- three files are read one after the other, so the room is kept within
+-- the limit.
+groupRoom :: String -> Int -> Int -> Int
+groupRoom counts limit used = max 0 (min limit (limit - used + pages))
+  where
+    pages = sum [size | [name, value] <- map words (lines counts), name `elem` ["active_file", "inactive_file"], Just size <- [readMaybe value]]
 
 -- | The memory that the process holds now, in bytes: @VmRSS@ of
 -- @\/proc\/self\/status@, or 0 when the system does not say.

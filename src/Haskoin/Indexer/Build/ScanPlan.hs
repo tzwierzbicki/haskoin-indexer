@@ -54,6 +54,15 @@
 -- memory, with one scan, it can be above the budget, and the caller
 -- sees it.
 --
+-- Less memory asks for more buckets, as a later task can then hold less,
+-- and each bucket takes a buffer of step 2 and an open file. When the
+-- later steps are left with next to nothing, their count has no end: a
+-- budget of 2 MB asked for 524,000 bucket files on mainnet, which is
+-- all that the process may open, and 8.6 GB of the smallest buffers. So
+-- the smallest buffers of a scan take one part in 'margin' of the memory
+-- at most, and the buckets are then larger than a later task wants, which
+-- makes that step slower, or has it refuse the bucket.
+--
 -- == Reading ahead
 --
 -- A scan that waits for the read of its next file leaves its processor
@@ -280,9 +289,10 @@ bucketFiles plan = 2 * plan.keyBuckets + VU.length plan.heightRanges
 -- the tasks of a later step, one for each processor, end at about the
 -- same time. The bucket files are open all at once, so their count is
 -- then cut down to what the process may open, less 4 files for each
--- processor and 64 for the rest of the program. The files that are scanned and read at once
--- and the buffers then come from the memory: see the head of the
--- module.
+-- processor and 64 for the rest of the program, and to the count whose
+-- smallest buffers one scan has the memory for. The files that are scanned
+-- and read at once and the buffers then come from the memory: see the
+-- head of the module.
 planScan :: Machine -> ChainSize -> VU.Vector Int -> Plan
 planScan machine size firstTxs =
   Plan
@@ -300,8 +310,10 @@ planScan machine size firstTxs =
     -- What one task of a later step may hold
     share = max 1 ((machine.memory - estimate.outputs `div` 8 - 256 * size.blocks) `div` processors)
     bucketsFor bytes = max (tasksApart * processors) (ceilDiv (margin * bytes) share)
-    -- Cut down to the files that may be open
-    allowed = max 3 (machine.openFiles - 4 * processors - 64)
+    -- Cut down to the files that may be open, and to those whose smallest
+    -- buffers the memory holds. The buckets of three kinds that each task
+    -- wants are kept: they take 0.4 MB for each processor
+    allowed = max 3 (min (machine.openFiles - 4 * processors - 64) (max (3 * tasksApart * processors) (machine.memory `div` margin `div` smallestBuffer)))
     wantedKeys = bucketsFor (28 * estimate.fundings + 16 * estimate.histories)
     wantedRanges = bucketsFor (16 * size.transactions + spenderSize * estimate.outputs + sizeOf (undefined :: SpendRecord) * estimate.spends)
     cut wanted

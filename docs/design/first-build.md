@@ -197,15 +197,19 @@ from one record to the next, so that the processor guesses them wrong; the
 records of a chunk in the order of their keys, for a shorter key and a sort
 in the scan; and a general compressor, which finds little in hashes.
 
-The plan of the step is computed from the processors, the memory budget
-and the open files that the system allows. A later task gets an equal share
-of the memory that is left after the bits of the outputs and the table of
+The plan of the step is computed from the processors, the memory budget and
+the open files that the system allows. A later task gets an equal share of
+the memory that is left after the bits of the outputs and the table of
 blocks. A bucket is planned at half of that share, so that the true counts
-can be twice the estimate without harm. The estimate comes from the bytes
-of the block files: 4,600 inputs and 5,200 outputs for each million bytes,
-where mainnet has 4,550 and 5,130. A scan with records holds 170 MB: its
-block file, its undo file and 16 MB of arrays, and 32 bytes more for each
-transaction for the table of ids, 2.1 MB.
+can be twice the estimate without harm. The bucket files of all kinds are
+never more than the process may open, nor more than those whose smallest
+buffers, of 16 kB, fill half of the memory budget: a budget below what a
+later step holds once (0.8 GB on mainnet) would else ask for buckets without
+end, and their buffers for more memory than the machine has. The estimate
+comes from the bytes of the block files: 4,600 inputs and 5,200 outputs for
+each million bytes, where mainnet has 4,550 and 5,130. A scan with records
+holds 170 MB: its block file, its undo file and 16 MB of arrays, and 32
+bytes more for each transaction for the table of ids, 2.1 MB.
 
 **Step 3: spenders.** An input names the transaction it spends by id, and
 `spenders.dat` needs its number. A lookup for each of 3.58 billion inputs is
@@ -447,18 +451,22 @@ files. It reads the machine once, at the start, and every step plans with
 the same two numbers: the processors of the runtime, and a budget of half
 the memory that the system has available. Under a memory limit of the
 control group of the process (cgroup v2), the room under the limit counts
-when it is smaller. A setting replaces either number. A setting of
-memory is for the whole build, its map included: the steps get it less
-what the process grew by during the map, and a setting that the map
-takes whole stops the build before any step. What the process held
-before the build is not counted: a test process holds what the specs
-before it left, and when the setting was for the whole process, specs
-that built an index after specs that left 2 GB had a budget of nothing.
-The build reports
-through a function that it is given, with typed events: a step started, a
-part of a step is done, a step is complete with its cost, a part of the
-files of step 2 is deleted, the manifest is written. It writes no text:
-the program that calls it decides what its user reads.
+when it is smaller. The pages of files that the group holds are part of that
+room, since the system takes them back when a program needs the memory. The
+map of mainnet reads enough of them to fill a limit of 8 GB. When they
+counted as used, a build in a container of 8 GB with no `--build-memory` had
+a budget of 2 MB after its map, planned 524,177 bucket files, and was killed
+in step 2 for lack of memory. A setting replaces either number. A setting of
+memory is for the whole build, its map included: the steps get it less what
+the process grew by during the map, and a setting that the map takes whole
+stops the build before any step. What the process held before the build is
+not counted: a test process holds what the specs before it left, and when
+the setting was for the whole process, specs that built an index after specs
+that left 2 GB had a budget of nothing. The build reports through a function
+that it is given, with typed events: a step started, a part of a step is
+done, a step is complete with its cost, a part of the files of step 2 is
+deleted, the manifest is written. It writes no text: the program that calls
+it decides what its user reads.
 
 **What a start does.** A build can stop at any point: a crash, a loss of
 power, a stop by the user. Each start looks at the folders and continues:
