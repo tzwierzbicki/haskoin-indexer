@@ -136,8 +136,8 @@ data ScanError = ScanError
   { refusal :: !Refusal,
     -- | The offset of the field that is wrong or cut: in the block, or in
     -- the undo data for a refusal that names the undo data. The size of
-    -- the block for 'Mutated' and 'WrongRoot', and 0 for a block that
-    -- was not read: 'OutsideBuffer', 'UndoOutsideBuffer', 'UndoChecksum',
+    -- the block for 'Mutated' and 'WrongRoot', 0 for 'UndoChecksum', and 0
+    -- for a block that was not read: 'OutsideBuffer', 'UndoOutsideBuffer',
     -- 'TxNumberOverflow', and 'WrongTxCount' for a count that no block of
     -- this size can have.
     offset :: !Int

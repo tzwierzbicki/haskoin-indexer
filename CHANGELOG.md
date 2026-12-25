@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   checks the wallet index of the live generation.
 
 ### Changed
+- Faster first build where the processor limits the scan of the blocks: it
+  hashes two messages at once, and the scan takes 10 to 18 % less time on 1 to
+  8 cores with the SHA instructions of x86-64.
 - Faster answers: balances, unspent outputs and transactions of addresses,
   blocks and `/health` take less processor time and less memory. The JSON
   keeps its bytes.

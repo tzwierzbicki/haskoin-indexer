@@ -220,10 +220,10 @@ struct haskoin_indexer_scan_block {
      * HASKOIN_INDEXER_SCAN_ROOT. The count of an
      * entry of the undo data for HASKOIN_INDEXER_SCAN_UNDO_INPUT_COUNT,
      * and the spent output for the statuses of a height and of
-     * HASKOIN_INDEXER_SCAN_UNDO_AMOUNT. 0 when the block was not read: a
-     * place outside the buffer, no room for its records, a tx_count that
-     * no block of this size has, numbers of transactions above 32 bits,
-     * and a wrong checksum. */
+     * HASKOIN_INDEXER_SCAN_UNDO_AMOUNT. 0 for a wrong checksum, and when
+     * the block was not read: a place outside the buffer, no room for its
+     * records, a tx_count that no block of this size has, and numbers of
+     * transactions above 32 bits. */
     uint32_t stopped_at;
     /* The part of "amount" that the first transaction pays: what the
      * coinbase mints. haskoin-store leaves it out of the sum of the
@@ -333,8 +333,9 @@ uint32_t haskoin_indexer_scan_tx(const uint8_t *bytes, uint32_t size,
  * finds a byte that changed since the build by the CRC of the group
  * (Haskoin.Indexer.Files.UndoGroups). The scan computes the CRC of a
  * group when it has walked its entries, while their bytes are in the
- * cache of the processor, and after it checked the checksum of the whole
- * undo record: the CRC covers bytes that were proven right.
+ * cache of the processor. A block whose undo record has a wrong checksum
+ * is refused and leaves no group: the CRC covers bytes that were proven
+ * right.
  *
  * The spend, funding and history records go to bucket files, and each
  * bucket is sorted later by the sort kernel, which compares keys as
@@ -440,6 +441,18 @@ enum haskoin_indexer_scan_address_found {
  */
 int haskoin_indexer_scan_address_key(
     const uint8_t *script, size_t size, uint32_t kinds,
+    uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY]);
+
+/*
+ * The same for a caller with many scripts: gives the script to a pair
+ * (haskoin_indexer_sha256.h), which hashes two at once and writes the key
+ * later, by haskoin_indexer_sha256_pair_finish at the latest. "script" can
+ * go when the call returns, and "key" must stay.
+ */
+struct haskoin_indexer_sha256_pair;
+int haskoin_indexer_scan_add_address_key(
+    struct haskoin_indexer_sha256_pair *hashes, const uint8_t *script,
+    size_t size, uint32_t kinds,
     uint8_t key[HASKOIN_INDEXER_SCAN_ADDRESS_KEY]);
 
 /*

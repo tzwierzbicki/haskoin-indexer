@@ -15,6 +15,7 @@ module Haskoin.Indexer.Scan.ByHand
     output,
     txWith,
     plainTx,
+    plainTxs,
     witnessTx,
     printf2,
   )
@@ -50,6 +51,10 @@ txWith inputs outputs lockTime = "01000000" <> inputs <> outputs <> lockTime
 -- this lock time, which tells two of them apart.
 plainTx :: Text -> Text
 plainTx = txWith ("01" <> input) ("01" <> output)
+
+-- | The smallest transactions with these lock times, below 256.
+plainTxs :: [Int] -> [Text]
+plainTxs lockTimes = [plainTx (T.pack (printf2 lockTime) <> "000000") | lockTime <- lockTimes]
 
 -- | The smallest transaction in the extended format of BIP 144, with
 -- these flags and this witness, and a lock time of 0.

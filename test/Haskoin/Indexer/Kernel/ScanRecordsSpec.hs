@@ -421,12 +421,17 @@ storedForms =
 -- refusal.
 refusals :: [(String, Asked, ScanError)]
 refusals =
-  [ ( "an undo record whose checksum has one bit wrong, before any read",
+  [ ( "an undo record whose checksum has one bit wrong",
       let asked = spending spentOutput in asked {undoRecord = changed 57 0x01 <$> asked.undoRecord},
       ScanError UndoChecksum 0
     ),
-    ( "an undo record whose checksum is right for another block before, before any read",
+    ( "an undo record whose checksum is right for another block before",
       (spending spentOutput) {parentHash = blockHash "00000000000000000000000000000000000000000000000000000000000000ab"},
+      ScanError UndoChecksum 0
+    ),
+    ( "an undo record that is cut short and has a wrong checksum, for its checksum",
+      -- The data is one byte, so byte 5 is one of the checksum
+      let asked = withUndo "01" in asked {undoRecord = changed 5 0x01 <$> asked.undoRecord},
       ScanError UndoChecksum 0
     ),
     ( "a block of two transactions with no undo record",

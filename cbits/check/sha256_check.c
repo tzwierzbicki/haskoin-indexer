@@ -8,7 +8,8 @@
  * The digests of the standard messages are written out, from FIPS 180-4
  * and from coreutils' sha256sum. For the other messages the
  * implementations must agree with each other, and every way of giving a
- * message must give the digest of the message in one piece.
+ * message must give the digest of the message in one piece. A pair must
+ * give each of its messages the digest that the message has alone.
  *
  * Prints what failed and exits with 1, or exits with 0.
  */
@@ -179,16 +180,109 @@ static void check_message(size_t size, size_t offset)
     free(m - offset);
 }
 
+/* ---- Two messages at once ---- */
+
+/* The standard messages, given to one pair one after the other */
+static void check_pair_vectors(int impl)
+{
+    enum { COUNT = sizeof vectors / sizeof vectors[0] };
+    struct haskoin_indexer_sha256_pair pair;
+    uint8_t *texts[COUNT], digests[COUNT][DIGEST];
+    haskoin_indexer_sha256_pair_init_impl(&pair, impl);
+    for (size_t v = 0; v < COUNT; v++) {
+        size_t len = strlen(vectors[v].text), size = len * vectors[v].times;
+        texts[v] = malloc(size + 1);
+        for (size_t i = 0; i < size; i++)
+            texts[v][i] = (uint8_t)vectors[v].text[i % len];
+        struct haskoin_indexer_sha256_message m = {
+            .middle = {texts[v], size}, .out = digests[v], .out_size = DIGEST};
+        haskoin_indexer_sha256_pair_add(&pair, &m);
+    }
+    haskoin_indexer_sha256_pair_finish(&pair);
+    for (size_t v = 0; v < COUNT; v++) {
+        char hex[2 * DIGEST + 1];
+        to_hex(digests[v], hex);
+        if (strcmp(hex, vectors[v].digest) != 0)
+            fail("standard vector in a pair", impl,
+                 strlen(vectors[v].text) * vectors[v].times, 0);
+        free(texts[v]);
+    }
+}
+
+/* A copy of "size" bytes in an allocation of exactly that size */
+static uint8_t *exact_copy(const uint8_t *data, size_t size)
+{
+    uint8_t *copy = malloc(size + (size == 0));
+    memcpy(copy, data, size);
+    return copy;
+}
+
+/*
+ * "count" messages of random sizes, cut in three parts, given to one pair.
+ * Each part and each place of a hash is an allocation of its own size. The
+ * parts that the pair must copy are freed at once, so that a later read of
+ * them is caught.
+ */
+static void check_pair(int impl, size_t count)
+{
+    enum { MOST = 20 };
+    uint8_t *middles[MOST], *outs[MOST], wants[MOST][DIGEST];
+    size_t sizes[MOST], out_sizes[MOST];
+    struct haskoin_indexer_sha256_pair pair;
+    haskoin_indexer_sha256_pair_init_impl(&pair, impl);
+    for (size_t i = 0; i < count; i++) {
+        /* Most messages of a block are short, and a few are long */
+        size_t middle_size = (size_t)rand() % (rand() % 8 == 0 ? 5000 : 200);
+        size_t first_size = rand() % 2 ? (size_t)rand() % 64 : 0;
+        size_t last_size = rand() % 2 ? (size_t)rand() % 56 : 0;
+        int twice = rand() % 2;
+        sizes[i] = first_size + middle_size + last_size;
+        out_sizes[i] = 1 + (size_t)rand() % DIGEST;
+        uint8_t *whole = message(sizes[i], 0);
+        hash_with(HASKOIN_INDEXER_SHA256_PORTABLE, twice, whole, sizes[i], wants[i]);
+
+        uint8_t *first = exact_copy(whole, first_size);
+        uint8_t *last = exact_copy(whole + first_size + middle_size, last_size);
+        middles[i] = exact_copy(whole + first_size, middle_size);
+        outs[i] = malloc(out_sizes[i]);
+        struct haskoin_indexer_sha256_message m = {
+            {first, first_size}, {middles[i], middle_size}, {last, last_size},
+            twice, outs[i], out_sizes[i]};
+        haskoin_indexer_sha256_pair_add(&pair, &m);
+        free(whole);
+        free(first);
+        free(last);
+        if (middle_size < 64) {
+            free(middles[i]);
+            middles[i] = NULL;
+        }
+    }
+    haskoin_indexer_sha256_pair_finish(&pair);
+    for (size_t i = 0; i < count; i++) {
+        if (memcmp(outs[i], wants[i], out_sizes[i]) != 0)
+            fail("a message of a pair", impl, sizes[i], 0);
+        free(middles[i]);
+        free(outs[i]);
+    }
+}
+
 int main(void)
 {
     haskoin_indexer_sha256_ctx ctx;
     if (haskoin_indexer_sha256_init_impl(&ctx, 99) != 0)
         fail("an unknown implementation is refused", 99, 0, 0);
+    struct haskoin_indexer_sha256_pair pair;
+    if (haskoin_indexer_sha256_pair_init_impl(&pair, 99) != 0)
+        fail("an unknown implementation of a pair is refused", 99, 0, 0);
 
     for (int impl = 0; impl <= HASKOIN_INDEXER_SHA256_SHANI; impl++) {
         if (haskoin_indexer_sha256_available(impl)) {
             printf("implementation %d: checked\n", impl);
             check_vectors(impl);
+            check_pair_vectors(impl);
+            srand(1);
+            for (size_t round = 0; round < 5000; round++)
+                check_pair(impl, round % 21);
         } else {
             printf("implementation %d: this processor cannot run it\n", impl);
         }

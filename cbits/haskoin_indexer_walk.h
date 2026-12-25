@@ -10,9 +10,10 @@
  * for the key of each script, took 108 ns and allocated about 1 kB for
  * each output or input of a block of Bitcoin mainnet. These functions
  * walk a whole block, or all its spent outputs, in one call, and compute
- * each key with haskoin_indexer_scan_address_key, the function of the
- * whole index. They allocate nothing, and take 48 ns for each output or
- * input, 36 of which are the SHA-256 of the script for its key.
+ * the keys with haskoin_indexer_scan_add_address_key, by the rules of the
+ * whole index. They allocate nothing, and took 48 ns for each output or
+ * input, 36 of which were the SHA-256 of the script for its key, before
+ * they hashed two scripts at once (docs/design/wallet/rest.md).
  *
  * Haskoin.Indexer.Wallet.Rest.Block is the binding. The walk in Haskell
  * that they replace is Haskoin.Indexer.Wallet.Rest.Reference: the tests

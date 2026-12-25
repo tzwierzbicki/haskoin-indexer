@@ -80,6 +80,16 @@ spec = do
       it "hashes the third id of a block of three transactions with itself in the merkle root" $
         fmap (.merkleRoot) (scanBlock 3 (block [plainTx "00000000", plainTx "01000000", plainTx "02000000"]))
           `shouldBe` Right "0840d61bfcf084a14221d9c8b98012c9a2faac816dceb4eda68203b97251c098"
+      -- The kernel hashes the merkle tree by groups of 16 ids, and the ids
+      -- left over alone. The roots come from Python's hashlib.
+      forM_
+        [ (16, "3381f4d812f3fa4c16fb2ee2461e962110d75014f46fd2a18f96aab211fcd929"),
+          (17, "3501fc95b99bda16755f4806bea83247f450edba788439b6fab75fac24e9af2d"),
+          (33, "4b24e5b1dadd72686b463ce242d55a8da0baca1f1c58818ca66e1a15f5f4357f")
+        ]
+        $ \(count, root) ->
+          it ("gives a block of " <> show count <> " transactions its merkle root") $
+            fmap (.merkleRoot) (scanBlock count (block (plainTxs [0 .. count - 1]))) `shouldBe` Right root
       it "sums amounts up to the largest number of 64 bits" $
         -- ffffffffffffffff is 18,446,744,073,709,551,615
         fmap (.amount) (scanBlock 1 (block [txWith ("01" <> input) ("02" <> "ffffffffffffffff00" <> "000000000000000000") "00000000"]))
@@ -410,6 +420,18 @@ refusals =
       block [plainTx "00000000", plainTx "01000000", plainTx "00000000", plainTx "01000000"],
       -- 81 + 4 × 60
       ScanError Mutated 321
+    ),
+    ( "a block of 16 transactions whose last 8 are the first 8 again: two equal nodes inside a group of 16 ids",
+      16,
+      block (plainTxs ([0 .. 7] <> [0 .. 7])),
+      -- 81 + 16 × 60
+      ScanError Mutated 1041
+    ),
+    ( "a block of 32 transactions whose last 16 are the first 16 again: two equal groups of 16 ids side by side",
+      32,
+      block (plainTxs ([0 .. 15] <> [0 .. 15])),
+      -- 81 + 32 × 60
+      ScanError Mutated 2001
     ),
     ( "amounts that sum to more than 64 bits hold, at the output that passes them",
       1,

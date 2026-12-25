@@ -183,8 +183,11 @@ the development machine, on 16 blocks of Bitcoin mainnet from heights
 478,000 to 895,003: 0.65 ms a block and 48 ns for each output or input,
 where the walk in Haskell took 1.47 ms and 108 ns, with 0.4 to 0.8 MB
 allocated for each block (the arrays of the answer) against 9 to 17 MB. The
-address keys take 36 ns of the 48: one SHA-256 of each script, so a faster
-walk needs a faster hash. In the program, the check of the spent outputs of
+address keys took 36 ns of the 48: one SHA-256 of each script. Since
+2026-12-25 the walk hashes two scripts at once. On the blocks of 3 files of
+mainnet, that took it from 38 to 46 ns an output to 31 to 41 on a
+performance core, and changed little (35 to 45 ns) on an efficiency core.
+In the program, the check of the spent outputs of
 a block took 1.2 ms of a reader's time with the walk in C, against 3.9 ms
 (6 readers on 4 cores, blocks 857,000 to 899,000). The node takes 30 to 70 %
 of that. With one connection, large blocks keep the reader's thread busy all

@@ -20,6 +20,10 @@
 #include <immintrin.h>
 #endif
 
+/* The most bytes that the end of a message takes with its padding: two
+ * blocks. */
+#define TAIL_SIZE (2 * HASKOIN_INDEXER_SHA256_BLOCK)
+
 _Static_assert(_Alignof(haskoin_indexer_sha256_ctx) <= 16,
                "the Haskell binding allocates contexts aligned to 16");
 
@@ -114,6 +118,15 @@ static void compress_portable(uint32_t state[8], const uint8_t *blocks,
     }
 }
 
+/* Two messages, one after the other: plain C gains nothing from taking
+ * turns. */
+static void compress_two_portable(uint32_t *const state[2],
+                                  const uint8_t *const blocks[2], size_t count)
+{
+    compress_portable(state[0], blocks[0], count);
+    compress_portable(state[1], blocks[1], count);
+}
+
 /* ---- The implementation with the SHA instructions of x86-64 ----
  *
  * The sequence of instructions is the one of the white paper of Intel,
@@ -156,44 +169,87 @@ SHANI_TARGET static inline __m128i next_words(__m128i w0, __m128i w1,
     return _mm_sha256msg2_epu32(partial, w3);
 }
 
-SHANI_TARGET static void compress_shani(uint32_t state[8],
-                                        const uint8_t *blocks, size_t count)
+/* "count" blocks of each of "lanes" messages, 1 or 2: the state and the
+ * blocks of message l are state[l] and blocks[l]. The two messages take
+ * turns, four rounds each, so that the processor runs the rounds of one
+ * while it waits for those of the other. "lanes" is a literal in the two
+ * callers, and the compiler unrolls the loops over it. */
+SHANI_TARGET static inline __attribute__((always_inline)) void
+compress_lanes(uint32_t *const state[], const uint8_t *const blocks[],
+               size_t count, const int lanes)
 {
     /* Reverses the bytes of each 32-bit word: the message is big-endian */
     const __m128i byteswap =
         _mm_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
 
-    __m128i dcba = _mm_loadu_si128((const __m128i *)&state[0]);
-    __m128i hgfe = _mm_loadu_si128((const __m128i *)&state[4]);
-    __m128i cdab = _mm_shuffle_epi32(dcba, 0xB1);
-    __m128i efgh = _mm_shuffle_epi32(hgfe, 0x1B);
-    __m128i abef = _mm_alignr_epi8(cdab, efgh, 8);
-    __m128i cdgh = _mm_blend_epi16(efgh, cdab, 0xF0);
+    __m128i abef[2], cdgh[2];
+#pragma GCC unroll 2
+    for (int l = 0; l < lanes; l++) {
+        __m128i dcba = _mm_loadu_si128((const __m128i *)&state[l][0]);
+        __m128i hgfe = _mm_loadu_si128((const __m128i *)&state[l][4]);
+        __m128i cdab = _mm_shuffle_epi32(dcba, 0xB1);
+        __m128i efgh = _mm_shuffle_epi32(hgfe, 0x1B);
+        abef[l] = _mm_alignr_epi8(cdab, efgh, 8);
+        cdgh[l] = _mm_blend_epi16(efgh, cdab, 0xF0);
+    }
 
-    for (; count > 0; count--, blocks += HASKOIN_INDEXER_SHA256_BLOCK) {
-        __m128i abef_start = abef, cdgh_start = cdgh;
-        /* the last sixteen words of the schedule, four in each register;
-         * group g of rounds uses w[g % 4] */
-        __m128i w[4];
-        for (int i = 0; i < 4; i++)
-            w[i] = _mm_shuffle_epi8(
-                _mm_loadu_si128((const __m128i *)(blocks + 16 * i)), byteswap);
+    for (size_t b = 0; b < count; b++) {
+        __m128i abef_start[2], cdgh_start[2];
+        /* the last sixteen words of each schedule, four in each register;
+         * group g of rounds uses w[l][g % 4] */
+        __m128i w[2][4];
+#pragma GCC unroll 2
+        for (int l = 0; l < lanes; l++) {
+            const uint8_t *block = blocks[l] + b * HASKOIN_INDEXER_SHA256_BLOCK;
+            abef_start[l] = abef[l];
+            cdgh_start[l] = cdgh[l];
+#pragma GCC unroll 4
+            for (int i = 0; i < 4; i++)
+                w[l][i] = _mm_shuffle_epi8(
+                    _mm_loadu_si128((const __m128i *)(block + 16 * i)),
+                    byteswap);
+        }
         /* unrolled, so that w stays in registers */
 #pragma GCC unroll 16
         for (int g = 0; g < 16; g++) {
-            if (g >= 4)
-                w[g % 4] = next_words(w[g % 4], w[(g + 1) % 4],
-                                      w[(g + 2) % 4], w[(g + 3) % 4]);
-            four_rounds(&abef, &cdgh, w[g % 4], g);
+#pragma GCC unroll 2
+            for (int l = 0; l < lanes; l++) {
+                if (g >= 4)
+                    w[l][g % 4] =
+                        next_words(w[l][g % 4], w[l][(g + 1) % 4],
+                                   w[l][(g + 2) % 4], w[l][(g + 3) % 4]);
+                four_rounds(&abef[l], &cdgh[l], w[l][g % 4], g);
+            }
         }
-        abef = _mm_add_epi32(abef, abef_start);
-        cdgh = _mm_add_epi32(cdgh, cdgh_start);
+#pragma GCC unroll 2
+        for (int l = 0; l < lanes; l++) {
+            abef[l] = _mm_add_epi32(abef[l], abef_start[l]);
+            cdgh[l] = _mm_add_epi32(cdgh[l], cdgh_start[l]);
+        }
     }
 
-    __m128i feba = _mm_shuffle_epi32(abef, 0x1B);
-    __m128i dchg = _mm_shuffle_epi32(cdgh, 0xB1);
-    _mm_storeu_si128((__m128i *)&state[0], _mm_blend_epi16(feba, dchg, 0xF0));
-    _mm_storeu_si128((__m128i *)&state[4], _mm_alignr_epi8(dchg, feba, 8));
+#pragma GCC unroll 2
+    for (int l = 0; l < lanes; l++) {
+        __m128i feba = _mm_shuffle_epi32(abef[l], 0x1B);
+        __m128i dchg = _mm_shuffle_epi32(cdgh[l], 0xB1);
+        _mm_storeu_si128((__m128i *)&state[l][0],
+                         _mm_blend_epi16(feba, dchg, 0xF0));
+        _mm_storeu_si128((__m128i *)&state[l][4],
+                         _mm_alignr_epi8(dchg, feba, 8));
+    }
+}
+
+SHANI_TARGET static void compress_shani(uint32_t state[8],
+                                        const uint8_t *blocks, size_t count)
+{
+    compress_lanes(&state, &blocks, count, 1);
+}
+
+SHANI_TARGET static void compress_two_shani(uint32_t *const state[2],
+                                            const uint8_t *const blocks[2],
+                                            size_t count)
+{
+    compress_lanes(state, blocks, count, 2);
 }
 
 /* Whether the processor has the SHA instructions and the SSSE3 and
@@ -323,19 +379,28 @@ static void store_state(const uint32_t state[8],
         store_be32(out + 4 * i, state[i]);
 }
 
+/* Ends a message of "size" bytes, whose last "used" bytes are at the start
+ * of "tail" and make fewer than two blocks with the padding: the byte
+ * 0x80, zeros, and the size of the message in bits on the last 8 bytes of
+ * a block. Gives the count of blocks of the tail, 1 or 2. Messages of
+ * 2^61 bytes or more, which SHA-256 does not define, are not checked. */
+static size_t pad(uint8_t tail[TAIL_SIZE], size_t used, uint64_t size)
+{
+    size_t blocks = used < HASKOIN_INDEXER_SHA256_BLOCK - 8 ? 1 : 2;
+    size_t end = blocks * HASKOIN_INDEXER_SHA256_BLOCK;
+    memset(tail + used, 0, end - used);
+    tail[used] = 0x80;
+    store_be64(tail + end - 8, size * 8);
+    return blocks;
+}
+
 void haskoin_indexer_sha256_final(haskoin_indexer_sha256_ctx *ctx,
                                   uint8_t out[HASKOIN_INDEXER_SHA256_SIZE])
 {
-    /* The padding: the byte 0x80, zeros, and the size of the message in
-     * bits on the last 8 bytes of a block. It takes a second block when
-     * fewer than 9 bytes are left in the first. Messages of 2^61 bytes or
-     * more, which SHA-256 does not define, are not checked. */
     size_t used = ctx->size % HASKOIN_INDEXER_SHA256_BLOCK;
-    size_t blocks = used < HASKOIN_INDEXER_SHA256_BLOCK - 8 ? 1 : 2;
-    uint8_t tail[2 * HASKOIN_INDEXER_SHA256_BLOCK] = {0};
+    uint8_t tail[TAIL_SIZE];
     memcpy(tail, ctx->pending, used);
-    tail[used] = 0x80;
-    store_be64(tail + blocks * HASKOIN_INDEXER_SHA256_BLOCK - 8, ctx->size * 8);
+    size_t blocks = pad(tail, used, ctx->size);
     ctx->compress(ctx->state, tail, blocks);
     store_state(ctx->state, out);
 }
@@ -343,16 +408,13 @@ void haskoin_indexer_sha256_final(haskoin_indexer_sha256_ctx *ctx,
 void haskoin_indexer_sha256d_final(haskoin_indexer_sha256_ctx *ctx,
                                    uint8_t out[HASKOIN_INDEXER_SHA256_SIZE])
 {
-    /* The second hash is of 32 bytes: one block with a padding that is
-     * always the same, so it is written here at once. */
-    uint8_t block[HASKOIN_INDEXER_SHA256_BLOCK] = {0};
-    haskoin_indexer_sha256_final(ctx, block);
-    block[HASKOIN_INDEXER_SHA256_SIZE] = 0x80;
-    store_be64(block + HASKOIN_INDEXER_SHA256_BLOCK - 8,
-               HASKOIN_INDEXER_SHA256_SIZE * 8);
+    /* The second hash is of the 32 bytes of the first: one block */
+    uint8_t tail[TAIL_SIZE];
+    haskoin_indexer_sha256_final(ctx, tail);
+    pad(tail, HASKOIN_INDEXER_SHA256_SIZE, HASKOIN_INDEXER_SHA256_SIZE);
     uint32_t state[8];
     memcpy(state, initial_state, sizeof initial_state);
-    ctx->compress(state, block, 1);
+    ctx->compress(state, tail, 1);
     store_state(state, out);
 }
 
@@ -398,4 +460,137 @@ void haskoin_indexer_sha256d(uint8_t out[HASKOIN_INDEXER_SHA256_SIZE],
 {
     struct haskoin_indexer_sha256_range range = {data, size};
     haskoin_indexer_sha256d_ranges(out, &range, 1);
+}
+
+/* ---- Two messages at once ---- */
+
+void haskoin_indexer_sha256_pair_init(struct haskoin_indexer_sha256_pair *pair)
+{
+    haskoin_indexer_sha256_pair_init_impl(pair, haskoin_indexer_sha256_best());
+}
+
+int haskoin_indexer_sha256_pair_init_impl(
+    struct haskoin_indexer_sha256_pair *pair, int impl)
+{
+    haskoin_indexer_sha256_compress compress = compressor(impl);
+    if (compress == NULL)
+        return 0;
+    pair->compress = compress;
+    pair->compress_two = compress_two_portable;
+#ifdef HAVE_SHANI
+    if (impl == HASKOIN_INDEXER_SHA256_SHANI)
+        pair->compress_two = compress_two_shani;
+#endif
+    pair->running[0].out = pair->running[1].out = NULL;
+    return 1;
+}
+
+/* Adds bytes to the end of a message. Keeps NULL out of memcpy. */
+static size_t append(uint8_t tail[TAIL_SIZE], size_t used,
+                     const uint8_t *data, size_t size)
+{
+    if (size > 0)
+        memcpy(tail + used, data, size);
+    return used + size;
+}
+
+/* Cuts a message into its three runs of blocks: a first block that joins
+ * "first" with the start of "middle", the whole blocks of "middle" where
+ * they are, and the end with its padding. */
+static void start_running(struct haskoin_indexer_sha256_running *r,
+                          const struct haskoin_indexer_sha256_message *m)
+{
+    const uint8_t *middle = m->middle.data;
+    size_t left = m->middle.size, used = 0, room = 0;
+    if (m->first.size > 0)
+        room = HASKOIN_INDEXER_SHA256_BLOCK - m->first.size;
+    int joined = room > 0 && left >= room;
+    if (joined) {
+        memcpy(r->head, m->first.data, m->first.size);
+        memcpy(r->head + m->first.size, middle, room);
+        middle += room;
+        left -= room;
+    } else {
+        used = append(r->tail, 0, m->first.data, m->first.size);
+    }
+    size_t whole = left / HASKOIN_INDEXER_SHA256_BLOCK;
+    used = append(r->tail, used, middle + whole * HASKOIN_INDEXER_SHA256_BLOCK,
+                  left % HASKOIN_INDEXER_SHA256_BLOCK);
+    used = append(r->tail, used, m->last.data, m->last.size);
+
+    r->blocks[0] = r->head;
+    r->count[0] = (size_t)joined;
+    r->blocks[1] = middle;
+    r->count[1] = whole;
+    r->blocks[2] = r->tail;
+    r->count[2] = pad(r->tail, used,
+                      m->first.size + m->middle.size + m->last.size);
+    r->run = joined ? 0 : whole > 0 ? 1 : 2;
+    r->twice = m->twice;
+    r->out = m->out;
+    r->out_size = m->out_size;
+    memcpy(r->state, initial_state, sizeof initial_state);
+}
+
+/* The state of a message has its next "count" blocks, all of one run. At
+ * the end of the message, writes its hash, or starts the hash of it. */
+static void step(struct haskoin_indexer_sha256_running *r, size_t count)
+{
+    r->blocks[r->run] += count * HASKOIN_INDEXER_SHA256_BLOCK;
+    r->count[r->run] -= count;
+    while (r->count[r->run] == 0) {
+        if (r->run < 2) {
+            r->run++;
+            continue;
+        }
+        if (!r->twice) {
+            uint8_t digest[HASKOIN_INDEXER_SHA256_SIZE];
+            store_state(r->state, digest);
+            memcpy(r->out, digest, r->out_size);
+            r->out = NULL;
+            return;
+        }
+        r->twice = 0;
+        store_state(r->state, r->tail);
+        r->blocks[2] = r->tail;
+        r->count[2] = pad(r->tail, HASKOIN_INDEXER_SHA256_SIZE,
+                          HASKOIN_INDEXER_SHA256_SIZE);
+        memcpy(r->state, initial_state, sizeof initial_state);
+    }
+}
+
+/* Runs the two messages until one of them ends, if there are two. */
+static void run_both(struct haskoin_indexer_sha256_pair *pair)
+{
+    struct haskoin_indexer_sha256_running *a = &pair->running[0],
+                                          *b = &pair->running[1];
+    while (a->out != NULL && b->out != NULL) {
+        size_t count = a->count[a->run] < b->count[b->run] ? a->count[a->run]
+                                                           : b->count[b->run];
+        uint32_t *const state[2] = {a->state, b->state};
+        const uint8_t *const blocks[2] = {a->blocks[a->run], b->blocks[b->run]};
+        pair->compress_two(state, blocks, count);
+        step(a, count);
+        step(b, count);
+    }
+}
+
+void haskoin_indexer_sha256_pair_add(
+    struct haskoin_indexer_sha256_pair *pair,
+    const struct haskoin_indexer_sha256_message *message)
+{
+    run_both(pair);
+    start_running(&pair->running[pair->running[0].out != NULL], message);
+}
+
+void haskoin_indexer_sha256_pair_finish(struct haskoin_indexer_sha256_pair *pair)
+{
+    run_both(pair);
+    struct haskoin_indexer_sha256_running *r =
+        &pair->running[pair->running[0].out == NULL];
+    while (r->out != NULL) {
+        size_t count = r->count[r->run];
+        pair->compress(r->state, r->blocks[r->run], count);
+        step(r, count);
+    }
 }

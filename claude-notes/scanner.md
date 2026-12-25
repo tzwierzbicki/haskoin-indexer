@@ -39,6 +39,10 @@ kernel does and what it refuses.
 
 ## Changing the kernel
 
+- The walk computes no hash: ids and keys are given to a pair
+  (`haskoin_indexer_sha256_pair_add`) and written later. Read one only after
+  `haskoin_indexer_sha256_pair_finish`, which `scan_block` calls after its
+  walk. The merkle tree and the comparison of the undo checksum follow it.
 - A field added to a record changes three places together: the struct, its
   `_Static_assert` in the C file and the `Storable` instance.
 - An array added to the records of the scan touches: the C header and its

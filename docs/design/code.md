@@ -219,6 +219,16 @@ haskoin-store does for its own.
   an output script, takes about 33 ns on the development machine, of which
   14 ns are the instructions of the compression. The header of the kernel
   says what was tried to make it shorter, and why it was not kept.
+  A caller with many messages, as the scanner is, gives them to a *pair*,
+  which keeps two of them running at once, of any lengths: the rounds of
+  one message wait for each other, and the processor runs those of the
+  other meanwhile. The scanner hashes the ids, the address keys, the merkle
+  tree and the undo checksums so. The scan with records of 60 recent block
+  files of mainnet, in memory (2026-12-25, middle of 4 runs each, before
+  and after): 11.3 and 9.3 seconds on 1 performance core, 3.2 and 2.6 on 4,
+  1.85 and 1.6 on 8, and 3.0 and 2.7 on 4 efficiency cores, with the same
+  memory. A processor without the SHA instructions runs one message after
+  the other, as before.
 - **CRC-32C.** The check of each group of undo entries ("The settled
   files"). As for SHA-256, the kernel asks the processor once whether it
   has the instruction of SSE 4.2 for it, compiled with an attribute of

@@ -66,9 +66,9 @@ a value for it, and computes its id. It writes:
   scanner kernel takes as it reads the first transaction;
 - for each group of 16 undo entries of a block, where it starts and the
   CRC-32C of its bytes, at its final place in `undo-groups.dat`. The
-  scanner computes the CRC as it steps over the entries, once the
-  checksum of the undo record is proven, so it covers bytes that the
-  node's checksum proved.
+  scanner computes the CRC as it steps over the entries, and a block whose
+  undo record has a wrong checksum leaves no record, so the CRC covers
+  bytes that the node's checksum proved.
 
 The script and the amount of a spent output come from the undo record, in
 the order of the inputs. No lookup is needed, so each file is independent of

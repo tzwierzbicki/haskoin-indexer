@@ -13,6 +13,7 @@
 
 #include <string.h>
 
+#include "haskoin_indexer_sha256.h"
 #include "haskoin_indexer_walk.h"
 
 /* The layout that the Haskell binding reads and writes, field by field. */
@@ -95,10 +96,11 @@ static int compact_at(const uint8_t *bytes, size_t end, size_t at, size_t *numbe
  * sum that it tested against "end". When the output ends at "end" or
  * before, writes the place after it to "next", and its record to
  * "record" unless that is NULL, and gives 1. Else gives 0. The record is
- * copied whole, its key and its padding of 0 too, so "record" needs no
- * alignment.
+ * copied whole, its padding of 0 too, so "record" needs no alignment. Its
+ * key is 0 until "hashes" writes it.
  */
 static int output_at(const uint8_t *bytes, size_t end, size_t at, uint32_t kinds,
+                     struct haskoin_indexer_sha256_pair *hashes,
                      uint8_t *record, size_t *next)
 {
     size_t size, script;
@@ -111,27 +113,31 @@ static int output_at(const uint8_t *bytes, size_t end, size_t at, uint32_t kinds
         output.value = little_endian(bytes + at, AMOUNT);
         output.script_at = (uint32_t)script;
         output.script_size = (uint32_t)size;
-        output.found = (uint8_t)haskoin_indexer_scan_address_key(bytes + script, size,
-                                                                 kinds, output.key);
         memcpy(record, &output, sizeof output);
+        /* After the copy, which would write over a key that is there */
+        record[offsetof(struct haskoin_indexer_walk_output, found)] =
+            (uint8_t)haskoin_indexer_scan_add_address_key(
+                hashes, bytes + script, size, kinds,
+                record + offsetof(struct haskoin_indexer_walk_output, key));
     }
     *next = script + size;
     return 1;
 }
 
 /*
- * The one walk of the spent outputs: of their form alone, or of their
- * records too when "fill" is not 0. "counts" takes the count of the first
- * "count_room" transactions.
+ * The one walk of the spent outputs: of their form alone when "hashes" is
+ * NULL, or of their records too, whose keys it gives to that pair.
+ * "counts" takes the count of the first "count_room" transactions.
  */
 static uint32_t walk_spent(const uint8_t *bytes, size_t size, uint32_t kinds,
-                           uint32_t *counts, size_t count_room, int fill,
+                           uint32_t *counts, size_t count_room,
+                           struct haskoin_indexer_sha256_pair *hashes,
                            uint8_t *records, size_t stride, size_t record_room,
                            size_t *tx_count, size_t *output_count)
 {
     *tx_count = 0;
     *output_count = 0;
-    if (fill && stride < sizeof(struct haskoin_indexer_walk_output))
+    if (hashes != NULL && stride < sizeof(struct haskoin_indexer_walk_output))
         return HASKOIN_INDEXER_WALK_STRIDE;
     if (size > UINT32_MAX)
         return HASKOIN_INDEXER_WALK_TOO_LARGE;
@@ -149,12 +155,12 @@ static uint32_t walk_spent(const uint8_t *bytes, size_t size, uint32_t kinds,
             counts[tx] = (uint32_t)outs;
         for (size_t i = 0; i < outs; i++) {
             uint8_t *record = NULL;
-            if (fill) {
+            if (hashes != NULL) {
                 if (written == record_room)
                     return HASKOIN_INDEXER_WALK_NO_ROOM;
                 record = records + written * stride;
             }
-            if (!output_at(bytes, size, at, kinds, record, &at))
+            if (!output_at(bytes, size, at, kinds, hashes, record, &at))
                 return HASKOIN_INDEXER_WALK_SPENT_CUT;
             written++;
         }
@@ -170,7 +176,7 @@ uint32_t haskoin_indexer_walk_spent_form(const uint8_t *bytes, size_t size,
                                          uint32_t *counts, size_t room,
                                          size_t *tx_count, size_t *output_count)
 {
-    return walk_spent(bytes, size, 0, counts, room, 0, NULL, 0, 0, tx_count, output_count);
+    return walk_spent(bytes, size, 0, counts, room, NULL, NULL, 0, 0, tx_count, output_count);
 }
 
 uint32_t haskoin_indexer_walk_spent_outputs(const uint8_t *bytes, size_t size,
@@ -178,13 +184,18 @@ uint32_t haskoin_indexer_walk_spent_outputs(const uint8_t *bytes, size_t size,
                                             size_t stride, size_t room)
 {
     size_t tx_count, output_count;
-    return walk_spent(bytes, size, kinds, NULL, 0, 1, records, stride, room, &tx_count,
-                      &output_count);
+    struct haskoin_indexer_sha256_pair hashes;
+    haskoin_indexer_sha256_pair_init(&hashes);
+    uint32_t status = walk_spent(bytes, size, kinds, NULL, 0, &hashes, records, stride,
+                                 room, &tx_count, &output_count);
+    haskoin_indexer_sha256_pair_finish(&hashes);
+    return status;
 }
 
-/* Where the walk of a block writes: the arrays, their room, and the
- * count of the records written so far. */
+/* Where the walk of a block writes: the arrays, their room, the count of
+ * the records written so far, and the pair that writes their keys. */
 struct written {
+    struct haskoin_indexer_sha256_pair hashes;
     struct haskoin_indexer_walk_output *outputs;
     size_t output_room;
     size_t output_count;
@@ -231,7 +242,7 @@ static uint32_t walk_tx(const uint8_t *bytes, size_t end,
         return HASKOIN_INDEXER_WALK_NO_ROOM;
     for (size_t i = 0; i < count; i++) {
         uint8_t *record = (uint8_t *)&w->outputs[w->output_count];
-        if (!output_at(bytes, end, at, kinds, record, &at))
+        if (!output_at(bytes, end, at, kinds, &w->hashes, record, &at))
             return HASKOIN_INDEXER_WALK_OUTPUT_CUT;
         w->output_count++;
     }
@@ -247,7 +258,14 @@ uint32_t haskoin_indexer_walk_block(
     *refused_tx = 0;
     if (size > UINT32_MAX)
         return HASKOIN_INDEXER_WALK_TOO_LARGE;
-    struct written w = {outputs, output_room, 0, inputs, input_room, 0};
+    struct written w;
+    haskoin_indexer_sha256_pair_init(&w.hashes);
+    w.outputs = outputs;
+    w.output_room = output_room;
+    w.output_count = 0;
+    w.inputs = inputs;
+    w.input_room = input_room;
+    w.input_count = 0;
     for (size_t at = 0; at < tx_count; at++) {
         const struct haskoin_indexer_scan_tx *tx = &txs[at];
         /* The record of a scan of other bytes may reach past these */
@@ -263,5 +281,6 @@ uint32_t haskoin_indexer_walk_block(
             return status;
         }
     }
+    haskoin_indexer_sha256_pair_finish(&w.hashes);
     return HASKOIN_INDEXER_WALK_OK;
 }
