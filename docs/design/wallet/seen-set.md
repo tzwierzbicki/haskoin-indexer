@@ -171,9 +171,9 @@ fall in it.
 **Crash.** A change of the set writes new files under new names, and has
 the system put them on the drive. The caller then commits the new state in
 its manifest, by one rename, and only then are the files that the new
-state no longer names deleted. A crash before the commit leaves files that
-no manifest names; a crash after it leaves files that the new state
-dropped. The start deletes both: every file of the folder with the name of
+state no longer names deleted, with no wait for the drive. A crash before
+the commit leaves files that no manifest names; a crash after it leaves
+files that the new state dropped. The start deletes both: every file of the folder with the name of
 a file of the set that the manifest does not name. A step whose file
 another thread wrote, and that never commits (its range of blocks ends by
 a failure or a stop first), leaves a file that no state names: the

@@ -42,7 +42,9 @@
 -- 2. The caller commits the new state: in the manifest of its
 --    generation, or with 'commitAlone' in a manifest of the seen set
 --    alone, as the tests and the benchmark do.
--- 3. 'applyChange' deletes the files that the new state dropped.
+-- 3. 'applyChange' deletes the files that the new state dropped, and does
+--    not wait for the drive: a delete that a crash undoes leaves a file
+--    that no state names, and no change ever takes its name again.
 --
 -- A crash before 2 leaves files that no manifest names, and a crash
 -- after it leaves files that the new state dropped. 'openWriter' deletes
@@ -742,13 +744,12 @@ fillMore coded filled =
 
 -- | Deletes the files that a committed change dropped, and gives the
 -- writer at its state. The caller commits the state of the change
--- first: see the head of the module.
+-- first: see the head of the module, also for why no sync follows.
 applyChange :: Writer -> Change -> (SeenPoint -> IO ()) -> IO Writer
 applyChange writer change tell = do
   forM_ change.dropped $ \name -> do
     removeIfThere (writer.folder </> fileNameText name)
     tell (FileDropped name)
-  unless (null change.dropped) (syncFolder writer.folder)
   pure
     writer
       { state = change.state,
