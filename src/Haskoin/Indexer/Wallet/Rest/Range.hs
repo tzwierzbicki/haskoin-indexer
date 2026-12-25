@@ -30,12 +30,12 @@
 -- in the order of the heights, up to a top that the caller gives: the
 -- best block that the node's RPC names
 -- ("Haskoin.Indexer.Wallet.Follow.Statement"). No thread takes a height
--- above it, and the reading ends there ('AtBest'). A thread takes a height only within a
--- window as wide as the count of connections above the block that the
--- action takes next. So at most that many blocks wait in memory, besides
--- the one that the action has: the memory is bounded by the count of
--- connections and the size of the largest blocks, whatever the speed of
--- the action. How the threads share the heights and hand the blocks over
+-- above it, and the reading ends there ('AtBest'). A thread reads a block
+-- into memory only within a window as wide as the count of connections above
+-- the block that the action takes next. So at most that many blocks wait in
+-- memory, besides the one that the action has: the memory is bounded by the
+-- count of connections and the size of the largest blocks, whatever the speed
+-- of the action. How the threads share the heights and hand the blocks over
 -- is in "Haskoin.Indexer.Wallet.Rest.HandOver".
 --
 -- That memory is used again from block to block, and not left to the
@@ -68,6 +68,27 @@
 -- of the two would wait for the other. The price is paid for a block that
 -- the check refuses only, which is rare: a request for nothing, and a
 -- connection closed with its answer unread.
+--
+-- == The next block asked ahead
+--
+-- For the same reason, a thread asks for its next block as soon as its
+-- connection has given both answers of the present one, before it does the
+-- rest of the work on it. That request may go out for a height above the
+-- window, and its answer waits outside this program, one for each connection
+-- at most, in the buffers of the system and in the node: it is read when the
+-- height comes into the window. So the node has as many blocks to make as
+-- there are connections, also while the window is full, and each reader finds
+-- its answer ready when the action takes a block. The indexer holds no more
+-- blocks than without it.
+--
+-- When the action stands still for more than 30 s, the node closes the
+-- connections whose answers wait. They are then asked again
+-- ("Haskoin.Indexer.Node.Rest.Client", "A request sent ahead"), so a slow
+-- action is never taken for a failure of the node. The hash of a height asked
+-- ahead may be older when its block is read: that is the chain that changes
+-- between two requests, as above. A thread that is stopped with an answer
+-- unread closes its connection, or the system would hold the answer until
+-- the next request on it.
 --
 -- == What a 404 says
 --
@@ -118,8 +139,9 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently_, race)
 import Control.DeepSeq (NFData, force)
-import Control.Exception (evaluate)
-import Control.Monad (forever)
+import Control.Exception (evaluate, onException)
+import Control.Monad (forever, (>=>))
+import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, withExceptT)
 import Data.Bifunctor (first)
 import Data.ByteString qualified as BS
@@ -128,10 +150,10 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
-import Haskoin.Indexer.Node.Rest (ChainInfo (..), blockBytes, chainInfo, hashAtHeight, spentBytesWhile)
-import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), describeFailure)
-import Haskoin.Indexer.Wallet.Rest.Block (BlockFailure, CheckedBlock (..), checkBytesIn, checkSpentIn, describeBlockFailure, largestSpent)
-import Haskoin.Indexer.Wallet.Rest.HandOver (giveOutcome, newHandOver, takeHeight, takeOutcome)
+import Haskoin.Indexer.Node.Rest (ChainInfo (..), askBlockAhead, blockBytes, chainInfo, hashAtHeight, spentBytesWhile)
+import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), closeConnection, describeFailure)
+import Haskoin.Indexer.Wallet.Rest.Block (BlockFailure, CheckedBlock (..), ScannedBlock, checkBytesIn, checkSpentIn, describeBlockFailure, largestSpent)
+import Haskoin.Indexer.Wallet.Rest.HandOver (giveOutcome, newHandOver, takeHeight, takeNext, takeOutcome, waitForTurn)
 import Haskoin.Indexer.Wallet.Rest.Lent (Lent, lend)
 import Haskoin.Indexer.Wallet.Rest.Room (Room (..), giveRoom, memoryFor, newRoom, newRooms, takeRoom)
 
@@ -206,16 +228,20 @@ describeReadFailure = \case
 -- the thread that read the block, not in the one that takes it. A block
 -- that the check refuses leaves the connection closed.
 readBlock :: Connection -> AddressKinds -> BlockHash -> IO (Either ReadFailure CheckedBlock)
-readBlock connection kinds hash = newRoom >>= \room -> readBlockIn room connection kinds hash
+readBlock connection kinds hash = newRoom >>= \room -> runExceptT (receiveBlock room connection hash >>= checkReceived room kinds)
 
--- | 'readBlock' into a room: the block changes when the room is used
--- again.
-readBlockIn :: Room -> Connection -> AddressKinds -> BlockHash -> IO (Either ReadFailure CheckedBlock)
-readBlockIn room connection kinds hash = runExceptT $ do
+-- | The two answers of the node for a block, in a room: the bytes of the
+-- block, checked, and those of its spent outputs. The connection is then free.
+receiveBlock :: Room -> Connection -> BlockHash -> ExceptT ReadFailure IO (ScannedBlock, BS.ByteString)
+receiveBlock room connection hash = do
   bytes <- withExceptT Failed (ExceptT (blockBytes (memoryFor room.bytes) connection hash))
   (scanned, answer) <- withExceptT Refused (ExceptT (spentBytesWhile (memoryFor room.spentBytes) connection largestSpent hash (checkBytesIn room hash bytes)))
-  spent <- withExceptT Failed (except answer)
-  withExceptT Refused (ExceptT (checkSpentIn room kinds scanned spent))
+  (scanned,) <$> withExceptT Failed (except answer)
+
+-- | The rest of the work on a block received in this room. The block changes
+-- when the room is used again.
+checkReceived :: Room -> AddressKinds -> (ScannedBlock, BS.ByteString) -> ExceptT ReadFailure IO CheckedBlock
+checkReceived room kinds (scanned, spent) = withExceptT Refused (ExceptT (checkSpentIn room kinds scanned spent))
 
 -- | Reads the blocks of the node's chain from a position on, in order,
 -- with these connections at once, and gives each to an action with its
@@ -311,15 +337,28 @@ inOrder connections kinds start top make deliver = do
   -- One room for each block in memory: those that wait, those that are
   -- read, and the one that the action has
   rooms <- newRooms
-  let reader connection =
-        takeHeight handOver top >>= \case
-          Nothing -> pure ()
-          Just height -> do
-            room <- takeRoom rooms
+  let reader connection = (takeHeight handOver top >>= mapM_ (ask connection >=> readAsked connection)) `onException` closeConnection connection
+      -- The hash of a height, and the request for its block sent
+      ask connection height = do
+        named <- hashAtHeight connection height
+        mapM_ (askBlockAhead connection) named
+        pure (height, named)
+      -- Reads a block asked, whose height has its turn, then the next ones
+      readAsked connection (height, named) = do
+        room <- takeRoom rooms
+        runExceptT (withExceptT Failed (except named) >>= receiveBlock room connection) >>= \case
+          Left failure -> giveOutcome handOver height (Left (stopOf failure))
+          Right received -> do
+            next <- takeNext handOver top >>= traverse (ask connection)
             -- Evaluated here, in this thread, and not in the giver's
-            result <- fetch room connection kinds height >>= traverse (\block -> (room, block,) <$> evaluate (force (make block)))
-            giveOutcome handOver height result
-            reader connection
+            result <- runExceptT $ do
+              block <- checkReceived room kinds received
+              made <- lift (evaluate (force (make block)))
+              pure (room, block, made)
+            giveOutcome handOver height (first stopOf result)
+            -- The last call of the function, which `mapM_` would not make it:
+            -- a range may have a million blocks
+            maybe (pure ()) (\asked -> waitForTurn handOver (fst asked) >> readAsked connection asked) next
       giver position
         | position.height > top = pure (position, Ended AtBest)
         | otherwise =
@@ -335,13 +374,6 @@ inOrder connections kinds start top make deliver = do
   -- The readers end when no height is left to take; the giver ends the
   -- pass, which stops the readers that still run
   either id id <$> race (mapConcurrently_ reader connections >> forever (threadDelay maxBound)) (giver start)
-
--- | The block at a height and its spent outputs, checked, in a room.
-fetch :: Room -> Connection -> AddressKinds -> BlockHeight -> IO (Either Stop CheckedBlock)
-fetch room connection kinds height =
-  hashAtHeight connection height >>= \case
-    Left failure -> pure (Left (stopOf (Failed failure)))
-    Right hash -> first stopOf <$> readBlockIn room connection kinds hash
   where
     stopOf = \case
       Failed (NotFound words') -> Absent words'

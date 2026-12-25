@@ -17,6 +17,10 @@ through REST"; the answers and the words of the nodes are in
   mempool only: 404 `TXID not found` for a transaction of the chain.
 - A coin of `/rest/getutxos` is 4 bytes of 0, the height in 4 bytes, then
   the output: `unspentFrom` skips 8 bytes.
+- An answer that nobody reads is cut after 30 s only if it is larger than the
+  buffers of the system (2.6 MB of it came from Bitcoin Core, 1.9 MB from
+  Bitcoin Cash Node). To see a cut: testnet4 from height 100,000 on, or a
+  regtest block of data outputs (`-acceptnonstdtxn=1 -datacarriersize=N`).
 - Both nodes close a connection idle for 30 s, and Bitcoin Cash Node
   waits for an open one before it stops: `closeConnection` before a stop.
 
@@ -37,7 +41,11 @@ through REST"; the answers and the words of the nodes are in
   takes any answer, `ClosingAfter`, `CutAfter`, `Silent`, `Stalled`.
   A raw answer of Warp (`responseRaw`) ends the connection after it.
 - A change of view between two requests is deterministic with one
-  connection only: with more, the readers fetch ahead.
+  connection only: it asks hash, block, spent outputs, one height after the
+  other. While the action has block H, block H+2 is asked: the action can
+  wait for that request (`RangeSpec.readingWith`).
+- A node that ends in a spec: `cancel` the thread of `withServer` closes its
+  port, but its open connections still answer: also answer `Silent`.
 - The whole index's facts of a block for a comparison: `scanSummary` with
   `firstTx = 0` (`RangeSpec.wholeFacts`). The record update of `spent` of
   `RestChain` is ambiguous in a spec: use `withoutSpent`.

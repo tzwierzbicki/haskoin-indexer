@@ -66,6 +66,7 @@ module Haskoin.Indexer.Node.Rest
     restIsOff,
     hashAtHeight,
     blockBytes,
+    askBlockAhead,
     spentBytesWhile,
     headerOf,
     txOf,
@@ -107,7 +108,7 @@ import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanTx)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Layers.Outputs (Coin (..))
 import Haskoin.Indexer.Node.BlockFiles (compactSize)
-import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), get, getInto, getWhile)
+import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), askAhead, get, getInto, getWhile)
 import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Network.Data (KnownChain, Net (..))
 import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx (..), TxHash, TxOut (..), decodeTx, txHashToHex)
@@ -175,7 +176,15 @@ hashOf bytes
 -- action gives for so many bytes. Nothing is checked here:
 -- "Haskoin.Indexer.Wallet.Rest.Block" checks them.
 blockBytes :: (Int -> IO (ForeignPtr Word8)) -> Connection -> BlockHash -> IO (Either Failure ByteString)
-blockBytes memory connection hash = getInto memory connection largestAnswer ("/rest/block/" <> hex hash <> ".bin")
+blockBytes memory connection hash = getInto memory connection largestAnswer (blockPath hash)
+
+-- | Asks the node for the bytes of a block, which a later 'blockBytes' on
+-- the connection reads: the node works on them meanwhile ('askAhead').
+askBlockAhead :: Connection -> BlockHash -> IO ()
+askBlockAhead connection = askAhead connection . blockPath
+
+blockPath :: BlockHash -> ByteString
+blockPath hash = "/rest/block/" <> hex hash <> ".bin"
 
 -- | The outputs that the inputs of a block spend, in the binary form of
 -- the node, unchecked, in memory given, as 'blockBytes'. The node looks for

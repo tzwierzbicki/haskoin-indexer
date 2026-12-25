@@ -33,6 +33,34 @@ spec = do
       second' <- takeHeight handOver 99
       (first', second') `shouldBe` (Just 10, Nothing)
 
+  describe "takeNext" $ do
+    it "gives the next height at once, also while its turn has not come, which comes when the taker takes the lowest height" $ do
+      handOver <- ahead 1 10
+      present <- takeHeight handOver 99
+      next <- takeNext handOver 99
+      withAsync (waitForTurn handOver 11) $ \turn -> do
+        waits <- blockedOnMVar (asyncThreadId turn)
+        giveOutcome handOver 10 (Right "ten")
+        _ <- takeOutcome handOver 10
+        backstop "the turn of the next height" (wait turn)
+        (present, next, waits) `shouldBe` (Just 10, Just 11, True)
+    it "gives the lowest height its turn, whatever the other readers wait for" $ do
+      -- Two readers: the first has 10, then 12 ahead; the second has 11,
+      -- then 13 ahead, and waits for the turn of 13. The turn of 12 needs
+      -- 10 taken, and nothing of the second reader
+      handOver <- ahead 2 10
+      _ <- replicateM 2 (takeHeight handOver 99)
+      _ <- replicateM 2 (takeNext handOver 99)
+      withAsync (waitForTurn handOver 13) $ \second' -> do
+        giveOutcome handOver 10 (Right "ten")
+        _ <- takeOutcome handOver 10
+        backstop "the turn of 12" (waitForTurn handOver 12)
+        blockedOnMVar (asyncThreadId second') `shouldReturn` True
+    it "gives no height above the top" $ do
+      handOver <- ahead 2 10
+      _ <- takeHeight handOver 11
+      replicateM 2 (takeNext handOver 11) `shouldReturn` [Just 11, Nothing]
+
   describe "takeOutcome" $ do
     it "gives the outcomes in the order of the heights, though the readers gave the highest first" $ do
       handOver <- ahead 3 10
@@ -42,6 +70,16 @@ spec = do
     it "gives each of 10,000 heights what its reader made of it, with 6 readers at once" $ do
       handOver <- newHandOver 6 0 :: IO (HandOver () BlockHeight)
       let reader = takeHeight handOver 9999 >>= mapM_ (\height -> giveOutcome handOver height (Right (height * 2)) >> reader)
+      outcomes <- backstop "10,000 heights" $ withAsync (mapConcurrently_ id (replicate 6 reader)) $ \readers ->
+        mapM (takeOutcome handOver) [0 .. 9999] <* wait readers
+      outcomes `shouldBe` map Right [0, 2 .. 19998]
+    it "gives each of 10,000 heights what its reader made of it, though the 6 readers take each next height before they give the present one" $ do
+      handOver <- newHandOver 6 0 :: IO (HandOver () BlockHeight)
+      let reader = takeHeight handOver 9999 >>= mapM_ readTaken
+          readTaken height = do
+            next <- takeNext handOver 9999
+            giveOutcome handOver height (Right (height * 2))
+            mapM_ (\one -> waitForTurn handOver one >> readTaken one) next
       outcomes <- backstop "10,000 heights" $ withAsync (mapConcurrently_ id (replicate 6 reader)) $ \readers ->
         mapM (takeOutcome handOver) [0 .. 9999] <* wait readers
       outcomes `shouldBe` map Right [0, 2 .. 19998]

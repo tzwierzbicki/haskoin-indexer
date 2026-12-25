@@ -87,6 +87,8 @@ request to the next: three requests a block, a million blocks, would
 otherwise be three million connections. The nodes close a connection
 idle for 30 s (`-rpcservertimeout`): a request whose connection ended
 before any byte of its answer is sent again once, on a new connection.
+So is one whose answer waited for its reader, also when the node cut the
+answer ("The next block asked ahead").
 The body goes into one buffer of the size of its `Content-Length`,
 straight from the socket, so a block is never copied; a body above what
 the request takes is refused before any memory is taken for it. The
@@ -110,18 +112,19 @@ the bytes of the block are there. The reader then checks the block while the
 node looks for them, and reads the answer after the check, which gives its
 bound. Asked after the check, the node would wait for the reader, and then
 the reader for the node. `getWhile` of the client does this in one call,
-with the check as an action inside. A send and a receive that a caller could
-part would leave a danger: an answer that nobody read is the answer that the
-next request on the connection gets. So a block that the check refuses, or a
-stop of the program during the check, closes the connection. Each connection
-still has one request at a time. The answer waits in the buffers of the
-system and of the node, not in memory of the indexer.
+with the check as an action inside, so that the threads of the web server,
+which share one connection, still take turns on it. A block that the check
+refuses, or a stop of the program during the check, closes the connection:
+an answer that nobody read would be the answer that the next request on the
+connection gets. Each connection still has one request at a time. The answer
+waits in the buffers of the system and of the node, not in memory of the
+indexer.
 
 **A range.** `readRange` reads the blocks from a height with one thread
 for each connection, each taking the next height, and gives them to an
 action in the order of the heights. The action runs in a thread of its
 own while the caller waits, and the reading ends and joins it, with the
-readers, on every way out. A thread takes a height only within
+readers, on every way out. A thread reads a block into memory only within
 a window as wide as the count of connections above the block that the
 action takes next: with K connections, at most K blocks wait in memory
 besides the one that the action has, whatever the speed of the action.
@@ -154,6 +157,83 @@ from and why:
 - `Stopped`: a request failed, or a block was refused.
 
 What to do then, wait, go back, stop, is the caller's.
+
+**The next block asked ahead.** After the answers of a block, its reader
+walks the spent outputs and sorts, and then it waits for the window. All
+that time its connection had nothing to do. So a reader takes its next
+height as soon as it has both answers of the present block, asks for its
+hash, and sends the request for the block (`askAhead` of the client). It
+reads the answer after the present block, once the height is in the window.
+There are two bounds:
+
+- **Blocks in memory: the window, as before.** With K connections, an answer
+  is read only for the K heights from the lowest one that the action has not
+  taken. The memory of the indexer does not change.
+- **Requests ahead: one unread answer for each connection.** These answers
+  wait in the buffers of the system and in the node: with 6 connections,
+  the bytes of 6 blocks at most, 24 MB on Bitcoin. So there is at most one
+  height for each reader above the window, and no request goes out for a
+  height more than 2K − 1 above the lowest one not taken. No code counts
+  this distance: it follows from the one unread answer.
+
+The distance matters. In a trial on 2026-12-25 (readers alone, 20,000 blocks
+of mainnet from 880,000 on, two runs each), 12 heights took 22.4 s, where the
+readers without early requests took 27.1 s. With early requests inside the
+window of 6 they took 27.2 s: the window is full most of the time, so
+a reader finds no height to ask for. In the same trial, a real sync of blocks
+878,000 to 918,000 took 47.2 s against 56.8 s (two runs each), with the same
+largest memory of the indexer.
+
+The readers cannot lock up. The lowest height that the action has not
+taken is always in the window. If a reader has it as its next height, the
+present height of that reader was lower, so it is done, and the reader goes
+on; and to take a height never waits (`Wallet.Rest.HandOver`).
+
+*An answer that the node cuts.* When the action stands still for long (a
+fold, a merge, a slow drive, a laptop that sleeps), nobody reads the
+answers. The node then closes the connection after its 30 s. On a node of
+testnet4, blocks of 4 MB were whole after 29 s, and cut at 2.6 MB after 32
+s. Bitcoin Cash Node does the same: a block of 10.8 MB was whole after 20 s,
+and cut at 1.9 MB after 34 s. The client cannot see why a connection ended.
+So it asks again, once, on a new connection, where it reads the answer at
+once. If that answer ends early too, nobody was late to read it, and it is a
+failure of the node, with the same words as for any request. With an action
+that stood still for 45 s beside six such answers, a reading of testnet4
+went on, where the trial, with no second request, stopped. If the node is
+gone, the new connection is refused, which is also what a request gave
+before. A node that keeps the connection open and sends nothing is given up
+after 60 s and not asked again. Only the answer asked ahead has this second
+request: a hash, a mempool transaction or a single block that is cut stays a
+failure.
+
+*An answer that nobody will read.* The reading may stop, or read again from
+an earlier height. The connection remembers which request has no reader yet,
+and any other request closes it and opens a new one. So no answer is taken
+for the one of another request, whatever the caller forgets. A reader that is
+stopped also closes its connection, or the system would keep up to 4 MB for
+it until its next request.
+
+*The chain that changes* between the early request and its answer is the
+change between two requests that the reading already handles: the hash is older,
+by the time of a few blocks. A node still gives a block that left its chain,
+and the next block does not follow it, so the reading ends with
+`Reorganised`, as before. No request is made above the top of the range. A
+reading that stops before the top has asked for a few blocks for nothing, at
+most one hash and one block for each connection.
+
+Rejected:
+
+- A larger window. It gives the readers the same freedom, but each height
+  is then a whole block in memory of the indexer, with its records.
+- More connections. Each has its reader, its room and a thread of the node,
+  and the window grows with them ("The speed").
+- Several requests sent on one connection before the first answer. A cut
+  would lose all of them, and it would rest on how each node treats a request
+  that comes during another one. Now a node never sees that: the next request
+  goes out when the answer before it was read whole.
+- A clock that tells an answer that waited too long from one that was cut for
+  another reason. It would need the timeout of the node, which its owner may
+  change, to save one request.
 
 **The memory of a block.** A block of Bitcoin takes 2 to 4 MB in five
 arrays while it is read and checked: its bytes, its spent outputs, and the
@@ -328,8 +408,8 @@ connections on 4 cores, blocks 880,000 to 899,999, two runs each:
 | after the check of the block | 1.21 and 1.18 ms a block | 0.84 ms (one run) |
 | before it | 1.03 and 1.02 ms | 0.70 ms (one run) |
 
-A sync gains less, since the readers may be only 6 blocks ahead of the
-action, and wait for it: blocks 878,000 to 918,000 took 63.3 to 63.8 s with
+A sync gained less, since a reader could do nothing for a block more than 6
+above the action, and waited for it ("The next block asked ahead" came later): blocks 878,000 to 918,000 took 63.3 to 63.8 s with
 the request after the check, and 58.7 to 63.3 s with it before (three runs
 each). On the small blocks of testnet4 the early request gains no time.
 

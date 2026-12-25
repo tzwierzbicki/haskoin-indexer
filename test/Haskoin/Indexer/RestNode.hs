@@ -54,7 +54,7 @@ import Haskoin.Network.Data (Net)
 import Haskoin.Transaction.Common (OutPoint (..), TxHash, txHashToHex)
 import Network.HTTP.Types (mkStatus)
 import Network.Wai (Response, rawPathInfo, responseLBS, responseRaw)
-import Network.Wai.Handler.Warp (defaultSettings, setOnOpen, testWithApplicationSettings)
+import Network.Wai.Handler.Warp (defaultSettings, setOnClose, setOnOpen, testWithApplicationSettings)
 import Text.Read (readMaybe)
 
 -- | What the recorded node answered for the chain of a fixture.
@@ -193,20 +193,24 @@ nodeAnswer rest view path
 unspentPathOf :: RestChain n -> ByteString
 unspentPathOf rest = "/rest/getutxos" <> BS.concat ["/" <> encodeUtf8 (txHashToHex outpoint.hash) <> "-" <> C.pack (show outpoint.index) | outpoint <- rest.unspentAsked] <> ".bin"
 
--- | A server that runs: its port, and the count of the connections that
--- it took so far.
+-- | A server that runs: its port, the count of the connections that it
+-- took so far, and of those that are open now.
 data Server = Server
   { port :: Int,
-    connections :: IO Int
+    connections :: IO Int,
+    open :: IO Int
   }
 
 -- | Runs an action with a server that answers each path as told.
 withServer :: (ByteString -> IO Answer) -> (Server -> IO a) -> IO a
 withServer answerOf action = do
-  count <- newIORef (0 :: Int)
-  let settings = setOnOpen (\_ -> atomicModifyIORef' count (\n -> (n + 1, True))) defaultSettings
-  testWithApplicationSettings settings (pure application) $ \port -> action Server {port, connections = readIORef count}
+  opened <- newIORef (0 :: Int)
+  closed <- newIORef (0 :: Int)
+  let settings = setOnOpen (\_ -> True <$ countOne opened) (setOnClose (\_ -> countOne closed) defaultSettings)
+  testWithApplicationSettings settings (pure application) $ \port ->
+    action Server {port, connections = readIORef opened, open = (-) <$> readIORef opened <*> readIORef closed}
   where
+    countOne count = atomicModifyIORef' count (\n -> (n + 1, ()))
     application request respond = answerOf (rawPathInfo request) >>= respond . response
     response :: Answer -> Response
     response = \case

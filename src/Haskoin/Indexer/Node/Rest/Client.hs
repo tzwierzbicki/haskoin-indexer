@@ -32,7 +32,8 @@
 -- connection closed before any byte of the answer came is sent again, once,
 -- on a new connection: a GET asks for nothing to change, so asking twice is
 -- harmless. A connection that the node closes in the middle of an answer
--- is a failure, not a retry.
+-- is a failure, not a retry, but for an answer that waited for its reader
+-- (below).
 --
 -- The answer is read into one buffer of the size that its @Content-Length@
 -- gives, straight from the socket: the bytes of a block are never copied
@@ -69,15 +70,38 @@
 -- 7 ms that a reader takes for a late block of Bitcoin
 -- (@docs\/design\/wallet\/rest.md@, "Reading through REST").
 --
--- It is one call with the action inside, and not a send and a receive that
--- a caller could part: an answer that nobody read would be taken for the
--- answer to the next request on the connection. So whatever ends the call
--- before the answer is whole, a refusal of the action or a stop, closes the
--- connection. The connection still has one request at a time: the next one
--- waits until the action and the answer have ended.
+-- It is one call with the action inside, so that threads may share the
+-- connection: the next request waits until the action and the answer have
+-- ended. Whatever ends the call before the answer is whole, a refusal of the
+-- action or a stop, closes the connection.
 --
 -- The waits of the settings start after the action. The node may give up a
 -- connection whose answer nobody takes for 30 s: the action must be short.
+--
+-- == A request sent ahead
+--
+-- A reader of a range of blocks has the next block made by the node while it
+-- works on the present one, and may read it much later ("Haskoin.Indexer.Wallet.Rest.Range"),
+-- so no single call can hold both ends. 'askAhead' sends the request, and the
+-- later 'get' or 'getInto' of the same path reads the answer. Two things
+-- could go wrong:
+--
+-- * __The answer of one request taken for the one of another.__ The
+--   connection remembers the request whose answer nobody read. Any other
+--   request closes the socket first, and goes on a new one. So a caller that
+--   changes its mind, or is stopped, needs to do nothing.
+-- * __The answer cut because nobody read it.__ What does not fit in the
+--   buffers of the system waits in the node, which closes the connection
+--   after 30 s. Nothing tells the client why a connection ended, so it asks
+--   again, on a new connection, where it reads at once: when that answer is
+--   cut too, the reason is another one, and it is the failure that it is
+--   for any request. A node that is gone refuses the new connection, which
+--   ends the request at once. Only the end of the connection is asked again:
+--   a node that sends nothing within the wait is given up, as always.
+--
+-- Rejected: a clock that tells an answer that waited long from one that was
+-- cut early. It would need to know @-rpcservertimeout@ of the node, to save
+-- one harmless request.
 --
 -- == Why no library
 --
@@ -104,6 +128,7 @@ module Haskoin.Indexer.Node.Rest.Client
     get,
     getInto,
     getWhile,
+    askAhead,
     Failure (..),
     describeFailure,
 
@@ -166,13 +191,16 @@ data Connection = Connection
     -- | one request at a time
     turn :: !(MVar ()),
     -- | the open socket, written only while the turn is held
-    open :: !(IORef (Maybe Socket))
+    open :: !(IORef (Maybe Socket)),
+    -- | the request of 'askAhead' whose answer nobody read yet, on the open
+    -- socket
+    ahead :: !(IORef (Maybe (ByteString, Sent)))
   }
 
 -- | A connection to a node at a host and a port. It opens at its first
 -- request.
 newConnection :: Settings -> String -> Int -> IO Connection
-newConnection settings host port = Connection host port settings <$> newMVar () <*> newIORef Nothing
+newConnection settings host port = Connection host port settings <$> newMVar () <*> newIORef Nothing <*> newIORef Nothing
 
 -- | Closes the socket of the connection, if it is open, once the request
 -- that runs ends. A request after it opens a new one.
@@ -250,33 +278,63 @@ getWhile ::
   IO (Either refusal made) ->
   IO (Either refusal (made, Either Failure ByteString))
 getWhile memory connection largest path action =
-  -- Whatever stops a request, its socket is in a state that nobody knows:
-  -- it is closed
-  withMVar connection.turn $ const $ flip onException (dropSocket connection) $ do
+  inTurn connection $ do
     sent <- send connection request
     action >>= \case
       Left refusal -> Left refusal <$ dropSocket connection
       Right made -> Right . (made,) <$> either (pure . Left) (receive memory connection (largest made) request) sent
   where
-    request = BS.concat ["GET ", path, " HTTP/1.1\r\nHost: ", C.pack connection.host, ":", C.pack (show connection.port), "\r\n\r\n"]
+    request = requestOf connection path
+
+-- | Sends the GET of a path, and leaves its answer for the next request of
+-- the connection, which must be for the same path: see "A request sent
+-- ahead" in the head of the module. A request that cannot be sent now is
+-- sent, and fails if it must, when its answer is asked.
+askAhead :: Connection -> ByteString -> IO ()
+askAhead connection path = inTurn connection $ send connection request >>= mapM_ remember
+  where
+    request = requestOf connection path
+    remember Sent {sock} = writeIORef connection.ahead (Just (request, Sent {sock, mayEnd = Anywhere}))
+
+-- | Runs a request once those before it on the connection have ended.
+-- Whatever stops it, its socket is in a state that nobody knows: it is
+-- closed.
+inTurn :: Connection -> IO a -> IO a
+inTurn connection = withMVar connection.turn . const . flip onException (dropSocket connection)
+
+-- | The GET of a path, as it is sent.
+requestOf :: Connection -> ByteString -> ByteString
+requestOf connection path = BS.concat ["GET ", path, " HTTP/1.1\r\nHost: ", C.pack connection.host, ":", C.pack (show connection.port), "\r\n\r\n"]
 
 -- | A request that was sent, and whose answer was not read.
 data Sent = Sent
   { sock :: !Socket,
-    -- | Whether the socket was open before the request: the node may have
-    -- closed it while it waited.
-    kept :: !Bool
+    mayEnd :: !MayEnd
   }
 
--- | Sends a request on the open socket, or on a new one.
+-- | Where the connection of a request may end with no fault of the node:
+-- the request is then sent again.
+data MayEnd
+  = -- | nowhere: the connection is new, and its answer is read at once
+    Nowhere
+  | -- | before the answer: the node may have closed the connection while it
+    -- waited for a request
+    BeforeAnswer
+  | -- | also within the answer, which waited for its reader ('askAhead')
+    Anywhere
+
+-- | Sends a request on the open socket, or on a new one: on a new one too
+-- when the answer to another request is still unread. The request that was
+-- sent ahead is not sent again.
 send :: Connection -> ByteString -> IO (Either Failure Sent)
 send connection request =
-  readIORef connection.open >>= \case
-    Nothing -> sendAnew connection request
-    Just sock ->
+  ((,) <$> readIORef connection.ahead <*> readIORef connection.open) >>= \case
+    (Just (asked, sent), _) | asked == request -> Right sent <$ writeIORef connection.ahead Nothing
+    (Nothing, Just sock) ->
       try (sendAll sock request) >>= \case
         Left (_ :: IOException) -> sendAnew connection request
-        Right () -> pure (Right Sent {sock, kept = True})
+        Right () -> pure (Right Sent {sock, mayEnd = BeforeAnswer})
+    _ -> sendAnew connection request
 
 -- | Sends a request on a new socket, in the place of the one that is open.
 sendAnew :: Connection -> ByteString -> IO (Either Failure Sent)
@@ -287,20 +345,31 @@ sendAnew connection request = do
     Right sock ->
       try (sendAll sock request) >>= \case
         Left (_ :: IOException) -> Left unanswered <$ dropSocket connection
-        Right () -> pure (Right Sent {sock, kept = False})
+        Right () -> pure (Right Sent {sock, mayEnd = Nowhere})
 
--- | The answer to a request that was sent. When the node closed a kept
--- socket before any byte of it, the request is sent again, on a new one.
+-- | The answer to a request that was sent. When the connection ended where
+-- it may ('MayEnd'), the request is sent again, on a new one, where it may
+-- not: so once at most.
 receive :: (Int -> IO (ForeignPtr Word8)) -> Connection -> Int -> ByteString -> Sent -> IO (Either Failure ByteString)
 receive memory connection largest request sent =
   answerFrom memory connection.settings sent.sock largest >>= \case
-    Left Nothing | sent.kept -> sendAnew connection request >>= either (pure . Left) (receive memory connection largest request)
+    Left failure | mayHaveEnded sent.mayEnd failure -> sendAnew connection request >>= either (pure . Left) (receive memory connection largest request)
     -- A failure of the connection closes it; an answer, whatever its
     -- status, leaves it as the answer says
     Left failure -> Left (fromMaybe unanswered failure) <$ dropSocket connection
     Right (keep, status, body) -> do
       unless keep (dropSocket connection)
       pure (bodyOf status body)
+
+-- | Whether a failure to read an answer ('Nothing' for a connection that
+-- ended before it) is the end of a connection that may end there.
+mayHaveEnded :: MayEnd -> Maybe Failure -> Bool
+mayHaveEnded mayEnd failure = case (mayEnd, failure) of
+  (Nowhere, _) -> False
+  (_, Nothing) -> True
+  (Anywhere, Just (Closed _)) -> True
+  (Anywhere, Just (Cut _ _)) -> True
+  _ -> False
 
 -- | The failure of a request whose new connection the node closed.
 unanswered :: Failure
@@ -339,11 +408,13 @@ openSocket connection = do
           pure (Left (Unreachable (reason e)))
         Right sock -> pure (Right sock)
 
--- | Closes the socket of the connection, if one is open.
+-- | Closes the socket of the connection, if one is open, with the answer
+-- that nobody read on it.
 dropSocket :: Connection -> IO ()
 dropSocket connection = mask_ $ do
   readIORef connection.open >>= mapM_ (\sock -> try (close sock) >>= \(_ :: Either IOException ()) -> pure ())
   writeIORef connection.open Nothing
+  writeIORef connection.ahead Nothing
 
 -- | The reason of an error of the system, such as "Connection refused".
 reason :: IOException -> String

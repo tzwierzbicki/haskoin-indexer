@@ -15,9 +15,11 @@
 -- those of @chain.json@ and @stale.json@ of @test\/data\/regtest@.
 module Haskoin.Indexer.Wallet.Rest.RangeSpec (spec) where
 
+import Control.Concurrent.Async (cancel, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.DeepSeq (NFData)
-import Control.Exception (bracket)
-import Control.Monad (replicateM, when)
+import Control.Exception (bracket, throwIO)
+import Control.Monad (replicateM, void, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.Bytewise (decode, encode)
@@ -31,11 +33,11 @@ import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word16, Word32, Word64)
 import Haskoin.Block.Common (BlockHeight, blockHashToHex)
-import Haskoin.Indexer.Backoff (waitUntil)
+import Haskoin.Indexer.Backoff (backstop, hang, waitUntil)
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
-import Haskoin.Indexer.Node.Rest.Client (Failure (..), closeConnection, defaultSettings, newConnection)
+import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), closeConnection, defaultSettings, newConnection)
 import Haskoin.Indexer.RegtestData (Fixture (..), NodeBlock (..), bitcoinRegtest, cashRegtest)
 import Haskoin.Indexer.RestNode
 import Haskoin.Indexer.Scan.BuildRecord (BlockRecords (..), BlockResult (..), FundingRecord (..), IdPrefix (..), SpendRecord (..), WholeId (..))
@@ -86,6 +88,70 @@ spec = do
           asSent = [height | (height, bytes, spentBytes) <- given, Map.lookup height sent == Just (bytes, spentBytes)]
       asSent `shouldBe` [0 .. 240]
 
+  describe "readRange while the action stands still" $ do
+    it "asks the node for the blocks up to twice as many heights ahead as it has connections, and reads those of as many heights as it has connections" $ do
+      -- Two connections. While the action has block H, blocks H+1 and H+2 are
+      -- read, whose spent outputs are then asked, and H+3 and H+4 are asked
+      rest <- loadRestChain bitcoinRegtest
+      asked <- newIORef Set.empty
+      -- The height that the action has, or will have next
+      present <- newIORef 0
+      tooFar <- newIORef []
+      let blockAt prefix height = prefix <> encodeUtf8 (blockHashToHex (hashOfHeight rest height)) <> ".bin"
+          -- The most heights that each request may be ahead of the action
+          limits = Map.fromList [(blockAt prefix height, (height, most)) | height <- [0 .. 60], (prefix, most) <- [("/rest/block/", 4), ("/rest/spenttxouts/", 2)]]
+          answers path = do
+            now <- readIORef present
+            when (maybe False (\(height, most) -> height > now + most) (Map.lookup path limits)) $ atomicModifyIORef' tooFar (\paths -> ((now, path) : paths, ()))
+            atomicModifyIORef' asked (\paths -> (Set.insert path paths, ()))
+            pure (nodeAnswer rest (mainView rest) path)
+      (heights, _) <- readingWith answers rest 2 firstPosition 60 $ \height -> do
+        let requests = [blockAt "/rest/block/" (min 60 (height + 4)), blockAt "/rest/spenttxouts/" (min 60 (height + 2))]
+        waitUntil "the requests ahead of the action" ((\paths -> all (`Set.member` paths) requests) <$> readIORef asked)
+        writeIORef present (height + 1)
+      far <- readIORef tooFar
+      (heights, far) `shouldBe` ([0 .. 60], [])
+    it "asks again for the blocks whose answers the node cut, and gives every block in order" $ do
+      -- The node cuts the first answer for each block after 100 bytes, as it
+      -- does with an answer that nobody read for long
+      rest <- loadRestChain bitcoinRegtest
+      asked <- newIORef Set.empty
+      let answers path = do
+            again <- atomicModifyIORef' asked (\paths -> (Set.insert path paths, Set.member path paths))
+            let answer = nodeAnswer rest (mainView rest) path
+            pure (if "/rest/block/" `BS.isPrefixOf` path && not again then CutAfter 100 answer else answer)
+      (heights, end) <- readingWith answers rest 4 firstPosition 240 (const (pure ()))
+      (heights, end) `shouldBe` ([0 .. 240], (positionAt 241 "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", AtBest))
+    it "stops, and says that the node cannot be reached, when the node ended before it answered for a block asked ahead" $ do
+      -- One connection: while the action has block 48, block 49 is read and
+      -- block 50 asked. Then the node ends
+      rest <- loadRestChain bitcoinRegtest
+      port <- newEmptyMVar
+      askedFor50 <- newEmptyMVar
+      gone <- newEmptyMVar
+      let answers path
+            | path == "/rest/block/5570e69f3f7afbee2c83b5f35ed883207fca8b9e8487c10c5f7ded0326b68060.bin" = putMVar askedFor50 () >> takeMVar gone >> pure Silent
+            | otherwise = pure (nodeAnswer rest (mainView rest) path)
+      withAsync (withServer answers (\server -> putMVar port server.port >> hang)) $ \node -> do
+        at <- takeMVar port
+        (heights, (position, end)) <- readingFrom at rest 1 (positionAt 48 "711534db73025121e68af6b8ad8bb5c2d0a4d16ef0d84c5aa81133b7ca46a7d6") 240 $ \height ->
+          when (height == 48) $ backstop "the end of the node" (takeMVar askedFor50 >> cancel node >> putMVar gone ())
+        (heights, position) `shouldBe` ([48, 49], positionAt 50 "6a95494805b6e8a1b3c1d8a9a61a91d0775c9df180e4493f0de59253e99483ee")
+        describeEnd position end `shouldBe` "The block at height 50 could not be read. The REST interface of the node cannot be reached: Connection refused."
+
+    it "leaves no connection open whose answer nobody read, when the action fails" $ do
+      -- One connection: while the action has block 48, block 50 is asked
+      rest <- loadRestChain bitcoinRegtest
+      askedFor50 <- newEmptyMVar
+      let answers path = do
+            when (path == "/rest/block/5570e69f3f7afbee2c83b5f35ed883207fca8b9e8487c10c5f7ded0326b68060.bin") $ putMVar askedFor50 ()
+            pure (nodeAnswer rest (mainView rest) path)
+      withServer answers $ \server ->
+        withConnections server.port 1 $ \connections -> do
+          readRange connections (addressKinds rest.fixture.network) (positionAt 48 "711534db73025121e68af6b8ad8bb5c2d0a4d16ef0d84c5aa81133b7ca46a7d6") 240 (const ()) (\_ _ () -> backstop "the request for block 50" (takeMVar askedFor50) >> throwIO (userError "the action failed"))
+            `shouldThrow` (== userError "the action failed")
+          waitUntil "the server to see the connection closed" ((== 0) <$> server.open)
+
   describe "readRange at the end of the chain" $ do
     it "gives the blocks up to the best block, then stops at the height after it, with the hash of the best block" $ do
       rest <- loadRestChain bitcoinRegtest
@@ -126,6 +192,21 @@ spec = do
       let switch path = when (path == "/rest/spenttxouts/68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157.bin") (writeIORef view (staleView rest))
       (heights, end) <- readHeightsWith rest (readIORef view) switch 1 (positionAt 204 "7312878621d9ee0a3dfaa678b82bc4f02d80b0452a571189d4615cd397113d4b")
       (heights, end) `shouldBe` ([204, 205], (positionAt 206 "68c4b79e66e7c36f67e0c04c3b820d04819dded6b3a2e963e53d601a2fb9a157", Reorganised))
+    it "gives a block that it asked before the chain changed, then says that the chain changed" $ do
+      -- One connection: while the action has block 204, block 206 of the main
+      -- chain is asked. Then the node changes to the stale blocks 205 to 207:
+      -- block 207 stale does not follow block 206 of the main chain
+      rest <- loadRestChain bitcoinRegtest
+      view <- newIORef (mainView rest)
+      askedFor206 <- newEmptyMVar
+      let block206 = "/rest/block/" <> encodeUtf8 (blockHashToHex (hashOfHeight rest 206)) <> ".bin"
+          answers path = do
+            now <- readIORef view
+            when (path == block206) $ void (tryPutMVar askedFor206 ())
+            pure (nodeAnswer rest now path)
+      (heights, end) <- readingWith answers rest 1 (positionAt 204 "7312878621d9ee0a3dfaa678b82bc4f02d80b0452a571189d4615cd397113d4b") maxBound $ \height ->
+        when (height == 204) $ backstop "the request for block 206" (takeMVar askedFor206) >> writeIORef view (staleView rest)
+      (heights, end) `shouldBe` ([204, 205, 206], (positionAt 207 "1ce3f24ce4a3c68451f315a8ca12ad1767ead0c9463f5229807956a6f9257372", Reorganised))
     it "refuses a block that does not follow the block given before it, when the node's chain still holds that block, and names the block that it follows" $ do
       -- At height 206 the node gives block 206 stale, which follows block
       -- 205 stale, while its chain holds block 205 of the main chain
@@ -282,12 +363,31 @@ readKept ::
   IO ([(BlockHeight, kept)], (Position, End))
 readKept make keep answers rest count start top =
   withServer answers $ \server ->
-    bracket (replicateM count (newConnection defaultSettings "127.0.0.1" server.port)) (mapM_ closeConnection) $ \connections -> do
+    withConnections server.port count $ \connections -> do
       given <- newIORef []
       end <- readRange connections (addressKinds rest.fixture.network) start top make $ \height lent made -> do
         block <- copied lent
         modifyIORef' given ((height, keep block made) :)
       (,end) . reverse <$> readIORef given
+
+-- | The heights of the blocks that a reading gives, with an action that runs
+-- while it has the block of each height.
+readingWith ::
+  (BS.ByteString -> IO Answer) -> RestChain n -> Int -> Position -> BlockHeight -> (Int -> IO ()) -> IO ([BlockHeight], (Position, End))
+readingWith answers rest count start top action =
+  withServer answers $ \server -> readingFrom server.port rest count start top action
+
+-- | 'readingWith' from a server that runs at a port.
+readingFrom :: Int -> RestChain n -> Int -> Position -> BlockHeight -> (Int -> IO ()) -> IO ([BlockHeight], (Position, End))
+readingFrom port rest count start top action =
+  withConnections port count $ \connections -> do
+    given <- newIORef []
+    end <- readRange connections (addressKinds rest.fixture.network) start top (const ()) $ \height _ () ->
+      action (fromIntegral height) >> modifyIORef' given (height :)
+    (,end) . reverse <$> readIORef given
+
+withConnections :: Int -> Int -> ([Connection] -> IO a) -> IO a
+withConnections port count = bracket (replicateM count (newConnection defaultSettings "127.0.0.1" port)) (mapM_ closeConnection)
 
 -- | Reads the whole chain of a fixture with so many connections, and
 -- compares each block with the scan of the whole index.
