@@ -414,9 +414,10 @@ address, its script or its key. During each first sync, `/health`,
 sampled every 2 ms, named a first sync short of the node's best height,
 never a height of the node below the one of its start.
 
-Specs stop the follower at each write of two scenarios, and between
-their steps, then start it again, with each of the two first mempool
-steps: the store ends as the store of a follower that never stopped, and
+Specs stop the follower at each write of several scenarios, two of
+which are the end of a first sync and of a new one, and between their
+steps, then start it again, with each of the two first mempool steps:
+the store ends as the store of a follower that never stopped, and
 every transaction that an answer showed is answered again or named among
 the left ids. They do so too for blocks read in ranges, with a small
 policy of the seen set that makes merges of one step, flushes of the

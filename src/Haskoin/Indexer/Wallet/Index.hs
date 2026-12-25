@@ -60,7 +60,8 @@
 --    node gives its blocks again, which it never does for a block that
 --    left the chain meanwhile. The window is on the drive before any
 --    fold that holds a payment to a key that entered it, so a start
---    never finds such a key "seen".
+--    never finds such a key "seen". While a sync has not ended, the
+--    recent ids stay in memory (below, "A sync that has not ended").
 -- 2. 'foldTip' commits the store; the caller then publishes the wallet,
 --    whose tip layer no longer holds the folded blocks and whose seen set
 --    holds their keys, at one moment for every reader; only then
@@ -185,6 +186,27 @@
 -- are facts of the index, which a stop leaves for the next start
 -- ('walletSync'). 'endFirstSync' deletes the mark of the first sync.
 --
+-- So no client learns an id from the index during a sync, and the recent
+-- ids then need no place on the drive: a step changes them in memory
+-- only (@withRecent@), and the end of the sync writes them all before
+-- its mark goes. Written at each step, they cost two waits for the drive
+-- for each block that holds a transaction of the wallet, in the one
+-- thread that applies the blocks, thousands of times in the first sync
+-- of a busy wallet. What the drive holds meanwhile:
+--
+-- * After a stop during a sync, @recent-ids@ is missing or old. The next
+--   start reads the blocks above the store again, and their ids come
+--   back. The id of a block that left the chain meanwhile does not, and
+--   is never named left: no client can ask about it.
+-- * An id that a client learnt before a new first sync is among its
+--   carried ids or its left ids, which stay on the drive.
+-- * The left ids are written at each step, as ever.
+-- * No mark on the drive means that @recent-ids@ is whole. The opposite
+--   may fail: the deletion of the mark is not synced, so a loss of power
+--   may bring the mark back once clients have learnt ids. Those are in
+--   the file, so a start reads it during a sync too, and no step of the
+--   sync that then goes on takes them out of it.
+--
 -- == Readers
 --
 -- The answers read a wallet from many threads while the follower goes
@@ -308,6 +330,7 @@ import Data.Foldable (toList)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
 import Data.Sequence (Seq (..))
 import Data.Sequence qualified as Seq
 import Data.Set (Set)
@@ -604,22 +627,20 @@ startWallet settings folder chains hooks store = do
   -- The keys of the added chains that a folded block paid, but those
   -- that the window watched already, whose past the store holds
   seen <- if null added then pure [] else ExceptT (bracket (openSnapshot (storeSeen store)) closeSnapshot (`seenAmongBytes` BS.concat [start.keys | start <- added]))
-  saved <- ExceptT (readIds folder "recent-ids")
+  saved <- ExceptT (readIds folder recentName)
   savedLeft <- ExceptT (readIds folder "left-ids")
   carried <- ExceptT (readCarried folder)
   firstSync <- lift (doesFileExist (folder </> firstSyncName))
   -- A stop between a fold and 'forgetFolded' left ids of the store there
   held <- Map.keysSet <$> lift (lookupFundings store (Set.toList (Set.union saved savedLeft)))
-  let recent = Set.difference saved held
-      left = Set.difference savedLeft held
-  lift . when (recent /= saved) $ writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
+  let left = Set.difference savedLeft held
   lift . when (left /= savedLeft) $ writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids")
   addresses <- ExceptT (allAddresses store)
   keySetRoom <- lift (newKeySetRoom folder)
   -- A stop inside 'endCarry' left the carried ids among the recent ones
-  let waiting = maybe recent (\c -> Set.difference recent c.ids) carried
-      wallet = Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, keySetRoom, tipIds = emptyTable, prunedBelow = -1, recent = waiting, left, carried, firstSync}
-      grown = noteUses widened [address.key | address <- addresses]
+  let recent = Set.difference saved (maybe held (\c -> Set.union held c.ids) carried)
+  wallet <- lift (withRecent hooks recent Wallet {settings, labels = map (\chain -> chain.label) chains, store, watched = window, unknown, tip = Empty, keySetRoom, tipIds = emptyTable, prunedBelow = -1, recent = saved, left, carried, firstSync})
+  let grown = noteUses widened [address.key | address <- addresses]
       marked = wallet {watched = grown.window, unknown = seenWhenEntered [key | key <- seen, not (isWatched window key)] unknown}
       entering = Entered {new = [], joined = joining} <> grown.entered
       noSource _ = pure (Left "no block is read again at a start")
@@ -709,16 +730,30 @@ useKeys hooks source wallet keys = runExceptT $ do
   lift (saveSmall hooks wallet after)
 
 -- | Ids that an answer may show from now on, of transactions of the
--- mempool, among the recent ids: written before the caller gives the
--- wallet to the readers.
+-- mempool, among the recent ids (@withRecent@), before the caller gives
+-- the wallet to the readers.
 noteRecent :: Hooks -> Set TxHash -> Wallet n -> IO (Wallet n)
 noteRecent hooks ids wallet
   | ids `Set.isSubsetOf` wallet.recent = pure wallet
-  | otherwise = do
-      let recent = Set.union wallet.recent ids
-      writeIds (storeFolder wallet.store) "recent-ids" recent
-      hooks.point (WroteFile "recent-ids")
-      pure wallet {recent}
+  | otherwise = withRecent hooks (Set.union wallet.recent ids) wallet
+
+-- | The wallet with other recent ids, on the drive when it returns, but
+-- while a sync has not ended: every step changes the recent ids here, so
+-- that this is the one place that decides whether they are saved. See
+-- "A sync that has not ended" in the head of the module.
+withRecent :: Hooks -> Set TxHash -> Wallet n -> IO (Wallet n)
+withRecent hooks recent wallet = changed <$ when (recent /= wallet.recent && isNothing (walletSync wallet)) (saveRecent hooks changed)
+  where
+    changed = wallet {recent}
+
+-- | Writes the recent ids of a wallet, whatever its sync: for
+-- 'withRecent', and for the end of a sync.
+saveRecent :: Hooks -> Wallet n -> IO ()
+saveRecent hooks wallet = writeIds (storeFolder wallet.store) recentName wallet.recent >> hooks.point (WroteFile recentName)
+
+-- | The file of the recent ids.
+recentName :: FilePath
+recentName = "recent-ids"
 
 -- | Ids that an answer may have shown (recent ids) and that nothing
 -- holds any more: of transactions that left the mempool with no block,
@@ -731,11 +766,8 @@ noteLeft hooks ids wallet = do
   let gone = Set.intersection ids wallet.recent
       recorded = Set.fromList [record.txid | block <- toList wallet.tip, record <- block.records]
       left = Set.union wallet.left gone
-      recent = Set.difference wallet.recent (Set.difference gone recorded)
-      folder = storeFolder wallet.store
-  when (left /= wallet.left) $ writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids")
-  when (recent /= wallet.recent) $ writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
-  pure wallet {left, recent}
+  when (left /= wallet.left) $ writeIds (storeFolder wallet.store) "left-ids" left >> hooks.point (WroteFile "left-ids")
+  withRecent hooks (Set.difference wallet.recent (Set.difference gone recorded)) wallet {left}
 
 -- | The end of the carried ids of a new first sync (see the head of the
 -- module): they join the recent ids, then their file goes. The caller
@@ -746,19 +778,20 @@ endCarry :: Hooks -> Wallet n -> IO (Wallet n)
 endCarry hooks wallet = case wallet.carried of
   Nothing -> pure wallet
   Just carried -> do
-    let recent = Set.union wallet.recent carried.ids
-        folder = storeFolder wallet.store
-    writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
-    removeIfThere (folder </> carriedName) >> hooks.point (WroteFile carriedName)
-    pure wallet {recent, carried = Nothing}
+    let joined = wallet {recent = Set.union wallet.recent carried.ids}
+    saveRecent hooks joined
+    removeIfThere (storeFolder wallet.store </> carriedName) >> hooks.point (WroteFile carriedName)
+    pure joined {carried = Nothing}
 
--- | The end of the first sync of an index: its mark goes ('firstSyncName').
+-- | The end of the first sync of an index: the recent ids are written,
+-- which the sync kept in memory, then its mark goes ('firstSyncName').
 -- The caller calls it once the sync has read the node's whole chain,
 -- as the end of a new first sync ('endCarry').
 endFirstSync :: Hooks -> Wallet n -> IO (Wallet n)
 endFirstSync hooks wallet
   | not wallet.firstSync = pure wallet
   | otherwise = do
+      saveRecent hooks wallet
       removeIfThere (storeFolder wallet.store </> firstSyncName) >> hooks.point (WroteFile firstSyncName)
       pure wallet {firstSync = False}
 
@@ -801,7 +834,7 @@ withShared window keys unknown = foldr (\key -> Map.insertWith (\_ old -> old) k
 -- | Step C for keys that entered the window: see the head of the module.
 -- The block at a height ('Just' during 'connectBlock') is not read
 -- again: its passes go on after this. The ids of the records that the
--- reads again add are among the recent ids, on the drive, when it
+-- reads again add are among the recent ids (@withRecent@) when it
 -- returns; the window and the unknown addresses are the caller's to
 -- write.
 enterKeys ::
@@ -908,8 +941,9 @@ withEffects wallet block = runExceptT $ do
 -- | A block that follows the newest one: the wallet with the
 -- block at the top of its tip layer, after its passes and every 'enterKeys'
 -- that they ran, with its window, unknown addresses and recent ids on
--- the drive. Refused: a block that does not follow the newest, and a
--- read, a lookup or a write that fails. Throws before any write when the
+-- the drive, the recent ids but during a sync (@withRecent@). Refused: a
+-- block that does not follow the newest, and a read, a lookup or a write
+-- that fails. Throws before any write when the
 -- key sets of the block cannot be written or mapped
 -- ("Haskoin.Indexer.Wallet.Tip.KeySets"). It sorts the key sets of the
 -- block itself: 'connectBlockWith' takes them sorted.
@@ -965,7 +999,7 @@ connectBlockWith hooks source wallet lent sorted = runExceptT $ do
   lift (saveSmall hooks wallet withTop >>= noteTipRecords hooks)
 
 -- | The wallet with the id of each record of its tip layer among the
--- recent ids, written before it returns when some were not: an answer
+-- recent ids ('noteRecent'), before the wallet is given: an answer
 -- may show any record of the tip layer, and after a stop the layer is
 -- empty until the node gives its blocks again.
 noteTipRecords :: Hooks -> Wallet n -> IO (Wallet n)
@@ -1011,12 +1045,10 @@ foldTip hooks best wallet
 -- the store does not hold, and do not grow with every reorganisation.
 forgetFolded :: Hooks -> Set TxHash -> Wallet n -> IO (Wallet n)
 forgetFolded hooks ids wallet = do
-  let folder = storeFolder wallet.store
-      recent = Set.difference wallet.recent ids
-      left = Set.difference wallet.left ids
-  when (recent /= wallet.recent) $ writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids")
-  when (left /= wallet.left) $ writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids")
-  pure wallet {recent, left}
+  let left = Set.difference wallet.left ids
+  forgotten <- withRecent hooks (Set.difference wallet.recent ids) wallet
+  when (left /= wallet.left) $ writeIds (storeFolder wallet.store) "left-ids" left >> hooks.point (WroteFile "left-ids")
+  pure forgotten {left}
 
 -- | Runs the next step of a merge of the seen set that is due, and
 -- commits it, while the caller waits: the wallet of the commit,
@@ -1085,10 +1117,7 @@ disconnectBlock hooks wallet = runExceptT $ do
     Empty -> do
       records <- ExceptT (lastFoldedRecords wallet.store)
       pure (map (\record -> record.txid) records, (\store -> wallet {store}) <$> ExceptT (undoLastBlock wallet.store (hooks.point . StoreAt)))
-  let folder = storeFolder wallet.store
-      left = Set.union wallet.left (Set.fromList ids)
-  when (left /= wallet.left) $ lift (writeIds folder "left-ids" left >> hooks.point (WroteFile "left-ids"))
+  let left = Set.union wallet.left (Set.fromList ids)
+  when (left /= wallet.left) $ lift (writeIds (storeFolder wallet.store) "left-ids" left >> hooks.point (WroteFile "left-ids"))
   after <- leave
-  let recent = Set.difference wallet.recent (Set.fromList ids)
-  when (recent /= wallet.recent) $ lift (writeIds folder "recent-ids" recent >> hooks.point (WroteFile "recent-ids"))
-  pure after {left, recent}
+  lift (withRecent hooks (Set.difference wallet.recent (Set.fromList ids)) after {left})

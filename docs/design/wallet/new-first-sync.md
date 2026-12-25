@@ -130,7 +130,9 @@ nor named gone: a block that the sync has not read yet may hold it, and
 an answer of gone would make `hw` drop a payment. The file
 `carried-ids` keeps them apart from the recent ids; the open of the
 store takes them out of the recent ids, where a stop in the middle of
-the end leaves them. The file is written also with no id, after an old
+the end leaves them. The recent ids of the sync itself stay in memory
+until its end ([wallet-index.md](wallet-index.md), "The recent ids
+during a sync"). The file is written also with no id, after an old
 generation that answered no transaction: it marks the sync until its
 end, which the mode file marks only for the node that the indexer runs.
 

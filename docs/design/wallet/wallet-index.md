@@ -453,6 +453,31 @@ start must not take an unknown key for a whole one. So:
 4. A disconnect: `left-ids` first, then the block leaves, then its ids
    leave `recent-ids`.
 
+**The recent ids during a sync.** Until the first sync, or a new first
+sync, has ended, no step writes `recent-ids`: the recent ids change in
+memory only. The answers refuse every question about addresses and
+transactions meanwhile ([answers.md](answers.md), "During a sync"), so
+`hw` learns no id that the file would have to keep. Each write costs two
+waits for the drive, one for the file and one for its folder, in the one
+thread that applies the blocks; a first sync made one for each block
+that holds a transaction of the wallet, and one for each fold of such
+blocks. The end of the sync writes the file whole, then deletes the mark
+of the sync (`first-sync`, or `carried-ids`), then gives the wallet to
+the answers. So:
+
+- A folder without a mark has a whole `recent-ids`. After a stop between
+  the write and the deletion, the next start ends the sync again.
+- A start during a sync finds the file missing or old. It reads the
+  blocks above the store again, which brings their ids back. The id of a
+  block that left the chain during the stop does not come back, and is
+  not named left: no client can have learnt it from the index.
+- The ids that `hw` holds from before a new first sync are in
+  `carried-ids` or in `left-ids`, which are written as ever.
+- The deletion of a mark is not synced. A loss of power soon after may
+  bring the mark back, when `hw` has learnt ids. They are in the file, so
+  a start reads it during a sync too, and the sync that goes on does not
+  change it before its end.
+
 After a start, the ids of a block of the tip layer that left the chain
 while the indexer was stopped stay in `recent-ids`, in no record: the
 node never gives that block again. The follower gives them to
@@ -473,7 +498,8 @@ written from, and only when no commit came between ("The tree of runs"
 of "The seen set").
 
 The head of `Haskoin.Indexer.Wallet.Index` gives this order for the
-follower. The spec of the cases stops a run at each of its writes, on a
+follower. One function there, `withRecent`, decides whether the recent
+ids are written. The spec of the cases stops a run at each of its writes, on a
 chain with folds, an unknown key, a spender and a reorganisation below
 the fold, also with larger folds and a fold at the switch: each start
 finds the store as before the step or after it, and goes on to the same

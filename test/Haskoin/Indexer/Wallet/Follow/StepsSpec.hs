@@ -11,8 +11,9 @@
 -- w2 at first. Block 0 pays 50 coins to x0, which no chain watches.
 module Haskoin.Indexer.Wallet.Follow.StepsSpec (spec) where
 
+import Control.Monad (when)
 import Data.ByteString (ByteString)
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -23,13 +24,13 @@ import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey)
 import Haskoin.Indexer.Wallet.Follow (closeFollower)
 import Haskoin.Indexer.Wallet.Follow.Course (Stage (..))
-import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, coinsOf, entriesOf, followerIn, followsTo, madeSource, noLookups)
+import Haskoin.Indexer.Wallet.Follow.FollowerRun (chainPaying, coinsOf, entriesOf, followerIn, follows, followsTo, madeSource, noLookups)
 import Haskoin.Indexer.Wallet.Follow.Pool (Pool (..), pendingIds)
 import Haskoin.Indexer.Wallet.Follow.Steps
 import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.MadeChain
 import Haskoin.Indexer.Wallet.Store (storeHeight)
-import Haskoin.Indexer.Wallet.Store.Small (Carried (..), readCarried, writeCarried, writeFirstSync, writeIds)
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..), readCarried, readIds, writeCarried, writeFirstSync, writeIds)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.WalletRun
 import Haskoin.Network.Constants (btcRegTest)
@@ -151,6 +152,30 @@ spec = do
       reopened <- currentState later
       closeFollower later.readers
       (walletSync ended.wallet, walletSync given.wallet, walletSync reopened.wallet) `shouldBe` (Nothing, Nothing, Nothing)
+  describe "the recent ids of a first sync" $ do
+    -- Block 1 pays w1, block 3 pays w2, a fold takes blocks 0 to 2 at
+    -- block 5, and a transaction of the mempool pays w0
+    it "are written once in the whole sync, at its end" $ withFirstSync $ \sync -> do
+      during <- readIORef sync.writes
+      sync.end
+      (during,) <$> readIORef sync.writes `shouldReturn` (0, 1)
+    it "are in the file at the end: the transaction of the tip layer and that of the mempool, not the folded one" $ withFirstSync $ \sync -> do
+      sync.end
+      readIds sync.folder "recent-ids" `shouldReturn` Right (Set.fromList [coinbaseOfBlock 3 "w2", txHash payW0])
+    it "are written again after the end, at the block of a new wallet transaction" $ withFirstSync $ \sync -> do
+      sync.end
+      mapM_ (\one -> follows sync.steps one.checked) (drop 6 syncedChain)
+      count <- readIORef sync.writes
+      saved <- readIds sync.folder "recent-ids"
+      (count, Set.member (coinbaseOfBlock 6 "w3") <$> saved) `shouldBe` (2, Right True)
+    it "are known to a start that finds the mark back, which a loss of power may do, and named left when their block left the chain" $ withFolderOf [] $ \folder -> do
+      firstSyncIn folder (\sync -> sync.end)
+      writeFirstSync folder
+      -- The node now has blocks 0 to 2 only, and no mempool
+      later <- followerIn folder noLookups (\_ -> pure ()) (madeSource syncedChain)
+      state <- currentState later >>= \follower -> fst <$> replaceStep later follower Map.empty >>= firstSyncStep later
+      closeFollower later.readers
+      walletLeft state.wallet `shouldBe` Set.fromList [coinbaseOfBlock 3 "w2", txHash payW0]
   describe "a node that was behind the index" $ do
     it "makes the follower hold no block while it is behind, so that each block that it connects wakes the follower" $ withRun $ \run -> do
       state <- peekReaders run.readers
@@ -183,6 +208,23 @@ spec = do
     -- 2,000,000,000 + 2,999,990,000 = 5,000,000,000 less 10,000
     payW5 = spending [coinOfBlock0] [("w5", 2000000000), ("x5", 2999990000)]
     spendX5 = spending [OutPoint {hash = txHash payW5, index = 1}] [("x6", 2999980000)]
+    -- Blocks 0 to 5 are the first sync, and block 6 comes after its end
+    syncedChain = chainPaying ["x0", "w1", "x2", "w2", "x4", "x5", "w3"]
+    coinbaseOfBlock height payee = txHash (coinbaseOf height 0 payee 5000000000 :: Tx 'BtcRegTest)
+    withFirstSync action = withFolderOf [] (`firstSyncIn` action)
+    -- A follower in a first sync that read blocks 0 to 5, then the node's
+    -- mempool, which holds payW0
+    firstSyncIn :: FilePath -> (FirstSync -> IO ()) -> IO ()
+    firstSyncIn folder action = do
+      writeFirstSync folder
+      writes <- newIORef 0
+      let lookups = noLookups {coins = \_ -> pure (Right (coinsOf [coinbase0]))}
+          counted at = when (at == WroteFile "recent-ids") (modifyIORef' writes (+ 1))
+      steps <- followerIn folder lookups counted (madeSource syncedChain)
+      mapM_ (\one -> follows steps one.checked) (take 6 syncedChain)
+      _ <- currentState steps >>= \follower -> replaceStep steps follower (entriesOf [payW0])
+      action FirstSync {folder, steps, writes, end = () <$ (currentState steps >>= firstSyncStep steps)}
+      closeFollower steps.readers
     paysW1 = block1 "w1" []
     coinbaseW1 = coinbaseOf 1 0 "w1" 5000000000
     carriedIds = Set.fromList [txHash coinbaseW1, txHash payW0]
@@ -193,6 +235,16 @@ spec = do
       steps <- followerIn folder noLookups (\_ -> pure ()) (madeSource [block0, paysW1])
       action steps
       closeFollower steps.readers
+
+-- | A follower in a first sync, and what the test sees of it.
+data FirstSync = FirstSync
+  { folder :: FilePath,
+    steps :: Context 'BtcRegTest,
+    -- | the writes of the file of the recent ids so far
+    writes :: IORef Int,
+    -- | the end of the sync, as the follower runs it
+    end :: IO ()
+  }
 
 -- | The kinds of address of regtest.
 kinds :: AddressKinds

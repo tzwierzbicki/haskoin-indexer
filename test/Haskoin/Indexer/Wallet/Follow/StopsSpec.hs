@@ -49,6 +49,7 @@ import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Seen.State (isFileName, stateNames)
 import Haskoin.Indexer.Wallet.Seen.Writer (writerState)
 import Haskoin.Indexer.Wallet.Store (storeFolder, storeHeight, storeSeen)
+import Haskoin.Indexer.Wallet.Store.Small (Carried (..), writeCarried, writeFirstSync)
 import Haskoin.Indexer.Wallet.View (addressTxRefs)
 import Haskoin.Indexer.Wallet.WalletRun (smallSettings, storeContents)
 import Haskoin.Network.Constants (btcRegTest)
@@ -59,14 +60,15 @@ import System.Directory (listDirectory)
 import Test.Hspec
 
 spec :: Spec
-spec = forM_ ([spendLeaves, spendLeavesFar, keyEntersLate] <> [mergesRead schedule False | schedule <- [Early, Late, Held, Beside]] <> [mergesRead schedule True | schedule <- [Held, Beside]]) $ \scenario -> describe scenario.name $ do
+spec = forM_ ([spendLeaves, spendLeavesFar, keyEntersLate, firstSyncEnds, newSyncEnds] <> [mergesRead schedule False | schedule <- [Early, Late, Held, Beside]] <> [mergesRead schedule True | schedule <- [Held, Beside]]) $ \scenario -> describe scenario.name $ do
   describe "a follower that never stops" $
     it "keeps every transaction that an answer showed in the answers, or among the left ids" $ do
       lost <- withFolderOf [] $ \folder -> do
-        shown <- newIORef Set.empty
+        shown <- newIORef scenario.held
         lostRef <- newIORef Set.empty
         current <- newIORef Nothing
         let look played = watch played.run shown >>= \gone -> modifyIORef' lostRef (Set.union gone)
+        scenario.begin folder
         played <- playedIn scenario folder (\_ -> readIORef current >>= mapM_ look)
         writeIORef current (Just played)
         forM_ scenario.steps (\step -> play played step >> look played)
@@ -132,7 +134,15 @@ data Scenario = Scenario
     starts :: [Start],
     -- | whether a stop at a write comes from another thread
     -- ('FromAfar'), or is thrown at the point ('Stop')
-    fromAfar :: Bool
+    fromAfar :: Bool,
+    -- | what the folder holds before the first start: the mark of a sync
+    begin :: FilePath -> IO (),
+    -- | the ids that the reader holds from before the first start
+    held :: Set TxHash,
+    -- | the number, from 1, of the step that ends the sync that 'begin'
+    -- marked, and that end: a start on the node's state of that step or
+    -- of a later one ends the sync too
+    syncEnd :: Maybe (Int, Context 'BtcRegTest -> IO ())
   }
 
 -- | The fields of a scenario whose follower reads each block alone, with
@@ -158,7 +168,10 @@ alone name steps blocks txs writes follow =
       gateOf = pure (\_ -> pure ()),
       sameStore = True,
       starts = [WholeList, Comparison],
-      fromAfar = False
+      fromAfar = False,
+      begin = \_ -> pure (),
+      held = Set.empty,
+      syncEnd = Nothing
     }
 
 -- | What the node does at a step, and its chain and mempool after it.
@@ -241,6 +254,7 @@ replays :: Scenario -> Start -> IO (Clean, [Stopped])
 replays scenario start = do
   (clean, total) <- withFolderOf [] $ \folder -> do
     count <- newIORef (0 :: Int)
+    scenario.begin folder
     played <- playedIn scenario folder (\_ -> modifyIORef' count (+ 1))
     forM_ scenario.steps (play played)
     final <- currentState played.run
@@ -256,8 +270,9 @@ replays scenario start = do
 stoppedAt :: Scenario -> Start -> Moment -> Int -> IO Stopped
 stoppedAt scenario start moment lag = withFolderOf [] $ \folder -> do
   count <- newIORef (0 :: Int)
-  shown <- newIORef Set.empty
+  shown <- newIORef scenario.held
   current <- newIORef Nothing
+  scenario.begin folder
   let point _ = do
         readIORef current >>= mapM_ (\played -> watch played.run shown)
         n <- atomicModifyIORef' count (\c -> (c + 1, c + 1))
@@ -280,7 +295,10 @@ stoppedAt scenario start moment lag = withFolderOf [] $ \folder -> do
   again <- playedIn scenario folder (\_ -> pure ())
   writeIORef again.nodePool node.mempool
   rejoin scenario again.run start node
-  known <- withReader again.run.readers (\follower -> Set.union (walletLeft follower.wallet) <$> answered follower)
+  forM_ scenario.syncEnd (\(n, end) -> when (at + 1 >= n) (end again.run))
+  -- The ids that a new first sync carries wait for its end, apart
+  known <- withReader again.run.readers $ \follower ->
+    Set.unions . ([walletLeft follower.wallet, foldMap (\carried -> carried.ids) (walletCarried follower.wallet)] <>) . pure <$> answered follower
   forM_ (drop (at + 1) scenario.steps) (play again)
   final <- currentState again.run
   store <- storeContents final.wallet
@@ -374,13 +392,16 @@ rejoin scenario run start node = do
 -- | Reads the answers of the state given to the readers, as a reader
 -- does: adds the ids that they show to those shown before, and gives
 -- those shown before that are now neither in an answer nor among the
--- left ids.
+-- left ids. While a sync has not ended, the answers refuse every
+-- question: a reader learns nothing, and forgets nothing.
 watch :: Context 'BtcRegTest -> IORef (Set TxHash) -> IO (Set TxHash)
-watch run shown = withReader run.readers $ \follower -> do
-  now <- answered follower
-  earlier <- readIORef shown
-  writeIORef shown (Set.union earlier now)
-  pure (Set.difference earlier (Set.union now (walletLeft follower.wallet)))
+watch run shown = withReader run.readers $ \follower -> case walletSync follower.wallet of
+  Just _ -> pure Set.empty
+  Nothing -> do
+    now <- answered follower
+    earlier <- readIORef shown
+    writeIORef shown (Set.union earlier now)
+    pure (Set.difference earlier (Set.union now (walletLeft follower.wallet)))
 
 -- | The ids that the answers about the wallet's addresses show: those of
 -- the chain, and those of the mempool.
@@ -480,6 +501,55 @@ keyEntersLate =
     -- the stranger's coin of block 0 to w2, less a fee of 10,000
     payW2 = spending [OutPoint {hash = txHash (coinbaseOf 0 0 "x0" 5000000000), index = 0}] [("w2", 4999990000)]
 
+-- * A sync that ends
+
+-- | The first sync of an index, whose reader holds nothing before.
+firstSyncEnds :: Scenario
+firstSyncEnds = syncEnds "a first sync" writeFirstSync Set.empty firstSyncStep
+
+-- | A new first sync, whose reader holds from before the coinbase of
+-- block 3 and a transaction that nothing holds any more: the sync carries
+-- both to height 2.
+newSyncEnds :: Scenario
+newSyncEnds = syncEnds "a new first sync" (\folder -> writeCarried folder Carried {reach = 2, ids}) ids carryStep
+  where
+    ids = Set.fromList [txHash (coinbaseOf 3 0 "w1" 5000000000 :: Tx 'BtcRegTest), txHash (coinbaseOf 3 9 "w1" 5000000000 :: Tx 'BtcRegTest)]
+
+-- | A sync that reads blocks 0 to 6, of which a fold takes 0 to 2, and a
+-- mempool payment from w0 to w1, then ends. Block 6, which pays w2, then
+-- leaves the chain, the payment leaves the mempool, and a rival branch of
+-- 3 blocks follows. Given the name of the sync, its mark, the ids that
+-- the reader holds before, and the step that ends it.
+syncEnds :: String -> (FilePath -> IO ()) -> Set TxHash -> (Context 'BtcRegTest -> Follower 'BtcRegTest -> IO (Follower 'BtcRegTest)) -> Scenario
+syncEnds kind begin held endStep =
+  ( alone
+      (kind <> " that ends, before a block of its tip layer leaves the chain")
+      ( [blockStep follows (take (h + 1) chainS) [] | h <- [0 .. 6]]
+          <> [ cameStep chainS [payW1] [payW1],
+               Step {act = end, chain = chainS, mempool = [payW1]},
+               undoStep (take 6 chainS) [payW1],
+               leftStep (take 6 chainS) [payW1] []
+             ]
+          <> [blockStep follows (take 6 chainS <> take n rival) [] | n <- [1 .. 3]]
+      )
+      (chainS <> rival)
+      (payW1 : concat (txsS <> txsRival))
+      20
+      follows
+  )
+    { begin,
+      held,
+      syncEnd = Just (9, end)
+    }
+  where
+    end run = currentState run >>= \follower -> () <$ endStep run follower
+    chainS = madeChain kinds mempty genesisPrev 0 0 txsS
+    txsS = [[coinbaseOf h 0 name 5000000000] | (h, name) <- zip [0 ..] ["w0", "x1", "x2", "w1", "x4", "x5", "w2"]]
+    rival = madeChain kinds mempty (chainS !! 5).hash 6 9 txsRival
+    txsRival = [[coinbaseOf h 9 ("x" <> show h) 5000000000] | h <- [6 .. 8]]
+    -- w0's 50 coins to w1, less a fee of 10,000
+    payW1 = spending [OutPoint {hash = txHash (coinbaseOf 0 0 "w0" 5000000000), index = 0}] [("w1", 4999990000)]
+
 -- * Ranges with merges of the seen set
 
 -- | The blocks of 'mergingChain' read in the ranges of 'mergingRanges',
@@ -502,7 +572,10 @@ mergesRead schedule fromAfar =
       gateOf = scheduled schedule,
       sameStore = False,
       starts = [WholeList],
-      fromAfar
+      fromAfar,
+      begin = \_ -> pure (),
+      held = Set.empty,
+      syncEnd = Nothing
     }
   where
     scheduleName = case schedule of

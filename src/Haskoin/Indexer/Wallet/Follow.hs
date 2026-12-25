@@ -501,9 +501,9 @@ followLoop settings again ending env retrying timing = do
   either (pure . Left . Retry) (const (guardedCatchUp env)) woke >>= afterCatchUp settings again ending env timing
 
 -- | What 'followLoop' does after a catch-up: looks for the end of a new
--- first sync (the action given) and waits for the next wake, or tries
--- again after a pause, or checks the node again after a restart and
--- catches up at once, or ends.
+-- sync (the action given) and waits for the next wake, or tries again
+-- after a pause, also when that end could not write, or checks the node
+-- again after a restart and catches up at once, or ends.
 afterCatchUp :: (KnownNetwork n) => FollowSettings -> (Env n -> IO (Either String (Env n))) -> IO () -> Env n -> Timing -> Either Halt () -> IO String
 afterCatchUp settings again ending env timing = \case
   Right () -> do
@@ -512,7 +512,11 @@ afterCatchUp settings again ending env timing = \case
       NodeBehind _ _ -> pause settings.behindSeconds >> followLoop settings again ending env False timing
       -- No wake is due: the node may agree again with no new block
       NodeDisagrees _ -> followLoop settings again ending env True timing
-      _ -> ending >> followLoop settings again ending env False timing
+      -- An end that cannot write, on a full drive say, is tried again
+      _ ->
+        guarded ending >>= \case
+          Right () -> followLoop settings again ending env False timing
+          Left why -> env.context.logLine why >> followLoop settings again ending env True timing
   Left (Retry why) -> env.context.logLine why >> followLoop settings again ending env True timing
   Left Restarted ->
     again env >>= \case

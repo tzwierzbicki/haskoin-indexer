@@ -32,7 +32,9 @@
 --   the window, each with the reason (one byte: 0, a folded block paid
 --   it), sorted: 13 bytes each.
 -- * @recent-ids@ and @left-ids@: ids of 32 bytes, as a block holds them,
---   sorted.
+--   sorted. During a sync of the index, which refuses the questions about
+--   transactions, no step writes @recent-ids@: its end does
+--   ("Haskoin.Indexer.Wallet.Index", "A sync that has not ended").
 -- * @carried-ids@, during a new first sync only: the height that the
 --   sync must reach before the ids may become left ids, 8 bytes signed
 --   most significant first, then the ids that the generation before held,

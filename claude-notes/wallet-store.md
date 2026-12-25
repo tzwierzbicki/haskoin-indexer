@@ -28,7 +28,6 @@ index".
   files with zeros at their size, linked from outside the folder, and give
   the bytes back after the call (`mergeFailedMidway`): `openSnapshot` reads
   each size once, so a file cut short breaks every snapshot of the call.
-- haskoin-core's `buildMerkleRoot` gives an `Either`.
 - A window of given keys and scripts, with no wallet: `watching`
   (`WalletRun`). Block 1 of the cases worked by hand, on `firstCoinbase`:
   `secondBlock` (`secondBlockOf` the kinds of Bitcoin Cash, for tokens),
@@ -76,6 +75,9 @@ index".
   `recent-ids`: the caller names them left (`unheard`, `Follow/Steps.hs`).
   Its check: `StopsSpec`, the key that enters late, stopped after step 3
   with the node one step on (lag 1), on both starts.
+- During a sync (`walletSync`), `recent-ids` is missing or old until the
+  end writes it (`withRecent`, `Index`): a spec of that file ends the sync,
+  or sets no mark (`writeFirstSync`, `writeCarried`) before the open.
 - The files of a commit change name at each one: compare them by kind
   (`storeContents`), the seen set apart, and only the bytes that the
   manifest counts: an undo leaves lines past them for older readers.
@@ -91,10 +93,6 @@ index".
   under `strace -f -y -e trace=fsync,rename,openat`. A `seen-*` file
   written and not synced at a rename of the manifest is the step that the
   worker still writes: it is synced before the rename of its own commit.
-- Mutations of a fold that the specs catch: a numbered file opened without the cut,
-  the old manifest of `filesToSync` taken from the new one, a file missing
-  from its list, `manifest.new` written before the runs, the rename before
-  `Synced`, `syncTogether` after the rename or with its error swallowed.
 - The bench `wallet-index` takes `MadeChain` from `test`: both folders
   are its `source-dirs`, and `other-modules` names the two modules.
   `haskell-dev` does not build it: type-check it (`tests.md`), or use

@@ -11,7 +11,7 @@ module Haskoin.Indexer.Wallet.CasesSpec (spec) where
 import Control.Concurrent.Async (async, asyncThreadId, mapConcurrently, wait)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, bracket, throwIO, try)
-import Control.Monad (foldM, forM_, unless, when)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, sort)
@@ -34,7 +34,7 @@ import Haskoin.Indexer.Wallet.Seen.Coder (defaultWidth)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (seenAmong)
 import Haskoin.Indexer.Wallet.Seen.Writer (SeenPoint (..))
 import Haskoin.Indexer.Wallet.Store (StorePoint (..), storeHeight)
-import Haskoin.Indexer.Wallet.Store.Small (Unknown (..))
+import Haskoin.Indexer.Wallet.Store.Small (Unknown (..), readIds, writeFirstSync)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.View
 import Haskoin.Indexer.Wallet.WalletRun
@@ -42,8 +42,8 @@ import Haskoin.Indexer.Wallet.Window (WindowSettings (..), chainUsed)
 import Haskoin.Network.Constants (bchRegTest, btcRegTest)
 import Haskoin.Network.Data (KnownChain, Net (..), Network)
 import Haskoin.Store.Data (Balance (..), BlockRef (..), Transaction (..), TxRef (..), Unspent (..))
-import Haskoin.Transaction.Common (LockTime (..), OutPoint (..), Satoshi (..), Tx (..), TxIn (..), TxOut (..), finalSequence, txHash)
-import System.Directory (createFileLink, listDirectory, removeFile, renameFile)
+import Haskoin.Transaction.Common (LockTime (..), OutPoint (..), Satoshi (..), Tx (..), TxHash, TxIn (..), TxOut (..), finalSequence, txHash)
+import System.Directory (createFileLink, doesFileExist, listDirectory, removeFile, renameFile)
 import System.FilePath ((</>))
 import System.Posix.Files (createLink)
 import Test.Hspec
@@ -197,6 +197,17 @@ spec = do
         -- 10 blocks, then 4 undone, then 4 blocks of the rival branch
         heights `shouldBe` [-1, -1, -1, -1, 3, 3, 3, 6, 6, 8, 8, 7, 6, 5, 5, 5, 7, 7]
     it "starts after a stop at any write as before or after the step, and ends with the same files" (stopsAtEachWrite everyFarSettings (stepWalletTo 9))
+
+  describe "a first sync of 8 blocks, one fold among them, stopped at each of its writes" $ do
+    -- The tip layer ends with blocks 3 to 7: height 4 pays w1, height 6 w2
+    let tipIds = Set.fromList [txHash (cb 4 "w1"), txHash (cb 6 "w2")]
+    it "leaves its mark at every stop but the one after its last write, which finds the ids of the tip layer in recent-ids" $ do
+      stops <- firstSyncStops
+      [stop.atStop | stop <- stops, not stop.atStop.marked] `shouldBe` [OnDrive {marked = False, recentIds = Right tipIds}]
+      (last stops).atStop.marked `shouldBe` False
+    it "has the ids of the tip layer in recent-ids, and no mark, once a later start has ended it" $ do
+      stops <- firstSyncStops
+      [stop.stoppedAt | stop <- stops, stop.atEnd /= OnDrive {marked = False, recentIds = Right tipIds}] `shouldBe` []
 
   describe "a wallet that a reader holds" $ do
     -- w1 is paid at heights 1 and 3; the reader holds the wallet whose
@@ -1047,6 +1058,49 @@ stopsAtEachWrite settings stepOf = do
       where
         go acc [] = pure acc
         go acc (x : xs) = f acc x >>= \acc' -> go acc' xs
+
+-- | What the drive holds of a first sync: its mark, and the recent ids.
+data OnDrive = OnDrive
+  { marked :: Bool,
+    recentIds :: Either String (Set.Set TxHash)
+  }
+  deriving (Eq, Show)
+
+-- | A first sync stopped at a write, by its number from 1: what the drive
+-- held then, and once a later start had ended the sync.
+data SyncStop = SyncStop
+  { stoppedAt :: Int,
+    atStop :: OnDrive,
+    atEnd :: OnDrive
+  }
+
+-- | A first sync of blocks 0 to 7, of which a fold takes 0 to 2, then its
+-- end, stopped at each of its writes; each time a start again, which
+-- reads the blocks that the store does not hold and ends the sync.
+firstSyncStops :: IO [SyncStop]
+firstSyncStops = do
+  points <- newIORef (0 :: Int)
+  withFolderOf [] $ \folder -> do
+    writeFirstSync folder
+    let counting = quietHooks {point = \_ -> modifyIORef' points (+ 1)}
+    bracket (opened folder counting) closeWallet (synced counting)
+  total <- readIORef points
+  forM [1 .. total] $ \stoppedAt -> withFolderOf [] $ \folder -> do
+    writeFirstSync folder
+    count <- newIORef (0 :: Int)
+    let stopping = quietHooks {point = \_ -> modifyIORef' count (+ 1) >> readIORef count >>= \n -> when (n == stoppedAt) (throwIO Stop)}
+    stopped <- try (bracket (opened folder stopping) closeWallet (synced stopping))
+    stopped `shouldBe` Left Stop
+    atStop <- onDrive folder
+    bracket (opened folder quietHooks) closeWallet $ \wallet ->
+      rejoin (stepWallet quietHooks (sourceOfMade made)) made wallet >>= endFirstSync quietHooks >>= \_ -> pure ()
+    atEnd <- onDrive folder
+    pure SyncStop {stoppedAt, atStop, atEnd}
+  where
+    made = madeChain (addressKinds btcRegTest) Map.empty genesisPrev 0 0 ([[cb 0 "w0"]] <> settled [1 .. 3] <> [[cb 4 "w1"]] <> settled [5] <> [[cb 6 "w2"]] <> settled [7])
+    opened folder = openedWallet (smallSettings btcRegTest) folder [namedChain (addressKinds btcRegTest) "w"]
+    synced hooks wallet = stepsOf hooks (sourceOfMade made) wallet [Connect one.checked | one <- made] >>= endFirstSync hooks >>= \_ -> pure ()
+    onDrive folder = OnDrive <$> doesFileExist (folder </> "first-sync") <*> readIds folder "recent-ids"
 
 -- | A wallet just opened, brought to the chain of a node as its follower
 -- does at a start, with a step of the wallet: the folded blocks that are
