@@ -103,17 +103,16 @@ module Haskoin.Indexer.Scan.BuildRecord
   )
 where
 
-import Control.Monad (forM_)
-import Data.Bits (Bits, shiftL, shiftR, (.|.))
 import Data.ByteString.Short (ShortByteString, fromShort, toShort)
 import Data.ByteString.Short qualified as SBS
 import Data.Maybe (fromMaybe)
 import Data.String (IsString (..))
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word16, Word32, Word64, Word8)
+import Data.Word (Word16, Word32, Word64, byteSwap16, byteSwap32, byteSwap64)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, plusPtr)
 import Foreign.Storable (Storable (..))
+import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Util (decodeHex, encodeHex)
@@ -133,8 +132,8 @@ data TxPlace = TxPlace
 instance Storable TxPlace where
   sizeOf _ = 8
   alignment _ = 1
-  peek p = TxPlace <$> peekNumber LeastFirst p 0 4 <*> peekNumber LeastFirst p 4 4
-  poke p place = pokeNumber LeastFirst p 0 4 place.offset >> pokeNumber LeastFirst p 4 4 place.firstOutput
+  peek p = TxPlace <$> peekNumber LittleEndian p 0 <*> peekNumber LittleEndian p 4
+  poke p place = pokeNumber LittleEndian p 0 place.offset >> pokeNumber LittleEndian p 4 place.firstOutput
 
 -- | The first 8 bytes of the id of a transaction, in the byte order of
 -- the hash, which is the order of an outpoint: the id as the node prints
@@ -227,18 +226,18 @@ instance Storable SpendRecord where
   sizeOf _ = 22
   alignment _ = 1
   peek p = do
-    height <- peekNumber MostFirst p 0 4
+    height <- peekNumber BigEndian p 0
     txid <- peek (p `plusPtr` 4)
-    output <- peekNumber MostFirst p 12 4
-    spender <- peekNumber MostFirst p 16 4
-    input <- peekNumber MostFirst p 20 2
+    output <- peekNumber BigEndian p 12
+    spender <- peekNumber BigEndian p 16
+    input <- peekNumber BigEndian p 20
     pure SpendRecord {txid, height, output, spender, input}
   poke p spend = do
-    pokeNumber MostFirst p 0 4 spend.height
+    pokeNumber BigEndian p 0 spend.height
     poke (p `plusPtr` 4) spend.txid
-    pokeNumber MostFirst p 12 4 spend.output
-    pokeNumber MostFirst p 16 4 spend.spender
-    pokeNumber MostFirst p 20 2 spend.input
+    pokeNumber BigEndian p 12 spend.output
+    pokeNumber BigEndian p 16 spend.spender
+    pokeNumber BigEndian p 20 spend.input
 
 -- | An output that pays to an address. @struct
 -- haskoin_indexer_scan_funding@, 28 bytes: the address key, then the
@@ -268,12 +267,12 @@ data FundingRecord = FundingRecord
 instance Storable FundingRecord where
   sizeOf _ = 28
   alignment _ = 1
-  peek p = FundingRecord <$> peekKey p <*> peekNumber MostFirst p 12 4 <*> peekNumber MostFirst p 16 4 <*> peekNumber MostFirst p 20 8
+  peek p = FundingRecord <$> peekKey p <*> peekNumber BigEndian p 12 <*> peekNumber BigEndian p 16 <*> peekNumber BigEndian p 20
   poke p funding = do
     pokeKey p funding.key
-    pokeNumber MostFirst p 12 4 funding.tx
-    pokeNumber MostFirst p 16 4 funding.position
-    pokeNumber MostFirst p 20 8 funding.amount
+    pokeNumber BigEndian p 12 funding.tx
+    pokeNumber BigEndian p 16 funding.position
+    pokeNumber BigEndian p 20 funding.amount
 
 -- | A transaction that spends an output of an address. @struct
 -- haskoin_indexer_scan_history@, 16 bytes: the address key, then the
@@ -293,8 +292,8 @@ data HistoryRecord = HistoryRecord
 instance Storable HistoryRecord where
   sizeOf _ = 16
   alignment _ = 1
-  peek p = HistoryRecord <$> peekKey p <*> peekNumber MostFirst p 12 4
-  poke p history = pokeKey p history.key >> pokeNumber MostFirst p 12 4 history.tx
+  peek p = HistoryRecord <$> peekKey p <*> peekNumber BigEndian p 12
+  poke p history = pokeKey p history.key >> pokeNumber BigEndian p 12 history.tx
 
 -- | A group of entries of the undo data of a block: the record of the
 -- file of undo groups of the index ("Haskoin.Indexer.Files.UndoGroups").
@@ -318,8 +317,8 @@ data UndoGroup = UndoGroup
 instance Storable UndoGroup where
   sizeOf _ = 8
   alignment _ = 1
-  peek p = UndoGroup <$> peekNumber LeastFirst p 0 4 <*> peekNumber LeastFirst p 4 4
-  poke p group = pokeNumber LeastFirst p 0 4 group.offset >> pokeNumber LeastFirst p 4 4 group.crc
+  peek p = UndoGroup <$> peekNumber LittleEndian p 0 <*> peekNumber LittleEndian p 4
+  poke p group = pokeNumber LittleEndian p 0 group.offset >> pokeNumber LittleEndian p 4 group.crc
 
 -- | The count of the t'UndoGroup' of a block with this count of
 -- transactions, in groups of this count of entries: a group for each
@@ -335,30 +334,38 @@ groupCount groupSize txCount
   | groupSize <= 0 || txCount <= 1 = 0
   | otherwise = (txCount - 1 + groupSize - 1) `div` groupSize
 
--- | Which byte of a number comes first in a record.
-data ByteOrder
-  = -- | the order of the node's files and of the flat files of the index
-    LeastFirst
-  | -- | the order that a sort by bytes sorts as numbers
-    MostFirst
+-- | A number of a record. It is read and written whole, with one load or
+-- one store at any address, and never byte by byte: the passes of the
+-- first build over the totals of a million blocks read 11 numbers of each.
+class (Storable n) => RecordNumber n where
+  -- | the number with its bytes in the other order
+  swapBytes :: n -> n
 
--- | The number in this count of bytes at a place of a record. It is read
--- byte by byte, so the byte order of the processor does not matter.
-peekNumber :: (Bits n, Num n) => ByteOrder -> Ptr a -> Int -> Int -> IO n
-peekNumber order p at width = foldl' (\number byte -> number `shiftL` 8 .|. fromIntegral (byte :: Word8)) 0 <$> mapM (peekByteOff p) (mostFirst order at width)
+instance RecordNumber Word16 where
+  swapBytes = byteSwap16
 
--- | Writes a number in this count of bytes at a place of a record.
-pokeNumber :: (Bits n, Integral n) => ByteOrder -> Ptr a -> Int -> Int -> n -> IO ()
-pokeNumber order p at width number =
-  forM_ (zip (mostFirst order at width) [width - 1, width - 2 ..]) $ \(place, rank) ->
-    pokeByteOff p place (fromIntegral (number `shiftR` (8 * rank)) :: Word8)
+instance RecordNumber Word32 where
+  swapBytes = byteSwap32
 
--- | The places of the bytes of a number, from its most significant byte
--- to its least.
-mostFirst :: ByteOrder -> Int -> Int -> [Int]
-mostFirst order at width = case order of
-  MostFirst -> [at .. at + width - 1]
-  LeastFirst -> [at + width - 1, at + width - 2 .. at]
+instance RecordNumber Word64 where
+  swapBytes = byteSwap64
+
+-- | Reads the number at a place of a record. The flat files of the index
+-- have the order of the node's files, which is 'LittleEndian'. The records
+-- that are sorted have 'BigEndian', which a sort by bytes sorts as
+-- numbers.
+peekNumber :: (RecordNumber n) => ByteOrder -> Ptr a -> Int -> IO n
+peekNumber order p at = inOrder order <$> peekByteOff p at
+
+-- | Writes a number at a place of a record.
+pokeNumber :: (RecordNumber n) => ByteOrder -> Ptr a -> Int -> n -> IO ()
+pokeNumber order p at = pokeByteOff p at . inOrder order
+
+-- | From the byte order of the processor to this one, and back.
+inOrder :: (RecordNumber n) => ByteOrder -> n -> n
+inOrder order
+  | order == targetByteOrder = id
+  | otherwise = swapBytes
 
 -- | The address key at the start of a record.
 peekKey :: Ptr a -> IO AddressKey
@@ -425,18 +432,34 @@ instance Storable BlockResult where
   sizeOf _ = 56
   alignment _ = 1
   peek p = do
-    amount <- peekNumber LeastFirst p 0 8
-    fees <- peekNumber LeastFirst p 8 8
-    [baseSize, txCount, witnessTxCount, inputCount, outputCount, spendCount, fundingCount, historyCount] <-
-      mapM (\at -> fromIntegral <$> (peekNumber LeastFirst p at 4 :: IO Word32)) [16, 20 .. 44]
-    minted <- peekNumber LeastFirst p 48 8
+    amount <- peekNumber LittleEndian p 0
+    fees <- peekNumber LittleEndian p 8
+    baseSize <- count 16
+    txCount <- count 20
+    witnessTxCount <- count 24
+    inputCount <- count 28
+    outputCount <- count 32
+    spendCount <- count 36
+    fundingCount <- count 40
+    historyCount <- count 44
+    minted <- peekNumber LittleEndian p 48
     pure BlockResult {amount, fees, baseSize, txCount, witnessTxCount, inputCount, outputCount, spendCount, fundingCount, historyCount, minted}
+    where
+      count at = fromIntegral <$> (peekNumber LittleEndian p at :: IO Word32)
   poke p totals = do
-    pokeNumber LeastFirst p 0 8 totals.amount
-    pokeNumber LeastFirst p 8 8 totals.fees
-    forM_ (zip [16, 20 ..] [totals.baseSize, totals.txCount, totals.witnessTxCount, totals.inputCount, totals.outputCount, totals.spendCount, totals.fundingCount, totals.historyCount]) $ \(at, count) ->
-      pokeNumber LeastFirst p at 4 count
-    pokeNumber LeastFirst p 48 8 totals.minted
+    pokeNumber LittleEndian p 0 totals.amount
+    pokeNumber LittleEndian p 8 totals.fees
+    count 16 totals.baseSize
+    count 20 totals.txCount
+    count 24 totals.witnessTxCount
+    count 28 totals.inputCount
+    count 32 totals.outputCount
+    count 36 totals.spendCount
+    count 40 totals.fundingCount
+    count 44 totals.historyCount
+    pokeNumber LittleEndian p 48 totals.minted
+    where
+      count at number = pokeNumber LittleEndian p at (fromIntegral number :: Word32)
 
 -- | What the scan of one block with its undo record gives: its totals and
 -- its records. The records of each array are in the order of the

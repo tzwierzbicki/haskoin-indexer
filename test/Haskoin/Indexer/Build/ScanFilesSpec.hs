@@ -14,6 +14,7 @@ import Haskoin.Indexer.Build.ScanFiles
 import Haskoin.Indexer.Hex (blockHash, hex)
 import Haskoin.Indexer.RegtestData (withFolderOf)
 import Haskoin.Indexer.Scan.BuildRecord (BlockResult (..), TxPlace (..))
+import Haskoin.Indexer.Scan.Summary (storedBytes)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -153,13 +154,18 @@ spec = do
 
   describe "storedRecords" $ do
     it "reads the totals of a block from 56 bytes: the amount and the fees in 8 bytes each, then 8 counts of 4 bytes, then what the coinbase pays in 8 bytes, least significant byte first" $
-      storedRecords (hex "00f2052a01000000" <> hex "1027000000000000" <> hex "3f020000" <> hex "02000000" <> hex "01000000" <> hex "03000000" <> hex "07000000" <> hex "02000000" <> hex "04000000" <> hex "01000000" <> hex "1027c02901000000")
-        `shouldBe` Just (VS.fromList [BlockResult {amount = 5000000000, fees = 10000, baseSize = 575, txCount = 2, witnessTxCount = 1, inputCount = 3, outputCount = 7, spendCount = 2, fundingCount = 4, historyCount = 1, minted = 4995426064}])
+      storedRecords totalsBytes `shouldBe` Just (VS.fromList [totals])
     it "reads two places of transactions from 16 bytes" $
       storedRecords (hex "5100000000000000" <> hex "a800000001000000") `shouldBe` Just (VS.fromList [TxPlace 81 0, TxPlace 168 1])
     it "refuses bytes that are not a whole count of records" $
       (storedRecords (hex "510000000000000000") :: Maybe (VS.Vector TxPlace)) `shouldBe` Nothing
+
+  describe "storedBytes" $
+    it "writes the totals of a block as the 56 bytes that they are read from" $
+      storedBytes (VS.fromList [totals]) `shouldBe` totalsBytes
   where
+    totals = BlockResult {amount = 5000000000, fees = 10000, baseSize = 575, txCount = 2, witnessTxCount = 1, inputCount = 3, outputCount = 7, spendCount = 2, fundingCount = 4, historyCount = 1, minted = 4995426064}
+    totalsBytes = hex "00f2052a01000000" <> hex "1027000000000000" <> hex "3f020000" <> hex "02000000" <> hex "01000000" <> hex "03000000" <> hex "07000000" <> hex "02000000" <> hex "04000000" <> hex "01000000" <> hex "1027c02901000000"
     folders = ScanFolders "/index" "/build"
     marker =
       Marker
