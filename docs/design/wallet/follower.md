@@ -491,8 +491,10 @@ them.
 Later that day the sync no longer wrote `recent-ids` at each block of the
 wallet ([wallet-index.md](wallet-index.md), "The recent ids during a
 sync"): 887 s (15 minutes), against 966 s for the program before it, one
-run each, one after the other. The files outside the seen set had the
-same bytes.
+run each, one after the other. That evening the readers also asked for each
+block ahead ([rest.md](rest.md), "The next block asked ahead"): 771 and 763 s
+(13 minutes), against 909 and 907 s without it. The files outside the seen
+set had the same bytes each time.
 
 Then it followed the node for a minute, and stopped on SIGTERM with
 the exit code 0. The node kept its blocks and its network in each of

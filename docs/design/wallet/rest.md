@@ -182,7 +182,8 @@ readers without early requests took 27.1 s. With early requests inside the
 window of 6 they took 27.2 s: the window is full most of the time, so
 a reader finds no height to ask for. In the same trial, a real sync of blocks
 878,000 to 918,000 took 47.2 s against 56.8 s (two runs each), with the same
-largest memory of the indexer.
+largest memory of the indexer. A whole sync took 15 % less time ("The
+speed").
 
 The readers cannot lock up. The lowest height that the action has not
 taken is always in the window. If a reader has it as its next height, the
@@ -390,14 +391,21 @@ timed by whole syncs of the release build ("Checked on mainnet"):
   with 2,168 s of processor. A first sync of testnet4 on 4 cores, most of
   whose blocks are small, took 34.4 s with 36.6 s of processor, against 52.3 s
   and 82.5 s with STM (means of four syncs, 2026-12-25).
+- Each reader asks for its next block before it works on the present one
+  ("The next block asked ahead"): 771 and 763 s, with 2,205 and 2,209 s of
+  processor. The program before it took 909 and 907 s that evening, with
+  2,174 and 2,177 s; it already kept the recent ids in memory
+  ([wallet-index.md](wallet-index.md), "The recent ids during a sync"). The
+  four syncs ran in turns (before, after, after, before; 2026-12-25), and
+  the files outside the seen set had the same bytes.
 
 The largest resident memory of a sync moves much from one run to the next:
-852 to 950 MB on 2026-12-12, and 791, 902, 1,042 and 1,070 MB on 2026-12-25,
-as one short peak decides it (99 % of the samples of the second of these
-were below 665 MB). The readers
-and the thread of the action are now close to each other: with the timers,
-and before the memory of a block was used again, blocks 853,000 to 893,000
-took 92 s, in which that thread worked 50 s and waited 40 s for a block.
+852 to 950 MB on 2026-12-12, and 791 to 1,070 MB on 2026-12-25 (899 and
+1,040 MB without the early request, 1,050 and 914 MB with it), as one short
+peak decides it (99 % of the samples of a run with 902 MB were below 665 MB).
+Before the memory of a block was used again, the thread of the action still
+waited much: with the timers, blocks 853,000 to 893,000 took 92 s, in which
+it worked 50 s and waited 40 s for a block.
 
 The readers alone, with an action that throws each block away, show how
 much of a sync is theirs. Measured on 2026-12-25 with the release build, 6
