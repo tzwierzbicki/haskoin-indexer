@@ -471,14 +471,16 @@ blocks; and the worker writes a step while the blocks go on.
 On 2026-12-25 the same sync, to height 980,305 of a node with its network
 off, compared the program of 5a2f893 with the one whose readers use the
 memory of a block again ("The memory of a block"), ask earlier, and whose
-merges do not wait ("The merges of the seen set"). One run each:
+merges do not wait ("The merges of the seen set"), and whose hand-over of a
+block wakes one thread ("A range"). One run each; a run of the second program
+before its new hand-over took 991 s, with 791 MB at most:
 
 | What | Before | After |
 |---|---|---|
-| First sync | 1,245 s | 991 s (17 minutes) |
-| Processor during the sync | 2,808 s | 2,186 s |
-| Largest resident memory | 915 MB | 791 MB |
-| Mean resident memory | 687 MB | 461 MB |
+| First sync | 1,245 s | 946 s (16 minutes) |
+| Processor during the sync | 2,808 s | 2,168 s |
+| Largest resident memory | 915 MB | 902 MB |
+| Mean resident memory | 687 MB | 460 MB |
 | Longest time with no new block | 40 s | 8.5 s |
 
 The files of the wallet index had the same bytes, but for the runs of the
