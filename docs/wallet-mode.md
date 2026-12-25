@@ -71,9 +71,9 @@ indexer says so (`The node downloads the chain: …`), then how far the
 index has read every 30 seconds, and that the index has the node's
 chain once the download is over. With `--node`, on a node of Bitcoin
 mainnet that keeps its blocks, the first sync of three accounts read
-980,000 blocks in 16 minutes, and the program held 460 MB of memory on
-average and 902 MB at most (on 2026-12-25, on a machine of 24 cores; the index uses about two
-of them for this work). With the node that the indexer runs, which
+980,000 blocks in 15 minutes, and the program held 463 MB of memory on
+average and 1,042 MB at most (on 2026-12-25, on a machine of 24 cores;
+the index uses about two of them for this work). With the node that the indexer runs, which
 downloaded the chain from a node on the same machine, the first sync
 took 3 hours 17 minutes, and the program held 895 MB at most (on
 2026-12-15). On regtest, a node of a new chain has

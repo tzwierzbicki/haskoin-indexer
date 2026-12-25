@@ -488,6 +488,12 @@ The files of the wallet index had the same bytes, but for the runs of the
 seen set, which merge in another order now, and the manifest that names
 them.
 
+Later that day the sync no longer wrote `recent-ids` at each block of the
+wallet ([wallet-index.md](wallet-index.md), "The recent ids during a
+sync"): 887 s (15 minutes), against 966 s for the program before it, one
+run each, one after the other. The files outside the seen set had the
+same bytes.
+
 Then it followed the node for a minute, and stopped on SIGTERM with
 the exit code 0. The node kept its blocks and its network in each of
 24 samples. Under the node's folder, the program opened only the

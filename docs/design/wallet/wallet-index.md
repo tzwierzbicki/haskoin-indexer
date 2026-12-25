@@ -461,7 +461,9 @@ transactions meanwhile ([answers.md](answers.md), "During a sync"), so
 waits for the drive, one for the file and one for its folder, in the one
 thread that applies the blocks; a first sync made one for each block
 that holds a transaction of the wallet, and one for each fold of such
-blocks. The end of the sync writes the file whole, then deletes the mark
+blocks. Without them the sync of testnet4 took 26.4 s in place of 33.4 (four
+syncs each), and that of mainnet 887 s in place of 966 (one each,
+2026-12-25). The end of the sync writes the file whole, then deletes the mark
 of the sync (`first-sync`, or `carried-ids`), then gives the wallet to
 the answers. So:
 

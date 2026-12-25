@@ -311,9 +311,10 @@ timed by whole syncs of the release build ("Checked on mainnet"):
   whose blocks are small, took 34.4 s with 36.6 s of processor, against 52.3 s
   and 82.5 s with STM (means of four syncs, 2026-12-25).
 
-The largest resident memory of a sync moves by up to 100 MB from one run to
-the next: 852 to 950 MB on 2026-12-12, and 791 and 902 MB on 2026-12-25, as
-one short peak decides it (99 % of the samples were below 665 MB). The readers
+The largest resident memory of a sync moves much from one run to the next:
+852 to 950 MB on 2026-12-12, and 791, 902, 1,042 and 1,070 MB on 2026-12-25,
+as one short peak decides it (99 % of the samples of the second of these
+were below 665 MB). The readers
 and the thread of the action are now close to each other: with the timers,
 and before the memory of a block was used again, blocks 853,000 to 893,000
 took 92 s, in which that thread worked 50 s and waited 40 s for a block.

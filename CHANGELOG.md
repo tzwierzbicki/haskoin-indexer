@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   instructions of x86-64, makes the checksums of its files while it writes
   them, and writes a third less into its temporary files. So it needs 265 GB
   of room at its peak, in place of 338.
-- Faster first sync of wallet mode, with less memory: 16 minutes in place of
+- Faster first sync of wallet mode, with less memory: 15 minutes in place of
   21 for three accounts on mainnet of Bitcoin, a fifth less processor time,
   and 460 MB of memory on average in place of 687. The sync no longer stands still for
   up to 40 seconds while it joins files.
