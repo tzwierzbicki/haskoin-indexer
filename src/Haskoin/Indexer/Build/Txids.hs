@@ -43,6 +43,10 @@
 --    by its 12 bytes ("Sediment.Sort"), give each its
 --    table of first keys ('Haskoin.Indexer.Files.Txids.txidKeys'), and
 --    write it at its place in the file, which the counts give.
+--    Meanwhile one more thread takes the sorted buckets of the array, in
+--    their order, into the checksum of the file
+--    ("Haskoin.Indexer.Build.PartsFile"). The next group overwrites
+--    the array once all of them are written and in the checksum.
 --
 -- So the file comes out in the order of the keys although several
 -- buckets sort at once: the place of a bucket is known before it is
@@ -117,6 +121,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Haskoin.Indexer.Build.PartsFile (Parts, checksumOfParts, writePart)
 import Haskoin.Indexer.Build.ScanFiles (Marker (..), ScanFolders (..), ScanPart, readMarker, txIdsFile)
 import Haskoin.Indexer.Build.Step (Settings (..), Step (TxidsStep), deletedInput, describeDeleted, startOver)
 import Haskoin.Indexer.Build.TxidsFiles
@@ -167,26 +172,29 @@ data TxidsCost = TxidsCost
     tabling :: !Double,
     -- | the time of the writes of the file
     writing :: !Double,
+    -- | the time that threads with their bucket written waited for the
+    -- checksum of the file to pass it
+    summing :: !Double,
     -- | the time of the pass that counts
     countPass :: !Double,
     -- | the time of the passes that make the records of the groups
     spreadPasses :: !Double,
     -- | the time of the sorts and of the writes of the groups
     sortPasses :: !Double,
-    -- | the time of the end: the table of the file, the checksums of
-    -- both files, and their writes to the drive
+    -- | the time of the end: the table of the file, its checksum, and the
+    -- writes of both files to the drive
     finishing :: !Double
   }
   deriving (Eq, Show)
 
 -- | The time that the threads took for each kind of work.
-data Work = Work {readTime, countTime, spreadTime, sortTime, tableTime, writeTime :: !Double}
+data Work = Work {readTime, countTime, spreadTime, sortTime, tableTime, writeTime, sumTime :: !Double}
 
 instance Semigroup Work where
-  a <> b = Work (a.readTime + b.readTime) (a.countTime + b.countTime) (a.spreadTime + b.spreadTime) (a.sortTime + b.sortTime) (a.tableTime + b.tableTime) (a.writeTime + b.writeTime)
+  a <> b = Work (a.readTime + b.readTime) (a.countTime + b.countTime) (a.spreadTime + b.spreadTime) (a.sortTime + b.sortTime) (a.tableTime + b.tableTime) (a.writeTime + b.writeTime) (a.sumTime + b.sumTime)
 
 instance Monoid Work where
-  mempty = Work 0 0 0 0 0 0
+  mempty = Work 0 0 0 0 0 0 0
 
 -- | Why step 5 stopped.
 data TxidsFailure
@@ -314,26 +322,25 @@ fromNothing plan folders scan report = do
       groups = groupsOf plan.groupBytes totals
       largest = maximum (0 : map (groupRecords run) groups)
   createFlat output (txidSize * transactions)
-  passes <-
+  (passes, checksum) <- checksumOfParts buckets $ \parts ->
     bracket (mallocBytes (max 1 (txidSize * largest))) free $ \memory ->
       forM groups $ \group -> do
         (spreadWork, spreadClock) <- timed (spreadGroup run memory group)
-        ((keys, sortWork), sortClock) <- timed (sortGroup run memory output group)
+        ((keys, sortWork), sortClock) <- timed (sortGroup run parts memory output group)
         pure (keys, spreadWork <> sortWork, spreadClock, sortClock)
   -- Two transactions with the same start are in one bucket, so the
   -- groups of the buckets are the groups of the file
   let same = concat [sharing | (sorted, _, _, _) <- passes, (_, sharing) <- sorted]
-  ((keysBytes, checksum, keysChecksum), finishing) <- timed $ do
+  ((keysBytes, keysChecksum), finishing) <- timed $ do
     keys <- either (throwIO . FilesDiffer) pure (concatKeys txidKeySize [keys | (sorted, _, _, _) <- passes, (keys, _) <- sorted])
     unless (keysEnd keys == txidSize * transactions) . throwIO . FilesDiffer $
       printf "its table of first keys ends at byte %d of a file of %d bytes" (keysEnd keys) (txidSize * transactions)
     writeDurably (txidKeysFile folders) (storedKeys keys)
     writeDurably (sameStartsFile folders) (encodeSameStarts same)
-    checksum <- checksumFile output
     keysChecksum <- checksumFile (txidKeysFile folders)
     syncFile output
     syncFolder folders.index
-    pure (BS.length (storedKeys keys), checksum, keysChecksum)
+    pure (BS.length (storedKeys keys), keysChecksum)
   let work = countWork <> mconcat [w | (_, w, _, _) <- passes]
       cost =
         TxidsCost
@@ -348,6 +355,7 @@ fromNothing plan folders scan report = do
             sorting = work.sortTime,
             tabling = work.tableTime,
             writing = work.writeTime,
+            summing = work.sumTime,
             countPass,
             spreadPasses = sum [t | (_, _, t, _) <- passes],
             sortPasses = sum [t | (_, _, _, t) <- passes],
@@ -425,8 +433,8 @@ spreadGroup run memory (first, end) =
 -- sorts as the plan has work run at once, though: the sort kernel runs
 -- outside the cores of the runtime, and a build that may use 4 cores of
 -- 24 would otherwise sort on 8.
-sortGroup :: Run -> Ptr Word8 -> FilePath -> (Int, Int) -> IO ([(FirstKeys, [[Word32]])], Work)
-sortGroup run memory output (first, end) = do
+sortGroup :: Run -> Parts -> Ptr Word8 -> FilePath -> (Int, Int) -> IO ([(FirstKeys, [[Word32]])], Work)
+sortGroup run parts memory output (first, end) = do
   tables <- V.replicateM (end - first) newEmptyMVar
   sorts <- newQSem (max 1 run.tasks)
   work <- inThreads (2 * run.tasks) [first .. end - 1] unordered withWriter $ \descriptor bucket -> do
@@ -440,10 +448,10 @@ sortGroup run memory output (first, end) = do
       sorted <- unsafePackCStringLen (castPtr at, size)
       table <- either (throwIO . FilesDiffer) evaluate (txidKeys sorted)
       (table,) <$> evaluate (force (sameStarts sorted))
-    ((), writing) <- timed (writeAt output descriptor (txidSize * (start + places VU.! (bucket - first))) at size)
+    (writing, summing) <- writePart parts bucket output descriptor (txidSize * (start + places VU.! (bucket - first))) at size
     putMVar (tables V.! (bucket - first)) keys
     run.written bucket
-    pure mempty {sortTime = sorting, tableTime = tabling, writeTime = writing}
+    pure mempty {sortTime = sorting, tableTime = tabling, writeTime = writing, sumTime = summing}
   keys <- mapM takeMVar (V.toList tables)
   pure (keys, work)
   where

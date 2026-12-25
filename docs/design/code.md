@@ -75,6 +75,7 @@ src/Haskoin/Indexer/
     BlocksFile   pure: the records of blocks.dat from the map and the totals
     Twins        which of two transactions with the same start of id is meant
     Spenders     input/output: step 3, from the files of step 2 to its own
+    PartsFile    input/output: a file that several tasks write, and its checksum from their memory
     TxidsPlan    pure: the buckets and the groups of step 5 from the machine, the first id of a bucket
     TxidsFiles   the files of step 5 and the marker
     Txids        input/output: step 5, from txids.dat to the file of ids

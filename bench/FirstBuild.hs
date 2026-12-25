@@ -369,11 +369,11 @@ printTxidsCost cost time = do
   line "txids: records of the largest bucket" cost.largestBucket
   line "txids: bytes read from the file of step 2" cost.bytesRead
   line "txids: bytes written" cost.bytesWritten
-  forM_ [("reading", cost.reading), ("counting", cost.counting), ("spreading", cost.spreading), ("sorting", cost.sorting), ("tabling", cost.tabling), ("writing", cost.writing)] $ \(name, part) -> do
+  forM_ [("reading", cost.reading), ("counting", cost.counting), ("spreading", cost.spreading), ("sorting", cost.sorting), ("tabling", cost.tabling), ("writing", cost.writing), ("waiting for the checksum", cost.summing)] $ \(name, part) -> do
     seconds (printf "txids: %s, seconds summed over the threads" name) part
     printf "txids: share of %s, of the time of the threads: %.1f%%\n" (name :: String) (100 * part / max 1e-9 threads)
   where
-    threads = cost.reading + cost.counting + cost.spreading + cost.sorting + cost.tabling + cost.writing
+    threads = cost.reading + cost.counting + cost.spreading + cost.sorting + cost.tabling + cost.writing + cost.summing
 
 -- | Step 4, on what steps 2, 3 and 5 left: runs it, and prints its
 -- counts and its cost. Nothing here calls another step.
@@ -415,11 +415,11 @@ printAddressesCost marker cost time = do
   printf "addresses: bytes written for each byte read: %.3f\n" (fromIntegral cost.bytesWritten / max 1 (fromIntegral cost.bytesRead) :: Double)
   printf "addresses: GB read per second: %.3f\n" (fromIntegral cost.bytesRead / 1e9 / time)
   printf "addresses: million address keys per second: %.2f\n" (fromIntegral marker.addresses / 1e6 / time)
-  forM_ [("reading", cost.reading), ("marking", cost.marking), ("sorting", cost.sorting), ("encoding", cost.packing), ("waiting for the turn", cost.waiting), ("tabling", cost.tabling), ("writing", cost.writing)] $ \(name, part) -> do
+  forM_ [("reading", cost.reading), ("marking", cost.marking), ("sorting", cost.sorting), ("encoding", cost.packing), ("waiting for the turn", cost.waiting), ("tabling", cost.tabling), ("writing", cost.writing), ("waiting for the checksum", cost.summing)] $ \(name, part) -> do
     seconds (printf "addresses: %s, seconds summed over the threads" name) part
     printf "addresses: share of %s, of the time of the threads: %.1f%%\n" (name :: String) (100 * part / max 1e-9 threads)
   where
-    threads = cost.reading + cost.marking + cost.sorting + cost.packing + cost.waiting + cost.tabling + cost.writing
+    threads = cost.reading + cost.marking + cost.sorting + cost.packing + cost.waiting + cost.tabling + cost.writing + cost.summing
 
 -- | The files that the process has open.
 openFiles :: IO Int

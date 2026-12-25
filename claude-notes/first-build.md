@@ -60,8 +60,6 @@ build". The formats of the settled files have their own note.
 - `Build.Txids.buildTxids settings report`, or `buildTxidsWithPlan` with a
   plan of the caller. It needs the marker of step 2 and `txids.dat` only,
   and writes `INDEX/txids`, `INDEX/txids.keys` and `BUILD/id-file/complete`.
-- Only the whole build deletes the files of step 2, by `Scan.releaseParts`,
-  which records the deletion in the marker of step 2 first.
 
 ## Using step 4
 
@@ -81,6 +79,8 @@ build". The formats of the settled files have their own note.
 
 - `unix` 2.8.8.0 has no `pwrite`: each scan has a descriptor of its own for
   a flat file, and does `fdSeek` then `fdWriteBuf`.
+- `Build.PartsFile.writePart` starts the writes to the drive early on purpose:
+  without it, the last sync takes the time that its checksum saves.
 - `fallocate` takes real space: a run of a part of the chain still holds
   the whole of `txs.dat`, `ids.dat` and `txids.dat`, 72 GB on mainnet.
 - The messages of `describeFailure` are what the user reads when a build

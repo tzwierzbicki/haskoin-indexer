@@ -156,6 +156,7 @@ library
       Haskoin.Indexer.Build.FirstBuild
       Haskoin.Indexer.Build.Machine
       Haskoin.Indexer.Build.Marker
+      Haskoin.Indexer.Build.PartsFile
       Haskoin.Indexer.Build.Replaced
       Haskoin.Indexer.Build.Scan
       Haskoin.Indexer.Build.ScanFiles
@@ -470,6 +471,7 @@ test-suite spec
       Haskoin.Indexer.Build.FirstBuildSpec
       Haskoin.Indexer.Build.MachineSpec
       Haskoin.Indexer.Build.MarkCases
+      Haskoin.Indexer.Build.PartsFileSpec
       Haskoin.Indexer.Build.ReplacedSpec
       Haskoin.Indexer.Build.Runs
       Haskoin.Indexer.Build.ScanFilesSpec

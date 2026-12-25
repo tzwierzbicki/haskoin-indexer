@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - With many clients at once, the questions with large answers share the
   cores evenly, and a question splits its work only over cores that are
   free: up to a fifth more answers.
+- The first build makes the checksums of its two largest sorted files while
+  it writes them, and no longer reads these files back from the drive.
 - The package links haskoin-core 5 and haskoin-client, which holds the
   types and the JSON of the answers, and reads and writes its files and all
   its JSON with bytewise. The parts of the index files that know nothing of Bitcoin are

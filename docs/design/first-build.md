@@ -259,6 +259,38 @@ This is a bucket sort on disk. The usual way to build such an index is to
 write sorted runs and merge them. Here the keys are hashes, so buckets of
 equal width hold equal amounts, and no merge is needed.
 
+**The checksum beside the writes.** The manifest holds the XXH64 of the
+file of ids and of the address file. XXH64 takes the bytes in the order of
+the file, so it cannot be put together from the checksums of the buckets.
+Steps 4 and 5 make it while they write (`Build.PartsFile`). One thread
+takes the buckets from the memory of the tasks, in the order of the file,
+and a task keeps its bytes until they are written and in the checksum.
+Before, the step read the whole file back from the drive at its end, with
+one thread: 44.8 of the 114 seconds of step 4 on mainnet, and 11.8 of the
+28.5 seconds of step 5. The alternative, a thread that reads the file
+behind the tasks through the cache of the system, copies every byte once
+more, and reads the drive again on a machine whose cache is small.
+
+Each task also has the system start at once on the writes to the drive.
+Without this, the last sync took much of the time saved: at the end of
+step 4 it left 2.6 seconds in place of 0.04.
+
+Steps 5 and 4 alone, on mainnet to block 600,000 (files of 5.6 GB and 17.6
+GB), with the files dropped from the cache before each run, in the order
+before, after, after, before (2026-12-25). The files and the markers have
+the same bytes:
+
+| Seconds | 24 cores, before | 24 cores, after | 4 cores and 8 GB, before | 4 cores and 8 GB, after |
+|---|---|---|---|---|
+| Step 5 | 5.0 and 7.1 | 4.9 and 4.2 | 8.7 and 9.1 | 7.2 and 7.2 |
+| Its end | 1.3 and 4.0 | 1.5 and 0.9 | 1.5 and 1.4 | 0.1 and 0.1 |
+| Step 4 | 26.2 and 26.2 | 17.6 and 18.2 | 68.3 and 61.2 | 51.3 and 52.8 |
+| Its end | 6.5 and 6.8 | 0.04 and 0.04 | 14.9 and 10.8 | 0.05 and 0.05 |
+
+The most memory of each step did not change beyond the spread of the runs.
+On 24 cores, step 5 still waits for the drive at its end: it sorts and
+hands over its 5.6 GB in 1.6 seconds, faster than the drive takes them.
+
 **What the build takes from the machine.** The sizes above (about 500 ranges
 of height, buckets of about 170 MB) are examples for a machine with much
 memory. The build computes them: it runs as many tasks at once as the system
@@ -408,8 +440,10 @@ would keep every older layout alive for files that a build deletes when
 it is complete.
 
 The markers of steps 4 and 5 also hold the checksums of the file that the
-step wrote and of its table of first keys. The step reads both back once
-for them, and the build copies them into the manifest.
+step wrote and of its table of first keys, and the build copies them into
+the manifest. The table is read back once for its checksum. The checksum
+of the file is made while the step writes it, from the memory of the
+tasks: "The checksum beside the writes", above.
 
 **The reindex check.** A reindex writes the blocks again, in an order that
 the node chooses, so a block can be at another place with the same hash.

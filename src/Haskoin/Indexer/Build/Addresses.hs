@@ -75,6 +75,15 @@
 -- thread does at a time: 0.04 seconds for a bucket of mainnet, 17
 -- seconds in all, which is 1% to 2% of the time of the threads.
 --
+-- == The checksum
+--
+-- The checksum of the file is made from the memory of the tasks, bucket
+-- after bucket, while they write
+-- ("Haskoin.Indexer.Build.PartsFile"). A task keeps its records, and
+-- its share of the memory of the step, until the checksum has passed
+-- them. It waits for tasks of earlier buckets only, which have their
+-- memory.
+--
 -- == The same bytes on every machine
 --
 -- The file of the records does not depend on the buckets, the tasks or
@@ -97,7 +106,8 @@
 -- never waits for the memory of a later bucket, and a bucket that
 -- waits for memory waits for tasks that run. A task gives the memory
 -- of its two files back when its records are encoded, before it waits
--- for its turn.
+-- for its turn, and that of its records when they are written and in the
+-- checksum.
 --
 -- == The outputs that a later transaction replaced
 --
@@ -194,6 +204,7 @@ import Foreign.Storable (peekByteOff, pokeByteOff)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Indexer.Build.AddressesFiles
 import Haskoin.Indexer.Build.AddressesPlan (bucketNeed, grownRoom, recordsRoom, sharedMemory, taskCount, tooLarge)
+import Haskoin.Indexer.Build.PartsFile (Parts, checksumOfParts, writePart)
 import Haskoin.Indexer.Build.Replaced (ChainTx (..), nodeTx, replacedTxs)
 import Haskoin.Indexer.Build.ScanFiles (Marker (..), RecordKind (..), ScanFolders (..), bucketFile, bucketFileSizes, readMarker)
 import Haskoin.Indexer.Build.SpendersFiles (SpendersMarker (..), blocksFile, readSpendersMarker, unspentBytes, unspentFile)
@@ -210,7 +221,7 @@ import Haskoin.Indexer.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (KnownChain)
 import Haskoin.Transaction.Common (TxHash)
 import Sediment.Checksum (checksumFile)
-import Sediment.Drive (PartReader (..), createFlat, readPart, sizesDiffer, syncFile, syncFolder, timed, withFd, withPartReader, writeAt, writeDurably, writeDurablyWith)
+import Sediment.Drive (PartReader (..), createFlat, readPart, sizesDiffer, syncFile, syncFolder, timed, withFd, withPartReader, writeDurably, writeDurablyWith)
 import Sediment.Run (Seam, fileStart, partKeys, seamEnd)
 import Sediment.Sort (Layout (..), sortBuffer)
 import Sediment.Tasks (Room, borrowRoom, giveRoom, inThreads, newRoom, takeRoom)
@@ -253,12 +264,15 @@ data AddressesCost = AddressesCost
     tabling :: !Double,
     -- | the time of the writes of the records
     writing :: !Double,
+    -- | the time that tasks with their records written waited for the
+    -- checksum of the file to pass them
+    summing :: !Double,
     -- | The time, not summed, of the start of the step: the table of
     -- blocks, the bits, and the whole ids that are read in the node's
     -- files.
     starting :: !Double,
-    -- | The time, not summed, of the end of the step: the checksums of
-    -- both files, the last writes to the drive, and the marker.
+    -- | The time, not summed, of the end of the step: the checksum of
+    -- the table, the last writes to the drive, and the marker.
     finishing :: !Double,
     -- | the buckets: the tasks of the step
     buckets :: !Int,
@@ -290,6 +304,7 @@ instance Semigroup AddressesCost where
         waiting = a.waiting + b.waiting,
         tabling = a.tabling + b.tabling,
         writing = a.writing + b.writing,
+        summing = a.summing + b.summing,
         starting = a.starting + b.starting,
         finishing = a.finishing + b.finishing,
         buckets = a.buckets + b.buckets,
@@ -302,7 +317,7 @@ instance Semigroup AddressesCost where
 
 -- | The cost of nothing.
 instance Monoid AddressesCost where
-  mempty = AddressesCost 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  mempty = AddressesCost 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 
 -- | Why step 4 stopped.
 data AddressesFailure
@@ -434,6 +449,9 @@ data Run = Run
     -- | the file of the table of first keys, which the task that has
     -- the turn appends to
     keys :: !Handle,
+    -- | the address records of the buckets, on their way to the checksum
+    -- of the file
+    parts :: !Parts,
     -- | the buckets that have memory
     running :: !(IORef Int)
   }
@@ -494,8 +512,8 @@ fromNothing custom settings node scanned ids report = do
     turn <- newTVarIO (Turn 0 fileStart 0)
     running <- newIORef 0
     reporting <- newMVar ()
-    (sums, cost) <- writeDurablyWith (addressKeysFile folders) $ \keys -> do
-      let run = Run {folders, chain, bits, recordsRoom = custom.room, fundingCounts = scanned.fundingCounts, historyCounts = scanned.historyCounts, room, turn, keys, running}
+    ((sums, cost), checksum) <- writeDurablyWith (addressKeysFile folders) $ \keys -> checksumOfParts bucketCount $ \parts -> do
+      let run = Run {folders, chain, bits, recordsRoom = custom.room, fundingCounts = scanned.fundingCounts, historyCounts = scanned.historyCounts, room, turn, keys, parts, running}
       inThreads
         (taskCount settings.machine bucketCount)
         [0 .. bucketCount - 1]
@@ -505,7 +523,7 @@ fromNothing custom settings node scanned ids report = do
     end <- readTVarIO turn
     unless (end.bucket == bucketCount && seamEnd end.seam == sums.bytes) . differ $
       printf "the address records end at byte %d of a file of %d bytes" (seamEnd end.seam) sums.bytes
-    ((checksum, keysChecksum), summing) <- timed ((,) <$> checksumFile (addressesFile folders) <*> checksumFile (addressKeysFile folders))
+    (keysChecksum, summing) <- timed (checksumFile (addressKeysFile folders))
     let marker =
           AddressesMarker
             { tipHeight = scanned.tipHeight,
@@ -680,8 +698,8 @@ encodeBucket run bucket borrow =
 
 -- | Places the address records of a bucket in the file: waits for the
 -- turn of the bucket, adds its entries to the table of first keys,
--- passes the turn on, and then writes the records at their place. Gives
--- what it cost.
+-- passes the turn on, and then writes the records at their place and
+-- waits until they are in the checksum. Gives what it cost.
 placeRecords :: Run -> Fd -> Int -> Ptr Word8 -> Int -> IO AddressesCost
 placeRecords run output bucket buffer size = do
   (turn, waiting) <- timed . atomically $ do
@@ -694,5 +712,5 @@ placeRecords run output bucket buffer size = do
     BS.hPut run.keys entries
     pure (seam, BS.length entries)
   atomically (writeTVar run.turn (Turn (bucket + 1) seam (turn.keysBytes + keysBytes)))
-  ((), writing) <- timed (writeAt (addressesFile run.folders) output (seamEnd turn.seam) buffer size)
-  pure mempty {bytesWritten = size, waiting, tabling, writing}
+  (writing, summing) <- writePart run.parts bucket (addressesFile run.folders) output (seamEnd turn.seam) buffer size
+  pure mempty {bytesWritten = size, waiting, tabling, writing, summing}
