@@ -323,8 +323,10 @@ library
       Haskoin.Indexer.Wallet.Node.Prune
       Haskoin.Indexer.Wallet.Record
       Haskoin.Indexer.Wallet.Rest.Block
+      Haskoin.Indexer.Wallet.Rest.Lent
       Haskoin.Indexer.Wallet.Rest.Range
       Haskoin.Indexer.Wallet.Rest.Reference
+      Haskoin.Indexer.Wallet.Rest.Room
       Haskoin.Indexer.Wallet.Seen.Coder
       Haskoin.Indexer.Wallet.Seen.Gather
       Haskoin.Indexer.Wallet.Seen.Snapshot
@@ -660,6 +662,7 @@ test-suite spec
       Haskoin.Indexer.Wallet.RefusalsSpec
       Haskoin.Indexer.Wallet.Rest.BlockSpec
       Haskoin.Indexer.Wallet.Rest.RangeSpec
+      Haskoin.Indexer.Wallet.Rest.RoomSpec
       Haskoin.Indexer.Wallet.Seen.CoderSpec
       Haskoin.Indexer.Wallet.Seen.StateSpec
       Haskoin.Indexer.Wallet.Seen.WriterSpec

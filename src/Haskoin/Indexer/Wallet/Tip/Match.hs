@@ -94,6 +94,7 @@ module Haskoin.Indexer.Wallet.Tip.Match
   )
 where
 
+import Control.DeepSeq (NFData (..), rwhnf)
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word64, Word8)
@@ -116,6 +117,9 @@ data Match
     -- block, which the checks of a block leave none of.
     MayMatch
   deriving (Eq, Show)
+
+instance NFData Match where
+  rnf = rwhnf
 
 -- | Whether a block may hold a key of the window, or spend from a
 -- transaction whose first 12 bytes of id a table of ids holds: see the

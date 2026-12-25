@@ -319,6 +319,7 @@ import Haskoin.Indexer.Scan.AddressKey (AddressKey (..))
 import Haskoin.Indexer.Wallet.KeyTable (KeyTable, bytesWords, emptyTable, insertKeys, packKeys, unpackKeys)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
+import Haskoin.Indexer.Wallet.Rest.Lent (Lent, copied, lend, look)
 import Haskoin.Indexer.Wallet.Seen.Coder (Width)
 import Haskoin.Indexer.Wallet.Seen.Snapshot (Snapshot, closeSnapshot, openSnapshot, seenAmong, seenAmongBytes)
 import Haskoin.Indexer.Wallet.Seen.State (Policy, defaultPolicy)
@@ -326,6 +327,7 @@ import Haskoin.Indexer.Wallet.Store
 import Haskoin.Indexer.Wallet.Store.Small
 import Haskoin.Indexer.Wallet.Tip
 import Haskoin.Indexer.Wallet.Tip.KeySets (KeySets, mappedKeySets, sortedKeySets)
+import Haskoin.Indexer.Wallet.Tip.Match (Match (..), blockMatch)
 import Haskoin.Indexer.Wallet.Window
 import Haskoin.Network.Data (KnownChain, Net, Network)
 import Haskoin.Transaction.Common (TxHash)
@@ -860,10 +862,16 @@ settle :: Wallet n -> CheckedBlock -> Kinds -> (Wallet n, Kinds, Entered)
 settle wallet block = go wallet mempty
   where
     go w entered kinds =
-      let kinds' = passBlock w.watched [storeWalletIds w.store, w.tipIds] block kinds
+      let kinds' = passBlock w.watched (walletIdTables w) block kinds
           grown = noteUses w.watched (usesOf w.watched block kinds')
           w' = w {watched = grown.window}
        in if kinds' == kinds && not grown.moved then (w', kinds', entered <> grown.entered) else go w' (entered <> grown.entered) kinds'
+
+-- | The tables of the first 12 bytes of the ids of the wallet
+-- transactions that a block may spend from: those of the store, and those
+-- of the tip layer.
+walletIdTables :: Wallet n -> [KeyTable]
+walletIdTables wallet = [storeWalletIds wallet.store, wallet.tipIds]
 
 -- | The wallet with the table of the ids of the wallet transactions of
 -- its tip layer built again.
@@ -896,42 +904,52 @@ withEffects wallet block = runExceptT $ do
 -- ("Haskoin.Indexer.Wallet.Tip.KeySets"). It sorts the key sets of the
 -- block itself: 'connectBlockWith' takes them sorted.
 connectBlock :: (KnownChain n) => Hooks -> BlockSource -> Wallet n -> CheckedBlock -> IO (Either String (Wallet n))
-connectBlock hooks source wallet block = connectBlockWith hooks source wallet block (sortedKeySets block)
+connectBlock hooks source wallet block = connectBlockWith hooks source wallet (lend block) (sortedKeySets block)
 
 -- | 'connectBlock' with the key sets of the block, sorted
 -- ('sortedKeySets'): a reader thread of the follower sorts them, so that
 -- the thread that runs the steps, the limit of a first sync, only writes
 -- them. Key sets of another block would make the tip layer search the
 -- wrong keys.
+--
+-- The block is lent: nearly every block of a first sync holds nothing of
+-- the wallet, which the match kernel says ('blockMatch'), and the wallet
+-- then keeps no record of it, as 'passBlock' proves. The passes over any
+-- other block run on a copy, since the records that they take out of it
+-- may be evaluated after the memory of the block is used again.
 connectBlockWith ::
   (KnownChain n) =>
   Hooks ->
   BlockSource ->
   Wallet n ->
-  CheckedBlock ->
+  Lent ->
   KeySets ->
   IO (Either String (Wallet n))
-connectBlockWith hooks source wallet block sorted = runExceptT $ do
-  unless (Just block.header.prev == newestHash wallet || (newestHash wallet == Nothing && newestHeight wallet == -1)) $
+connectBlockWith hooks source wallet lent sorted = runExceptT $ do
+  (hash, prev) <- lift (look lent (\block -> (block.hash, block.header.prev)))
+  unless (Just prev == newestHash wallet || (newestHash wallet == Nothing && newestHeight wallet == -1)) $
     throwE "the block does not follow the newest block of the wallet"
   (outputKeys, spentKeys) <- lift (mappedKeySets (storeFolder wallet.store) sorted)
+  entry <- lift (look lent (blockEntryOf (newestEntry wallet)))
+  match <- lift (look lent (blockMatch (windowTable wallet.watched) (walletIdTables wallet)))
   let height = newestHeight wallet + 1
-      entry = blockEntryOf (newestEntry wallet) block
-      empty = TipBlock {hash = block.hash, height, entry, outputKeys, spentKeys, kinds = IntMap.empty, records = [], effects = noEffects}
+      empty = TipBlock {hash, height, entry, outputKeys, spentKeys, kinds = IntMap.empty, records = [], effects = noEffects}
       start = wallet {tip = wallet.tip :|> empty}
-      loop w kinds = do
-        let kinds' = passBlock w.watched [storeWalletIds w.store, w.tipIds] block kinds
+      loop block w kinds = do
+        let kinds' = passBlock w.watched (walletIdTables w) block kinds
             grown = noteUses w.watched (usesOf w.watched block kinds')
-            w' = withKinds (w {watched = grown.window}) kinds'
+            w' = withKinds block (w {watched = grown.window}) kinds'
         if kinds' == kinds && not grown.moved
           then pure w'
           else do
             w'' <- if noneEntered grown.entered then pure w' else ExceptT (enterKeys hooks source w' (Just height) grown.entered)
-            loop w'' kinds'
-      withKinds w kinds = case w.tip of
+            loop block w'' kinds'
+      withKinds block w kinds = case w.tip of
         rest :|> top -> withTipIds w {tip = rest :|> (top {kinds, records = recordsOf entry block kinds} :: TipBlock)}
         Empty -> w
-  passed <- loop start IntMap.empty
+  passed <- case match of
+    NoMatch -> pure start
+    MayMatch -> lift (copied lent) >>= \block -> loop block start IntMap.empty
   withTop <- case passed.tip of
     rest :|> top -> (\top' -> passed {tip = rest :|> top'}) <$> ExceptT (withEffects passed top)
     Empty -> pure passed

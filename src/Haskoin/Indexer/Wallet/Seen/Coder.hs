@@ -92,6 +92,7 @@ module Haskoin.Indexer.Wallet.Seen.Coder
     blockBytes,
     maxPerBlock,
     decodeBlock,
+    decodeBlocks,
 
     -- * Coding
     Coded (..),
@@ -118,7 +119,7 @@ import Data.Word (Word64, Word8)
 import Foreign.C.Types (CInt (..), CSize (..), CUInt (..))
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrBytes, withForeignPtr)
 import Foreign.Marshal.Alloc (alloca)
-import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peek)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Sediment.Sort (Layout (..), sortBuffer)
@@ -248,17 +249,33 @@ maxPerBlock = 1 + (blockBytes - 3) * 8
 -- A block that is not what the coder writes is refused, with the reason
 -- (the checks of the C header), and never read as a shorter one.
 decodeBlock :: Width -> ByteString -> ByteString -> Either String ByteString
-decodeBlock (Width bytes) first block
+decodeBlock width first block
   | BS.length block /= blockBytes = Left ("a block of the seen set has " <> show (BS.length block) <> " bytes")
-  | BS.length first /= bytes = Left "the first fingerprint of a block is not of the width of the set"
+  | BS.length first /= widthBytes width = Left "the first fingerprint of a block is not of the width of the set"
+  | otherwise = decodeBlocks width first block
+
+-- | The fingerprints of blocks that follow one another in a file, from
+-- the first fingerprint of each and their bytes: those of 'decodeBlock'
+-- for each, joined. A merge decodes 256 blocks of each of its inputs at a
+-- time: they are written to one array, of the size that the counts of the
+-- blocks give, with no array for each block and no copy to join them.
+decodeBlocks :: Width -> ByteString -> ByteString -> Either String ByteString
+decodeBlocks (Width bytes) firsts blocks
+  | BS.length blocks /= count * blockBytes = Left (show count <> " blocks of the seen set have " <> show (BS.length blocks) <> " bytes")
   | otherwise = unsafeDupablePerformIO $ do
-      -- The count of the block, which the kernel checks again
-      let room = max 1 (min maxPerBlock (fromIntegral (unsafeIndex block 0) `shiftL` 8 .|. fromIntegral (unsafeIndex block 1)))
-      out <- BI.mallocByteString (room * bytes)
-      got <- withForeignPtr out $ \to ->
-        unsafeUseAsCString block $ \from -> unsafeUseAsCString first $ \start ->
-          c_decode (castPtr from) (castPtr start) (fromIntegral bytes) to (fromIntegral room)
-      pure (if got < 0 then Left (refusal (negate got)) else Right (BI.BS out (fromIntegral got * bytes)))
+      out <- BI.mallocByteString (bytes * sum rooms)
+      withForeignPtr out $ \to ->
+        unsafeUseAsCString blocks $ \from -> unsafeUseAsCString firsts $ \starts -> do
+          let go _ done [] = pure (Right (BI.BS out done))
+              go i done (room : rest) = do
+                got <- c_decode (castPtr from `plusPtr` (i * blockBytes)) (castPtr starts `plusPtr` (i * bytes)) (fromIntegral bytes) (to `plusPtr` done) (fromIntegral room)
+                if got < 0 then pure (Left (refusal (negate got))) else go (i + 1) (done + fromIntegral got * bytes) rest
+          go 0 0 rooms
+  where
+    count = BS.length firsts `div` bytes
+    -- The count of each block, which the kernel checks again
+    rooms = [max 1 (min maxPerBlock (countAt (i * blockBytes))) | i <- [0 .. count - 1]]
+    countAt at = fromIntegral (unsafeIndex blocks at) `shiftL` 8 .|. fromIntegral (unsafeIndex blocks (at + 1)) :: Int
 
 -- | Blocks that a coder wrote: their bytes, one after the other, and the
 -- first fingerprint of each, one after the other.
@@ -271,8 +288,11 @@ data Coded = Coded
 instance Semigroup Coded where
   a <> b = Coded {blocks = a.blocks <> b.blocks, firsts = a.firsts <> b.firsts}
 
+-- | Joins many pieces with one copy of each: a merge codes the blocks of
+-- a turn in a dozen pieces.
 instance Monoid Coded where
   mempty = Coded BS.empty BS.empty
+  mconcat pieces = Coded {blocks = BS.concat (map (.blocks) pieces), firsts = BS.concat (map (.firsts) pieces)}
 
 -- | An encoder of the fingerprints of one file of a run, in the memory of
 -- the collector: a @struct haskoin_indexer_seen_encoder@.

@@ -51,7 +51,9 @@
 -- == The bound of an answer
 --
 -- Every answer is read into memory whole ("Haskoin.Indexer.Node.Rest.Client"),
--- so a body above a bound is refused before it is read. For a block, and
+-- so a body above a bound is refused before it is read. The two large
+-- answers, a block and its spent outputs, go to memory that the caller
+-- gives. For a block, and
 -- the other answers, the bound is 'largestAnswer': a block has at most 4
 -- MB on Bitcoin, and 32 MB on Bitcoin Cash until its adaptive limit grows.
 -- The outputs that a block spends have no bound of their own, so the bound
@@ -98,13 +100,14 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
-import Data.Word (Word64)
+import Data.Word (Word64, Word8)
+import Foreign.ForeignPtr (ForeignPtr)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex)
 import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanTx)
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Layers.Outputs (Coin (..))
 import Haskoin.Indexer.Node.BlockFiles (compactSize)
-import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), get)
+import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), get, getInto)
 import Haskoin.Indexer.Scan.Record (TxRecord (..))
 import Haskoin.Network.Data (KnownChain, Net (..))
 import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx (..), TxHash, TxOut (..), decodeTx, txHashToHex)
@@ -168,17 +171,19 @@ hashOf bytes
   | BS.length bytes == 32 = either (Left . Unreadable) Right (decode bytes)
   | otherwise = Left (Unreadable ("a hash of " <> show (BS.length bytes) <> " bytes"))
 
--- | The bytes of a block, as the node keeps it. Nothing is checked here:
+-- | The bytes of a block, as the node keeps it, in the memory that an
+-- action gives for so many bytes. Nothing is checked here:
 -- "Haskoin.Indexer.Wallet.Rest.Block" checks them.
-blockBytes :: Connection -> BlockHash -> IO (Either Failure ByteString)
-blockBytes connection hash = get connection largestAnswer ("/rest/block/" <> hex hash <> ".bin")
+blockBytes :: (Int -> IO (ForeignPtr Word8)) -> Connection -> BlockHash -> IO (Either Failure ByteString)
+blockBytes memory connection hash = getInto memory connection largestAnswer ("/rest/block/" <> hex hash <> ".bin")
 
 -- | The outputs that the inputs of a block spend, in the binary form of
 -- the node, unchecked, if the answer has this many bytes at most: what the
 -- inputs of the block can spend
--- ('Haskoin.Indexer.Wallet.Rest.Block.largestSpent').
-spentBytes :: Connection -> Int -> BlockHash -> IO (Either Failure ByteString)
-spentBytes connection largest hash = get connection largest ("/rest/spenttxouts/" <> hex hash <> ".bin")
+-- ('Haskoin.Indexer.Wallet.Rest.Block.largestSpent'). In memory given, as
+-- 'blockBytes'.
+spentBytes :: (Int -> IO (ForeignPtr Word8)) -> Connection -> Int -> BlockHash -> IO (Either Failure ByteString)
+spentBytes memory connection largest hash = getInto memory connection largest ("/rest/spenttxouts/" <> hex hash <> ".bin")
 
 -- | The header of a block, if the node's chain holds the block: the node
 -- gives no header for a block that it does not know, or that is not in its

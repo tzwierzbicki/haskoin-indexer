@@ -37,6 +37,11 @@
 -- connections and the size of the largest blocks, whatever the speed of
 -- the action.
 --
+-- That memory is used again from block to block, and not left to the
+-- collector ("Haskoin.Indexer.Wallet.Rest.Room"): each block is read into
+-- a room, which is free for a later block once the action has returned.
+-- So the action gets a t'Lent' block, which it may look at or copy.
+--
 -- Each block must name, as its previous block, the block given before it,
 -- or the hash that the caller gave for the first one. When it does not,
 -- the node changed its chain between two requests, or it contradicts
@@ -84,7 +89,8 @@
 -- thread of the action. The follower of wallet mode sorts there the ids
 -- and the key sets of each block, as its thread of the steps is the
 -- limit of a first sync. The function is not part of 'readBlock', which
--- also serves single reads whose callers do not want that work.
+-- also serves single reads whose callers do not want that work. What it
+-- makes must hold no part of the block, whose memory a later block uses.
 module Haskoin.Indexer.Wallet.Rest.Range
   ( -- * Reading a range
     Position (..),
@@ -117,7 +123,9 @@ import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHash
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds)
 import Haskoin.Indexer.Node.Rest (ChainInfo (..), blockBytes, chainInfo, hashAtHeight, spentBytes)
 import Haskoin.Indexer.Node.Rest.Client (Connection, Failure (..), describeFailure)
-import Haskoin.Indexer.Wallet.Rest.Block (BlockFailure, CheckedBlock (..), checkBytes, checkSpent, describeBlockFailure, largestSpent)
+import Haskoin.Indexer.Wallet.Rest.Block (BlockFailure, CheckedBlock (..), checkBytesIn, checkSpentIn, describeBlockFailure, largestSpent)
+import Haskoin.Indexer.Wallet.Rest.Lent (Lent, lend)
+import Haskoin.Indexer.Wallet.Rest.Room (Room (..), giveRoom, memoryFor, newRoom, newRooms, takeRoom)
 
 -- | Where a reading goes on: the height of the next block, and the hash
 -- that this block must name as its previous one.
@@ -189,19 +197,24 @@ describeReadFailure = \case
 -- built, before it returns: in the thread that read the block, not in the
 -- one that takes it.
 readBlock :: Connection -> AddressKinds -> BlockHash -> IO (Either ReadFailure CheckedBlock)
-readBlock connection kinds hash = runExceptT $ do
-  bytes <- withExceptT Failed (ExceptT (blockBytes connection hash))
-  -- The fields of both records are strict: to evaluate one runs its checks
-  scanned <- ExceptT (evaluate (first Refused (checkBytes hash bytes)) >>= traverse evaluate)
-  spent <- withExceptT Failed (ExceptT (spentBytes connection (largestSpent scanned) hash))
-  ExceptT (evaluate (first Refused (checkSpent kinds scanned spent)) >>= traverse evaluate)
+readBlock connection kinds hash = newRoom >>= \room -> readBlockIn room connection kinds hash
+
+-- | 'readBlock' into a room: the block changes when the room is used
+-- again.
+readBlockIn :: Room -> Connection -> AddressKinds -> BlockHash -> IO (Either ReadFailure CheckedBlock)
+readBlockIn room connection kinds hash = runExceptT $ do
+  bytes <- withExceptT Failed (ExceptT (blockBytes (memoryFor room.bytes) connection hash))
+  scanned <- withExceptT Refused (ExceptT (checkBytesIn room hash bytes))
+  spent <- withExceptT Failed (ExceptT (spentBytes (memoryFor room.spentBytes) connection (largestSpent scanned) hash))
+  withExceptT Refused (ExceptT (checkSpentIn room kinds scanned spent))
 
 -- | Reads the blocks of the node's chain from a position on, in order,
 -- with these connections at once, and gives each to an action with its
 -- height, up to a top height, or until a height that it cannot read: that
 -- position and why. The action gets each block with what a function
 -- made of it in the thread that read it, evaluated whole: see "The work
--- of the threads" in the head of the module.
+-- of the threads" in the head of the module. The block is lent: its memory
+-- is the one of a later block once the action returns.
 --
 -- The action runs in a thread that the reading starts for it, a new one
 -- each time that it reads again from a position, and never beside the
@@ -219,7 +232,7 @@ readRange ::
   Position ->
   BlockHeight ->
   (CheckedBlock -> made) ->
-  (BlockHeight -> CheckedBlock -> made -> IO ()) ->
+  (BlockHeight -> Lent -> made -> IO ()) ->
   IO (Position, End)
 readRange [] _ start _ _ _ = pure (start, Stopped (Failed (Unreachable "no connection to read with")))
 readRange connections@(asker : _) kinds start top make deliver = go start Nothing
@@ -282,7 +295,7 @@ inOrder ::
   Position ->
   BlockHeight ->
   (CheckedBlock -> made) ->
-  (BlockHeight -> CheckedBlock -> made -> IO ()) ->
+  (BlockHeight -> Lent -> made -> IO ()) ->
   IO (Position, Stop)
 inOrder connections kinds start top make deliver = do
   next <- newTVarIO start.height
@@ -290,6 +303,9 @@ inOrder connections kinds start top make deliver = do
   -- No thread takes a height at or above one whose reading failed
   limit <- newTVarIO maxBound
   done <- newTVarIO Map.empty
+  -- One room for each block in memory: those that wait, those that are
+  -- read, and the one that the action has
+  rooms <- newRooms
   let window = fromIntegral (length connections)
       reader connection = do
         taken <- atomically $ do
@@ -304,7 +320,8 @@ inOrder connections kinds start top make deliver = do
           Just height -> do
             -- Evaluated here, before the store: in this thread, and not
             -- inside the transaction
-            result <- fetch connection kinds height >>= traverse (\block -> (block,) <$> evaluate (force (make block)))
+            room <- takeRoom rooms
+            result <- fetch room connection kinds height >>= traverse (\block -> (room, block,) <$> evaluate (force (make block)))
             atomically $ do
               modifyTVar' done (Map.insert height result)
               either (const (modifyTVar' limit (min height))) (const (pure ())) result
@@ -318,23 +335,24 @@ inOrder connections kinds start top make deliver = do
           maybe retry (\one -> one <$ modifyTVar' done (Map.delete position.height)) found
         case result of
           Left stop -> pure (position, stop)
-          Right (block, made)
+          Right (room, block, made)
             | block.header.prev /= position.previous -> pure (position, Unlinked block.header.prev)
             | otherwise -> do
                 -- The readers go on while the action has the block
                 atomically (writeTVar given (position.height + 1))
-                deliver position.height block made
+                deliver position.height (lend block) made
+                giveRoom rooms room
                 giver Position {height = position.height + 1, previous = block.hash}
   -- The readers end when they reach the limit; the giver ends the pass,
   -- which stops the readers that still run
   either id id <$> race (mapConcurrently_ reader connections >> forever (threadDelay maxBound)) (giver start)
 
--- | The block at a height and its spent outputs, checked.
-fetch :: Connection -> AddressKinds -> BlockHeight -> IO (Either Stop CheckedBlock)
-fetch connection kinds height =
+-- | The block at a height and its spent outputs, checked, in a room.
+fetch :: Room -> Connection -> AddressKinds -> BlockHeight -> IO (Either Stop CheckedBlock)
+fetch room connection kinds height =
   hashAtHeight connection height >>= \case
     Left failure -> pure (Left (stopOf (Failed failure)))
-    Right hash -> first stopOf <$> readBlock connection kinds hash
+    Right hash -> first stopOf <$> readBlockIn room connection kinds hash
   where
     stopOf = \case
       Failed (NotFound words') -> Absent words'

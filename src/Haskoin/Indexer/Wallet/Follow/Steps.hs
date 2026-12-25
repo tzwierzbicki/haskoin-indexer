@@ -128,6 +128,7 @@ import Haskoin.Indexer.Wallet.Index
 import Haskoin.Indexer.Wallet.KeyTable (bytesWords, firstRank)
 import Haskoin.Indexer.Wallet.Record (Record (..), RecordKind (..))
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..), txBytes, txIds)
+import Haskoin.Indexer.Wallet.Rest.Lent (Lent, copied, lend, look)
 import Haskoin.Indexer.Wallet.Store (PlannedStep, WrittenStep, entryAt, lookupFundings, storeHeight, storeLastEntry, storeWalletIds)
 import Haskoin.Indexer.Wallet.Tip (TipBlock (..))
 import Haskoin.Indexer.Wallet.Tip.KeySets (KeySets, sortedKeySets)
@@ -355,25 +356,30 @@ blockSorts block = BlockSorts {txids = blockTxids block.scan.txs, keySets = sort
 -- due are the caller's ('foldStep'). It sorts the ids and the key sets
 -- of the block itself: 'connectStepWith' takes them sorted.
 connectStep :: (KnownNetwork n) => Context n -> Follower n -> CheckedBlock -> IO (Either String (Follower n))
-connectStep context follower block = connectStepWith context follower block (blockSorts block)
+connectStep context follower block = connectStepWith context follower (lend block) (blockSorts block)
 
 -- | 'connectStep' with the sorted ids and key sets of the block, made
--- in another thread: see t'BlockSorts'.
+-- in another thread: see t'BlockSorts'. The block is lent: the follower
+-- keeps nothing that reads it later. The mempool holds nothing during a
+-- first sync; when it does, its transactions are looked for in a copy of
+-- the block, as the layer that they leave is evaluated when it is asked.
 connectStepWith ::
   (KnownNetwork n) =>
   Context n ->
   Follower n ->
-  CheckedBlock ->
+  Lent ->
   BlockSorts ->
   IO (Either String (Follower n))
-connectStepWith context follower block sorts = runExceptT $ do
-  let (pool, exits)
-        | mempoolSize follower.pool.layer == 0 && Map.null follower.pool.pending = (follower.pool, [])
-        | otherwise = afterConfirm (blockTxs block) follower.pool
+connectStepWith context follower lent sorts = runExceptT $ do
+  (hash, timestamp) <- lift (look lent (\block -> (block.hash, block.header.timestamp)))
+  (pool, exits) <-
+    if mempoolSize follower.pool.layer == 0 && Map.null follower.pool.pending
+      then pure (follower.pool, [])
+      else (\block -> afterConfirm (blockTxs block) follower.pool) <$> lift (copied lent)
   -- Before the block joins: a read that fails then changes nothing
-  switched <- ExceptT (walletSwitch (networkOf follower) follower.wallet follower.switched (newestHeight follower.wallet) (Just block.header.timestamp))
-  (wallet, entered) <- ExceptT (withEntered context follower.wallet pool.layer (\hooks -> connectBlockWith hooks context.source follower.wallet block sorts.keySets))
-  let moved = follower {wallet, pool, tipTxids = withBlockTxids block.hash sorts.txids follower.tipTxids, nodeHeight = max (Just (newestHeight wallet)) follower.nodeHeight, switched}
+  switched <- ExceptT (walletSwitch (networkOf follower) follower.wallet follower.switched (newestHeight follower.wallet) (Just timestamp))
+  (wallet, entered) <- ExceptT (withEntered context follower.wallet pool.layer (\hooks -> connectBlockWith hooks context.source follower.wallet lent sorts.keySets))
+  let moved = follower {wallet, pool, tipTxids = withBlockTxids hash sorts.txids follower.tipTxids, nodeHeight = max (Just (newestHeight wallet)) follower.nodeHeight, switched}
   noted <- lift (noteRecords context entered (tipWalletIds follower.wallet) [] moved >>= noteExits context exits)
   lift (give context noted)
   pure noted

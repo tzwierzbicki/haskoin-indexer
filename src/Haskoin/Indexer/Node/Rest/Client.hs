@@ -34,14 +34,18 @@
 -- harmless. A connection that the node closes in the middle of an answer
 -- is a failure, not a retry.
 --
--- The answer is read into one buffer of the size that its
--- @Content-Length@ gives, straight from the socket: the bytes of a block
--- are never copied from one buffer to another. A body larger than the
--- largest that the request accepts is refused before any memory is taken
--- for it; the body of an answer that is not 200, the node's words, is
--- taken up to 64 KiB. Both nodes give every answer with a
--- @Content-Length@; this client refuses an answer in chunks, which they
--- never send.
+-- The answer is read into one buffer of the size that its @Content-Length@
+-- gives, straight from the socket: the bytes of a block are never copied
+-- from one buffer to another. The buffer is new for each answer ('get'),
+-- or memory that the caller gives ('getInto'): the reader of a range of
+-- blocks gives the same memory again and again
+-- ("Haskoin.Indexer.Wallet.Rest.Room"). A connection has no buffer of its
+-- own, since a block is still in use while its connection reads the next
+-- one. A body larger than the largest that the request accepts is refused
+-- before any memory is taken for it; the body of an answer that is not
+-- 200, the node's words, is taken up to 64 KiB, in memory of its own. Both
+-- nodes give every answer with a @Content-Length@; this client refuses an
+-- answer in chunks, which they never send.
 --
 -- Each wait has a bound: for the connection, and for each piece of the
 -- answer. A node that holds a request without an answer is given up, and
@@ -77,6 +81,7 @@ module Haskoin.Indexer.Node.Rest.Client
 
     -- * Requests
     get,
+    getInto,
     Failure (..),
     describeFailure,
 
@@ -199,7 +204,13 @@ largestWords = 65536
 -- | The body of the answer to a GET of a path, of at most so many bytes, if
 -- its status is 200, or why there is none.
 get :: Connection -> Int -> ByteString -> IO (Either Failure ByteString)
-get connection largest path =
+get = getInto BI.mallocByteString
+
+-- | 'get' with the body in the memory that an action gives for a count of
+-- bytes, pinned. The bytes given are that memory: they change when the
+-- caller writes to it again.
+getInto :: (Int -> IO (ForeignPtr Word8)) -> Connection -> Int -> ByteString -> IO (Either Failure ByteString)
+getInto memory connection largest path =
   -- Whatever stops a request, its socket is in a state that nobody knows:
   -- it is closed
   withMVar connection.turn (const (ask `onException` dropSocket connection))
@@ -208,14 +219,14 @@ get connection largest path =
       readIORef connection.open >>= \case
         Nothing -> fresh
         Just sock ->
-          exchange connection.settings sock request largest >>= \case
+          exchange memory connection.settings sock request largest >>= \case
             -- The node closed the connection while it waited
             Left Nothing -> dropSocket connection >> fresh
             other -> finish other
     fresh =
       openSocket connection >>= \case
         Left failure -> pure (Left failure)
-        Right sock -> exchange connection.settings sock request largest >>= finish
+        Right sock -> exchange memory connection.settings sock request largest >>= finish
     -- A failure of the connection closes it; an answer, whatever its
     -- status, leaves it as the answer says
     finish = \case
@@ -271,18 +282,19 @@ reason e = if null e.ioe_description then show e else e.ioe_description
 -- | One request on a socket: whether the socket stays open after it, the
 -- status and the body; or 'Nothing' when the connection ended before any
 -- byte of the answer came, or a failure.
-exchange :: Settings -> Socket -> ByteString -> Int -> IO (Either (Maybe Failure) (Bool, Int, ByteString))
-exchange settings sock request largest =
+exchange :: (Int -> IO (ForeignPtr Word8)) -> Settings -> Socket -> ByteString -> Int -> IO (Either (Maybe Failure) (Bool, Int, ByteString))
+exchange memory settings sock request largest =
   try (sendAll sock request) >>= \case
     Left (_ :: IOException) -> pure (Left Nothing)
     Right () ->
       readHeadFrom settings sock >>= \case
         Left failure -> pure (Left failure)
-        Right (head', rest) -> fmap (\body -> (head'.keep, head'.status, body)) <$> readBody settings sock (bound head'.status) head'.size rest
-  where
-    -- The words of a node that refuses are a line: a request for 32 bytes
-    -- still takes them whole
-    bound status = if status == 200 then largest else largestWords
+        Right (head', rest) ->
+          -- The words of a node that refuses are a line: a request for 32
+          -- bytes still takes them whole. They are read when the failure
+          -- is told, so they are never in the memory of the caller
+          let (into, bound) = if head'.status == 200 then (memory, largest) else (BI.mallocByteString, largestWords)
+           in fmap (\body -> (head'.keep, head'.status, body)) <$> readBody into settings sock bound head'.size rest
 
 -- | The head of an answer from the socket, and the bytes after it, which
 -- start its body.
@@ -313,13 +325,13 @@ piece settings sock =
     Right (Just chunk) -> pure (Right chunk)
 
 -- | The body of so many bytes, of which the first are given, read into
--- one buffer.
-readBody :: Settings -> Socket -> Int -> Int -> ByteString -> IO (Either (Maybe Failure) ByteString)
-readBody settings sock largest size first
+-- one buffer: the memory that an action gives for it.
+readBody :: (Int -> IO (ForeignPtr Word8)) -> Settings -> Socket -> Int -> Int -> ByteString -> IO (Either (Maybe Failure) ByteString)
+readBody memory settings sock largest size first
   | size > largest = pure (Left (Just (TooLarge size)))
   | BS.length first > size = pure (Left (Just (Unreadable "more bytes than the Content-Length")))
   | otherwise = do
-      buffer <- BI.mallocByteString size
+      buffer <- memory size
       withForeignPtr buffer $ \start -> do
         unsafeUseAsCStringLen first $ \(bytes, count) -> copyBytes start (castPtr bytes) count
         fill buffer start (BS.length first)

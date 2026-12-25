@@ -22,13 +22,16 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.Bytewise (decode, encode)
 import Data.Function ((&))
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
+import Data.Set qualified as Set
+import Data.Text.Encoding (encodeUtf8)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word16, Word32, Word64)
-import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Block.Common (BlockHeight, blockHashToHex)
+import Haskoin.Indexer.Backoff (waitUntil)
 import Haskoin.Indexer.Hex (blockHash)
 import Haskoin.Indexer.Kernel.ScanRecords (addressKinds)
 import Haskoin.Indexer.Node.BlockFiles (Place (..))
@@ -40,6 +43,7 @@ import Haskoin.Indexer.Scan.RecordCases (Asked (..), atIndex, loadAskedFrom, rec
 import Haskoin.Indexer.Scan.Summary (BlockAt (..), Scanned (..), SpentOutput (..), scanSummary)
 import Haskoin.Indexer.Scan.Tokens (marked)
 import Haskoin.Indexer.Wallet.Rest.Block
+import Haskoin.Indexer.Wallet.Rest.Lent (copied)
 import Haskoin.Indexer.Wallet.Rest.Range
 import Haskoin.Transaction.Common (OutPoint (..))
 import Test.Hspec
@@ -59,6 +63,28 @@ spec = do
       (given, _) <- readKept (.hash) (\_ made -> made) (\path -> pure (nodeAnswer rest (mainView rest) path)) rest 4 firstPosition maxBound
       -- The hash of each block of the main chain, as chain.json gives it
       given `shouldBe` [(fromIntegral block.height, blockHash block.hash) | block <- rest.chain]
+
+  describe "readRange through one connection" $
+    it "gives each block with the bytes that the node sent, though the next block is read before the action looks at it" $ do
+      rest <- loadRestChain bitcoinRegtest
+      asked <- newIORef Set.empty
+      let answers path = atomicModifyIORef' asked (\paths -> (Set.insert path paths, ())) >> pure (nodeAnswer rest (mainView rest) path)
+          -- The spent outputs of a block are asked once its bytes are read
+          nextRead height = Set.member ("/rest/spenttxouts/" <> encodeUtf8 (blockHashToHex (hashOfHeight rest (height + 1))) <> ".bin") <$> readIORef asked
+      given <- withServer answers $ \server ->
+        bracket (newConnection defaultSettings "127.0.0.1" server.port) closeConnection $ \connection -> do
+          given <- newIORef []
+          _ <- readRange [connection] (addressKinds rest.fixture.network) firstPosition 240 (const ()) $ \height lent () -> do
+            -- 240 is the best block: there is no next one
+            when (height < 240) $ waitUntil "the next block to be read" (nextRead (fromIntegral height))
+            block <- copied lent
+            modifyIORef' given ((height, block.bytes, block.spentBytes) :)
+          reverse <$> readIORef given
+      -- Only the heights are compared: the bytes of a failure would be a
+      -- message of many megabytes
+      let sent = Map.fromList [(fromIntegral block.height, (rest.blocks Map.! blockHash block.hash, rest.spent Map.! blockHash block.hash)) | block <- rest.chain]
+          asSent = [height | (height, bytes, spentBytes) <- given, Map.lookup height sent == Just (bytes, spentBytes)]
+      asSent `shouldBe` [0 .. 240]
 
   describe "readRange at the end of the chain" $ do
     it "gives the blocks up to the best block, then stops at the height after it, with the hash of the best block" $ do
@@ -239,7 +265,9 @@ readKept make keep answers rest count start top =
   withServer answers $ \server ->
     bracket (replicateM count (newConnection defaultSettings "127.0.0.1" server.port)) (mapM_ closeConnection) $ \connections -> do
       given <- newIORef []
-      end <- readRange connections (addressKinds rest.fixture.network) start top make (\height block made -> modifyIORef' given ((height, keep block made) :))
+      end <- readRange connections (addressKinds rest.fixture.network) start top make $ \height lent made -> do
+        block <- copied lent
+        modifyIORef' given ((height, keep block made) :)
       (,end) . reverse <$> readIORef given
 
 -- | Reads the whole chain of a fixture with so many connections, and

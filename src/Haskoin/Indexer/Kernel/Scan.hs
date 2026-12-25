@@ -71,6 +71,7 @@
 module Haskoin.Indexer.Kernel.Scan
   ( -- * Scanning blocks
     scanBlock,
+    scanBlockIn,
     scanBlocks,
     withBlockScans,
     scanTx,
@@ -226,10 +227,18 @@ data Refusal
 -- | The scan of the bytes of one block that must have this count of
 -- transactions.
 scanBlock :: Int -> ByteString -> Either ScanError BlockScan
-scanBlock txCount bytes = case scanBlocks bytes [BlockPlace 0 (BS.length bytes) txCount] of
-  result : _ -> result
-  -- Never: one place gives one result
-  [] -> Left (ScanError OutsideBuffer 0)
+scanBlock txCount bytes = unsafePerformIO (scanBlockIn mallocForeignPtrArray txCount bytes)
+
+-- | 'scanBlock' with its records in the memory that an action gives for a
+-- count of them, pinned: the reader of a first sync of wallet mode uses
+-- the same memory for one block after another
+-- ("Haskoin.Indexer.Wallet.Rest.Room"). The scan holds that memory.
+scanBlockIn :: (Int -> IO (ForeignPtr TxRecord)) -> Int -> ByteString -> IO (Either ScanError BlockScan)
+scanBlockIn memory txCount bytes =
+  scanBlocksIn memory bytes [BlockPlace 0 (BS.length bytes) txCount] >>= \case
+    result : _ -> pure result
+    -- Never: one place gives one result
+    [] -> pure (Left (ScanError OutsideBuffer 0))
 
 -- | The scans of blocks of one buffer, in one call of the kernel: the
 -- bytes of a block file, unmasked, and the blocks to scan. The results
@@ -238,10 +247,16 @@ scanBlock txCount bytes = case scanBlocks bytes [BlockPlace 0 (BS.length bytes) 
 -- The records of all the blocks are in one array, and each t'BlockScan'
 -- has a part of it: see 'txs'.
 scanBlocks :: ByteString -> [BlockPlace] -> [Either ScanError BlockScan]
-scanBlocks bytes places = unsafePerformIO $ do
+scanBlocks bytes places =
   -- Pinned, as the call is safe, and freed with the last scan that
   -- shares it
-  records <- mallocForeignPtrArray (capacity asked)
+  unsafePerformIO (scanBlocksIn mallocForeignPtrArray bytes places)
+
+-- | 'scanBlocks' with the records in the memory that an action gives for a
+-- count of them.
+scanBlocksIn :: (Int -> IO (ForeignPtr TxRecord)) -> ByteString -> [BlockPlace] -> IO [Either ScanError BlockScan]
+scanBlocksIn memory bytes places = do
+  records <- memory (capacity asked)
   scanInto records bytes asked
   where
     asked = map kernelPlace places

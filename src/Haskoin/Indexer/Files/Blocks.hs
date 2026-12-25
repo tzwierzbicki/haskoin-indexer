@@ -152,6 +152,7 @@ module Haskoin.Indexer.Files.Blocks
   )
 where
 
+import Control.DeepSeq (NFData (..))
 import Control.Monad (guard, unless)
 import Data.Bits (unsafeShiftL, unsafeShiftR, shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
@@ -210,6 +211,10 @@ data BlockEntry = BlockEntry
     work :: Integer
   }
   deriving (Eq, Show)
+
+-- | The other fields are strict numbers and places.
+instance NFData BlockEntry where
+  rnf entry = rnf entry.header `seq` rnf entry.work
 
 -- | Whether a transaction, by its number, is one of the block's.
 holdsTx :: BlockEntry -> Word32 -> Bool

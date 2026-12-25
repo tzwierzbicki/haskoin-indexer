@@ -156,7 +156,7 @@ import Haskoin.Indexer.Files.Damage (refuseDamaged)
 import Haskoin.Indexer.Files.Manifest (FileName, fileNameText)
 import Haskoin.Indexer.Node.BlockFiles (File (..))
 import Haskoin.Indexer.Settled.Index (positionedFile)
-import Haskoin.Indexer.Wallet.Seen.Coder (Coded (..), Width, blockBytes, decodeBlock, encodeEnd, encodeMore, mergeFingerprints, newEncoder, widthBits, widthBytes)
+import Haskoin.Indexer.Wallet.Seen.Coder (Coded (..), Width, blockBytes, decodeBlocks, encodeEnd, encodeMore, mergeFingerprints, newEncoder, widthBits, widthBytes)
 import Haskoin.Indexer.Wallet.Seen.Gather (Gathered, gatherKeys, gatheredCount, gatheredFull, gathering, sortGathered)
 import Haskoin.Indexer.Wallet.Seen.State
 import Sediment.Checksum (checksumFile)
@@ -621,11 +621,9 @@ fingerprintsIn width table file from to = case blocksOver width table from to of
     bytes' <- file.range (firstBlock * blockBytes) ((lastBlock - firstBlock + 1) * blockBytes)
     pure $ do
       unless (BS.length bytes' == (lastBlock - firstBlock + 1) * blockBytes) (Left "a file of the seen set ends before its blocks")
-      decoded <- BS.concat <$> traverse (decodeAt bytes' firstBlock) [firstBlock .. lastBlock]
-      pure (inRange decoded)
+      inRange <$> decodeBlocks width (BS.take ((lastBlock - firstBlock + 1) * bytes) (BS.drop (firstBlock * bytes) table)) bytes'
   where
     bytes = widthBytes width
-    decodeAt blocks firstBlock i = decodeBlock width (BS.take bytes (BS.drop (i * bytes) table)) (BS.take blockBytes (BS.drop ((i - firstBlock) * blockBytes) blocks))
     -- The decoded fingerprints from 'from' to before 'to'
     inRange decoded =
       let start = recordsBelow bytes (bytesOf width from) decoded

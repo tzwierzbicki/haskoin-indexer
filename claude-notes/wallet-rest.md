@@ -48,12 +48,13 @@ through REST"; the answers and the words of the nodes are in
 
 ## The code
 
-- `checkBytes` and `checkSpent` give an `Either` whose `Right` is built
-  lazily: `readBlock` evaluates each, or the giver of `readRange` would
-  check every block in one thread (and `Map.Strict.insert` would run the
-  checks inside `atomically`). The caller's function of `readRange` is
-  `force`d in the reader the same way: its `NFData` must reach every byte
+- The caller's function of `readRange` is `force`d in the reader, or the
+  thread of the action would do that work: its `NFData` must reach every byte
   (`Steps.BlockSorts`: `rwhnf` on strict fields of strict bytes).
+- The memory of a block of `readRange` is the one of a later block
+  (`Rest.Room`): what the reader's function or `look` of `Rest.Lent` gives
+  must hold no part of the block, lazily neither. A failure shows only when
+  records are read after the action: `RangeSpec`'s `readKept`.
 - The work for each output and input must not allocate: with the old
   cereal and lists, testnet4 with 4 connections took 66 s and 117 s of processor (46 s
   in the collector); loops into arrays, 41 s and 53 s. Since then it is the

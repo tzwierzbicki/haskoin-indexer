@@ -98,6 +98,10 @@
 -- bytes of the answers: a block takes about twice the bytes that the node
 -- sent, however many outputs it has. A value of haskoin-core for each
 -- transaction would take ten times that.
+--
+-- The arrays are in a t'Room', which the reader of a range uses again for
+-- a later block ('checkBytesIn', 'checkSpentIn'). 'checkBytes' and
+-- 'checkSpent' take a new room each, and are pure.
 module Haskoin.Indexer.Wallet.Rest.Block
   ( -- * A checked block
     CheckedBlock (..),
@@ -110,9 +114,11 @@ module Haskoin.Indexer.Wallet.Rest.Block
     -- * In two steps
     ScannedBlock (..),
     checkBytes,
+    checkBytesIn,
     largestSpent,
     largestPlaced,
     checkSpent,
+    checkSpentIn,
 
     -- * Its transactions
     txCount,
@@ -133,7 +139,10 @@ module Haskoin.Indexer.Wallet.Rest.Block
   )
 where
 
+import Control.Exception (evaluate)
 import Control.Monad (forM_, unless, when)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (first)
 import Data.Bits (shiftL, (.|.))
 import Data.ByteString (ByteString)
@@ -152,11 +161,13 @@ import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), blockHashToHex)
-import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanBlock)
+import Haskoin.Indexer.Kernel.Scan (ScanError (..), scanBlockIn)
 import Haskoin.Indexer.Kernel.ScanRecords (AddressKinds (..))
 import Haskoin.Indexer.Kernel.Sha256 (doubleSha256)
 import Haskoin.Indexer.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Indexer.Scan.Record (BlockScan (..), TxRecord (..))
+import Haskoin.Indexer.Wallet.Rest.Room (Memory, Room, memoryFor, newRoom)
+import Haskoin.Indexer.Wallet.Rest.Room qualified as Room (Room (..))
 import Haskoin.Transaction.Common (OutPoint, TxHash)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Printf (printf)
@@ -310,16 +321,21 @@ data ScannedBlock = ScannedBlock
 -- the hash, the scanner takes them, and the merkle root of the ids is the
 -- one of the header.
 checkBytes :: BlockHash -> ByteString -> Either BlockFailure ScannedBlock
-checkBytes hash bytes = do
-  when (BS.length bytes < 81) (Left NoHeader)
+checkBytes hash bytes = unsafePerformIO (newRoom >>= \room -> checkBytesIn room hash bytes)
+
+-- | 'checkBytes' with the records of the transactions in a room. The
+-- block is checked when it returns.
+checkBytesIn :: Room -> BlockHash -> ByteString -> IO (Either BlockFailure ScannedBlock)
+checkBytesIn room hash bytes = runExceptT $ do
+  when (BS.length bytes < 81) (throwE NoHeader)
   let headerBytes = BS.take 80 bytes
   unless (doubleSha256 headerBytes == encode hash) $
-    Left (either (const NoHeader) HashDiffers (decode (doubleSha256 headerBytes)))
-  header <- first (const NoHeader) (decode headerBytes)
-  (count, _) <- maybe (Left NoHeader) Right (compactAt bytes (BS.length bytes) 80)
-  scan <- first ScanRefused (scanBlock count bytes)
-  unless (scan.merkleRoot == header.merkle) (Left RootDiffers)
-  pure ScannedBlock {hash, header, bytes, scan}
+    throwE (either (const NoHeader) HashDiffers (decode (doubleSha256 headerBytes)))
+  header <- except (first (const NoHeader) (decode headerBytes))
+  (count, _) <- maybe (throwE NoHeader) pure (compactAt bytes (BS.length bytes) 80)
+  scan <- withExceptT ScanRefused (ExceptT (scanBlockIn (memoryFor room.txs) count bytes))
+  unless (scan.merkleRoot == header.merkle) (throwE RootDiffers)
+  lift (evaluate ScannedBlock {hash, header, bytes, scan})
 
 -- | The largest answer of @\/rest\/spenttxouts@ that a block can have: 5
 -- bytes for each count, the one of the transactions and one for each
@@ -360,29 +376,36 @@ largestPlaced = 4294967295
 -- are then compared with the scan's; the outputs and the outpoints of the
 -- block; the spent outputs, with their keys, into the inputs.
 checkSpent :: AddressKinds -> ScannedBlock -> ByteString -> Either BlockFailure CheckedBlock
-checkSpent kinds ScannedBlock {hash, header, bytes, scan} spentBytes = do
+checkSpent kinds scanned spentBytes = unsafePerformIO (newRoom >>= \room -> checkSpentIn room kinds scanned spentBytes)
+
+-- | 'checkSpent' with the outputs and the inputs of the block in a room.
+-- The block is checked, and its arrays are whole, when it returns.
+checkSpentIn :: Room -> AddressKinds -> ScannedBlock -> ByteString -> IO (Either BlockFailure CheckedBlock)
+checkSpentIn room kinds ScannedBlock {hash, header, bytes, scan} spentBytes = runExceptT $ do
   let (allInputCounts, outputCounts) = txCounts scan.txs
       blockTxs = VS.length scan.txs
       outputStarts = VU.scanl' (+) 0 outputCounts
       -- The coinbase spends no output
       inputCounts = VU.imap (\at count -> if at == 0 then 0 else count) allInputCounts
-  form <- first SpentUnreadable (spentForm spentBytes blockTxs)
-  unless (form.txCount == blockTxs) $ Left (SpentTxCount form.txCount blockTxs)
+  form <- except (first SpentUnreadable (spentForm spentBytes blockTxs))
+  unless (form.txCount == blockTxs) $ throwE (SpentTxCount form.txCount blockTxs)
   forM_ (VU.findIndex id (VU.zipWith (/=) form.counts inputCounts)) $ \at ->
-    Left (SpentInputCount at (form.counts VU.! at) (inputCounts VU.! at))
-  (outputs, inputs) <- walkBlock kinds bytes spentBytes scan.txs (VU.last outputStarts) form.outputCount
-  pure
-    CheckedBlock
-      { hash,
-        header,
-        bytes,
-        spentBytes,
-        scan,
-        outputs,
-        inputs,
-        outputStarts,
-        inputStarts = VU.scanl' (+) 0 inputCounts
-      }
+    throwE (SpentInputCount at (form.counts VU.! at) (inputCounts VU.! at))
+  (outputs, inputs) <- ExceptT (walkBlock room kinds bytes spentBytes scan.txs (VU.last outputStarts) form.outputCount)
+  -- The fields are strict: every array is whole here
+  lift $
+    evaluate
+      CheckedBlock
+        { hash,
+          header,
+          bytes,
+          spentBytes,
+          scan,
+          outputs,
+          inputs,
+          outputStarts,
+          inputStarts = VU.scanl' (+) 0 inputCounts
+        }
 
 -- | The count of inputs and the count of outputs of each transaction of a
 -- scan. They are read where the scanner wrote them, as numbers of 4
@@ -430,24 +453,25 @@ spentForm bytes room = unsafePerformIO $ do
 
 -- | The outputs of every transaction of a block, and the inputs of its
 -- transactions but the coinbase, in the order of the block, written
--- straight into arrays of so many outputs and inputs: the outputs and the
--- places of the outpoints by the walk of the block in C
+-- straight into arrays of a room of so many outputs and inputs: the
+-- outputs and the places of the outpoints by the walk of the block in C
 -- (@haskoin_indexer_walk_block@), then the outputs that the inputs spend
 -- by the walk of the spent outputs ('fillSpent'), whose form passed. The
 -- scanner checked the bytes of the block, so the walk steps over the
 -- fields that it counted; a field that ends past its transaction, or
 -- another count than the scan's, is still refused.
 walkBlock ::
+  Room ->
   AddressKinds ->
   ByteString ->
   ByteString ->
   VS.Vector TxRecord ->
   Int ->
   Int ->
-  Either BlockFailure (VS.Vector BlockOutput, VS.Vector BlockInput)
-walkBlock kinds bytes spentBytes txs outputCount inputCount = unsafePerformIO $ do
-  outputs <- VSM.unsafeNew outputCount
-  inputs <- VSM.unsafeNew inputCount
+  IO (Either BlockFailure (VS.Vector BlockOutput, VS.Vector BlockInput))
+walkBlock room kinds bytes spentBytes txs outputCount inputCount = do
+  outputs <- arrayIn room.outputs outputCount
+  inputs <- arrayIn room.inputs inputCount
   (refusal, refusedTx) <-
     unsafeUseAsCStringLen bytes $ \(start, size) ->
       VS.unsafeWith txs $ \records ->
@@ -464,6 +488,10 @@ walkBlock kinds bytes spentBytes txs outputCount inputCount = unsafePerformIO $ 
       if spent /= ok
         then pure (Left (SpentUnreadable (refusalWords spent)))
         else Right <$> ((,) <$> VS.unsafeFreeze outputs <*> VS.unsafeFreeze inputs)
+
+-- | An array of so many values in the memory of a room.
+arrayIn :: (Storable a) => Memory -> Int -> IO (VSM.IOVector a)
+arrayIn memory count = (`VSM.unsafeFromForeignPtr0` count) <$> memoryFor memory count
 
 -- | Writes the record of each output of an answer of
 -- @\/rest\/spenttxouts@, with its key, to records that start with it, as

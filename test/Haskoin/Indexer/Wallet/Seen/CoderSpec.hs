@@ -259,6 +259,22 @@ spec = do
       decodeBlock (width 8) (BS.replicate 8 0) (BS.take 4095 (block "00013e") `BS.snoc` 1)
         `shouldBe` Left "a block of the seen set has bits after its last code"
 
+  describe "decodeBlocks" $ do
+    it "gives the fingerprints of blocks that follow one another, joined" $
+      -- The block of the smallest and the largest fingerprint of 64 bits,
+      -- then one of 9 alone (count 1, any parameter, no code)
+      decodeBlocks (width 8) (BS.replicate 8 0 <> hex "0000000000000009") (block ("00023e" <> "1f" <> "ffffffffffffff" <> "80") <> block "00013e")
+        `shouldBe` Right (BS.replicate 8 0 <> BS.replicate 8 0xff <> hex "0000000000000009")
+    it "gives none for no block" $
+      decodeBlocks (width 8) BS.empty BS.empty `shouldBe` Right BS.empty
+    it "refuses blocks of which the second is refused" $
+      -- A count of 0
+      decodeBlocks (width 8) (BS.replicate 16 0) (block "00013e" <> block "00003e")
+        `shouldBe` Left "a block of the seen set with a count of 0 or above the most"
+    it "refuses the bytes of another count of blocks than of first fingerprints" $
+      decodeBlocks (width 8) (BS.replicate 16 0) (block "00013e")
+        `shouldBe` Left "2 blocks of the seen set have 4096 bytes"
+
   describe "mergeFingerprints" $ do
     it "merges sorted arrays into one, each fingerprint once" $
       mergeFingerprints (width 6) [hex "010000000000030000000000050000000000", hex "020000000000030000000000060000000000"]

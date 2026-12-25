@@ -10,11 +10,12 @@ the scanner of the first build gives the ids and the places, and its
 address key function in C (`outputKey` of `Kernel.ScanRecords` binds it)
 gives the address key of each script.
 
-The code is in four modules, which the follower of wallet mode and its
+The code is in six modules, which the follower of wallet mode and its
 routes call: `Node.Rest.Client` (HTTP), `Node.Rest` (the calls and the
 formats of their answers), `Wallet.Rest.Block` (a block and its spent
-outputs, checked) and `Wallet.Rest.Range` (the blocks from a height on,
-in order).
+outputs, checked), `Wallet.Rest.Range` (the blocks from a height on, in
+order), `Wallet.Rest.Room` (the memory of a block, used again) and
+`Wallet.Rest.Lent` (a block in such memory).
 
 **The calls.** The node serves REST on the port of its RPC, with no
 password, when it runs with `-rest=1`; with `-rest=0`, its default, every
@@ -88,7 +89,9 @@ idle for 30 s (`-rpcservertimeout`): a request whose connection ended
 before any byte of its answer is sent again once, on a new connection.
 The body goes into one buffer of the size of its `Content-Length`,
 straight from the socket, so a block is never copied; a body above what
-the request takes is refused before any memory is taken for it. A block
+the request takes is refused before any memory is taken for it. The
+buffer is new, or memory of the caller (`getInto`, for the blocks of a
+range: "The memory of a block"). A block
 may have 256 MiB, eight times the 32 MB of Bitcoin Cash today. Its spent
 outputs are asked once the block is checked, and may have 10,300 bytes
 for each of its inputs (`largestSpent`): a spent script has 10,000 bytes
@@ -136,6 +139,38 @@ from and why:
 - `Stopped`: a request failed, or a block was refused.
 
 What to do then, wait, go back, stop, is the caller's.
+
+**The memory of a block.** A block of Bitcoin takes 2 to 4 MB in five
+arrays while it is read and checked: its bytes, its spent outputs, and the
+records of its transactions, outputs and inputs. The arrays were new for
+each block. Most of them lived through two small collections, while their
+block waited for the action, so only a full collection found them dead:
+hundreds of megabytes of dead arrays waited for the next one. The runtime
+of GHC then gave their memory back to the system, which cleared it again,
+page by page, for the next blocks.
+
+So the arrays of a range are used again. A `Room` holds the five arrays of
+one block, and each serves the next block from its start, and grows when a
+block needs more. A reader takes a room for each block, and the room is
+free again when the action returns. A range has then as many rooms as
+blocks in memory at once, 7 with 6 connections, and they end with the
+range: nothing is held between two readings at the tip. One buffer for
+each connection would not do: a connection reads its next block while the
+action has the one before. An array above 4 MiB is new, and not kept, so a
+block of 32 MB of Bitcoin Cash leaves nothing behind. No block of Bitcoin
+needs one, but for spent scripts of a size that nobody uses. The memory
+stays that of the collector, not of the C heap: no code has to free it,
+and a mistake could show wrong bytes but never memory that is gone.
+
+Such a mistake is a value that still reads a block after the room has the
+next one, which is easy in a lazy language and shows no failure. So the
+action does not get the block but a `Lent` one, and can do two things with
+it: `look`, whose answer is evaluated whole before anything else runs, or
+`copied`, a copy of its own. For nearly every block the action only looks:
+the match kernel says that the block has no key of the wallet. A block that
+may have one is copied first, so the code that takes its records out may
+stay lazy. A single read of a block (`readBlock`) has a new room that nobody
+uses again.
 
 **The mempool.** `spentCoins` finds the outputs that a transaction of
 the mempool spends: those that the chain has not spent with

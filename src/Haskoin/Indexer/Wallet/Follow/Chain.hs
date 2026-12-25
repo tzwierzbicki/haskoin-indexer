@@ -153,6 +153,7 @@ import Haskoin.Indexer.Wallet.Node.Kind (NodeBlocks (..), NodeKind (..), Pruning
 import Haskoin.Indexer.Wallet.Node.Network (firstBlockRefusal)
 import Haskoin.Indexer.Wallet.Node.Prune (Reach (..), describePruneFailure)
 import Haskoin.Indexer.Wallet.Rest.Block (CheckedBlock (..))
+import Haskoin.Indexer.Wallet.Rest.Lent (Lent, look)
 import Haskoin.Indexer.Wallet.Rest.Range (End (..), Position (..), describeEnd, describeReadFailure, firstPosition, readBlock, readRange)
 import Haskoin.Indexer.Wallet.Store (Store, entryAt, storeHeight, storeJournal, storeLastEntry)
 import Haskoin.Network.Constants (KnownNetwork)
@@ -570,15 +571,16 @@ undoTo env fork = do
 -- A block that the RPC does not name at its height is not connected
 -- ('OtherBlock'). A block 0 that is not the first block of the network is
 -- refused, whatever the node said of its chain before. Throws a halt.
-deliver :: (KnownNetwork n) => Env n -> ChainFacts -> IORef (IntMap BlockHash) -> Worker -> BlockHeight -> CheckedBlock -> BlockSorts -> IO ()
-deliver env facts named worker height block sorts = do
+deliver :: (KnownNetwork n) => Env n -> ChainFacts -> IORef (IntMap BlockHash) -> Worker -> BlockHeight -> Lent -> BlockSorts -> IO ()
+deliver env facts named worker height lent sorts = do
+  (hash, size) <- look lent (\block -> (block.hash, BS.length block.bytes + BS.length block.spentBytes))
   stated <- namedHash env facts named (indexHeight height)
-  when (block.hash /= stated) $ throwIO (OffChain (OtherBlock (indexHeight height) block.hash stated))
-  when (height == 0) $ mapM_ (throwIO . Lasting) (firstBlockRefusal (rpcRunBy env.rpc) env.indexNetwork block.hash)
+  when (hash /= stated) $ throwIO (OffChain (OtherBlock (indexHeight height) hash stated))
+  when (height == 0) $ mapM_ (throwIO . Lasting) (firstBlockRefusal (rpcRunBy env.rpc) env.indexNetwork hash)
   follower <- currentState env.context
-  () <$ (connectStepWith env.context follower block sorts >>= either (throwIO . Retry) pure)
+  () <$ (connectStepWith env.context follower lent sorts >>= either (throwIO . Retry) pure)
   when (env.nodeKind == PrunesByHand) $
-    modifyIORef' env.link (\nodeLink -> nodeLink {sizes = IntMap.insert (indexHeight height) (fromIntegral (BS.length block.bytes + BS.length block.spentBytes)) nodeLink.sizes})
+    modifyIORef' env.link (\nodeLink -> nodeLink {sizes = IntMap.insert (indexHeight height) (fromIntegral size) nodeLink.sizes})
   ran <- committing (afterBlock env.context worker (indexHeight facts.blocks.height) (height == facts.blocks.height))
   when ran (pruneAfterFold env)
   now <- getMonotonicTime
